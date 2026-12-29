@@ -90,8 +90,8 @@ func DefaultDesign() DesignSchema {
 		Layout:     "poster-wall",
 		Width:      DefaultCanvasWidth,
 		Height:     DefaultCanvasHeight,
-		Format:     "png",
-		Animated:   false,
+		Format:     "gif",
+		Animated:   true,
 		Resolution: "720p",
 		Frames:     16,
 		FPS:        10,
@@ -175,6 +175,8 @@ func makeCuratedTheme(
 ) CuratedThemeSpec {
 	d := DefaultDesign()
 	d.Mode = "subx"
+	d.Animated = false
+	d.Format = "png"
 	d.ThemeID = "curated:" + slug
 	d.Layout = layout
 	d.Background = BackgroundConfig{

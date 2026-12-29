@@ -5,8 +5,26 @@
     const modal = document.getElementById('cover-studio-modal');
     if (!modal) return;
 
+    const COLOR_FIELD_IDS = [
+        'cs-title-color',
+        'cs-subtitle-color',
+        'cs-badge-bg',
+        'cs-bg-color1',
+        'cs-bg-color2',
+        'cs-overlay-color',
+    ];
+
+    const MOTION_PRESETS = Object.freeze({
+        smooth: { frames: 18, fps: 12 },
+        balanced: { frames: 16, fps: 10 },
+        light: { frames: 10, fps: 8 },
+    });
+
     const state = {
         activeTab: 'studio',
+        activeInspector: 'motion',
+        stageView: 'preview',
+        fbzStaticOptOut: false,
         gatewayReady: false,
         catalog: { fbz_styles: [], subx_layouts: [], curated_themes: [], font_presets: [] },
         libraries: [],
@@ -23,7 +41,8 @@
         previewUrl: '',
         previewObjectUrl: null,
         previewBlob: null,
-        previewMime: 'image/png',
+        previewMime: 'image/gif',
+        previewStats: { width: 768, height: 432, frames: 12, sizeBytes: 0, mime: 'image/gif' },
         previewTimer: null,
         previewSeq: 0,
         previewAbortController: null,
@@ -38,6 +57,17 @@
         rendering: false,
     };
 
+    function defaultLayers() {
+        return [
+            { id: 'background', kind: 'background', visible: true },
+            { id: 'posters', kind: 'posters', visible: true },
+            { id: 'overlay', kind: 'overlay', visible: true },
+            { id: 'badge', kind: 'badge', visible: true },
+            { id: 'title', kind: 'title', visible: true },
+            { id: 'subtitle', kind: 'subtitle', visible: true },
+        ];
+    }
+
     function defaultDesign() {
         return {
             version: 1,
@@ -47,8 +77,8 @@
             layout: 'poster-wall',
             width: 1920,
             height: 1080,
-            format: 'png',
-            animated: false,
+            format: 'gif',
+            animated: true,
             resolution: '720p',
             frames: 16,
             fps: 10,
@@ -58,7 +88,24 @@
             title: { text: '精选影库', font: 'auto', size: 124, x: 0.07, y: 0.46, color: '#ffffff', weight: 800, letter_spacing: 2, shadow: 0.75, align: 'left', visible: true },
             subtitle: { text: 'CINEMA COLLECTION', font: 'wide', size: 38, x: 0.072, y: 0.59, color: '#cbd5e1', weight: 600, letter_spacing: 6, shadow: 0.5, align: 'left', visible: true },
             badge: { text: 'MEDIAHUB', auto_count: true, font: 'stream', size: 28, color: '#ffffff', bg_color: '#6366f1', radius: 999, visible: true },
+            layers: defaultLayers(),
         };
+    }
+
+    function ensureDesignShape(d) {
+        const def = defaultDesign();
+        const out = d || def;
+        out.background = { ...def.background, ...(out.background || {}) };
+        out.posters = { ...def.posters, ...(out.posters || {}) };
+        if (!Array.isArray(out.posters.asset_ids)) out.posters.asset_ids = [];
+        out.overlay = { ...def.overlay, ...(out.overlay || {}) };
+        out.title = { ...def.title, ...(out.title || {}) };
+        out.subtitle = { ...def.subtitle, ...(out.subtitle || {}) };
+        out.badge = { ...def.badge, ...(out.badge || {}) };
+        if (!Array.isArray(out.layers) || out.layers.length === 0) {
+            out.layers = defaultLayers();
+        }
+        return out;
     }
 
     function escapeHtml(val) {
@@ -150,6 +197,94 @@
         if (state.activeTab === 'history') loadJobsHistoryBackups();
     }
 
+    function switchInspectorTab(pane) {
+        state.activeInspector = pane || 'motion';
+        modal.querySelectorAll('[data-cs-inspector]').forEach(btn => {
+            btn.classList.toggle('is-active', btn.dataset.csInspector === state.activeInspector);
+        });
+        modal.querySelectorAll('[data-cs-inspector-pane]').forEach(el => {
+            el.classList.toggle('hidden', el.dataset.csInspectorPane !== state.activeInspector);
+        });
+        if (state.activeInspector === 'layers') {
+            renderQuickPosterStrip();
+        }
+    }
+
+    function switchStageView(view) {
+        state.stageView = view === 'current' ? 'current' : 'preview';
+        modal.querySelectorAll('[data-cs-stage-view]').forEach(btn => {
+            btn.classList.toggle('is-active', btn.dataset.csStageView === state.stageView);
+        });
+        const curStage = document.getElementById('cs-current-cover-stage');
+        if (curStage) {
+            curStage.classList.toggle('hidden', state.stageView !== 'current');
+        }
+    }
+
+    function updateMotionStatusPill(stats) {
+        const dot = document.getElementById('cs-motion-dot');
+        const txt = document.getElementById('cs-motion-pill-text');
+        if (!dot || !txt) return;
+        const d = state.design;
+        const isGif = Boolean(d.animated || d.format === 'gif');
+        dot.classList.toggle('is-live', isGif);
+        const s = stats || state.previewStats || {};
+        if (isGif) {
+            const frames = Number(s.frames > 1 ? s.frames : (d.frames || 16));
+            const fps = Number(d.fps || 10);
+            const sizePart = s.sizeBytes > 0 ? ` · ${formatBytes(s.sizeBytes)}` : '';
+            txt.textContent = `动态 GIF 播放中 · ${frames}帧 · ${fps}fps${sizePart}`;
+        } else {
+            const fmt = String(d.format || 'png').toUpperCase();
+            const dims = s.width && s.height ? `${s.width}×${s.height}` : `${d.width}×${d.height}`;
+            const sizePart = s.sizeBytes > 0 ? ` · ${formatBytes(s.sizeBytes)}` : '';
+            txt.textContent = `静态 ${fmt} · ${dims}${sizePart}`;
+        }
+    }
+
+    function updateColorPillUI(inputId, hexValue) {
+        const hex = String(hexValue || '#000000').trim().toUpperCase();
+        const swatch = document.getElementById(`${inputId}-swatch`);
+        const label = document.getElementById(`${inputId}-hex`);
+        if (swatch) swatch.style.background = hex;
+        if (label) label.textContent = hex;
+    }
+
+    function updateSliderReadouts() {
+        const setTxt = (id, text) => {
+            const el = document.getElementById(id);
+            if (el) el.textContent = text;
+        };
+        const num = (id, fb) => {
+            const v = Number(document.getElementById(id)?.value);
+            return Number.isFinite(v) ? v : fb;
+        };
+        setTxt('cs-frames-val', `${Math.round(num('cs-frames-input', 16))} 帧`);
+        setTxt('cs-fps-val', `${Math.round(num('cs-fps-input', 10))} FPS`);
+        setTxt('cs-poster-radius-val', `${Math.round(num('cs-poster-radius', 20))} px`);
+        setTxt('cs-poster-opacity-val', `${Math.round(num('cs-poster-opacity', 0.96) * 100)}%`);
+        setTxt('cs-poster-gap-val', `${Math.round(num('cs-poster-gap', 22))} px`);
+        setTxt('cs-poster-scale-val', `${num('cs-poster-scale', 1.0).toFixed(2)}×`);
+        setTxt('cs-poster-cols-val', `${Math.round(num('cs-poster-cols', 3))} 列`);
+        setTxt('cs-poster-rows-val', `${Math.round(num('cs-poster-rows', 2))} 行`);
+        setTxt('cs-poster-rotation-val', `${Math.round(num('cs-poster-rotation', -10))}°`);
+        setTxt('cs-title-size-val', `${Math.round(num('cs-title-size', 124))} px`);
+        setTxt('cs-subtitle-size-val', `${Math.round(num('cs-subtitle-size', 38))} px`);
+        setTxt('cs-title-spacing-val', `${num('cs-title-spacing', 2).toFixed(1)}`);
+        setTxt('cs-title-shadow-val', `${num('cs-title-shadow', 0.75).toFixed(2)}`);
+        setTxt('cs-bg-blur-val', `${Math.round(num('cs-bg-blur', 12))} px`);
+        setTxt('cs-bg-brightness-val', `${num('cs-bg-brightness', 1.0).toFixed(2)}×`);
+        setTxt('cs-overlay-opacity-val', `${Math.round(num('cs-overlay-opacity', 0.62) * 100)}%`);
+        setTxt('cs-overlay-vignette-val', `${Math.round(num('cs-overlay-vignette', 0.42) * 100)}%`);
+
+        const f = Math.round(num('cs-frames-input', 16));
+        const fps = Math.round(num('cs-fps-input', 10));
+        modal.querySelectorAll('[data-cs-motion-preset]').forEach(btn => {
+            const p = MOTION_PRESETS[btn.dataset.csMotionPreset];
+            btn.classList.toggle('is-active', Boolean(p && p.frames === f && p.fps === fps));
+        });
+    }
+
     function setPreviewLoading(visible, text) {
         const loading = document.getElementById('cs-preview-loading');
         if (!loading) return;
@@ -174,12 +309,18 @@
         const ids = Array.isArray(state.design.posters?.asset_ids) ? state.design.posters.asset_ids : [];
         const pill = document.getElementById('cs-poster-selection-pill');
         const clearBtn = document.getElementById('cs-clear-posters-btn');
+        const layerClearBtn = document.getElementById('cs-layers-clear-posters-btn');
+        const hint = document.getElementById('cs-layers-poster-hint');
         if (pill) {
             pill.textContent = ids.length > 0 ? `自选 ${ids.length} 张海报` : '自动海报';
             pill.className = 'cs-pill ' + (ids.length > 0 ? 'cs-pill-ok' : 'cs-pill-info');
         }
-        if (clearBtn) {
-            clearBtn.classList.toggle('hidden', ids.length === 0);
+        if (clearBtn) clearBtn.classList.toggle('hidden', ids.length === 0);
+        if (layerClearBtn) layerClearBtn.classList.toggle('hidden', ids.length === 0);
+        if (hint) {
+            hint.textContent = ids.length > 0
+                ? `已自选 ${ids.length} 张海报入槽；点击下方缩略图可增删，或一键恢复自动拉取。`
+                : '默认自动拉取当前媒体库海报；也可点击下方已上传素材一键入槽。';
         }
     }
 
@@ -200,9 +341,8 @@
             img.onerror = null;
             img.classList.add('hidden');
             img.removeAttribute?.('src');
-            empty.textContent = state.gatewayReady ? '暂无现有封面' : '离线预览模式';
             empty.classList.remove('hidden');
-            if (subEl) subEl.textContent = state.gatewayReady ? '应用新封面时将自动备份旧封面' : '未连接媒体服务器，仅本地预览与下载';
+            if (subEl) subEl.textContent = state.gatewayReady ? '应用新封面时将自动备份旧封面' : '离线预览模式 · 仅本地预览与下载';
             return;
         }
         const coverUrl = `${API_BASE}/libraries/${encodeURIComponent(lib.id)}/cover?t=${Date.now()}`;
@@ -215,14 +355,12 @@
                     if (subEl) subEl.textContent = `当前线上封面 (${img.naturalWidth}×${img.naturalHeight}) · 覆盖前自动备份`;
                 } else {
                     img.classList.add('hidden');
-                    empty.textContent = '暂无现有封面';
                     empty.classList.remove('hidden');
                 }
             };
             img.onerror = () => {
                 if (loadSeq !== state.coverLoadSeq) return;
                 img.classList.add('hidden');
-                empty.textContent = '暂无现有封面';
                 empty.classList.remove('hidden');
                 if (subEl) subEl.textContent = '当前媒体库尚未设置封面，可直接生成应用';
             };
@@ -264,7 +402,6 @@
 
     function loadImageElement(img, src, fallbackBlob, seq) {
         if (!img) return Promise.resolve();
-        // Lightweight unit-test DOM mocks do not dispatch real browser load events.
         if (typeof img.addEventListener !== 'function' || typeof window.Image !== 'function') {
             img.src = src;
             img.classList?.remove('cs-preview-hidden');
@@ -338,8 +475,25 @@
         });
     }
 
+    function getLayerVisible(kind) {
+        const layers = Array.isArray(state.design.layers) ? state.design.layers : defaultLayers();
+        const found = layers.find(l => String(l.kind || '').toLowerCase() === kind);
+        return found ? found.visible !== false : true;
+    }
+
+    function setLayerVisible(kind, visible) {
+        if (!Array.isArray(state.design.layers) || state.design.layers.length === 0) {
+            state.design.layers = defaultLayers();
+        }
+        const found = state.design.layers.find(l => String(l.kind || '').toLowerCase() === kind);
+        if (found) found.visible = Boolean(visible);
+        else state.design.layers.push({ id: kind, kind, visible: Boolean(visible) });
+    }
+
     function syncControlsFromDesign() {
-        const d = state.design;
+        const d = ensureDesignShape(state.design);
+        state.design = d;
+
         modal.querySelectorAll('[data-cs-mode]').forEach(btn => {
             btn.classList.toggle('is-active', btn.dataset.csMode === d.mode);
         });
@@ -384,90 +538,244 @@
         setVal('cs-poster-radius', d.posters?.radius ?? 20);
         setVal('cs-poster-rotation', d.posters?.rotation ?? -10);
         setVal('cs-poster-scale', d.posters?.scale ?? 1.0);
+        setVal('cs-poster-opacity', d.posters?.opacity ?? 0.96);
         setVal('cs-frames-input', d.frames || 16);
         setVal('cs-fps-input', d.fps || 10);
+
+        setVal('cs-layer-title', d.title?.visible !== false && getLayerVisible('title'));
+        setVal('cs-layer-subtitle', d.subtitle?.visible !== false && getLayerVisible('subtitle'));
+        setVal('cs-layer-badge', d.badge?.visible !== false && getLayerVisible('badge'));
+        setVal('cs-layer-posters', getLayerVisible('posters'));
+        setVal('cs-layer-overlay', getLayerVisible('overlay'));
+
+        // Sync segmented controls
+        modal.querySelectorAll('[data-cs-weight]').forEach(btn => {
+            btn.classList.toggle('is-active', Number(btn.dataset.csWeight) === Number(d.title?.weight || 800));
+        });
+        modal.querySelectorAll('[data-cs-bg-dir]').forEach(btn => {
+            btn.classList.toggle('is-active', btn.dataset.csBgDir === (d.background?.direction || 'diagonal'));
+        });
+        modal.querySelectorAll('[data-cs-overlay-dir]').forEach(btn => {
+            btn.classList.toggle('is-active', btn.dataset.csOverlayDir === (d.overlay?.direction || 'left'));
+        });
+
+        // Sync color swatch capsules
+        COLOR_FIELD_IDS.forEach(id => {
+            const el = document.getElementById(id);
+            if (el) updateColorPillUI(id, el.value);
+        });
 
         const isAnim = Boolean(d.animated || d.format === 'gif');
         ['cs-res-select', 'cs-frames-input', 'cs-fps-input'].forEach(id => {
             const el = document.getElementById(id);
             if (!el) return;
             el.disabled = !isAnim;
-            el.closest?.('.cs-field')?.classList?.toggle('cs-is-dimmed', !isAnim);
+            el.closest?.('.cs-slider-field, .cs-field')?.classList?.toggle('cs-is-dimmed', !isAnim);
+        });
+        modal.querySelectorAll('[data-cs-motion-preset]').forEach(btn => {
+            btn.disabled = !isAnim;
         });
 
+        updateSliderReadouts();
+        updateMotionStatusPill();
         updatePosterSelectionBadge();
         renderPickers();
     }
 
     function readDesignFromControls() {
-        const d = state.design;
+        const d = ensureDesignShape(state.design);
+        state.design = d;
         const val = id => document.getElementById(id)?.value ?? '';
         const num = (id, fb) => {
-            const n = Number(val(id));
+            const el = document.getElementById(id);
+            if (!el) return fb;
+            const n = Number(el.value);
             return Number.isFinite(n) ? n : fb;
         };
-        const chk = id => Boolean(document.getElementById(id)?.checked);
+        const chk = (id, fb = false) => {
+            const el = document.getElementById(id);
+            return el ? Boolean(el.checked) : fb;
+        };
 
-        d.animated = chk('cs-animated-toggle');
-        d.format = d.animated ? 'gif' : (val('cs-format-select') || 'png');
-        if (d.format === 'gif') d.animated = true;
-        d.resolution = val('cs-res-select') || '720p';
-        d.frames = num('cs-frames-input', 16);
-        d.fps = num('cs-fps-input', 10);
+        const animEl = document.getElementById('cs-animated-toggle');
+        const fmtEl = document.getElementById('cs-format-select');
+        if (animEl) {
+            d.animated = Boolean(animEl.checked);
+        }
+        if (fmtEl && fmtEl.value) {
+            d.format = d.animated ? 'gif' : fmtEl.value;
+            if (d.format === 'gif') d.animated = true;
+        } else {
+            d.format = d.animated ? 'gif' : (d.format || 'png');
+        }
+        d.resolution = val('cs-res-select') || d.resolution || '720p';
+        d.frames = num('cs-frames-input', d.frames || 16);
+        d.fps = num('cs-fps-input', d.fps || 10);
 
-        d.title.text = val('cs-title-text');
-        d.title.font = val('cs-title-font') || 'auto';
-        d.title.color = val('cs-title-color') || '#ffffff';
-        d.title.size = num('cs-title-size', 124);
-        d.title.weight = num('cs-title-weight', 800);
-        d.title.letter_spacing = num('cs-title-spacing', 2);
-        d.title.shadow = num('cs-title-shadow', 0.75);
+        if (document.getElementById('cs-title-text')) d.title.text = val('cs-title-text');
+        if (document.getElementById('cs-title-font')) d.title.font = val('cs-title-font') || 'auto';
+        if (document.getElementById('cs-title-color')) d.title.color = val('cs-title-color') || '#ffffff';
+        d.title.size = num('cs-title-size', d.title.size || 124);
+        d.title.weight = num('cs-title-weight', d.title.weight || 800);
+        d.title.letter_spacing = num('cs-title-spacing', d.title.letter_spacing ?? 2);
+        d.title.shadow = num('cs-title-shadow', d.title.shadow ?? 0.75);
+        d.title.visible = chk('cs-layer-title', d.title.visible !== false);
 
-        d.subtitle.text = val('cs-subtitle-text');
-        d.subtitle.color = val('cs-subtitle-color') || '#cbd5e1';
-        d.subtitle.size = num('cs-subtitle-size', 38);
+        if (document.getElementById('cs-subtitle-text')) d.subtitle.text = val('cs-subtitle-text');
+        if (document.getElementById('cs-subtitle-color')) d.subtitle.color = val('cs-subtitle-color') || '#cbd5e1';
+        d.subtitle.size = num('cs-subtitle-size', d.subtitle.size || 38);
+        d.subtitle.visible = chk('cs-layer-subtitle', d.subtitle.visible !== false);
 
-        d.badge.text = val('cs-badge-text');
-        d.badge.bg_color = val('cs-badge-bg') || '#6366f1';
-        d.badge.auto_count = chk('cs-badge-autocount');
+        if (document.getElementById('cs-badge-text')) d.badge.text = val('cs-badge-text');
+        if (document.getElementById('cs-badge-bg')) d.badge.bg_color = val('cs-badge-bg') || '#6366f1';
+        d.badge.auto_count = chk('cs-badge-autocount', d.badge.auto_count !== false);
+        d.badge.visible = chk('cs-layer-badge', d.badge.visible !== false);
 
-        d.background.color = val('cs-bg-color1') || '#0f172a';
-        d.background.color2 = val('cs-bg-color2') || '#1e1b4b';
-        d.background.direction = val('cs-bg-dir') || 'diagonal';
-        d.background.asset_id = val('cs-bg-asset') || '';
-        d.background.blur = num('cs-bg-blur', 12);
-        d.background.brightness = num('cs-bg-brightness', 1.0);
+        if (document.getElementById('cs-bg-color1')) d.background.color = val('cs-bg-color1') || '#0f172a';
+        if (document.getElementById('cs-bg-color2')) d.background.color2 = val('cs-bg-color2') || '#1e1b4b';
+        if (document.getElementById('cs-bg-dir')) d.background.direction = val('cs-bg-dir') || 'diagonal';
+        if (document.getElementById('cs-bg-asset')) d.background.asset_id = val('cs-bg-asset') || '';
+        d.background.blur = num('cs-bg-blur', d.background.blur ?? 12);
+        d.background.brightness = num('cs-bg-brightness', d.background.brightness ?? 1.0);
 
-        d.overlay.color = val('cs-overlay-color') || '#090b14';
-        d.overlay.opacity = num('cs-overlay-opacity', 0.62);
-        d.overlay.direction = val('cs-overlay-dir') || 'left';
-        d.overlay.vignette = num('cs-overlay-vignette', 0.42);
+        if (document.getElementById('cs-overlay-color')) d.overlay.color = val('cs-overlay-color') || '#090b14';
+        d.overlay.opacity = num('cs-overlay-opacity', d.overlay.opacity ?? 0.62);
+        if (document.getElementById('cs-overlay-dir')) d.overlay.direction = val('cs-overlay-dir') || 'left';
+        d.overlay.vignette = num('cs-overlay-vignette', d.overlay.vignette ?? 0.42);
 
-        d.posters.columns = num('cs-poster-cols', 3);
-        d.posters.rows = num('cs-poster-rows', 2);
-        d.posters.gap = num('cs-poster-gap', 22);
-        d.posters.radius = num('cs-poster-radius', 20);
-        d.posters.rotation = num('cs-poster-rotation', -10);
-        d.posters.scale = num('cs-poster-scale', 1.0);
+        d.posters.columns = num('cs-poster-cols', d.posters.columns || 3);
+        d.posters.rows = num('cs-poster-rows', d.posters.rows || 2);
+        d.posters.gap = num('cs-poster-gap', d.posters.gap ?? 22);
+        d.posters.radius = num('cs-poster-radius', d.posters.radius ?? 20);
+        d.posters.rotation = num('cs-poster-rotation', d.posters.rotation ?? -10);
+        d.posters.scale = num('cs-poster-scale', d.posters.scale ?? 1.0);
+        d.posters.opacity = num('cs-poster-opacity', d.posters.opacity ?? 0.96);
+
+        setLayerVisible('title', d.title.visible);
+        setLayerVisible('subtitle', d.subtitle.visible);
+        setLayerVisible('badge', d.badge.visible);
+        setLayerVisible('posters', chk('cs-layer-posters', getLayerVisible('posters')));
+        setLayerVisible('overlay', chk('cs-layer-overlay', getLayerVisible('overlay')));
+    }
+
+    function renderDioramaMarkup(styleId) {
+        switch (styleId) {
+            case 'fbz_prologue':
+                return `<div class="cs-diorama">
+                    <div class="cs-dm-prologue">
+                        <span class="cs-dm-strip"></span><span class="cs-dm-strip"></span><span class="cs-dm-strip"></span>
+                        <span class="cs-dm-strip"></span><span class="cs-dm-strip"></span><span class="cs-dm-strip"></span>
+                    </div>
+                    <span class="cs-dm-title-center"></span>
+                </div>`;
+            case 'fbz_imax':
+                return `<div class="cs-diorama">
+                    <div class="cs-dm-imax-bg"></div>
+                    <span class="cs-dm-imax-bar"></span>
+                    <span class="cs-dm-imax-text"></span>
+                    <span class="cs-dm-imax-sub"></span>
+                    <span class="cs-dm-imax-card"></span>
+                </div>`;
+            case 'fbz_404':
+                return `<div class="cs-diorama">
+                    <div class="cs-dm-404-stage">
+                        <span class="cs-dm-404-glyph">404</span>
+                        <span class="cs-dm-404-scan"></span>
+                    </div>
+                </div>`;
+            case 'fbz_trailer':
+                return `<div class="cs-diorama">
+                    <span class="cs-dm-trailer-poly"></span>
+                    <span class="cs-dm-imax-text"></span>
+                    <div class="cs-dm-trailer-ticks">
+                        <span class="cs-dm-tick"></span><span class="cs-dm-tick"></span>
+                        <span class="cs-dm-tick"></span><span class="cs-dm-tick"></span>
+                    </div>
+                </div>`;
+            case 'fbz_surround':
+                return `<div class="cs-diorama">
+                    <div class="cs-dm-surround">
+                        <span class="cs-dm-arc-card"></span><span class="cs-dm-arc-card"></span>
+                        <span class="cs-dm-arc-card"></span><span class="cs-dm-arc-card"></span><span class="cs-dm-arc-card"></span>
+                    </div>
+                    <span class="cs-dm-title-center"></span>
+                </div>`;
+            case 'fbz_depth':
+                return `<div class="cs-diorama">
+                    <span class="cs-dm-imax-text"></span>
+                    <span class="cs-dm-imax-sub"></span>
+                    <span class="cs-dm-depth-card cs-dm-depth-3"></span>
+                    <span class="cs-dm-depth-card cs-dm-depth-2"></span>
+                    <span class="cs-dm-depth-card cs-dm-depth-1"></span>
+                </div>`;
+            case 'fbz_detail':
+                return `<div class="cs-diorama">
+                    <span class="cs-dm-detail-hero"></span>
+                    <span class="cs-dm-detail-play"></span>
+                    <div class="cs-dm-detail-track">
+                        <span class="cs-dm-detail-thumb"></span><span class="cs-dm-detail-thumb"></span>
+                        <span class="cs-dm-detail-thumb"></span><span class="cs-dm-detail-thumb"></span>
+                        <span class="cs-dm-detail-thumb"></span><span class="cs-dm-detail-thumb"></span>
+                    </div>
+                </div>`;
+            default: // fbz_fan
+                return `<div class="cs-diorama">
+                    <span class="cs-dm-imax-text"></span>
+                    <span class="cs-dm-imax-sub"></span>
+                    <div class="cs-dm-fan-pivot">
+                        <span class="cs-dm-fan-leaf"></span><span class="cs-dm-fan-leaf"></span>
+                        <span class="cs-dm-fan-leaf"></span><span class="cs-dm-fan-leaf"></span><span class="cs-dm-fan-leaf"></span>
+                    </div>
+                </div>`;
+        }
+    }
+
+    function renderSubXLayoutThumb(layoutId) {
+        switch (layoutId) {
+            case 'diagonal':
+                return `<div class="cs-layout-thumb"><span class="cs-lt-bar"></span><span class="cs-lt-block" style="right:14%;top:10%;width:16%;height:78%;transform:rotate(-12deg)"></span><span class="cs-lt-block" style="right:34%;top:16%;width:16%;height:78%;transform:rotate(-12deg);opacity:.72"></span></div>`;
+            case 'fan':
+                return `<div class="cs-layout-thumb"><span class="cs-lt-bar"></span><span class="cs-lt-block" style="right:26%;top:22%;width:16%;height:60%;transform:rotate(-18deg);opacity:.65"></span><span class="cs-lt-block" style="right:18%;top:16%;width:16%;height:64%"></span><span class="cs-lt-block" style="right:10%;top:22%;width:16%;height:60%;transform:rotate(18deg);opacity:.78"></span></div>`;
+            case 'stack':
+                return `<div class="cs-layout-thumb"><span class="cs-lt-bar"></span><span class="cs-lt-block" style="right:12%;top:18%;width:22%;height:64%;opacity:.45"></span><span class="cs-lt-block" style="right:20%;top:15%;width:22%;height:68%;opacity:.72"></span><span class="cs-lt-block" style="right:28%;top:12%;width:22%;height:72%"></span></div>`;
+            case 'minimal':
+                return `<div class="cs-layout-thumb"><span class="cs-lt-bar"></span><span class="cs-lt-block" style="right:14%;top:14%;width:26%;height:72%"></span></div>`;
+            case 'filmstrip':
+                return `<div class="cs-layout-thumb"><span class="cs-lt-bar"></span><span class="cs-lt-block" style="right:6%;top:22%;width:52%;height:56%;opacity:.35"></span><span class="cs-lt-block" style="right:36%;top:30%;width:18%;height:40%"></span><span class="cs-lt-block" style="right:14%;top:30%;width:18%;height:40%"></span></div>`;
+            case 'spotlight':
+                return `<div class="cs-layout-thumb"><span class="cs-lt-bar"></span><span class="cs-lt-block" style="right:32%;top:24%;width:14%;height:52%;opacity:.6"></span><span class="cs-lt-block" style="right:18%;top:14%;width:20%;height:72%"></span><span class="cs-lt-block" style="right:8%;top:24%;width:14%;height:52%;opacity:.6"></span></div>`;
+            case 'banner':
+                return `<div class="cs-layout-thumb"><span class="cs-lt-block" style="left:8%;top:10%;width:25%;height:52%"></span><span class="cs-lt-block" style="left:37%;top:10%;width:26%;height:52%;opacity:.82"></span><span class="cs-lt-block" style="left:67%;top:10%;width:25%;height:52%;opacity:.65"></span><span class="cs-lt-bar" style="top:76%;left:10%;width:44%"></span></div>`;
+            default: // poster-wall
+                return `<div class="cs-layout-thumb"><span class="cs-lt-bar"></span><span class="cs-lt-block" style="right:34%;top:10%;width:15%;height:36%"></span><span class="cs-lt-block" style="right:34%;top:52%;width:15%;height:36%;opacity:.75"></span><span class="cs-lt-block" style="right:14%;top:16%;width:15%;height:36%;opacity:.85"></span><span class="cs-lt-block" style="right:14%;top:58%;width:15%;height:36%;opacity:.6"></span></div>`;
+        }
     }
 
     function renderPickers() {
         const fbzGrid = document.getElementById('cs-fbz-grid');
         if (fbzGrid) {
             fbzGrid.innerHTML = (state.catalog.fbz_styles || []).map(st => `
-                <button type="button" data-cs-fbz="${escapeHtml(st.id)}" class="cs-style-card ${state.design.fbz_style === st.id ? 'is-selected' : ''}">
-                    <div class="cs-style-head">
-                        <span class="cs-style-name">${escapeHtml(st.name)}</span>
-                        <span class="cs-style-tag">${Number(st.slots || 4)} 槽</span>
+                <button type="button" data-cs-fbz="${escapeHtml(st.id)}" class="cs-diorama-card ${state.design.fbz_style === st.id ? 'is-selected' : ''}" title="${escapeHtml(st.description)}">
+                    ${renderDioramaMarkup(st.id)}
+                    <div class="cs-diorama-meta">
+                        <div class="cs-style-head">
+                            <span class="cs-style-name">${escapeHtml(st.name)}</span>
+                            <span class="cs-style-tag">${Number(st.slots || 4)} 槽</span>
+                        </div>
+                        <div class="cs-style-desc">${escapeHtml(st.description)}</div>
                     </div>
-                    <div class="cs-style-desc">${escapeHtml(st.description)}</div>
                 </button>`).join('');
             fbzGrid.querySelectorAll('[data-cs-fbz]').forEach(btn => {
                 btn.addEventListener('click', () => {
                     state.design.mode = 'fbz';
                     state.design.fbz_style = btn.dataset.csFbz;
+                    if (!state.fbzStaticOptOut) {
+                        state.design.animated = true;
+                        state.design.format = 'gif';
+                    }
+                    switchStageView('preview');
                     syncControlsFromDesign();
-                    schedulePreview();
+                    schedulePreview(80);
                 });
             });
         }
@@ -475,15 +783,17 @@
         const layoutGrid = document.getElementById('cs-layout-grid');
         if (layoutGrid) {
             layoutGrid.innerHTML = (state.catalog.subx_layouts || []).map(l => `
-                <button type="button" data-cs-layout="${escapeHtml(l.id)}" class="cs-chip ${state.design.layout === l.id ? 'is-selected' : ''}" title="${escapeHtml(l.description)}">
-                    ${escapeHtml(l.name)}
+                <button type="button" data-cs-layout="${escapeHtml(l.id)}" class="cs-layout-card ${state.design.layout === l.id ? 'is-selected' : ''}" title="${escapeHtml(l.description)}">
+                    ${renderSubXLayoutThumb(l.id)}
+                    <div class="cs-style-name">${escapeHtml(l.name)}</div>
                 </button>`).join('');
             layoutGrid.querySelectorAll('[data-cs-layout]').forEach(btn => {
                 btn.addEventListener('click', () => {
                     state.design.mode = 'subx';
                     state.design.layout = btn.dataset.csLayout;
+                    switchStageView('preview');
                     syncControlsFromDesign();
-                    schedulePreview();
+                    schedulePreview(100);
                 });
             });
         }
@@ -493,7 +803,7 @@
             themeGrid.innerHTML = (state.catalog.curated_themes || []).map(th => {
                 const dots = (th.preview_hex || []).map(hex => `<span class="cs-swatch-dot" style="background:${escapeHtml(hex)}"></span>`).join('');
                 return `
-                <button type="button" data-cs-theme="${escapeHtml(th.id)}" class="cs-theme-card ${state.design.theme_id === th.id ? 'is-selected' : ''}">
+                <button type="button" data-cs-theme="${escapeHtml(th.id)}" class="cs-theme-card ${state.design.theme_id === th.id ? 'is-selected' : ''}" title="${escapeHtml(th.description)}">
                     <div class="cs-swatch-row">${dots}</div>
                     <div class="cs-style-name">${escapeHtml(th.name)}</div>
                     <div class="cs-style-desc">${escapeHtml(th.description)}</div>
@@ -505,16 +815,52 @@
                     if (!found) return;
                     const keepTitle = state.design.title?.text || '';
                     const keepSub = state.design.subtitle?.text || '';
-                    state.design = structuredClone(found.design);
+                    const keepAnim = Boolean(state.design.mode === 'subx' && state.design.animated);
+                    state.design = ensureDesignShape(structuredClone(found.design));
                     if (keepTitle) state.design.title.text = keepTitle;
                     if (keepSub) state.design.subtitle.text = keepSub;
                     state.design.mode = 'subx';
                     state.design.theme_id = found.id;
+                    state.design.animated = keepAnim;
+                    state.design.format = keepAnim ? 'gif' : 'png';
+                    switchStageView('preview');
                     syncControlsFromDesign();
-                    schedulePreview();
+                    schedulePreview(100);
                 });
             });
         }
+    }
+
+    function renderQuickPosterStrip() {
+        const strip = document.getElementById('cs-quick-poster-strip');
+        if (!strip) return;
+        const posterAssets = (state.assets || []).filter(a => a.category !== 'background').slice(0, 12);
+        if (!posterAssets.length) {
+            strip.innerHTML = `<div class="cs-empty-state cs-span-full">暂无已入库素材，可前往「素材库」上传或拉取当前库海报</div>`;
+            return;
+        }
+        const selected = new Set(Array.isArray(state.design.posters?.asset_ids) ? state.design.posters.asset_ids : []);
+        strip.innerHTML = posterAssets.map(a => {
+            const on = selected.has(a.id);
+            return `
+            <button type="button" data-cs-quick-poster="${escapeHtml(a.id)}" class="cs-quick-poster-item ${on ? 'is-selected' : ''}" title="${escapeHtml(a.name)}">
+                <img class="cs-quick-poster-img" src="${API_BASE}/assets/${encodeURIComponent(a.id)}" alt="${escapeHtml(a.name)}" loading="lazy">
+                ${on ? `<span class="cs-quick-poster-check"><i class="fa-solid fa-check"></i></span>` : ''}
+            </button>`;
+        }).join('');
+        strip.querySelectorAll('[data-cs-quick-poster]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const id = btn.dataset.csQuickPoster;
+                const cur = Array.isArray(state.design.posters.asset_ids) ? [...state.design.posters.asset_ids] : [];
+                const idx = cur.indexOf(id);
+                if (idx >= 0) cur.splice(idx, 1);
+                else cur.push(id);
+                state.design.posters.asset_ids = cur;
+                updatePosterSelectionBadge();
+                renderQuickPosterStrip();
+                schedulePreview(120);
+            });
+        });
     }
 
     function renderFontOptions() {
@@ -692,18 +1038,28 @@
             state.previewObjectUrl = nextObjectUrl;
             state.previewBlob = nextBlob;
             state.previewMime = nextMime;
+            state.previewStats = {
+                width: Number(w) || state.design.width,
+                height: Number(h) || state.design.height,
+                frames: Number(f) || 1,
+                sizeBytes,
+                mime: nextMime,
+            };
             committedObjectUrl = true;
             if (prevObjectUrl && prevObjectUrl !== nextObjectUrl) {
                 try { URL.revokeObjectURL(prevObjectUrl); } catch (_) {}
             }
 
+            updateMotionStatusPill(state.previewStats);
+
             if (meta) {
                 const srcLabel = formatPosterSourceLabel(posterSource, posterCount);
+                const fmtTag = nextMime.includes('gif') ? 'GIF' : (nextMime.includes('jpeg') ? 'JPEG' : 'PNG');
                 const parts = [
                     state.design.mode.toUpperCase(),
+                    fmtTag,
                     `${w}×${h}`,
                     `${f} 帧`,
-                    nextMime,
                     sizeBytes > 0 ? formatBytes(sizeBytes) : '',
                     srcLabel,
                 ].filter(Boolean);
@@ -714,7 +1070,7 @@
             if (seq !== state.previewSeq) return;
             if (err?.name === 'AbortError' && !timedOut) return;
             const msg = timedOut
-                ? `预览渲染超时（>${Math.round(timeoutMs / 1000)}s），请尝试切换静态格式或重试`
+                ? `预览渲染超时（>${Math.round(timeoutMs / 1000)}s），请尝试降低帧数或切换静态格式重试`
                 : (err?.message || '未知错误');
             setPreviewError('预览渲染失败：' + msg);
             showNotice('error', '预览渲染失败：' + msg);
@@ -760,11 +1116,13 @@
                 if (foundLib) foundLib.has_project = false;
                 renderLibrarySelector();
             }
+            state.fbzStaticOptOut = false;
             state.design = defaultDesign();
             if (lib.name) state.design.title.text = lib.name;
             syncControlsFromDesign();
+            renderQuickPosterStrip();
             await renderPreview();
-            showNotice('success', `已重置「${lib.name}」的封面设计`);
+            showNotice('success', `已重置「${lib.name}」为默认 FBZ 动态 GIF 封面设计`);
         } catch (err) {
             showNotice('error', '重置配置失败：' + err.message);
         }
@@ -845,7 +1203,8 @@
                 btn.addEventListener('click', () => {
                     const tpl = state.templates.find(x => x.id === btn.dataset.csTplApply);
                     if (!tpl) return;
-                    state.design = structuredClone(tpl.design);
+                    state.design = ensureDesignShape(structuredClone(tpl.design));
+                    state.fbzStaticOptOut = state.design.mode === 'fbz' && !state.design.animated;
                     syncControlsFromDesign();
                     switchTab('studio');
                     renderPreview();
@@ -875,6 +1234,7 @@
         try {
             state.assets = await apiRequest('/assets');
             renderBackgroundAssetOptions();
+            renderQuickPosterStrip();
             if (!box) return;
             if (!state.assets.length) {
                 box.innerHTML = `<div class="cs-empty-state">暂无素材，可上传本地图片或从当前媒体库一键拉取海报</div>`;
@@ -1241,7 +1601,7 @@
     }
 
     async function loadInitialData() {
-        setPreviewLoading(true, '正在加载媒体库与配置…');
+        setPreviewLoading(true, '正在加载媒体库与动态封面引擎…');
         setPreviewError('');
         try {
             const [status, catalog, libraries, projects, assets, fonts] = await Promise.all([
@@ -1275,12 +1635,16 @@
 
             const savedProj = state.projects.get(state.selectedLibraryId);
             if (savedProj && savedProj.design) {
-                state.design = structuredClone(savedProj.design);
+                state.design = ensureDesignShape(structuredClone(savedProj.design));
+                state.fbzStaticOptOut = state.design.mode === 'fbz' && !state.design.animated;
             } else {
+                state.fbzStaticOptOut = false;
+                state.design = defaultDesign();
                 const lib = currentLibrary();
                 if (lib.name && state.design.title) state.design.title.text = lib.name;
             }
             syncControlsFromDesign();
+            renderQuickPosterStrip();
             await renderPreview();
         } catch (err) {
             setPreviewLoading(false);
@@ -1293,18 +1657,34 @@
         document.getElementById('cs-close-btn')?.addEventListener('click', closeModal);
         document.getElementById('cs-notice-close')?.addEventListener('click', hideNotice);
         document.getElementById('cs-refresh-btn')?.addEventListener('click', () => loadInitialData());
-        document.getElementById('cs-refresh-posters-btn')?.addEventListener('click', () => renderPreview({ refreshPosters: true }));
-        document.getElementById('cs-render-btn')?.addEventListener('click', () => renderPreview());
+        document.getElementById('cs-refresh-posters-btn')?.addEventListener('click', () => {
+            switchStageView('preview');
+            renderPreview({ refreshPosters: true });
+        });
+        document.getElementById('cs-layers-refresh-posters-btn')?.addEventListener('click', () => {
+            switchStageView('preview');
+            renderPreview({ refreshPosters: true });
+        });
+        document.getElementById('cs-goto-assets-btn')?.addEventListener('click', () => switchTab('assets'));
+        document.getElementById('cs-render-btn')?.addEventListener('click', () => {
+            switchStageView('preview');
+            renderPreview();
+        });
         document.getElementById('cs-retry-preview-btn')?.addEventListener('click', () => renderPreview());
         document.getElementById('cs-download-btn')?.addEventListener('click', downloadPreview);
         document.getElementById('cs-save-project-btn')?.addEventListener('click', saveProject);
         document.getElementById('cs-reset-project-btn')?.addEventListener('click', resetCurrentProject);
-        document.getElementById('cs-clear-posters-btn')?.addEventListener('click', () => {
+
+        const clearCustomPosters = () => {
             state.design.posters.asset_ids = [];
             updatePosterSelectionBadge();
+            renderQuickPosterStrip();
             schedulePreview(80);
             showNotice('info', '已恢复自动拉取媒体库海报');
-        });
+        };
+        document.getElementById('cs-clear-posters-btn')?.addEventListener('click', clearCustomPosters);
+        document.getElementById('cs-layers-clear-posters-btn')?.addEventListener('click', clearCustomPosters);
+
         document.getElementById('cs-apply-one-btn')?.addEventListener('click', () => triggerGenerate(false));
         document.getElementById('cs-apply-all-btn')?.addEventListener('click', () => triggerGenerate(true));
         document.getElementById('cs-reload-history-btn')?.addEventListener('click', loadJobsHistoryBackups);
@@ -1317,11 +1697,31 @@
             btn.addEventListener('click', () => switchTab(btn.dataset.csTab));
         });
 
+        modal.querySelectorAll('[data-cs-inspector]').forEach(btn => {
+            btn.addEventListener('click', () => switchInspectorTab(btn.dataset.csInspector));
+        });
+
+        modal.querySelectorAll('[data-cs-stage-view]').forEach(btn => {
+            btn.addEventListener('click', () => switchStageView(btn.dataset.csStageView));
+        });
+
         modal.querySelectorAll('[data-cs-mode]').forEach(btn => {
             btn.addEventListener('click', () => {
-                state.design.mode = btn.dataset.csMode;
+                const nextMode = btn.dataset.csMode;
+                if (nextMode === state.design.mode) return;
+                state.design.mode = nextMode;
+                if (nextMode === 'fbz') {
+                    if (!state.fbzStaticOptOut) {
+                        state.design.animated = true;
+                        state.design.format = 'gif';
+                    }
+                } else {
+                    state.design.animated = false;
+                    state.design.format = 'png';
+                }
+                switchStageView('preview');
                 syncControlsFromDesign();
-                schedulePreview();
+                schedulePreview(80);
             });
         });
 
@@ -1329,47 +1729,159 @@
             state.selectedLibraryId = e.target.value;
             const saved = state.projects.get(state.selectedLibraryId);
             if (saved && saved.design) {
-                state.design = structuredClone(saved.design);
+                state.design = ensureDesignShape(structuredClone(saved.design));
+                state.fbzStaticOptOut = state.design.mode === 'fbz' && !state.design.animated;
             } else {
+                state.fbzStaticOptOut = false;
+                state.design = defaultDesign();
                 const lib = currentLibrary();
                 state.design.title.text = lib.name || '精选影库';
             }
             syncControlsFromDesign();
+            renderQuickPosterStrip();
             loadCurrentLibraryCover();
-            schedulePreview();
+            schedulePreview(80);
         });
 
         document.getElementById('cs-animated-toggle')?.addEventListener('change', e => {
+            const on = Boolean(e.target.checked);
+            if (state.design.mode === 'fbz') {
+                state.fbzStaticOptOut = !on;
+            }
             const fmtSel = document.getElementById('cs-format-select');
-            if (fmtSel) fmtSel.value = e.target.checked ? 'gif' : 'png';
+            if (fmtSel) fmtSel.value = on ? 'gif' : 'png';
             readDesignFromControls();
             syncControlsFromDesign();
-            schedulePreview();
+            schedulePreview(80);
         });
 
         document.getElementById('cs-format-select')?.addEventListener('change', e => {
+            const isGif = e.target.value === 'gif';
+            if (state.design.mode === 'fbz') {
+                state.fbzStaticOptOut = !isGif;
+            }
             const anim = document.getElementById('cs-animated-toggle');
-            if (anim) anim.checked = e.target.value === 'gif';
+            if (anim) anim.checked = isGif;
             readDesignFromControls();
             syncControlsFromDesign();
-            schedulePreview();
+            schedulePreview(80);
         });
 
+        // Motion rhythm presets
+        modal.querySelectorAll('[data-cs-motion-preset]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const preset = MOTION_PRESETS[btn.dataset.csMotionPreset];
+                if (!preset) return;
+                state.design.animated = true;
+                state.design.format = 'gif';
+                state.fbzStaticOptOut = false;
+                state.design.frames = preset.frames;
+                state.design.fps = preset.fps;
+                syncControlsFromDesign();
+                schedulePreview(100);
+            });
+        });
+
+        // Weight segmented controls
+        modal.querySelectorAll('[data-cs-weight]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const w = Number(btn.dataset.csWeight) || 800;
+                state.design.title.weight = w;
+                syncControlsFromDesign();
+                schedulePreview(140);
+            });
+        });
+
+        // Background gradient presets
+        modal.querySelectorAll('[data-cs-bg-preset]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                if (btn.dataset.csC1) state.design.background.color = btn.dataset.csC1;
+                if (btn.dataset.csC2) state.design.background.color2 = btn.dataset.csC2;
+                syncControlsFromDesign();
+                schedulePreview(120);
+            });
+        });
+
+        // Gradient & overlay direction segmented buttons
+        modal.querySelectorAll('[data-cs-bg-dir]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                state.design.background.direction = btn.dataset.csBgDir || 'diagonal';
+                syncControlsFromDesign();
+                schedulePreview(120);
+            });
+        });
+
+        modal.querySelectorAll('[data-cs-overlay-dir]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                state.design.overlay.direction = btn.dataset.csOverlayDir || 'left';
+                syncControlsFromDesign();
+                schedulePreview(120);
+            });
+        });
+
+        // Quick color swatch dots
+        modal.querySelectorAll('[data-cs-swatch-target]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const targetId = btn.dataset.csSwatchTarget;
+                const hex = btn.dataset.csSwatchColor;
+                const input = document.getElementById(targetId);
+                if (!input || !hex) return;
+                input.value = hex;
+                updateColorPillUI(targetId, hex);
+                readDesignFromControls();
+                schedulePreview(140);
+            });
+        });
+
+        // Native color inputs synced with pill chip & Hex text
+        COLOR_FIELD_IDS.forEach(id => {
+            const el = document.getElementById(id);
+            if (!el) return;
+            const onColor = (delay) => {
+                updateColorPillUI(id, el.value);
+                readDesignFromControls();
+                schedulePreview(delay);
+            };
+            el.addEventListener('input', () => onColor(280));
+            el.addEventListener('change', () => onColor(120));
+        });
+
+        // Range sliders with instant numeric capsule feedback
         [
-            'cs-res-select', 'cs-title-text', 'cs-title-font', 'cs-title-color', 'cs-title-size',
-            'cs-title-weight', 'cs-title-spacing', 'cs-title-shadow', 'cs-subtitle-text',
-            'cs-subtitle-color', 'cs-subtitle-size', 'cs-badge-text', 'cs-badge-bg',
-            'cs-badge-autocount', 'cs-bg-color1', 'cs-bg-color2', 'cs-bg-dir', 'cs-bg-asset',
-            'cs-bg-blur', 'cs-bg-brightness', 'cs-overlay-color', 'cs-overlay-opacity',
-            'cs-overlay-dir', 'cs-overlay-vignette', 'cs-poster-cols', 'cs-poster-rows',
-            'cs-poster-gap', 'cs-poster-radius', 'cs-poster-rotation', 'cs-poster-scale',
-            'cs-frames-input', 'cs-fps-input',
+            'cs-frames-input', 'cs-fps-input', 'cs-poster-radius', 'cs-poster-opacity',
+            'cs-poster-gap', 'cs-poster-scale', 'cs-poster-cols', 'cs-poster-rows',
+            'cs-poster-rotation', 'cs-title-size', 'cs-subtitle-size', 'cs-title-spacing',
+            'cs-title-shadow', 'cs-bg-blur', 'cs-bg-brightness', 'cs-overlay-opacity',
+            'cs-overlay-vignette',
         ].forEach(id => {
             const el = document.getElementById(id);
             if (!el) return;
-            el.addEventListener('change', () => schedulePreview(160));
-            if (el.tagName === 'INPUT' && (el.type === 'text' || el.type === 'number' || el.type === 'color')) {
-                el.addEventListener('input', () => schedulePreview(380));
+            el.addEventListener('input', () => {
+                updateSliderReadouts();
+                readDesignFromControls();
+                updateMotionStatusPill();
+                schedulePreview(320);
+            });
+            el.addEventListener('change', () => {
+                updateSliderReadouts();
+                readDesignFromControls();
+                updateMotionStatusPill();
+                schedulePreview(120);
+            });
+        });
+
+        // Text inputs, selects & toggles
+        [
+            'cs-res-select', 'cs-title-text', 'cs-title-font', 'cs-subtitle-text',
+            'cs-badge-text', 'cs-badge-autocount', 'cs-bg-asset',
+            'cs-layer-title', 'cs-layer-subtitle', 'cs-layer-badge',
+            'cs-layer-posters', 'cs-layer-overlay',
+        ].forEach(id => {
+            const el = document.getElementById(id);
+            if (!el) return;
+            el.addEventListener('change', () => schedulePreview(140));
+            if (el.tagName === 'INPUT' && el.type === 'text') {
+                el.addEventListener('input', () => schedulePreview(360));
             }
         });
 
@@ -1509,6 +2021,8 @@
         document.body?.classList?.add('cs-panel-open');
         hideNotice();
         switchTab('studio');
+        switchInspectorTab('motion');
+        switchStageView('preview');
         await loadInitialData();
     }
 
@@ -1529,6 +2043,14 @@
     }
 
     bindEvents();
-    window.CoverStudioPanel = Object.freeze({ open: openModal, close: closeModal, switchTab, renderPreview, state });
+    window.CoverStudioPanel = Object.freeze({
+        open: openModal,
+        close: closeModal,
+        switchTab,
+        switchInspectorTab,
+        switchStageView,
+        renderPreview,
+        state,
+    });
     window.PluginPanelLoader?.register('cover_studio', { open: openModal });
 })();

@@ -265,6 +265,8 @@ func TestAll8SubXLayoutsAnd16CuratedThemes(t *testing.T) {
 	for _, l := range layouts {
 		d := DefaultDesign()
 		d.Mode = "subx"
+		d.Animated = false
+		d.Format = "png"
 		d.Layout = l.ID
 		d.Width = 640
 		d.Height = 360
@@ -568,6 +570,8 @@ func TestCJKTextRendersNonBlankPixels(t *testing.T) {
 	_ = countBrightCJKPixels(fmEmpty, "封面工坊中文")
 	dFBZ := DefaultDesign()
 	dFBZ.Mode = "fbz"
+	dFBZ.Animated = false
+	dFBZ.Format = "png"
 	dFBZ.Width = 320
 	dFBZ.Height = 180
 	dFBZ.Title.Text = "封面工坊"
@@ -576,6 +580,8 @@ func TestCJKTextRendersNonBlankPixels(t *testing.T) {
 	}
 	dSubX := DefaultDesign()
 	dSubX.Mode = "subx"
+	dSubX.Animated = false
+	dSubX.Format = "png"
 	dSubX.Width = 320
 	dSubX.Height = 180
 	dSubX.Title.Text = "封面工坊"
@@ -604,6 +610,8 @@ func TestBackupBeforeOverwriteAndRestoreFlow(t *testing.T) {
 
 	d := DefaultDesign()
 	d.Mode = "subx"
+	d.Animated = false
+	d.Format = "png"
 	d.Width = 480
 	d.Height = 270
 	d.Title.Text = "新电影库封面"
@@ -895,6 +903,8 @@ func TestBatchGenerateUsesRealLibraryNamesForDefaultAndSharedTemplate(t *testing
 	// 2. Multi-library shared template must override template title with each library's real name.
 	tplDesign := DefaultDesign()
 	tplDesign.Mode = "subx"
+	tplDesign.Animated = false
+	tplDesign.Format = "png"
 	tplDesign.Width = 480
 	tplDesign.Height = 270
 	tplDesign.Title.Text = "模板旧标题"
@@ -966,6 +976,8 @@ func TestRestoreBackupTranscodesWebPToPNG(t *testing.T) {
 	// Persist backup via normal overwrite flow.
 	d := DefaultDesign()
 	d.Mode = "subx"
+	d.Animated = false
+	d.Format = "png"
 	d.Width = 320
 	d.Height = 180
 	if _, err := svc.StartGenerateJob(ctx, GenerateRequest{
@@ -1050,6 +1062,8 @@ func TestCancelJobPreservesCancelledStatusAndHonorsContext(t *testing.T) {
 
 	d := DefaultDesign()
 	d.Mode = "subx"
+	d.Animated = false
+	d.Format = "png"
 	d.Width = 320
 	d.Height = 180
 	job, err := svc.StartGenerateJob(ctx, GenerateRequest{
@@ -1254,6 +1268,8 @@ func TestFBZImaxRespectsCustomFontSelection(t *testing.T) {
 
 	base := DefaultDesign()
 	base.Mode = "fbz"
+	base.Animated = false
+	base.Format = "png"
 	base.FBZStyle = "fbz_imax"
 	base.Width = 480
 	base.Height = 270
@@ -1512,6 +1528,20 @@ func TestPreviewURLDeliveryLibraryCoverBackupImageScheduleRunAndPosterCache(t *t
 	}
 
 	// 5. POST /schedules/{id}/run triggers immediate job and creates backup with GET /backups/{id}/image.
+	// Save a lightweight static PNG design for lib-cinema so this test focuses on scheduler execution,
+	// backup creation, and backup image serving rather than 16-frame 720p GIF encoding under -race.
+	schedDesign := DefaultDesign()
+	schedDesign.Animated = false
+	schedDesign.Format = "png"
+	schedDesign.Width = 480
+	schedDesign.Height = 270
+	if _, err := svc.SaveProject(context.Background(), Project{
+		LibraryID:   "lib-cinema",
+		LibraryName: "4K 影院",
+		Design:      schedDesign,
+	}); err != nil {
+		t.Fatalf("SaveProject for schedule run: %v", err)
+	}
 	sc, err := svc.SaveSchedule(context.Background(), Schedule{
 		Name:          "Immediate Test",
 		CronExpr:      "0 4 * * *",
@@ -1533,16 +1563,22 @@ func TestPreviewURLDeliveryLibraryCoverBackupImageScheduleRunAndPosterCache(t *t
 	if err := json.Unmarshal(runRec.Body.Bytes(), &runEnv); err != nil || runEnv.Data.ID == "" {
 		t.Fatalf("decode run schedule response: err=%v body=%s", err, runRec.Body.String())
 	}
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
+	completed := false
 	for time.Now().Before(deadline) {
 		j, jErr := svc.GetJob(context.Background(), runEnv.Data.ID)
 		if jErr == nil && j != nil && (j.Status == "succeeded" || j.Status == "failed") {
 			if j.Status != "succeeded" {
 				t.Fatalf("schedule run job failed: %+v", j)
 			}
+			completed = true
 			break
 		}
 		time.Sleep(25 * time.Millisecond)
+	}
+	if !completed {
+		svc.StopScheduler()
+		t.Fatalf("timed out waiting for schedule run job %s to complete", runEnv.Data.ID)
 	}
 	svc.StopScheduler()
 
@@ -1789,5 +1825,199 @@ func TestFBZStaticAndCustomBackgroundCacheNoPanic(t *testing.T) {
 	detailCacheBg := newFBZFrameCache(detailSpec, DefaultDesign(), 480, 270, decoded, 1, true)
 	if detailCacheBg.blurBackdrop != nil {
 		t.Fatalf("expected fbz_detail with custom bg to skip blurBackdrop allocation")
+	}
+}
+
+func gifFrameAvgDiff(a, b *image.Paletted) float64 {
+	ba := a.Bounds()
+	bb := b.Bounds()
+	w := min(ba.Dx(), bb.Dx())
+	h := min(ba.Dy(), bb.Dy())
+	if w <= 0 || h <= 0 {
+		return 0
+	}
+	var sum float64
+	var count int
+	for y := 0; y < h; y += 2 {
+		for x := 0; x < w; x += 2 {
+			r1, g1, b1, _ := a.At(ba.Min.X+x, ba.Min.Y+y).RGBA()
+			r2, g2, b2, _ := b.At(bb.Min.X+x, bb.Min.Y+y).RGBA()
+			dr := int(r1>>8) - int(r2>>8)
+			dg := int(g1>>8) - int(g2>>8)
+			db := int(b1>>8) - int(b2>>8)
+			if dr < 0 {
+				dr = -dr
+			}
+			if dg < 0 {
+				dg = -dg
+			}
+			if db < 0 {
+				db = -db
+			}
+			sum += float64(dr+dg+db) / 3.0
+			count++
+		}
+	}
+	if count == 0 {
+		return 0
+	}
+	return sum / float64(count)
+}
+
+func TestAllFBZStylesProduceMovingGIF(t *testing.T) {
+	// 1. DefaultDesign() defaults to animated FBZ GIF.
+	def := DefaultDesign()
+	if def.Mode != "fbz" || !def.Animated || def.Format != "gif" || def.Resolution != "720p" || def.Frames != 16 || def.FPS != 10 {
+		t.Fatalf("DefaultDesign() unexpected animation defaults: %+v", def)
+	}
+
+	// 2. NormalizeDesign() preserves explicitly saved static PNG / JPEG projects.
+	for _, fmtName := range []string{"png", "jpeg"} {
+		staticDesign := DefaultDesign()
+		staticDesign.Animated = false
+		staticDesign.Format = fmtName
+		norm := NormalizeDesign(staticDesign)
+		if norm.Animated || norm.Format != fmtName {
+			t.Fatalf("NormalizeDesign must preserve static %s project, got animated=%v format=%q", fmtName, norm.Animated, norm.Format)
+		}
+	}
+
+	fm := NewFontManager("")
+	posters := [][]byte{
+		makeSyntheticPNG(240, 360, color.RGBA{45, 95, 220, 255}),
+		makeSyntheticPNG(240, 360, color.RGBA{220, 75, 55, 255}),
+		makeSyntheticPNG(240, 360, color.RGBA{35, 185, 125, 255}),
+		makeSyntheticPNG(240, 360, color.RGBA{215, 155, 35, 255}),
+	}
+
+	verifyMovingGIF := func(label string, res *RenderResult) {
+		t.Helper()
+		if res.MimeType != "image/gif" || res.Format != "gif" {
+			t.Fatalf("%s: expected image/gif, got mime=%q format=%q", label, res.MimeType, res.Format)
+		}
+		if len(res.Data) == 0 || len(res.Data) > MaxCoverBytes {
+			t.Fatalf("%s: invalid GIF size %d bytes (limit %d)", label, len(res.Data), MaxCoverBytes)
+		}
+		g, err := gif.DecodeAll(bytes.NewReader(res.Data))
+		if err != nil {
+			t.Fatalf("%s: gif.DecodeAll failed: %v", label, err)
+		}
+		if len(g.Image) < 8 {
+			t.Fatalf("%s: expected >= 8 GIF frames, got %d", label, len(g.Image))
+		}
+		if g.LoopCount != 0 {
+			t.Fatalf("%s: expected infinite LoopCount=0, got %d", label, g.LoopCount)
+		}
+		pairs := len(g.Image) - 1
+		movingPairs := 0
+		for i := 0; i < pairs; i++ {
+			if diff := gifFrameAvgDiff(g.Image[i], g.Image[i+1]); diff > 0.25 {
+				movingPairs++
+			}
+		}
+		minRequired := (pairs*3 + 3) / 4 // >= 75% of consecutive frame pairs
+		if movingPairs < minRequired {
+			t.Fatalf("%s: expected >= %d/%d moving consecutive frame pairs, got %d", label, minRequired, pairs, movingPairs)
+		}
+	}
+
+	// 3. Verify all 8 FBZ styles render genuinely moving multi-frame GIFs.
+	for _, spec := range FBZStyles() {
+		d := DefaultDesign()
+		d.Mode = "fbz"
+		d.FBZStyle = spec.ID
+		d.Frames = 8
+		d.Title.Text = "动态测试 " + spec.Name
+		res, err := RenderFBZContext(context.Background(), fm, RenderRequest{
+			Design:      d,
+			PosterBytes: posters,
+			PreviewMode: "fast",
+			ItemCount:   128,
+		})
+		if err != nil {
+			t.Fatalf("RenderFBZContext(%s): %v", spec.ID, err)
+		}
+		verifyMovingGIF("fbz/"+spec.ID, res)
+	}
+
+	// 4. Verify animated SubX mode also renders genuinely moving multi-frame GIFs.
+	for _, layout := range []string{"poster-wall", "spotlight"} {
+		d := DefaultDesign()
+		d.Mode = "subx"
+		d.Layout = layout
+		d.Animated = true
+		d.Format = "gif"
+		d.Frames = 8
+		d.FPS = 10
+		d.Title.Text = "SubX 动图 " + layout
+		res, err := RenderSubXContext(context.Background(), fm, RenderRequest{
+			Design:      d,
+			PosterBytes: posters,
+			PreviewMode: "fast",
+			ItemCount:   64,
+		})
+		if err != nil {
+			t.Fatalf("RenderSubXContext(%s): %v", layout, err)
+		}
+		verifyMovingGIF("subx/"+layout, res)
+	}
+}
+
+func TestFBZDetailMarqueeFillsRightEdgeAndPrologueCacheHeightMatches(t *testing.T) {
+	fm := NewFontManager("")
+	// Use vivid blue-channel posters (B=255 constant in makeSyntheticPNG) against a dark background (B=10).
+	brightPoster := makeSyntheticPNG(240, 360, color.RGBA{60, 120, 255, 255})
+	darkBg := makeSyntheticPNG(768, 432, color.RGBA{5, 5, 10, 255})
+	posters := [][]byte{brightPoster, brightPoster, brightPoster, brightPoster, brightPoster, brightPoster}
+	decoded := decodeOrFallbackPosters(fm, posters, 6, "测试")
+
+	// 1. Regression for P2: fbz_prologue cache crop height must equal int(float64(h)*0.84) so bottom corners are never clipped.
+	prologueSpec, ok := NormalizeFBZStyle("fbz_prologue")
+	if !ok {
+		t.Fatalf("missing fbz_prologue spec")
+	}
+	w, h := 768, 432
+	prologueCache := newFBZFrameCache(prologueSpec, DefaultDesign(), w, h, decoded, 12, false)
+	wantH := int(float64(h) * 0.84)
+	for i, crop := range prologueCache.cardCrops {
+		if crop == nil || crop.Bounds().Dy() != wantH {
+			gotH := 0
+			if crop != nil {
+				gotH = crop.Bounds().Dy()
+			}
+			t.Fatalf("fbz_prologue cache.cardCrops[%d] height=%d, want %d", i, gotH, wantH)
+		}
+	}
+
+	// 2. Regression for P1: fbz_detail bottom thumbnail marquee must cover the right edge across late frames (no 35%-40% blank gap).
+	detailSpec, ok := NormalizeFBZStyle("fbz_detail")
+	if !ok {
+		t.Fatalf("missing fbz_detail spec")
+	}
+	d := DefaultDesign()
+	d.Mode = "fbz"
+	d.FBZStyle = detailSpec.ID
+	bgImg, _, err := DecodeImage(darkBg)
+	if err != nil {
+		t.Fatalf("decode dark bg: %v", err)
+	}
+	detailCache := newFBZFrameCache(detailSpec, d, w, h, decoded, 12, true)
+	baseY := int(float64(h) * 0.74)
+	thumbH := int(float64(int(float64(w)*0.145)) * 0.62)
+	sampleY := baseY + thumbH/2
+
+	for _, phase := range []float64{0.65, 0.75, 0.85, 0.95} {
+		frame := renderFBZFrame(fm, detailSpec, d, w, h, phase, "详情测试", "DETAIL", "", bgImg, decoded, detailCache)
+		// Count vivid thumbnail pixels (B > 180) across the rightmost 25% of the bottom thumbnail row.
+		brightRight := 0
+		for x := int(float64(w) * 0.75); x < w-4; x++ {
+			o := frame.PixOffset(x, sampleY)
+			if frame.Pix[o+2] > 180 {
+				brightRight++
+			}
+		}
+		if brightRight < 80 {
+			t.Fatalf("fbz_detail t=%.2f has blank right gap on thumbnail strip: only %d vivid pixels in rightmost 25%%", phase, brightRight)
+		}
 	}
 }
