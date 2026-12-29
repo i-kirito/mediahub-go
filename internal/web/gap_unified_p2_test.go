@@ -1250,6 +1250,7 @@ func TestResourceHubGapCoverageRequiresPositiveTitleOrTMDBMatch(t *testing.T) {
 		Episodes: []int{1},
 	}
 	for _, badTitle := range []string{
+		"Dark Web S01E01 2024 1080p WEB-DL",
 		"Dark Isolation S01E01 2024 1080p",
 		"Dark Matter S01E01 2024 2160p WEB-DL",
 		"Dark Matter S01E01 2017 1080p BluRay",
@@ -1263,6 +1264,7 @@ func TestResourceHubGapCoverageRequiresPositiveTitleOrTMDBMatch(t *testing.T) {
 		}
 	}
 	for _, goodTitle := range []string{
+		"Dark S01E01 2017 1080p WEB-DL",
 		"Dark S01E01 2017 1080p BluRay",
 		"Dark.S01E01.2017.BD.ISO",
 	} {

@@ -490,4 +490,12 @@ func TestResolveGapSeriesMetadataRespectsActiveModeAndFiltersIgnored(t *testing.
 	if err != nil || !slices.Equal(activeMeta.MissingSeasons, []int{3}) {
 		t.Fatalf("self_scan S-ACTIVE should only include active season [3], got meta=%+v err=%v", activeMeta, err)
 	}
+
+	// 3. P2: self_scan MUST fail-closed if gap_autofill_state query fails (never silently skip completed filter).
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `DROP TABLE gap_autofill_state`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ResolveGapSeriesMetadata(ctx, "S-ACTIVE", 0); err == nil || errors.Is(err, ErrNotFound) {
+		t.Fatalf("self_scan must fail-closed with DB error when gap_autofill_state query fails, got %v", err)
+	}
 }

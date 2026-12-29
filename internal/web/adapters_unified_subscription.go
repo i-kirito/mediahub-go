@@ -305,7 +305,7 @@ func isCJKRune(r rune) bool {
 
 var (
 	gapLeadingTagRe      = regexp.MustCompile(`^(?:\s*(?:\[[^\]]*\]|【[^】]*】|\([^)]*\)|（[^）]*）))+\s*`)
-	gapReleaseCutRe      = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(【（/])(?:s\d{1,2}(?:\s*[-~]\s*s?\d{1,2})?(?:e\d{1,4}(?:\s*[-~]\s*e?\d{1,4})?)?|season\s*\d{1,2}|ep?\d{1,4}|(?:19|20)\d{2}|2160p|1080[pi]|720p|480p|4k|uhd|hdr10\+?|hdr|sdr|dovi|dv|web-?dl|webrip|web|bluray|blu-ray|bdrip|bd|remux|hdtv|rip|ts|cam|hevc|x265|h\.?265|x264|h\.?264|av1|aac|ddp|dts|atmos|flac|10bit|8bit|complete|mkv|mp4|iso)(?:$|[\s._\-\]\)】）/])|第[一二三四五六七八九十百0-9]+[季部集话話]|全\s*\d+\s*[集话話]|[\[\(【（]\s*(?:19|20)\d{2}\s*[\]\)】）]|[\[\(【（]\s*(?:中字|中文字幕|双语|国语|粤语|简繁|内封|外挂|高码|完结|连载|合集|全集|4k|2160p|1080p|720p)`)
+	gapReleaseCutRe      = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(【（/])(?:s\d{1,2}(?:\s*[-~]\s*s?\d{1,2})?(?:e\d{1,4}(?:\s*[-~]\s*e?\d{1,4})?)?|season\s*\d{1,2}|ep?\d{1,4}|(?:19|20)\d{2}|2160p|1080[pi]|720p|480p|4k|uhd|hdr10\+?|hdr|sdr|dovi|dv|web-?dl|webdl|webrip|bluray|blu-ray|bdrip|bdmv|remux|hdtv|hevc|x265|h\.?265|x264|h\.?264|av1|aac|ddp|dts|atmos|flac|10bit|8bit|complete|mkv|mp4|iso)(?:$|[\s._\-\]\)】）/])|第[一二三四五六七八九十百0-9]+[季部集话話]|全\s*\d+\s*[集话話]|[\[\(【（]\s*(?:19|20)\d{2}\s*[\]\)】）]|[\[\(【（]\s*(?:中字|中文字幕|双语|国语|粤语|简繁|内封|外挂|高码|完结|连载|合集|全集|4k|2160p|1080p|720p)`)
 	gapCJKSeasonCutRe    = regexp.MustCompile(`(?i)[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}](s\d{1,2}(?:e\d{1,4})?|ep?\d{1,4}|2160p|1080p|720p|4k)(?:$|[\s._\-\]\)】）/])`)
 	gapTrailingBracketRe = regexp.MustCompile(`(?:\s*(?:\[[^\]]*\]|【[^】]*】|\([^)]*\)|（[^）]*）))+\s*$`)
 )

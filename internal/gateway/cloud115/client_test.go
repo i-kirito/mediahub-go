@@ -1054,8 +1054,16 @@ func TestCloud115IsDirStrictlyEmpty(t *testing.T) {
 		}
 	}
 
-	// 5. Missing count, non-array data, or state=false MUST fail closed (empty=false, err!=nil).
+	// 5. Non-scalar/unknown state, missing/null data, missing count, or state=false MUST fail closed (empty=false, err!=nil).
 	for _, body := range []string{
+		`{"state":{},"count":0,"data":[]}`,
+		`{"state":[],"count":0,"data":[]}`,
+		`{"state":"unknown","count":0,"data":[]}`,
+		`{"state":null,"count":0,"data":[]}`,
+		`{"state":0,"count":0,"data":[]}`,
+		`{"state":"","count":0,"data":[]}`,
+		`{"state":true,"count":0}`,
+		`{"state":true,"count":0,"data":null}`,
 		`{"state":true,"data":[]}`,
 		`{"state":true,"count":0,"data":"not-array"}`,
 		`{"state":false,"errno":99,"error":"failed","count":0,"data":[]}`,

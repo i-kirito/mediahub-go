@@ -104,9 +104,11 @@ func (s *Service) ResolveGapSeriesMetadata(ctx context.Context, seriesID string,
 		}
 		filtered := s.filterFBZIgnored(ctx, raw)
 		if s.dbReader != nil && len(filtered) > 0 {
-			if states, stErr := s.gapAutoFillStates(ctx); stErr == nil {
-				filtered = slices.DeleteFunc(filtered, func(r GapRecord) bool { return states[episodeKey(r)].status == gapCompleted })
+			states, stErr := s.gapAutoFillStates(ctx)
+			if stErr != nil {
+				return nil, stErr
 			}
+			filtered = slices.DeleteFunc(filtered, func(r GapRecord) bool { return states[episodeKey(r)].status == gapCompleted })
 		}
 		activeRows = filtered
 	}

@@ -391,15 +391,29 @@ func (c *HTTPClient) IsDirStrictlyEmpty(ctx context.Context, cid string) (bool, 
 	return c.decodeStrictEmptyDir("/files", body)
 }
 
+func isStrictCloud115StateTrue(state any) bool {
+	switch v := state.(type) {
+	case bool:
+		return v
+	case float64:
+		return v == 1
+	case string:
+		s := strings.TrimSpace(v)
+		return s == "1" || strings.EqualFold(s, "true")
+	default:
+		return false
+	}
+}
+
 func (c *HTTPClient) decodeStrictEmptyDir(path string, body []byte) (bool, error) {
 	var raw struct {
-		State   any               `json:"state"`
-		ErrNo   int               `json:"errNo"`
-		Errno   int               `json:"errno"`
-		Error   string            `json:"error"`
-		Message string            `json:"message"`
-		Count   json.RawMessage   `json:"count"`
-		Data    []json.RawMessage `json:"data"`
+		State   any             `json:"state"`
+		ErrNo   int             `json:"errNo"`
+		Errno   int             `json:"errno"`
+		Error   string          `json:"error"`
+		Message string          `json:"message"`
+		Count   json.RawMessage `json:"count"`
+		Data    json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return false, c.sanitizeError(fmt.Errorf("cloud115: decode %s strict empty response: %w", path, err))
@@ -407,11 +421,16 @@ func (c *HTTPClient) decodeStrictEmptyDir(path string, body []byte) (bool, error
 	if err := c.checkAPIState(http.MethodGet, path, http.StatusOK, nil, raw.State, firstNonZero(raw.ErrNo, raw.Errno), firstNonEmpty(raw.Error, raw.Message), false); err != nil {
 		return false, err
 	}
-	if raw.State == nil {
-		return false, fmt.Errorf("cloud115: %s response missing state", path)
+	if !isStrictCloud115StateTrue(raw.State) {
+		return false, fmt.Errorf("cloud115: %s response has non-success state %T", path, raw.State)
 	}
-	if raw.Data == nil {
-		return false, fmt.Errorf("cloud115: %s response missing data array", path)
+	trimmedData := strings.TrimSpace(string(raw.Data))
+	if !strings.HasPrefix(trimmedData, "[") {
+		return false, fmt.Errorf("cloud115: %s response missing explicit data array", path)
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw.Data, &items); err != nil {
+		return false, c.sanitizeError(fmt.Errorf("cloud115: decode %s data array: %w", path, err))
 	}
 	if len(raw.Count) == 0 {
 		return false, fmt.Errorf("cloud115: %s response missing count", path)
@@ -428,7 +447,7 @@ func (c *HTTPClient) decodeStrictEmptyDir(path string, body []byte) (bool, error
 	if err != nil || countVal < 0 {
 		return false, fmt.Errorf("cloud115: invalid count %q in %s response", countStr, path)
 	}
-	if countVal != 0 || len(raw.Data) != 0 {
+	if countVal != 0 || len(items) != 0 {
 		return false, nil
 	}
 	return true, nil
