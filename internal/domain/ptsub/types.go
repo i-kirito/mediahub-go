@@ -257,33 +257,88 @@ type PTSite struct {
 	apiKeyDecryptErr bool
 }
 
+// PTSiteStatsView holds merged read-only MoviePilot userdata metrics for a PT site.
+type PTSiteStatsView struct {
+	HasData          bool    `json:"has_data"`
+	UploadBytes      int64   `json:"upload_bytes"`
+	DownloadBytes    int64   `json:"download_bytes"`
+	Ratio            float64 `json:"ratio"`
+	RatioInfinite    bool    `json:"ratio_infinite"`
+	Bonus            float64 `json:"bonus"`
+	Seeding          int     `json:"seeding"`
+	SeedingSizeBytes int64   `json:"seeding_size_bytes"`
+	Leeching         int     `json:"leeching"`
+	MessageUnread    int     `json:"message_unread"`
+	Username         string  `json:"username"`
+	UserLevel        string  `json:"user_level"`
+	JoinAt           string  `json:"join_at"`
+	UpdatedAtRemote  string  `json:"updated_at_remote"`
+	SyncedAt         string  `json:"synced_at"`
+	Error            string  `json:"error"`
+}
+
+// PTSiteListSummary aggregates fleet-wide metrics for GET /api/subscription-center/pt/sites.
+type PTSiteListSummary struct {
+	TotalSites            int    `json:"total_sites"`
+	EnabledSites          int    `json:"enabled_sites"`
+	DisabledSites         int    `json:"disabled_sites"`
+	ProxySites            int    `json:"proxy_sites"`
+	TotalUploadBytes      int64  `json:"total_upload_bytes"`
+	TotalDownloadBytes    int64  `json:"total_download_bytes"`
+	TotalSeeding          int    `json:"total_seeding"`
+	TotalSeedingSizeBytes int64  `json:"total_seeding_size_bytes"`
+	LastSyncedAt          string `json:"last_synced_at"`
+}
+
+// PTSiteIcon represents a validated raster site icon stored in pt_site_icons.
+type PTSiteIcon struct {
+	Domain    string
+	MPSiteID  int64
+	MIME      string
+	Data      []byte
+	SHA256    string
+	UpdatedAt string
+}
+
+// PTSiteIconMeta holds icon metadata without the binary payload for fast listing.
+type PTSiteIconMeta struct {
+	Domain    string
+	MPSiteID  int64
+	MIME      string
+	SHA256    string
+	UpdatedAt string
+}
+
 // PTSiteView is the redacted API response representation of a PT site.
 // Plaintext rss_url (passkey), cookie, and api_key are NEVER included.
 type PTSiteView struct {
-	ID            int64  `json:"id"`
-	Name          string `json:"name"`
-	Domain        string `json:"domain"`
-	SiteURL       string `json:"site_url"`
-	AdapterType   string `json:"adapter_type"`
-	HasRSSURL     bool   `json:"has_rss_url"`
-	HasCookie     bool   `json:"has_cookie"`
-	HasAPIKey     bool   `json:"has_api_key"`
-	RSSURLMasked  string `json:"rss_url_masked"`
-	CookieMasked  string `json:"cookie_masked"`
-	APIKeyMasked  string `json:"api_key_masked"`
-	UserAgent     string `json:"user_agent"`
-	ProxyEnabled  bool   `json:"proxy_enabled"`
-	RSSEnabled    bool   `json:"rss_enabled"`
-	SearchEnabled bool   `json:"search_enabled"`
-	Priority      int    `json:"priority"`
-	Enabled       bool   `json:"enabled"`
-	MPSiteID      *int64 `json:"mp_site_id,omitempty"`
-	LastRSSAt     string `json:"last_rss_at"`
-	LastRSSStatus string `json:"last_rss_status"`
-	LastRSSError  string `json:"last_rss_error"`
-	LastRSSCount  int    `json:"last_rss_count"`
-	CreatedAt     string `json:"created_at"`
-	UpdatedAt     string `json:"updated_at"`
+	ID            int64           `json:"id"`
+	Name          string          `json:"name"`
+	Domain        string          `json:"domain"`
+	SiteURL       string          `json:"site_url"`
+	AdapterType   string          `json:"adapter_type"`
+	HasRSSURL     bool            `json:"has_rss_url"`
+	HasCookie     bool            `json:"has_cookie"`
+	HasAPIKey     bool            `json:"has_api_key"`
+	RSSURLMasked  string          `json:"rss_url_masked"`
+	CookieMasked  string          `json:"cookie_masked"`
+	APIKeyMasked  string          `json:"api_key_masked"`
+	UserAgent     string          `json:"user_agent"`
+	ProxyEnabled  bool            `json:"proxy_enabled"`
+	RSSEnabled    bool            `json:"rss_enabled"`
+	SearchEnabled bool            `json:"search_enabled"`
+	Priority      int             `json:"priority"`
+	Enabled       bool            `json:"enabled"`
+	MPSiteID      *int64          `json:"mp_site_id,omitempty"`
+	LastRSSAt     string          `json:"last_rss_at"`
+	LastRSSStatus string          `json:"last_rss_status"`
+	LastRSSError  string          `json:"last_rss_error"`
+	LastRSSCount  int             `json:"last_rss_count"`
+	HasIcon       bool            `json:"has_icon"`
+	IconURL       string          `json:"icon_url"`
+	Stats         PTSiteStatsView `json:"stats"`
+	CreatedAt     string          `json:"created_at"`
+	UpdatedAt     string          `json:"updated_at"`
 }
 
 // ToView converts an internal PTSite into a strictly redacted PTSiteView.
@@ -616,13 +671,17 @@ type PushResult struct {
 
 // MPImportSitesRequest imports PT sites from offline JSON or read-only MoviePilot API.
 type MPImportSitesRequest struct {
-	Mode          string            `json:"mode,omitempty"` // json | api
-	RawJSON       string            `json:"raw_json,omitempty"`
-	Sites         []json.RawMessage `json:"sites,omitempty"`
-	Items         []json.RawMessage `json:"items,omitempty"`
-	BaseURL       string            `json:"base_url,omitempty"`
-	Token         string            `json:"token,omitempty"`
-	UseConfigured bool              `json:"use_configured,omitempty"`
+	Mode            string            `json:"mode,omitempty"` // json | api
+	RawJSON         string            `json:"raw_json,omitempty"`
+	Sites           []json.RawMessage `json:"sites,omitempty"`
+	Items           []json.RawMessage `json:"items,omitempty"`
+	BaseURL         string            `json:"base_url,omitempty"`
+	Token           string            `json:"token,omitempty"`
+	UseConfigured   bool              `json:"use_configured,omitempty"`
+	IncludeInactive bool              `json:"include_inactive,omitempty"`
+	SyncStats       bool              `json:"sync_stats,omitempty"`
+	SyncIcons       bool              `json:"sync_icons,omitempty"`
+	ForceIcons      bool              `json:"force_icons,omitempty"`
 }
 
 // MPImportedSiteSummary is a strictly redacted summary of one imported PT site.
@@ -639,24 +698,35 @@ type MPImportedSiteSummary struct {
 
 // MPImportSitesResult summarizes MP site import without exposing any plaintext credential.
 type MPImportSitesResult struct {
-	Source  string                  `json:"source"`
-	Added   int                     `json:"added"`
-	Updated int                     `json:"updated"`
-	Skipped int                     `json:"skipped"`
-	Items   []MPImportedSiteSummary `json:"items"`
+	Source       string                  `json:"source"`
+	Added        int                     `json:"added"`
+	Updated      int                     `json:"updated"`
+	Skipped      int                     `json:"skipped"`
+	StatsSynced  int                     `json:"stats_synced,omitempty"`
+	StatsError   string                  `json:"stats_error,omitempty"`
+	IconsSynced  int                     `json:"icons_synced,omitempty"`
+	IconsSkipped int                     `json:"icons_skipped,omitempty"`
+	IconsFailed  int                     `json:"icons_failed,omitempty"`
+	Items        []MPImportedSiteSummary `json:"items"`
 }
 
 // MPSnapshotSyncRequest triggers read-only MoviePilot site userdata snapshot sync.
 type MPSnapshotSyncRequest struct {
-	BaseURL string `json:"base_url,omitempty"`
-	Token   string `json:"token,omitempty"`
+	BaseURL    string `json:"base_url,omitempty"`
+	Token      string `json:"token,omitempty"`
+	SiteID     int64  `json:"site_id,omitempty"`
+	SyncIcons  *bool  `json:"sync_icons,omitempty"`
+	ForceIcons bool   `json:"force_icons,omitempty"`
 }
 
 // MPSnapshotResponse returns cached read-only MoviePilot PT site snapshots.
 type MPSnapshotResponse struct {
-	SyncedAt string           `json:"synced_at,omitempty"`
-	Total    int              `json:"total"`
-	Items    []PTSiteSnapshot `json:"items"`
+	SyncedAt     string           `json:"synced_at,omitempty"`
+	Total        int              `json:"total"`
+	IconsSynced  int              `json:"icons_synced,omitempty"`
+	IconsSkipped int              `json:"icons_skipped,omitempty"`
+	IconsFailed  int              `json:"icons_failed,omitempty"`
+	Items        []PTSiteSnapshot `json:"items"`
 }
 
 func boolToInt(b bool) int {

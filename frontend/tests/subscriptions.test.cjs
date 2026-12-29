@@ -48,7 +48,8 @@ test('SubscriptionCenter JS escapes XSS, renders contents, rule templates, and M
     'sc-search-drawer', 'sc-drawer-title', 'sc-drawer-subtitle', 'sc-drawer-body',
     'sc-panel-pt', 'sc-pt-rss-enabled', 'sc-pt-prefer-free', 'sc-pt-skip-lib',
     'sc-pt-rss-interval', 'sc-pt-default-client', 'sc-pt-save-path', 'sc-pt-category', 'sc-pt-max-push',
-    'sc-pt-rss-result', 'sc-pt-sites-tbody', 'sc-pt-search-site-chips', 'sc-pt-search-sub',
+    'sc-pt-rss-result', 'sc-pt-sites-grid', 'sc-pt-sites-summary', 'sc-pt-site-stats-banner',
+    'sc-pt-site-modal-edit-actions', 'sc-btn-pt-modal-toggle', 'sc-pt-search-site-chips', 'sc-pt-search-sub',
     'sc-pt-search-keyword', 'sc-pt-search-free-only', 'sc-pt-search-status', 'sc-pt-search-tbody',
     'sc-pt-history-tbody', 'sc-pt-hist-status',
     'sc-pt-snapshot-meta', 'sc-pt-snapshot-tbody',
@@ -298,13 +299,14 @@ test('SubscriptionCenter JS escapes XSS, renders contents, rule templates, and M
   assert.equal(elements['sc-pt-save-path'].value, '/media/待上传/');
   assert.equal(elements['sc-pt-category'].value, '115');
   assert.equal(elements['sc-pt-rss-enabled'].checked, false);
-  assert.match(elements['sc-pt-sites-tbody'].innerHTML, /M-Team/);
-  assert.match(elements['sc-pt-sites-tbody'].innerHTML, /API Key 已配置/);
+  assert.match(elements['sc-pt-sites-grid'].innerHTML, /M-Team/);
+  assert.match(elements['sc-pt-sites-grid'].innerHTML, /pt-mp-card/);
   assert.match(elements['sc-pt-history-tbody'].innerHTML, /演练 would_push/);
   assert.match(elements['sc-pt-snapshot-tbody'].innerHTML, /tester01|u1/);
 
-  // Editing site MUST keep credential inputs blank (never backfill plaintext)
+  // Editing site MUST keep credential inputs blank (never backfill plaintext) and show redacted badges in stats banner
   sc.openPTSiteModal(sc.state.ptSites[0]);
+  assert.match(elements['sc-pt-site-stats-banner'].innerHTML, /API Key 已配置/);
   assert.equal(elements['sc-pt-f-rss-url'].value, '');
   assert.equal(elements['sc-pt-f-cookie'].value, '');
   assert.equal(elements['sc-pt-f-api-key'].value, '');
@@ -572,7 +574,7 @@ test('Subscription Center template, CSS and layout sidebar entry exist with 5 ta
   assert.equal(js.includes(retiredApi), false, 'retired automation API must be absent from JS');
   assert.doesNotMatch(js, /['"`]\/automation\//);
 
-  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v7/);
+  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v8/);
   assert.doesNotMatch(tpl, /\/api\/download-center/);
   assert.match(css, /var\(--ra-card\)/);
   assert.match(css, /var\(--ra-subtle\)/);
@@ -685,9 +687,9 @@ test('Apple Bento rewrite regression: CSS load order, zero missing CSS classes, 
 
   // 1. requests-admin.css MUST be loaded BEFORE subscriptions.css
   const raIdx = tpl.indexOf('/static/css/requests-admin.css?v={{ asset_version }}-20261223-full');
-  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-v6');
+  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-v7');
   assert.ok(raIdx !== -1, 'requests-admin.css link must exist');
-  assert.ok(subIdx !== -1, 'subscriptions.css bento-v6 link must exist');
+  assert.ok(subIdx !== -1, 'subscriptions.css bento-v7 link must exist');
   assert.ok(raIdx < subIdx, 'requests-admin.css must be loaded before subscriptions.css');
 
   // 2. Zero missing Tailwind/CSS classes across subscriptions.html and subscriptions.js
@@ -744,7 +746,7 @@ test('Apple Bento rewrite regression: CSS load order, zero missing CSS classes, 
   // 5. All tables wrapped with data-app-table-scroll & root container does not trap fixed modals
   const tableCount = (tpl.match(/<table\b/g) || []).length;
   const scrollWrapCount = (tpl.match(/\bdata-app-table-scroll\b/g) || []).length;
-  assert.ok(tableCount >= 9 && scrollWrapCount >= tableCount, 'Every table must be wrapped in [data-app-table-scroll]');
+  assert.ok(tableCount >= 8 && scrollWrapCount >= tableCount, 'Every table must be wrapped in [data-app-table-scroll]');
   assert.doesNotMatch(subCss, /\.sc-page\s*\{[^}]*container-type/, '#sc-root/.sc-page must never set container-type');
 
   // 6. No raw global.confirm() calls outside confirmAction
@@ -2099,7 +2101,8 @@ test('Apple Bento Tabs 2-5 polish regression: header glow, lowered Bento breakpo
     'sc-templates-count': makeElement('sc-templates-count'),
     'sc-templates-list': makeElement('sc-templates-list'),
     'sc-pop-sources-grid': makeElement('sc-pop-sources-grid'),
-    'sc-pt-sites-tbody': makeElement('sc-pt-sites-tbody'),
+    'sc-pt-sites-grid': makeElement('sc-pt-sites-grid'),
+    'sc-pt-sites-summary': makeElement('sc-pt-sites-summary'),
     'sc-rh-providers-grid': makeElement('sc-rh-providers-grid'),
   };
   const rhCtx = {
@@ -2185,8 +2188,8 @@ test('Apple Bento Tabs 2-5 polish regression: header glow, lowered Bento breakpo
   assert.match(elements['sc-pop-sources-grid'].innerHTML, /sc-kind-pill--movie/);
   assert.match(elements['sc-pop-sources-grid'].innerHTML, /sc-kind-pill--tv/);
   assert.match(elements['sc-pop-sources-grid'].innerHTML, /sc-kind-pill--mixed/);
-  assert.match(elements['sc-pt-sites-tbody'].innerHTML, /sc-status-dot is-on/);
-  assert.match(elements['sc-pt-sites-tbody'].innerHTML, /sc-pt-site-actions/);
+  assert.match(elements['sc-pt-sites-grid'].innerHTML, /pt-mp-card/);
+  assert.match(elements['sc-pt-sites-grid'].innerHTML, /pt-mp-proxy-btn/);
   assert.match(elements['sc-rh-providers-grid'].innerHTML, /sc-rh-monogram sc-rh-monogram--0/);
   assert.match(elements['sc-rh-providers-grid'].innerHTML, /sc-rh-monogram sc-rh-monogram--8/);
   assert.match(elements['sc-rh-providers-grid'].innerHTML, /sc-rh-status-toggle is-on/);
@@ -4686,4 +4689,416 @@ test('PR #94 P1 regression: concurrent togglePopularChart out-of-order responses
   assert.equal(cbC2.checked, false, 'rerendered chart_c checkbox must roll back to unchecked on failure');
   assert.equal(cbC1.disabled, false);
   assert.equal(cbC1.checked, false);
+});
+
+test('MoviePilot-style PT Site Card Wall: card anatomy, icon fallback, traffic formatting & log-scale math, proxy quick toggle, filter/sort, sync popover, and detail/edit modal', async () => {
+  const tpl = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+  const cssSource = fs.readFileSync(path.join(__dirname, '../static/css/subscriptions.css'), 'utf8');
+
+  // 1. Static CSS audit: ZERO active non-none backdrop-filter & container-query 5/4/3/2/1 columns
+  const bfMatches = [...cssSource.matchAll(/backdrop-filter\s*:\s*([^;]+);/gi)];
+  for (const m of bfMatches) {
+    assert.equal(m[1].trim().toLowerCase(), 'none', `subscriptions.css must not use active backdrop-filter: ${m[0]}`);
+  }
+  assert.match(cssSource, /@container\s+pt-wall\s*\(min-width:\s*1380px\)/);
+  assert.match(cssSource, /@container\s+pt-wall\s*\(min-width:\s*1080px\)/);
+  assert.match(cssSource, /@container\s+pt-wall\s*\(min-width:\s*780px\)/);
+  assert.match(cssSource, /@container\s+pt-wall\s*\(min-width:\s*520px\)/);
+  assert.match(tpl, /id="sc-pt-sites-grid"/);
+  assert.match(tpl, /id="sc-pt-site-stats-banner"/);
+  assert.match(tpl, /id="sc-pt-sync-include-inactive"/);
+
+  const ids = [
+    'sc-root', 'sc-pt-sites-grid', 'sc-pt-sites-summary', 'sc-pt-sites-search', 'sc-pt-sites-sort',
+    'sc-pt-mp-sync-popover', 'sc-btn-pt-sync-mp-toggle', 'sc-pt-sync-include-inactive', 'sc-pt-sync-force-icons',
+    'sc-btn-pt-sync-mp-now', 'sc-btn-pt-refresh-sites',
+    'sc-pt-site-modal', 'sc-pt-site-modal-title', 'sc-pt-site-stats-banner', 'sc-pt-site-modal-edit-actions',
+    'sc-btn-pt-modal-toggle', 'sc-btn-pt-modal-refresh', 'sc-btn-pt-modal-test', 'sc-btn-pt-modal-delete',
+    'sc-pt-f-id', 'sc-pt-f-name', 'sc-pt-f-adapter', 'sc-pt-f-site-url', 'sc-pt-f-domain',
+    'sc-pt-f-rss-url', 'sc-pt-f-cookie', 'sc-pt-f-api-key',
+    'sc-pt-f-rss-hint', 'sc-pt-f-cookie-hint', 'sc-pt-f-apikey-hint',
+    'sc-pt-f-ua', 'sc-pt-f-priority', 'sc-pt-f-enabled', 'sc-pt-f-rss-enabled',
+    'sc-pt-f-search-enabled', 'sc-pt-f-proxy-enabled',
+    'sc-pt-search-site-chips', 'sc-pt-site-selected-count', 'sc-pt-search-site-select',
+  ];
+  const elements = {};
+  ids.forEach(id => { elements[id] = makeElement(id); });
+  elements['sc-pt-site-modal'].classList.add('hidden');
+  elements['sc-pt-mp-sync-popover'].classList.add('hidden');
+  elements['sc-pt-sync-include-inactive'].checked = true;
+  elements['sc-pt-sync-force-icons'].checked = false;
+
+  const sitesData = [
+    {
+      id: 1,
+      name: '观众',
+      domain: 'audiences.me',
+      site_url: 'https://audiences.me',
+      adapter_type: 'nexusphp',
+      has_rss_url: true,
+      has_cookie: true,
+      has_api_key: false,
+      rss_url_masked: 'https://audiences.me/rss.php?passkey=****',
+      cookie_masked: 'c_****99',
+      proxy_enabled: true,
+      rss_enabled: true,
+      search_enabled: true,
+      priority: 1,
+      enabled: true,
+      has_icon: true,
+      icon_url: '/api/subscription-center/pt/sites/1/icon?v=abcdef123456',
+      last_rss_status: 'ok',
+      last_rss_count: 15,
+      stats: {
+        has_data: true,
+        upload_bytes: 74876750000000,   // ~68.10 TB
+        download_bytes: 712910000000,   // ~663.95 GB
+        ratio: 105.03,
+        ratio_infinite: false,
+        bonus: 123456,
+        seeding: 210,
+        seeding_size_bytes: 8796093022208,
+        message_unread: 2,
+        username: 'fufu',
+        user_level: 'Nexus Master',
+        updated_at_remote: '2026-12-29 10:00:00',
+        synced_at: '2026-12-29T10:00:00Z',
+      },
+    },
+    {
+      id: 2,
+      name: '家园',
+      domain: 'hdhome.org',
+      site_url: 'https://hdhome.org',
+      adapter_type: 'nexusphp',
+      has_rss_url: false,
+      has_cookie: true,
+      has_api_key: false,
+      proxy_enabled: false,
+      rss_enabled: false,
+      search_enabled: true,
+      priority: 5,
+      enabled: false,
+      has_icon: false,
+      icon_url: '',
+      stats: {
+        has_data: true,
+        upload_bytes: 5134719000000,    // ~4.67 TB
+        download_bytes: 2100000000000,  // ~1.91 TB
+        ratio: 2.44,
+        ratio_infinite: false,
+        bonus: 8000,
+        seeding: 18,
+        seeding_size_bytes: 536870912000,
+        message_unread: 0,
+      },
+    },
+    {
+      id: 3,
+      name: '听听歌',
+      domain: 'totheglory.im',
+      site_url: 'https://totheglory.im',
+      adapter_type: 'nexusphp',
+      proxy_enabled: false,
+      rss_enabled: true,
+      search_enabled: true,
+      priority: 2,
+      enabled: true,
+      has_icon: false,
+      icon_url: '',
+      stats: {
+        has_data: false,
+        upload_bytes: 0,
+        download_bytes: 0,
+        ratio: 0,
+      },
+    },
+  ];
+
+  const requests = [];
+  const confirms = [];
+  const toasts = [];
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast(type, title, msg) { toasts.push({ type, title, msg }); },
+    async showConfirm(opts) { confirms.push(opts); return true; },
+    document: {
+      readyState: 'complete',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    async fetch(url, opts) {
+      const method = (opts && opts.method) || 'GET';
+      const body = opts && opts.body ? JSON.parse(opts.body) : null;
+      requests.push({ url, method, body });
+      if (url.endsWith('/pt/sites') && method === 'GET') {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: sitesData,
+            summary: {
+              total_sites: 3,
+              enabled_sites: 2,
+              disabled_sites: 1,
+              proxy_sites: 1,
+              total_upload_bytes: 80011469000000,
+              total_download_bytes: 2812910000000,
+              total_seeding: 228,
+              total_seeding_size_bytes: 9332963934208,
+            },
+          }),
+        };
+      }
+      if (url.endsWith('/pt/sites/1') && method === 'PUT') {
+        const updated = Object.assign({}, sitesData[0], body);
+        return { ok: true, json: async () => ({ status: 'success', data: updated }) };
+      }
+      if (url.endsWith('/pt/sites/2') && method === 'DELETE') {
+        return { ok: true, json: async () => ({ status: 'success' }) };
+      }
+      if (url.endsWith('/pt/import-mp-sites') && method === 'POST') {
+        return { ok: true, json: async () => ({ status: 'success', data: { added: 1, updated: 2, stats_synced: 3, icons_synced: 2 } }) };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: { items: [], total: 0, stats: {} } }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  const sc = ctx.SubscriptionCenter;
+
+  // 2. Traffic formatting & log-scale bar math
+  assert.equal(sc.formatPTTrafficBytes(0), '0.00 B');
+  assert.equal(sc.formatPTTrafficBytes(712910000000), '663.95 GB');
+  assert.equal(sc.formatPTTrafficBytes(74876750000000), '68.10 TB');
+  assert.equal(sc.computePTTrafficBarPct(0, 74876750000000), 0);
+  const pctTB = sc.computePTTrafficBarPct(74876750000000, 74876750000000);
+  const pctGB = sc.computePTTrafficBarPct(712910000000, 74876750000000);
+  assert.equal(pctTB, 100);
+  assert.ok(pctGB >= 50 && pctGB < 95, `expected readable log-scaled GB bar width, got ${pctGB}`);
+
+  // 3. Load PT sites -> summary pills & card wall anatomy
+  await sc.loadPTSites();
+  assert.match(elements['sc-pt-sites-summary'].innerHTML, /2 \/ 3 启用/);
+  assert.match(elements['sc-pt-sites-summary'].innerHTML, /做种 228/);
+  const gridHTML = elements['sc-pt-sites-grid'].innerHTML;
+  assert.match(gridHTML, /data-sc-pt-card-id="1"/);
+  assert.match(gridHTML, /\/api\/subscription-center\/pt\/sites\/1\/icon\?v=abcdef123456/);
+  assert.match(gridHTML, /onerror="this\.onerror=null;this\.remove\(\)"/);
+  assert.match(gridHTML, /pt-mp-unread-badge[^>]*>2</);
+  assert.match(gridHTML, /pt-mp-card is-disabled" data-sc-pt-card-id="2"/);
+  assert.match(gridHTML, /0\.00 B/);
+  assert.match(gridHTML, /68\.10 TB/);
+
+  // 4. Filter & sort behavior
+  sc.setPTSitesFilter('proxy');
+  assert.match(elements['sc-pt-sites-grid'].innerHTML, /audiences\.me/);
+  assert.doesNotMatch(elements['sc-pt-sites-grid'].innerHTML, /hdhome\.org/);
+
+  sc.setPTSitesFilter('disabled');
+  assert.match(elements['sc-pt-sites-grid'].innerHTML, /hdhome\.org/);
+  assert.doesNotMatch(elements['sc-pt-sites-grid'].innerHTML, /audiences\.me/);
+
+  sc.setPTSitesFilter('all');
+  sc.setPTSitesSearch('totheglory');
+  assert.match(elements['sc-pt-sites-grid'].innerHTML, /听听歌/);
+  assert.doesNotMatch(elements['sc-pt-sites-grid'].innerHTML, /audiences\.me/);
+
+  sc.setPTSitesSearch('');
+  sc.setPTSitesSort('download');
+  const sortedByDownload = sc.filterAndSortPTSites(sc.state.ptSites, { sort: 'download' });
+  assert.equal(sortedByDownload[0].id, 2, 'highest download site (1.91 TB) must sort first');
+  assert.equal(sortedByDownload[1].id, 1);
+
+  // 5. Proxy quick toggle sends ONLY { proxy_enabled }, never opens modal, unlocks button, and supports consecutive toggles
+  await sc.togglePTSiteProxy(sc.state.ptSites[0]);
+  const proxyPutsAfterFirst = requests.filter(r => r.url.endsWith('/pt/sites/1') && r.method === 'PUT');
+  assert.equal(proxyPutsAfterFirst.length, 1, 'expected first PUT /pt/sites/1 on proxy quick toggle');
+  assert.deepEqual(proxyPutsAfterFirst[0].body, { proxy_enabled: false });
+  assert.equal(elements['sc-pt-site-modal'].classList.contains('hidden'), true, 'proxy toggle must not open modal');
+  const firstProxyBtnMatch = elements['sc-pt-sites-grid'].innerHTML.match(/<button[^>]*data-sc-pt-proxy-toggle="1"[^>]*>/);
+  assert.ok(firstProxyBtnMatch, 'expected rerendered proxy toggle button for site 1');
+  assert.equal(firstProxyBtnMatch[0].includes(' disabled'), false, 'rerendered proxy toggle button must not remain disabled');
+
+  await sc.togglePTSiteProxy(sc.state.ptSites[0]);
+  const proxyPutsAfterSecond = requests.filter(r => r.url.endsWith('/pt/sites/1') && r.method === 'PUT');
+  assert.equal(proxyPutsAfterSecond.length, 2, 'expected second consecutive PUT /pt/sites/1');
+  assert.deepEqual(proxyPutsAfterSecond[1].body, { proxy_enabled: true });
+  assert.equal(sc.state.ptSites[0].proxy_enabled, true);
+  const secondProxyBtnMatch = elements['sc-pt-sites-grid'].innerHTML.match(/<button[^>]*data-sc-pt-proxy-toggle="1"[^>]*>/);
+  assert.ok(secondProxyBtnMatch, 'expected rerendered proxy toggle button after second toggle');
+  assert.equal(secondProxyBtnMatch[0].includes(' disabled'), false, 'proxy toggle button must not remain disabled after second toggle');
+
+  // 6. MP sync popover passes include_inactive, sync_stats=true, sync_icons=true
+  await sc.syncMPFromPopover();
+  const syncPost = requests.find(r => r.url.endsWith('/pt/import-mp-sites') && r.method === 'POST');
+  assert.ok(syncPost, 'expected POST /pt/import-mp-sites');
+  assert.equal(syncPost.body.include_inactive, true);
+  assert.equal(syncPost.body.sync_stats, true);
+  assert.equal(syncPost.body.sync_icons, true);
+
+  // 7. Card click opens Detail/Edit modal with stats banner, blank secret inputs, and delete via showConfirm
+  sc.openPTSiteModal(sc.state.ptSites[1]);
+  assert.equal(elements['sc-pt-site-modal'].classList.contains('hidden'), false);
+  assert.equal(elements['sc-pt-site-stats-banner'].classList.contains('hidden'), false);
+  assert.match(elements['sc-pt-site-stats-banner'].innerHTML, /4\.67 TB/);
+  assert.equal(elements['sc-pt-f-cookie'].value, '');
+  await sc.deletePTSite(sc.state.ptSites[1], true);
+  assert.equal(confirms.length, 1, 'delete must go through window.showConfirm');
+  assert.ok(requests.some(r => r.url.endsWith('/pt/sites/2') && r.method === 'DELETE'));
+});
+
+test('PR #97 regression: popover outside click closes over filter/card controls, closeModal clears editingPTSite, syncPTSnapshot refreshes sites, and proxy toggle failure restores live button', async () => {
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+  const ids = [
+    'sc-root', 'sc-pt-sites-grid', 'sc-pt-sites-summary', 'sc-pt-sites-search', 'sc-pt-sites-sort',
+    'sc-pt-mp-sync-popover', 'sc-btn-pt-sync-mp-toggle',
+    'sc-pt-site-modal', 'sc-pt-site-modal-title', 'sc-pt-site-stats-banner', 'sc-pt-site-modal-edit-actions',
+    'sc-btn-pt-modal-toggle', 'sc-btn-pt-modal-refresh', 'sc-btn-pt-modal-test', 'sc-btn-pt-modal-delete',
+    'sc-pt-f-id', 'sc-pt-f-name', 'sc-pt-f-adapter', 'sc-pt-f-site-url', 'sc-pt-f-domain',
+    'sc-pt-f-rss-url', 'sc-pt-f-cookie', 'sc-pt-f-api-key',
+    'sc-pt-f-rss-hint', 'sc-pt-f-cookie-hint', 'sc-pt-f-apikey-hint',
+    'sc-pt-f-ua', 'sc-pt-f-priority', 'sc-pt-f-enabled', 'sc-pt-f-rss-enabled',
+    'sc-pt-f-search-enabled', 'sc-pt-f-proxy-enabled',
+    'sc-pt-search-site-chips', 'sc-pt-site-selected-count', 'sc-pt-search-site-select',
+    'sc-pt-snap-base-url', 'sc-pt-snap-token', 'sc-pt-snapshot-meta', 'sc-pt-snapshot-tbody',
+  ];
+  const elements = {};
+  ids.forEach(id => {
+    const el = makeElement(id);
+    const attrs = new Map();
+    el.setAttribute = (k, v) => { attrs.set(k, String(v)); };
+    el.getAttribute = k => (attrs.has(k) ? attrs.get(k) : '');
+    el.hasAttribute = k => attrs.has(k);
+    elements[id] = el;
+  });
+  elements['sc-pt-site-modal'].classList.add('hidden');
+  elements['sc-pt-mp-sync-popover'].classList.add('hidden');
+
+  const liveProxyBtn = { disabled: true };
+  elements['sc-pt-sites-grid'].querySelector = sel => (sel === '[data-sc-pt-proxy-toggle="1"]' ? liveProxyBtn : null);
+
+  const docListeners = {};
+  const requests = [];
+  let failNextProxyPut = false;
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast() {},
+    document: {
+      readyState: 'complete',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: () => [],
+      addEventListener(type, fn) {
+        if (!docListeners[type]) docListeners[type] = [];
+        docListeners[type].push(fn);
+      },
+    },
+    async fetch(url, opts) {
+      const method = (opts && opts.method) || 'GET';
+      requests.push({ url, method, body: opts && opts.body ? JSON.parse(opts.body) : null });
+      if (url.endsWith('/pt/sites') && method === 'GET') {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: [{
+              id: 1,
+              name: '观众',
+              domain: 'audiences.me',
+              site_url: 'https://audiences.me',
+              adapter_type: 'nexusphp',
+              proxy_enabled: true,
+              enabled: true,
+              rss_enabled: true,
+              search_enabled: true,
+              priority: 1,
+              stats: { has_data: true, upload_bytes: 1024, download_bytes: 512, ratio: 2.0 },
+            }],
+          }),
+        };
+      }
+      if (url.endsWith('/pt/sites/1') && method === 'PUT' && failNextProxyPut) {
+        failNextProxyPut = false;
+        return { ok: false, status: 500, json: async () => ({ status: 'error', message: 'save failed' }) };
+      }
+      if (url.endsWith('/pt/mp-snapshot/sync') && method === 'POST') {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: { synced_at: '2026-12-29T12:00:00Z', total: 1, items: [] },
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: { items: [], total: 0, stats: {} } }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  const sc = ctx.SubscriptionCenter;
+  await sc.loadPTSites();
+  assert.ok(Array.isArray(docListeners.click) && docListeners.click.length > 0, 'document click listener must be registered');
+
+  const dispatchDocClick = target => {
+    for (const fn of docListeners.click) fn({ target });
+  };
+
+  // 1. Popover open -> clicking external filter chip closes popover AND still applies filter
+  elements['sc-pt-mp-sync-popover'].classList.remove('hidden');
+  elements['sc-btn-pt-sync-mp-toggle'].setAttribute('aria-expanded', 'true');
+  const filterChip = {
+    getAttribute(attr) { return attr === 'data-sc-pt-site-filter' ? 'proxy' : ''; },
+    closest(sel) { return sel === '[data-sc-pt-site-filter]' ? this : null; },
+  };
+  dispatchDocClick(filterChip);
+  assert.equal(elements['sc-pt-mp-sync-popover'].classList.contains('hidden'), true, 'clicking filter chip must hide sync popover');
+  assert.equal(elements['sc-btn-pt-sync-mp-toggle'].getAttribute('aria-expanded'), 'false', 'aria-expanded must reset to false');
+  assert.equal(sc.state.ptSitesFilter, 'proxy', 'filter chip click must still take effect');
+
+  // 2. Popover open -> clicking external site card closes popover AND still opens site modal
+  elements['sc-pt-mp-sync-popover'].classList.remove('hidden');
+  elements['sc-btn-pt-sync-mp-toggle'].setAttribute('aria-expanded', 'true');
+  const cardEl = {
+    getAttribute(attr) { return attr === 'data-sc-pt-card-id' ? '1' : ''; },
+    closest(sel) { return sel === '[data-sc-pt-card-id]' ? this : null; },
+  };
+  dispatchDocClick(cardEl);
+  assert.equal(elements['sc-pt-mp-sync-popover'].classList.contains('hidden'), true, 'clicking site card must hide sync popover');
+  assert.equal(elements['sc-btn-pt-sync-mp-toggle'].getAttribute('aria-expanded'), 'false');
+  assert.equal(elements['sc-pt-site-modal'].classList.contains('hidden'), false, 'site card click must still open detail modal');
+  assert.ok(sc.state.editingPTSite && sc.state.editingPTSite.id === 1);
+
+  // 3. closeModal('sc-pt-site-modal') clears state.editingPTSite
+  sc.closeModal('sc-pt-site-modal');
+  assert.equal(elements['sc-pt-site-modal'].classList.contains('hidden'), true);
+  assert.equal(sc.state.editingPTSite, null, 'closing sc-pt-site-modal must reset state.editingPTSite to null');
+
+  // 4. syncPTSnapshot() triggers GET /pt/sites after POST /pt/mp-snapshot/sync
+  const sitesGetBefore = requests.filter(r => r.url.endsWith('/pt/sites') && r.method === 'GET').length;
+  await sc.syncPTSnapshot();
+  assert.ok(requests.some(r => r.url.endsWith('/pt/mp-snapshot/sync') && r.method === 'POST'));
+  const sitesGetAfter = requests.filter(r => r.url.endsWith('/pt/sites') && r.method === 'GET').length;
+  assert.equal(sitesGetAfter, sitesGetBefore + 1, 'syncPTSnapshot must refresh PT sites via GET /pt/sites');
+
+  // 5. Failed proxy toggle restores both detached btnEl and live DOM button inside #sc-pt-sites-grid
+  failNextProxyPut = true;
+  const detachedBtn = { disabled: false };
+  liveProxyBtn.disabled = true;
+  await sc.togglePTSiteProxy(sc.state.ptSites[0], detachedBtn);
+  assert.equal(detachedBtn.disabled, false, 'original button must be re-enabled on failure');
+  assert.equal(liveProxyBtn.disabled, false, 'live DOM button in #sc-pt-sites-grid must be re-enabled on failure');
 });

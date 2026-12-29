@@ -101,6 +101,12 @@
         ptConfig: null,
         ptClients: [],
         ptSites: [],
+        ptSitesSummary: null,
+        ptSitesSearch: '',
+        ptSitesFilter: 'all',
+        ptSitesSort: 'priority',
+        editingPTSite: null,
+        ptTogglingProxyIDs: new Set(),
         ptAllSubscriptions: [],
         ptSnapshots: [],
         ptSearchCandidates: [],
@@ -379,6 +385,7 @@
         const el = byId(id);
         if (el) el.classList.add('hidden');
         state.openModalStack = state.openModalStack.filter(item => item !== id);
+        if (id === 'sc-pt-site-modal') state.editingPTSite = null;
     }
 
     function closeTopModal() {
@@ -2135,6 +2142,14 @@
         if (!doc) return;
 
         doc.addEventListener('click', ev => {
+            const syncPopover = byId('sc-pt-mp-sync-popover');
+            if (syncPopover && !syncPopover.classList.contains('hidden')) {
+                const insideSyncWrap = ev.target && ev.target.closest ? ev.target.closest('.pt-mp-sync-wrap') : null;
+                if (!insideSyncWrap) {
+                    closePTMPSyncPopover();
+                }
+            }
+
             if (ev.target && ev.target.classList && (ev.target.classList.contains('sc-modal-root') || ev.target.classList.contains('sc-drawer-root')) && ev.target.id) {
                 closeModal(ev.target.id);
                 return;
@@ -2240,6 +2255,36 @@
                 if (byId('sc-pop-chart-search')) byId('sc-pop-chart-search').value = '';
                 renderPopularFilterPills();
                 renderPopularChartsGrid();
+                return;
+            }
+
+            const ptSiteFilterBtn = ev.target.closest ? ev.target.closest('[data-sc-pt-site-filter]') : null;
+            if (ptSiteFilterBtn) {
+                setPTSitesFilter(ptSiteFilterBtn.getAttribute('data-sc-pt-site-filter') || 'all');
+                return;
+            }
+
+            const ptProxyBtn = ev.target.closest ? ev.target.closest('[data-sc-pt-proxy-toggle]') : null;
+            if (ptProxyBtn) {
+                if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+                if (typeof ev.preventDefault === 'function') ev.preventDefault();
+                const id = Number(ptProxyBtn.getAttribute('data-sc-pt-proxy-toggle'));
+                const site = state.ptSites.find(s => s.id === id);
+                if (site) togglePTSiteProxy(site, ptProxyBtn);
+                return;
+            }
+
+            const ptSiteLink = ev.target.closest ? ev.target.closest('[data-sc-pt-site-link]') : null;
+            if (ptSiteLink) {
+                if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+                return;
+            }
+
+            const ptCardEl = ev.target.closest ? ev.target.closest('[data-sc-pt-card-id]') : null;
+            if (ptCardEl) {
+                const id = Number(ptCardEl.getAttribute('data-sc-pt-card-id'));
+                const site = state.ptSites.find(s => s.id === id);
+                if (site) openPTSiteModal(site);
                 return;
             }
 
@@ -2584,6 +2629,10 @@
                 savePTLastSearchState();
                 return;
             }
+            if (t.id === 'sc-pt-sites-sort') {
+                setPTSitesSort(t.value || 'priority');
+                return;
+            }
             if (t.id === 'sc-pt-hist-status') {
                 loadPTHistory();
                 return;
@@ -2672,14 +2721,48 @@
         onClick('sc-btn-mp-execute', executeMPImport);
         onClick('sc-btn-pt-save-config', savePTConfig);
         onClick('sc-btn-pt-rss-run', () => runPTRSS(false));
-        onClick('sc-btn-pt-refresh-sites', loadPTSites);
+        onClick('sc-btn-pt-refresh-sites', () => refreshPTSitesData(0));
+        onClick('sc-btn-pt-sync-mp-toggle', togglePTMPSyncPopover);
+        onClick('sc-btn-pt-sync-mp-now', syncMPFromPopover);
         onClick('sc-btn-pt-add-site', () => openPTSiteModal(null));
         onClick('sc-btn-pt-save-site', savePTSiteFromModal);
+        onClick('sc-btn-pt-modal-test', () => {
+            if (state.editingPTSite) testPTSite(state.editingPTSite);
+        });
+        onClick('sc-btn-pt-modal-refresh', () => {
+            if (state.editingPTSite) refreshPTSitesData(state.editingPTSite.id);
+        });
+        onClick('sc-btn-pt-modal-toggle', () => {
+            if (state.editingPTSite) togglePTSiteEnabled(state.editingPTSite, true);
+        });
+        onClick('sc-btn-pt-modal-delete', () => {
+            if (state.editingPTSite) deletePTSite(state.editingPTSite, true);
+        });
         onClick('sc-btn-pt-open-mp-import', () => {
+            closePTMPSyncPopover();
             const box = byId('sc-pt-mp-import-result');
             if (box) box.classList.add('hidden');
             openModal('sc-pt-mp-import-modal');
         });
+        const ptSitesSearchEl = byId('sc-pt-sites-search');
+        if (ptSitesSearchEl) {
+            ptSitesSearchEl.addEventListener('input', ev => {
+                setPTSitesSearch(ev && ev.target ? ev.target.value : ptSitesSearchEl.value);
+            });
+        }
+        const ptSitesGridEl = byId('sc-pt-sites-grid');
+        if (ptSitesGridEl && typeof ptSitesGridEl.addEventListener === 'function') {
+            ptSitesGridEl.addEventListener('error', ev => {
+                const img = ev && ev.target;
+                if (img && img.hasAttribute && img.hasAttribute('data-sc-pt-icon-img')) {
+                    img.onerror = null;
+                    if (img.parentElement && img.parentElement.classList) {
+                        img.parentElement.classList.remove('has-loaded-img');
+                    }
+                    if (typeof img.remove === 'function') img.remove();
+                }
+            }, true);
+        }
         onClick('sc-btn-pt-mp-import-run', importMPSites);
         onClick('sc-btn-pt-sync-snapshot', syncPTSnapshot);
         onClick('sc-btn-pt-search', runPTSearch);
@@ -2715,6 +2798,12 @@
                     if (typeof ev.preventDefault === 'function') ev.preventDefault();
                     return;
                 }
+                const syncPop = byId('sc-pt-mp-sync-popover');
+                if (syncPop && !syncPop.classList.contains('hidden')) {
+                    closePTMPSyncPopover();
+                    if (typeof ev.preventDefault === 'function') ev.preventDefault();
+                    return;
+                }
                 if (state.ptMPOpenPopover) {
                     closePTMPPopover();
                     if (typeof ev.preventDefault === 'function') ev.preventDefault();
@@ -2722,6 +2811,14 @@
                 return;
             }
             if ((ev.key === 'Enter' || ev.key === ' ') && ev.target && ev.target.closest) {
+                const ptCard = ev.target.closest('[data-sc-pt-card-id]');
+                if (ptCard && ev.target === ptCard) {
+                    if (typeof ev.preventDefault === 'function') ev.preventDefault();
+                    const id = Number(ptCard.getAttribute('data-sc-pt-card-id'));
+                    const site = state.ptSites.find(s => s.id === id);
+                    if (site) openPTSiteModal(site);
+                    return;
+                }
                 const card = ev.target.closest('[data-sc-card-id]');
                 if (card && ev.target === card) {
                     if (typeof ev.preventDefault === 'function') ev.preventDefault();
@@ -2961,60 +3058,415 @@
         }
     }
 
+    function formatPTTrafficBytes(bytes) {
+        const n = Number(bytes || 0);
+        if (!Number.isFinite(n) || n <= 0) return '0.00 B';
+        const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+        let v = n;
+        let idx = 0;
+        while (v >= 1024 && idx < units.length - 1) {
+            v /= 1024;
+            idx++;
+        }
+        return v.toFixed(2) + ' ' + units[idx];
+    }
+
+    function computePTTrafficBarPct(bytes, maxBytes) {
+        const v = Number(bytes || 0);
+        const m = Number(maxBytes || 0);
+        if (!Number.isFinite(v) || v <= 0) return 0;
+        if (!Number.isFinite(m) || m <= 0) return 100;
+        const unit = 1024 * 1024; // 1 MiB base for smooth log scaling across GB..TB
+        const num = Math.log1p(v / unit);
+        const den = Math.log1p(Math.max(v, m) / unit);
+        if (den <= 0) return 0;
+        return Math.max(4, Math.min(100, Math.round((num / den) * 100)));
+    }
+
+    const PT_AVATAR_CLASSES = [
+        'pt-mp-avatar--0', 'pt-mp-avatar--1', 'pt-mp-avatar--2', 'pt-mp-avatar--3',
+        'pt-mp-avatar--4', 'pt-mp-avatar--5', 'pt-mp-avatar--6', 'pt-mp-avatar--7',
+    ];
+
+    function siteMonogramInfo(site) {
+        const name = String((site && site.name) || '').trim();
+        const domain = String((site && site.domain) || '').trim().toLowerCase();
+        const seed = domain || name || 'pt';
+        let hash = 0;
+        for (let i = 0; i < seed.length; i++) {
+            hash = ((hash << 5) - hash + seed.charCodeAt(i)) | 0;
+        }
+        const colorIndex = Math.abs(hash) % PT_AVATAR_CLASSES.length;
+        const src = name || domain || '?';
+        const letter = src.slice(0, 1).toUpperCase();
+        return { letter, colorIndex, colorClass: PT_AVATAR_CLASSES[colorIndex] };
+    }
+
+    function safeExternalSiteURL(rawURL, domain) {
+        const raw = String(rawURL || '').trim();
+        if (/^https?:\/\/[^\s"'<>]+$/i.test(raw)) {
+            return raw;
+        }
+        const d = String(domain || '').trim();
+        if (d && /^[a-zA-Z0-9.-]+(?::\d+)?$/.test(d)) {
+            return 'https://' + d + '/';
+        }
+        return '';
+    }
+
+    function computePTSitesSummary(sites, serverSummary) {
+        if (serverSummary && typeof serverSummary === 'object' && typeof serverSummary.total_sites === 'number') {
+            return serverSummary;
+        }
+        const list = Array.isArray(sites) ? sites : [];
+        let enabled = 0;
+        let disabled = 0;
+        let proxy = 0;
+        let totalUp = 0;
+        let totalDown = 0;
+        let totalSeeding = 0;
+        let totalSeedingSize = 0;
+        let lastSyncedAt = '';
+        list.forEach(s => {
+            if (s.enabled) enabled++;
+            else disabled++;
+            if (s.proxy_enabled) proxy++;
+            const st = s.stats || {};
+            totalUp += Number(st.upload_bytes || 0);
+            totalDown += Number(st.download_bytes || 0);
+            totalSeeding += Number(st.seeding || 0);
+            totalSeedingSize += Number(st.seeding_size_bytes || 0);
+            if (st.synced_at && st.synced_at > lastSyncedAt) lastSyncedAt = st.synced_at;
+        });
+        return {
+            total_sites: list.length,
+            enabled_sites: enabled,
+            disabled_sites: disabled,
+            proxy_sites: proxy,
+            total_upload_bytes: totalUp,
+            total_download_bytes: totalDown,
+            total_seeding: totalSeeding,
+            total_seeding_size_bytes: totalSeedingSize,
+            last_synced_at: lastSyncedAt,
+        };
+    }
+
+    function filterAndSortPTSites(sites, opts) {
+        const list = Array.isArray(sites) ? sites.slice() : [];
+        const cfg = opts || {};
+        const q = String(cfg.search != null ? cfg.search : state.ptSitesSearch).trim().toLowerCase();
+        const filter = String(cfg.filter != null ? cfg.filter : state.ptSitesFilter);
+        const sort = String(cfg.sort != null ? cfg.sort : state.ptSitesSort);
+
+        const filtered = list.filter(s => {
+            if (filter === 'enabled' && !s.enabled) return false;
+            if (filter === 'disabled' && s.enabled) return false;
+            if (filter === 'proxy' && !s.proxy_enabled) return false;
+            if (q) {
+                const hay = (String(s.name || '') + ' ' + String(s.domain || '') + ' ' + String(s.site_url || '')).toLowerCase();
+                if (!hay.includes(q)) return false;
+            }
+            return true;
+        });
+
+        const ratioScore = s => {
+            const st = (s && s.stats) || {};
+            if (st.ratio_infinite) return Number.MAX_SAFE_INTEGER;
+            return Number(st.ratio || 0);
+        };
+
+        filtered.sort((a, b) => {
+            const sa = a.stats || {};
+            const sb = b.stats || {};
+            if (sort === 'upload') {
+                const d = Number(sb.upload_bytes || 0) - Number(sa.upload_bytes || 0);
+                if (d !== 0) return d;
+            } else if (sort === 'download') {
+                const d = Number(sb.download_bytes || 0) - Number(sa.download_bytes || 0);
+                if (d !== 0) return d;
+            } else if (sort === 'ratio') {
+                const d = ratioScore(b) - ratioScore(a);
+                if (d !== 0) return d;
+            } else if (sort === 'name') {
+                const c = String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN');
+                if (c !== 0) return c;
+            } else {
+                // Default: priority (enabled first, then ascending priority)
+                if (Boolean(a.enabled) !== Boolean(b.enabled)) return a.enabled ? -1 : 1;
+                const pd = Number(a.priority || 100) - Number(b.priority || 100);
+                if (pd !== 0) return pd;
+            }
+            return Number(a.id || 0) - Number(b.id || 0);
+        });
+        return filtered;
+    }
+
+    function setPTSitesFilter(filter) {
+        const next = ['all', 'enabled', 'disabled', 'proxy'].includes(filter) ? filter : 'all';
+        state.ptSitesFilter = next;
+        if (global.document && typeof global.document.querySelectorAll === 'function') {
+            global.document.querySelectorAll('[data-sc-pt-site-filter]').forEach(btn => {
+                const active = btn.getAttribute('data-sc-pt-site-filter') === next;
+                btn.classList.toggle('is-active', active);
+                btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+            });
+        }
+        renderPTSitesGrid();
+    }
+
+    function setPTSitesSearch(q) {
+        state.ptSitesSearch = String(q || '');
+        renderPTSitesGrid();
+    }
+
+    function setPTSitesSort(sort) {
+        state.ptSitesSort = ['priority', 'upload', 'download', 'ratio', 'name'].includes(sort) ? sort : 'priority';
+        const sel = byId('sc-pt-sites-sort');
+        if (sel && sel.value !== state.ptSitesSort) sel.value = state.ptSitesSort;
+        renderPTSitesGrid();
+    }
+
+    function togglePTMPSyncPopover() {
+        const pop = byId('sc-pt-mp-sync-popover');
+        const btn = byId('sc-btn-pt-sync-mp-toggle');
+        if (!pop) return;
+        const nextHidden = !pop.classList.contains('hidden');
+        pop.classList.toggle('hidden', nextHidden);
+        if (btn) btn.setAttribute('aria-expanded', nextHidden ? 'false' : 'true');
+    }
+
+    function closePTMPSyncPopover() {
+        const pop = byId('sc-pt-mp-sync-popover');
+        const btn = byId('sc-btn-pt-sync-mp-toggle');
+        if (pop) pop.classList.add('hidden');
+        if (btn) btn.setAttribute('aria-expanded', 'false');
+    }
+
+    function renderPTSitesSummary() {
+        const box = byId('sc-pt-sites-summary');
+        if (!box) return;
+        const sum = computePTSitesSummary(state.ptSites, state.ptSitesSummary);
+        box.innerHTML = ''
+            + '<span class="pt-mp-summary-pill">' + escapeHTML(sum.enabled_sites) + ' / ' + escapeHTML(sum.total_sites) + ' 启用</span>'
+            + '<span class="pt-mp-summary-pill pt-mp-summary-pill--up">↑ ' + escapeHTML(formatPTTrafficBytes(sum.total_upload_bytes)) + '</span>'
+            + '<span class="pt-mp-summary-pill pt-mp-summary-pill--down">↓ ' + escapeHTML(formatPTTrafficBytes(sum.total_download_bytes)) + '</span>'
+            + '<span class="pt-mp-summary-pill pt-mp-summary-pill--seed">做种 ' + escapeHTML(sum.total_seeding) + ' · ' + escapeHTML(formatPTTrafficBytes(sum.total_seeding_size_bytes)) + '</span>';
+    }
+
+    function proxyIconSVG(enabled) {
+        if (enabled) {
+            return '<svg class="pt-mp-proxy-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+                + '<rect x="3" y="4" width="18" height="12" rx="2"></rect>'
+                + '<path d="M8 20h8M12 16v4"></path>'
+                + '</svg>';
+        }
+        return '<svg class="pt-mp-proxy-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+            + '<circle cx="12" cy="12" r="9"></circle>'
+            + '<path d="M4.9 4.9l14.2 14.2"></path>'
+            + '</svg>';
+    }
+
     async function loadPTSites() {
         try {
             const res = await apiFetch('/pt/sites');
             state.ptSites = Array.isArray(res.data) ? res.data : (Array.isArray(res.items) ? res.items : []);
-            renderPTSitesTable();
+            state.ptSitesSummary = res.summary || null;
+            renderPTSitesSummary();
+            renderPTSitesGrid();
             renderPTSearchSiteChips();
+            if (state.editingPTSite && state.editingPTSite.id) {
+                const fresh = state.ptSites.find(s => s.id === state.editingPTSite.id);
+                if (fresh) {
+                    state.editingPTSite = fresh;
+                    renderPTSiteModalStatsBanner(fresh);
+                }
+            }
         } catch (err) {
             notify('error', '加载 PT 站点失败', err.message);
         }
     }
 
-    function renderPTSitesTable() {
-        const tbody = byId('sc-pt-sites-tbody');
-        if (!tbody) return;
+    function renderPTSitesGrid() {
+        const grid = byId('sc-pt-sites-grid');
+        if (!grid) return;
         if (!state.ptSites.length) {
-            tbody.innerHTML = '<tr><td colspan="5" class="text-center py-8 sc-muted">暂无 PT 站点，可点击「新增站点」或「从 MP 导入站点」</td></tr>';
+            grid.innerHTML = '<div class="pt-mp-empty sc-muted">暂无 PT 站点，可点击「新增站点」或「从 MP 同步」</div>';
             return;
         }
-        tbody.innerHTML = state.ptSites.map(site => {
-            const credBadges = [
-                site.has_rss_url ? '<span class="sc-chip sc-chip-success" title="' + escapeHTML(site.rss_url_masked || '') + '">RSS 已配置</span>' : '<span class="sc-chip sc-chip-neutral">无 RSS</span>',
-                site.has_cookie ? '<span class="sc-chip sc-chip-primary">Cookie 已配置</span>' : '',
-                site.has_api_key ? '<span class="sc-chip sc-chip-primary">API Key 已配置</span>' : '',
-            ].filter(Boolean).join(' ');
-            const rssStatus = site.last_rss_status === 'ok'
-                ? '<span class="sc-chip sc-chip-success">成功 · ' + escapeHTML(site.last_rss_count || 0) + ' 条</span>'
-                : (site.last_rss_status === 'error'
-                    ? '<span class="sc-chip sc-chip-danger" title="' + escapeHTML(site.last_rss_error || '') + '">失败</span><div class="text-[11px] sc-danger-text mt-1 sc-truncate-220">' + escapeHTML(site.last_rss_error || '') + '</div>'
-                    : '<span class="sc-chip sc-chip-neutral">未运行</span>');
-            return '<tr>'
-                + '<td><div class="font-extrabold text-[13px]">' + escapeHTML(site.name) + '</div>'
-                + '<div class="text-[11px] sc-muted font-mono mt-0.5">' + escapeHTML(site.domain) + ' · ' + escapeHTML(site.adapter_type) + '</div></td>'
-                + '<td><div class="flex flex-wrap gap-1">' + credBadges + '</div>'
-                + (site.rss_url_masked ? '<div class="text-[11px] sc-muted font-mono sc-truncate-260 mt-1">' + escapeHTML(site.rss_url_masked) + '</div>' : '')
-                + '</td>'
-                + '<td><div class="flex flex-wrap items-center gap-1">'
-                + (site.enabled
-                    ? '<span class="sc-chip sc-chip-success sc-status-pill"><span class="sc-status-dot is-on" aria-hidden="true"></span>已启用</span>'
-                    : '<span class="sc-chip sc-chip-neutral sc-status-pill"><span class="sc-status-dot is-off" aria-hidden="true"></span>已停用</span>')
-                + (site.rss_enabled ? '<span class="sc-chip sc-chip-neutral">RSS</span>' : '')
-                + (site.search_enabled ? '<span class="sc-chip sc-chip-neutral">搜索</span>' : '')
-                + (site.proxy_enabled ? '<span class="sc-chip sc-chip-warning">代理</span>' : '')
-                + '<span class="sc-chip sc-chip-neutral">P' + escapeHTML(site.priority || 100) + '</span>'
-                + '</div></td>'
-                + '<td>' + rssStatus + '</td>'
-                + '<td class="text-right"><div class="sc-pt-site-actions">'
-                + (site.enabled && site.search_enabled ? '<button type="button" class="ra-act-btn ra-act-btn--blue sc-site-act-pill" data-sc-pt-site-action="search-site" data-sc-id="' + escapeHTML(site.id) + '">搜资源</button>' : '')
-                + '<button type="button" class="ra-act-btn ra-act-btn--slate sc-site-act-pill" data-sc-pt-site-action="test" data-sc-id="' + escapeHTML(site.id) + '">测试</button>'
-                + '<button type="button" class="ra-act-btn ra-act-btn--slate sc-site-act-pill" data-sc-pt-site-action="edit" data-sc-id="' + escapeHTML(site.id) + '">编辑</button>'
-                + '<button type="button" class="ra-act-btn ra-act-btn--violet sc-site-act-pill" data-sc-pt-site-action="toggle" data-sc-id="' + escapeHTML(site.id) + '">' + (site.enabled ? '停用' : '启用') + '</button>'
-                + '<button type="button" class="ra-act-btn ra-act-btn--rose sc-site-act-pill" data-action-tone="danger" data-sc-pt-site-action="delete" data-sc-id="' + escapeHTML(site.id) + '">删除</button>'
-                + '</div></td>'
-                + '</tr>';
+        const items = filterAndSortPTSites(state.ptSites);
+        if (!items.length) {
+            grid.innerHTML = '<div class="pt-mp-empty sc-muted">没有符合当前搜索或筛选条件的 PT 站点</div>';
+            return;
+        }
+
+        // Compute fleet max upload/download across ALL sites so filtering preserves visual scale.
+        let fleetMaxUp = 0;
+        let fleetMaxDown = 0;
+        state.ptSites.forEach(s => {
+            const st = s.stats || {};
+            const u = Number(st.upload_bytes || 0);
+            const d = Number(st.download_bytes || 0);
+            if (u > fleetMaxUp) fleetMaxUp = u;
+            if (d > fleetMaxDown) fleetMaxDown = d;
+        });
+
+        grid.innerHTML = items.map(site => {
+            const st = site.stats || {};
+            const upBytes = Number(st.upload_bytes || 0);
+            const downBytes = Number(st.download_bytes || 0);
+            const upPct = computePTTrafficBarPct(upBytes, fleetMaxUp);
+            const downPct = computePTTrafficBarPct(downBytes, fleetMaxDown);
+            const mono = siteMonogramInfo(site);
+            const hasIcon = Boolean(site.has_icon && site.icon_url && String(site.icon_url).startsWith('/api/subscription-center/pt/sites/'));
+            const iconImgHTML = hasIcon
+                ? '<img class="pt-mp-avatar-img" src="' + escapeHTML(site.icon_url) + '" alt="" loading="lazy" decoding="async" data-sc-pt-icon-img="1" onload="this.parentElement&&this.parentElement.classList.add(\'has-loaded-img\')" onerror="this.onerror=null;this.remove()">'
+                : '';
+            const unread = Number(st.message_unread || 0);
+            const unreadHTML = unread > 0
+                ? '<span class="pt-mp-unread-badge" title="未读站内信 ' + escapeHTML(unread) + '">' + escapeHTML(unread > 99 ? '99+' : unread) + '</span>'
+                : '';
+            const extURL = safeExternalSiteURL(site.site_url, site.domain);
+            const displayURL = site.site_url ? (site.site_url.endsWith('/') ? site.site_url : site.site_url + '/') : (extURL || site.domain || '-');
+            const urlHTML = extURL
+                ? '<a class="pt-mp-card-url" href="' + escapeHTML(extURL) + '" target="_blank" rel="noopener noreferrer" data-sc-pt-site-link="1" title="' + escapeHTML(displayURL) + '">' + escapeHTML(displayURL) + '</a>'
+                : '<span class="pt-mp-card-url">' + escapeHTML(displayURL) + '</span>';
+
+            const ratioTxt = st.has_data
+                ? (st.ratio_infinite ? '∞' : Number(st.ratio || 0).toFixed(2))
+                : '-';
+            const bonusTxt = st.has_data ? Math.round(Number(st.bonus || 0)).toLocaleString('en-US') : '-';
+            const rssShort = site.last_rss_status === 'ok'
+                ? ('正常(' + (site.last_rss_count || 0) + ')')
+                : (site.last_rss_status === 'error' ? '异常' : '未跑');
+            const cardTitleAttr = '分享率 ' + ratioTxt + ' · 做种 ' + (st.seeding || 0) + ' · 魔力 ' + bonusTxt + ' · RSS ' + rssShort;
+            const isToggling = state.ptTogglingProxyIDs.has(site.id);
+
+            return '<article class="pt-mp-card' + (site.enabled ? '' : ' is-disabled') + '" data-sc-pt-card-id="' + escapeHTML(site.id) + '" tabindex="0" role="button" aria-label="查看或编辑站点 ' + escapeHTML(site.name) + '" title="' + escapeHTML(cardTitleAttr) + '">'
+                + '<div class="pt-mp-card-hover-tip" aria-hidden="true">'
+                + '<span>分享率 ' + escapeHTML(ratioTxt) + '</span>'
+                + '<span>做种 ' + escapeHTML(st.seeding || 0) + '</span>'
+                + '<span>魔力 ' + escapeHTML(bonusTxt) + '</span>'
+                + '<span>RSS ' + escapeHTML(rssShort) + '</span>'
+                + '</div>'
+                + '<div class="pt-mp-card-top">'
+                + '<div class="pt-mp-card-ident">'
+                + '<div class="pt-mp-avatar ' + mono.colorClass + '">'
+                + '<span class="pt-mp-avatar-fallback" aria-hidden="true">' + escapeHTML(mono.letter) + '</span>'
+                + iconImgHTML
+                + '</div>'
+                + '<div class="pt-mp-card-title-wrap">'
+                + '<span class="pt-mp-card-name">' + escapeHTML(site.name) + '</span>'
+                + unreadHTML
+                + '</div>'
+                + '</div>'
+                + '<button type="button" class="pt-mp-proxy-btn ' + (site.proxy_enabled ? 'is-on' : 'is-off') + '" data-sc-pt-proxy-toggle="' + escapeHTML(site.id) + '" aria-pressed="' + (site.proxy_enabled ? 'true' : 'false') + '" aria-label="' + (site.proxy_enabled ? '关闭代理' : '开启代理') + '" title="' + (site.proxy_enabled ? '代理已开启，点击关闭' : '直连模式，点击开启代理') + '"' + (isToggling ? ' disabled' : '') + '>'
+                + proxyIconSVG(Boolean(site.proxy_enabled))
+                + '</button>'
+                + '</div>'
+                + '<div class="pt-mp-card-url-row">' + urlHTML + '</div>'
+                + '<div class="pt-mp-traffic">'
+                + '<div class="pt-mp-traffic-row">'
+                + '<span class="pt-mp-traffic-label"><span class="pt-mp-arrow pt-mp-arrow--up" aria-hidden="true">↑</span><span class="pt-mp-traffic-val">' + escapeHTML(formatPTTrafficBytes(upBytes)) + '</span></span>'
+                + '<span class="pt-mp-bar-track" aria-hidden="true"><span class="pt-mp-bar-fill pt-mp-bar-fill--up" style="--pt-bar-w:' + escapeHTML(upPct) + '%"></span></span>'
+                + '</div>'
+                + '<div class="pt-mp-traffic-row">'
+                + '<span class="pt-mp-traffic-label"><span class="pt-mp-arrow pt-mp-arrow--down" aria-hidden="true">↓</span><span class="pt-mp-traffic-val">' + escapeHTML(formatPTTrafficBytes(downBytes)) + '</span></span>'
+                + '<span class="pt-mp-bar-track" aria-hidden="true"><span class="pt-mp-bar-fill pt-mp-bar-fill--down" style="--pt-bar-w:' + escapeHTML(downPct) + '%"></span></span>'
+                + '</div>'
+                + '</div>'
+                + '</article>';
         }).join('');
+    }
+
+    async function togglePTSiteProxy(site, btnEl) {
+        if (!site || !site.id || state.ptTogglingProxyIDs.has(site.id)) return;
+        const nextProxy = !Boolean(site.proxy_enabled);
+        state.ptTogglingProxyIDs.add(site.id);
+        if (btnEl) btnEl.disabled = true;
+        let needRerender = false;
+        try {
+            const res = await apiFetch('/pt/sites/' + site.id, {
+                method: 'PUT',
+                body: { proxy_enabled: nextProxy },
+            });
+            const updated = res.data || Object.assign({}, site, { proxy_enabled: nextProxy });
+            state.ptSites = state.ptSites.map(s => (s.id === site.id ? updated : s));
+            state.ptSitesSummary = null;
+            needRerender = true;
+            notify('success', nextProxy ? '已开启站点代理' : '已关闭站点代理', site.name);
+        } catch (err) {
+            notify('error', '切换代理状态失败', err.message);
+        } finally {
+            state.ptTogglingProxyIDs.delete(site.id);
+            if (needRerender) {
+                renderPTSitesSummary();
+                renderPTSitesGrid();
+            } else {
+                const grid = byId('sc-pt-sites-grid');
+                if (grid && typeof grid.querySelector === 'function') {
+                    const liveBtn = grid.querySelector('[data-sc-pt-proxy-toggle="' + String(site.id) + '"]');
+                    if (liveBtn) liveBtn.disabled = false;
+                }
+            }
+            if (btnEl) btnEl.disabled = false;
+        }
+    }
+
+    async function syncMPFromPopover() {
+        const includeInactive = Boolean(byId('sc-pt-sync-include-inactive') && byId('sc-pt-sync-include-inactive').checked);
+        const forceIcons = Boolean(byId('sc-pt-sync-force-icons') && byId('sc-pt-sync-force-icons').checked);
+        const btn = byId('sc-btn-pt-sync-mp-now');
+        if (btn) btn.disabled = true;
+        try {
+            const res = await apiFetch('/pt/import-mp-sites', {
+                method: 'POST',
+                body: {
+                    mode: 'api',
+                    include_inactive: includeInactive,
+                    sync_stats: true,
+                    sync_icons: true,
+                    force_icons: forceIcons,
+                },
+            });
+            const d = res.data || {};
+            closePTMPSyncPopover();
+            notify(
+                'success',
+                'MoviePilot 同步完成',
+                '新增 ' + (d.added || 0) + ' · 更新 ' + (d.updated || 0) + ' · 数据 ' + (d.stats_synced || 0) + ' · 图标 ' + (d.icons_synced || 0)
+            );
+            await Promise.all([loadPTSites(), loadPTSnapshots()]);
+        } catch (err) {
+            notify('error', '从 MP 同步失败', err.message);
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    async function refreshPTSitesData(siteId) {
+        const btn = siteId ? byId('sc-btn-pt-modal-refresh') : byId('sc-btn-pt-refresh-sites');
+        if (btn) btn.disabled = true;
+        try {
+            const res = await apiFetch('/pt/mp-snapshot/sync', {
+                method: 'POST',
+                body: {
+                    site_id: Number(siteId || 0),
+                    sync_icons: true,
+                    force_icons: Boolean(siteId > 0),
+                },
+            });
+            const d = res.data || {};
+            state.ptSnapshots = Array.isArray(d.items) ? d.items : state.ptSnapshots;
+            renderPTSnapshots(d);
+            await loadPTSites();
+            notify('success', siteId ? '站点数据已刷新' : 'PT 站点数据与图标已刷新', '快照 ' + (d.total || 0) + ' 站 · 新图标 ' + (d.icons_synced || 0));
+        } catch (err) {
+            // Even if MP isn't configured, still refresh local site list so button stays useful.
+            await loadPTSites();
+            notify('warning', 'MP 快照未更新，已刷新本地站点', err.message);
+        } finally {
+            if (btn) btn.disabled = false;
+        }
     }
 
     function getSearchablePTSites() {
@@ -3128,13 +3580,74 @@
         return null;
     }
 
+    function renderPTSiteModalStatsBanner(site) {
+        const banner = byId('sc-pt-site-stats-banner');
+        const editActions = byId('sc-pt-site-modal-edit-actions');
+        const toggleBtn = byId('sc-btn-pt-modal-toggle');
+        const isEdit = Boolean(site && site.id);
+        if (editActions) editActions.classList.toggle('hidden', !isEdit);
+        if (toggleBtn && isEdit) {
+            toggleBtn.innerHTML = '<span>' + (site.enabled ? '停用' : '启用') + '</span>';
+        }
+        if (!banner) return;
+        if (!isEdit) {
+            banner.classList.add('hidden');
+            banner.innerHTML = '';
+            return;
+        }
+        const st = site.stats || {};
+        const mono = siteMonogramInfo(site);
+        const hasIcon = Boolean(site.has_icon && site.icon_url && String(site.icon_url).startsWith('/api/subscription-center/pt/sites/'));
+        const iconHTML = hasIcon
+            ? '<img class="pt-mp-avatar-img" src="' + escapeHTML(site.icon_url) + '" alt="" onload="this.parentElement&&this.parentElement.classList.add(\'has-loaded-img\')" onerror="this.onerror=null;this.remove()">'
+            : '';
+        const ratioTxt = st.has_data ? (st.ratio_infinite ? '∞' : Number(st.ratio || 0).toFixed(2)) : '-';
+        const bonusTxt = st.has_data ? Math.round(Number(st.bonus || 0)).toLocaleString('en-US') : '-';
+        const seedingTxt = st.has_data ? (String(st.seeding || 0) + ' · ' + formatPTTrafficBytes(st.seeding_size_bytes)) : '-';
+        const levelUserTxt = [st.user_level, st.username].filter(Boolean).join(' · ') || '-';
+        const syncedTxt = st.updated_at_remote || (st.synced_at ? st.synced_at.slice(0, 19).replace('T', ' ') : '未同步');
+        const rssTxt = site.last_rss_status === 'ok'
+            ? ('正常 · ' + (site.last_rss_count || 0) + ' 条')
+            : (site.last_rss_status === 'error' ? ('失败: ' + (site.last_rss_error || '错误')) : '未运行');
+
+        banner.classList.remove('hidden');
+        banner.innerHTML = ''
+            + '<div class="pt-mp-modal-stats-head">'
+            + '<div class="pt-mp-modal-stats-ident">'
+            + '<div class="pt-mp-avatar ' + mono.colorClass + '"><span class="pt-mp-avatar-fallback" aria-hidden="true">' + escapeHTML(mono.letter) + '</span>' + iconHTML + '</div>'
+            + '<div class="min-w-0">'
+            + '<div class="pt-mp-modal-stats-title">' + escapeHTML(site.name) + '</div>'
+            + '<div class="pt-mp-modal-stats-domain">' + escapeHTML(site.domain) + ' · ' + escapeHTML(site.adapter_type) + '</div>'
+            + '</div>'
+            + '</div>'
+            + '<div class="flex flex-wrap items-center gap-1.5">'
+            + (site.enabled ? '<span class="sc-chip sc-chip-success">已启用</span>' : '<span class="sc-chip sc-chip-neutral">已停用</span>')
+            + (site.proxy_enabled ? '<span class="sc-chip sc-chip-indigo">走代理</span>' : '<span class="sc-chip sc-chip-neutral">直连</span>')
+            + (site.has_rss_url ? '<span class="sc-chip sc-chip-success">RSS 已配置</span>' : '')
+            + (site.has_cookie ? '<span class="sc-chip sc-chip-primary">Cookie 已配置</span>' : '')
+            + (site.has_api_key ? '<span class="sc-chip sc-chip-primary">API Key 已配置</span>' : '')
+            + '</div>'
+            + '</div>'
+            + '<div class="pt-mp-modal-stats-grid">'
+            + '<div class="pt-mp-stat-cell"><div class="pt-mp-stat-k">上传量</div><div class="pt-mp-stat-v pt-mp-stat-v--up">↑ ' + escapeHTML(formatPTTrafficBytes(st.upload_bytes)) + '</div></div>'
+            + '<div class="pt-mp-stat-cell"><div class="pt-mp-stat-k">下载量</div><div class="pt-mp-stat-v pt-mp-stat-v--down">↓ ' + escapeHTML(formatPTTrafficBytes(st.download_bytes)) + '</div></div>'
+            + '<div class="pt-mp-stat-cell"><div class="pt-mp-stat-k">分享率</div><div class="pt-mp-stat-v">' + escapeHTML(ratioTxt) + '</div></div>'
+            + '<div class="pt-mp-stat-cell"><div class="pt-mp-stat-k">魔力值</div><div class="pt-mp-stat-v">' + escapeHTML(bonusTxt) + '</div></div>'
+            + '<div class="pt-mp-stat-cell"><div class="pt-mp-stat-k">做种数 & 体积</div><div class="pt-mp-stat-v">' + escapeHTML(seedingTxt) + '</div></div>'
+            + '<div class="pt-mp-stat-cell"><div class="pt-mp-stat-k">等级 / 用户名</div><div class="pt-mp-stat-v" title="' + escapeHTML(levelUserTxt) + '">' + escapeHTML(levelUserTxt) + '</div></div>'
+            + '<div class="pt-mp-stat-cell"><div class="pt-mp-stat-k">未读消息 / 同步</div><div class="pt-mp-stat-v" title="' + escapeHTML(syncedTxt) + '">' + escapeHTML(st.message_unread || 0) + ' · ' + escapeHTML(syncedTxt) + '</div></div>'
+            + '<div class="pt-mp-stat-cell"><div class="pt-mp-stat-k">最近 RSS 状态</div><div class="pt-mp-stat-v" title="' + escapeHTML(rssTxt) + '">' + escapeHTML(rssTxt) + '</div></div>'
+            + '</div>';
+    }
+
     function openPTSiteModal(site) {
         const isEdit = Boolean(site && site.id);
+        state.editingPTSite = isEdit ? site : null;
         const setVal = (id, v) => { const el = byId(id); if (el) el.value = v == null ? '' : String(v); };
         const setChk = (id, v) => { const el = byId(id); if (el) el.checked = Boolean(v); };
         const setText = (id, v) => { const el = byId(id); if (el) el.textContent = v || ''; };
 
-        setText('sc-pt-site-modal-title', isEdit ? ('编辑 PT 站点 · ' + site.name) : '新增 PT 站点');
+        setText('sc-pt-site-modal-title', isEdit ? ('站点详情与编辑 · ' + site.name) : '新增 PT 站点');
         setVal('sc-pt-f-id', isEdit ? site.id : '');
         setVal('sc-pt-f-name', isEdit ? site.name : '');
         setVal('sc-pt-f-adapter', isEdit ? site.adapter_type : 'nexusphp');
@@ -3153,6 +3666,7 @@
         setChk('sc-pt-f-rss-enabled', isEdit ? site.rss_enabled : true);
         setChk('sc-pt-f-search-enabled', isEdit ? site.search_enabled : true);
         setChk('sc-pt-f-proxy-enabled', isEdit ? site.proxy_enabled : false);
+        renderPTSiteModalStatsBanner(isEdit ? site : null);
         openModal('sc-pt-site-modal');
     }
 
@@ -3182,22 +3696,53 @@
                 notify('success', 'PT 站点已创建', '');
             }
             closeModal('sc-pt-site-modal');
+            state.editingPTSite = null;
             loadPTSites();
         } catch (err) {
             notify('error', '保存站点失败', err.message);
         }
     }
 
-    async function togglePTSiteEnabled(site) {
+    async function togglePTSiteEnabled(site, fromModal) {
         try {
-            await apiFetch('/pt/sites/' + site.id, {
+            const res = await apiFetch('/pt/sites/' + site.id, {
                 method: 'PUT',
                 body: { enabled: !site.enabled },
             });
             notify('success', site.enabled ? '已停用站点' : '已启用站点', site.name);
+            if (fromModal && res && res.data) {
+                state.editingPTSite = res.data;
+                const enabledChk = byId('sc-pt-f-enabled');
+                if (enabledChk) enabledChk.checked = Boolean(res.data.enabled);
+                renderPTSiteModalStatsBanner(res.data);
+            }
             loadPTSites();
         } catch (err) {
             notify('error', '切换站点状态失败', err.message);
+        }
+    }
+
+    async function deletePTSite(site, closeAfter) {
+        if (!site || !site.id) return false;
+        const ok = await confirmAction({
+            type: 'danger',
+            title: '删除 PT 站点',
+            message: '确认删除 PT 站点「' + site.name + '」吗？',
+            confirmText: '确认删除',
+        });
+        if (!ok) return false;
+        try {
+            await apiFetch('/pt/sites/' + site.id, { method: 'DELETE' });
+            notify('success', 'PT 站点已删除', site.name);
+            if (closeAfter) {
+                closeModal('sc-pt-site-modal');
+                state.editingPTSite = null;
+            }
+            loadPTSites();
+            return true;
+        } catch (err) {
+            notify('error', '删除站点失败', err.message);
+            return false;
         }
     }
 
@@ -3247,15 +3792,20 @@
     }
 
     async function importMPSites() {
+        const includeInactive = Boolean(byId('sc-pt-mp-include-inactive') && byId('sc-pt-mp-include-inactive').checked);
         const payload = state.ptMPMode === 'api'
             ? {
                 mode: 'api',
                 base_url: (byId('sc-pt-mp-base-url') && byId('sc-pt-mp-base-url').value.trim()) || '',
                 token: (byId('sc-pt-mp-token') && byId('sc-pt-mp-token').value.trim()) || '',
+                include_inactive: includeInactive,
+                sync_stats: true,
+                sync_icons: true,
             }
             : {
                 mode: 'json',
                 raw_json: (byId('sc-pt-mp-raw-json') && byId('sc-pt-mp-raw-json').value) || '',
+                include_inactive: includeInactive,
             };
         try {
             const res = await apiFetch('/pt/import-mp-sites', { method: 'POST', body: payload });
@@ -3265,11 +3815,14 @@
                 box.classList.remove('hidden');
                 box.innerHTML = '<div class="font-bold">导入完成：新增 ' + escapeHTML(d.added || 0)
                     + ' · 更新 ' + escapeHTML(d.updated || 0)
-                    + ' · 跳过 ' + escapeHTML(d.skipped || 0) + '</div>';
+                    + ' · 跳过 ' + escapeHTML(d.skipped || 0)
+                    + (d.icons_synced ? (' · 图标 ' + escapeHTML(d.icons_synced)) : '')
+                    + '</div>';
             }
             if (byId('sc-pt-mp-token')) byId('sc-pt-mp-token').value = '';
             notify('success', 'MP PT 站点导入完成', '新增 ' + (d.added || 0) + '，更新 ' + (d.updated || 0));
             loadPTSites();
+            loadPTSnapshots();
         } catch (err) {
             notify('error', '导入 PT 站点失败', err.message);
         }
@@ -3295,6 +3848,7 @@
             state.ptSnapshots = Array.isArray(d.items) ? d.items : [];
             if (byId('sc-pt-snap-token')) byId('sc-pt-snap-token').value = '';
             renderPTSnapshots(d);
+            await loadPTSites();
             notify('success', 'MP 站点快照已同步', '共 ' + state.ptSnapshots.length + ' 个站点');
         } catch (err) {
             notify('error', '同步 MP 快照失败', err.message);
@@ -5988,6 +6542,19 @@
         loadPTConfig,
         savePTConfig,
         loadPTSites,
+        renderPTSitesGrid,
+        renderPTSitesSummary,
+        formatPTTrafficBytes,
+        computePTTrafficBarPct,
+        siteMonogramInfo,
+        filterAndSortPTSites,
+        setPTSitesFilter,
+        setPTSitesSearch,
+        setPTSitesSort,
+        togglePTSiteProxy,
+        syncMPFromPopover,
+        refreshPTSitesData,
+        deletePTSite,
         loadPTSubscriptionOptions,
         openPTSiteModal,
         syncPTSiteSelectionUI,

@@ -139,6 +139,7 @@ func TestSubscriptionCenterAuthAndPortalIsolation(t *testing.T) {
 		{http.MethodPut, "/api/subscription-center/pt/sites/1"},
 		{http.MethodDelete, "/api/subscription-center/pt/sites/1"},
 		{http.MethodPost, "/api/subscription-center/pt/sites/1/test"},
+		{http.MethodGet, "/api/subscription-center/pt/sites/1/icon"},
 		{http.MethodPost, "/api/subscription-center/pt/import-mp-sites"},
 		{http.MethodGet, "/api/subscription-center/pt/mp-snapshot"},
 		{http.MethodPost, "/api/subscription-center/pt/mp-snapshot/sync"},
@@ -173,7 +174,7 @@ func TestSubscriptionCenterAuthAndPortalIsolation(t *testing.T) {
 	}
 
 	// 2. Portal listener MUST NEVER expose /api/subscription-center/* or /subscriptions (404).
-	for _, path := range []string{"/subscriptions", "/api/subscription-center/contents", "/api/subscription-center/gaps/series-1/promote", "/api/subscription-center/rule-templates", "/api/subscription-center/popular/charts", "/api/subscription-center/popular/charts/toggle", "/api/subscription-center/popular/charts/sync", "/api/subscription-center/pt/config", "/api/subscription-center/pt/sites", "/api/subscription-center/pt/history", "/api/subscription-center/providers", "/api/subscription-center/providers/snapshots"} {
+	for _, path := range []string{"/subscriptions", "/api/subscription-center/contents", "/api/subscription-center/gaps/series-1/promote", "/api/subscription-center/rule-templates", "/api/subscription-center/popular/charts", "/api/subscription-center/popular/charts/toggle", "/api/subscription-center/popular/charts/sync", "/api/subscription-center/pt/config", "/api/subscription-center/pt/sites", "/api/subscription-center/pt/sites/1/icon", "/api/subscription-center/pt/history", "/api/subscription-center/providers", "/api/subscription-center/providers/snapshots"} {
 		req := httptest.NewRequest(http.MethodGet, "http://portal.local"+path, nil)
 		rec := httptest.NewRecorder()
 		portalHandler.ServeHTTP(rec, req)

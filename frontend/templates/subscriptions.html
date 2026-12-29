@@ -5,7 +5,7 @@
 
 {% block head %}
 <link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261223-full">
-<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v6">
+<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v7">
 {% endblock %}
 
 {% block content %}
@@ -793,43 +793,81 @@
             </div>
         </div>
 
-        <!-- 2. PT Sites Management -->
-        <div class="apple-card sc-card space-y-3">
-            <div class="sc-card-head">
-                <div class="sc-card-title-wrap">
+        <!-- 2. PT Sites Management (MoviePilot-Style Dense Card Wall) -->
+        <div id="sc-pt-sites-card" class="apple-card sc-card space-y-3">
+            <div class="sc-card-head pt-mp-head">
+                <div class="sc-card-title-wrap pt-mp-title-wrap">
                     <span class="sc-card-icon sc-card-icon--blue"><i class="fa-solid fa-server"></i></span>
                     <div class="min-w-0">
-                        <h3 class="sc-card-title">PT 站点管理</h3>
-                        <p class="sc-card-sub">支持 NexusPHP、M-Team v2 API、通用 RSS/Atom 与 Torznab；所有明文凭据绝不回显</p>
+                        <div class="pt-mp-title-line">
+                            <h3 class="sc-card-title">PT 站点管理</h3>
+                            <div id="sc-pt-sites-summary" class="pt-mp-summary-pills" aria-live="polite">
+                                <span class="pt-mp-summary-pill">0 / 0 启用</span>
+                            </div>
+                        </div>
+                        <p class="sc-card-sub">支持 NexusPHP、M-Team v2 API、通用 RSS/Atom 与 Torznab；点击卡片查看详情与编辑，所有明文凭据绝不回显</p>
                     </div>
                 </div>
-                <div class="sc-card-actions">
+                <div class="sc-card-actions pt-mp-head-actions">
                     <button type="button" id="sc-btn-pt-refresh-sites" class="ra-head-btn ra-btn-sm">
-                        <i class="fa-solid fa-rotate text-xs"></i><span>刷新</span>
+                        <i class="fa-solid fa-rotate text-xs"></i><span>刷新数据</span>
                     </button>
-                    <button type="button" id="sc-btn-pt-open-mp-import" class="ra-act-btn ra-act-btn--violet">
-                        <i class="fa-solid fa-file-import"></i><span>从 MP 导入站点</span>
-                    </button>
+                    <div class="pt-mp-sync-wrap">
+                        <button type="button" id="sc-btn-pt-sync-mp-toggle" class="ra-act-btn ra-act-btn--violet" aria-expanded="false" aria-controls="sc-pt-mp-sync-popover">
+                            <i class="fa-solid fa-cloud-arrow-down"></i><span>从 MP 同步</span><i class="fa-solid fa-chevron-down pt-mp-sync-caret" aria-hidden="true"></i>
+                        </button>
+                        <div id="sc-pt-mp-sync-popover" class="pt-mp-sync-popover hidden" role="dialog" aria-label="MoviePilot 站点同步选项">
+                            <div class="pt-mp-sync-popover-title">从 MoviePilot 同步站点、数据与图标</div>
+                            <label class="sc-check-inline">
+                                <input id="sc-pt-sync-include-inactive" type="checkbox"><span>含停用站点</span>
+                            </label>
+                            <label class="sc-check-inline">
+                                <input id="sc-pt-sync-force-icons" type="checkbox"><span>强制刷新站点图标</span>
+                            </label>
+                            <div class="pt-mp-sync-popover-actions">
+                                <button type="button" id="sc-btn-pt-sync-mp-now" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
+                                    <i class="fa-solid fa-bolt text-xs"></i><span>立即同步</span>
+                                </button>
+                                <button type="button" id="sc-btn-pt-open-mp-import" class="ra-head-btn ra-btn-sm">
+                                    <i class="fa-solid fa-file-import text-xs"></i><span>JSON / 自定义</span>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
                     <button type="button" id="sc-btn-pt-add-site" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
                         <i class="fa-solid fa-plus text-xs"></i><span>新增站点</span>
                     </button>
                 </div>
             </div>
-            <div class="sc-table-wrap" data-app-table-scroll>
-                <table class="sc-table">
-                    <thead>
-                        <tr>
-                            <th>站点 / 域名 / 适配器</th>
-                            <th>凭据配置状态（脱敏）</th>
-                            <th>开关与优先级</th>
-                            <th>最近 RSS 状态</th>
-                            <th class="text-right">操作</th>
-                        </tr>
-                    </thead>
-                    <tbody id="sc-pt-sites-tbody">
-                        <tr><td colspan="5" class="text-center py-8 sc-muted">暂无 PT 站点，可手动新增或从 MoviePilot 导入</td></tr>
-                    </tbody>
-                </table>
+
+            <!-- Filter & Sort Toolbar -->
+            <div class="pt-mp-toolbar">
+                <div class="sc-search-wrap pt-mp-search-wrap">
+                    <i class="fa-solid fa-magnifying-glass sc-search-icon" aria-hidden="true"></i>
+                    <input id="sc-pt-sites-search" type="search" class="sc-input sc-input--sm sc-input--search" placeholder="搜索站点名称或域名...">
+                </div>
+                <div class="pt-mp-filter-chips" role="group" aria-label="站点状态筛选">
+                    <button type="button" class="pt-mp-filter-chip is-active" data-sc-pt-site-filter="all" aria-pressed="true">全部</button>
+                    <button type="button" class="pt-mp-filter-chip" data-sc-pt-site-filter="enabled" aria-pressed="false">已启用</button>
+                    <button type="button" class="pt-mp-filter-chip" data-sc-pt-site-filter="disabled" aria-pressed="false">已停用</button>
+                    <button type="button" class="pt-mp-filter-chip" data-sc-pt-site-filter="proxy" aria-pressed="false">走代理</button>
+                </div>
+                <div class="pt-mp-sort-wrap">
+                    <select id="sc-pt-sites-sort" class="sc-select sc-select--sm pt-mp-sort-select" aria-label="PT 站点排序">
+                        <option value="priority">按优先级</option>
+                        <option value="upload">按上传量</option>
+                        <option value="download">按下载量</option>
+                        <option value="ratio">按分享率</option>
+                        <option value="name">按名称</option>
+                    </select>
+                </div>
+            </div>
+
+            <!-- Dense Multi-Column MoviePilot-Style Site Card Wall -->
+            <div class="pt-mp-wall-shell">
+                <div id="sc-pt-sites-grid" class="pt-mp-grid">
+                    <div class="pt-mp-empty sc-muted">暂无 PT 站点，可手动新增或从 MoviePilot 同步</div>
+                </div>
             </div>
 
             <!-- Read-only MoviePilot Snapshot Collapsible -->
@@ -1446,6 +1484,8 @@
             </button>
         </header>
         <div class="sc-modal-body space-y-3">
+            <!-- Site Detail Stats Banner (Edit Mode Only) -->
+            <div id="sc-pt-site-stats-banner" class="pt-mp-modal-stats hidden"></div>
             <input type="hidden" id="sc-pt-f-id">
             <div class="sc-form-grid-2">
                 <div>
@@ -1517,9 +1557,25 @@
                 </label>
             </div>
         </div>
-        <footer class="ra-modal-foot sc-modal-foot" data-modal-actions>
-            <button type="button" class="ra-head-btn ra-btn-sm" data-sc-close-modal="sc-pt-site-modal">取消</button>
-            <button type="button" id="sc-btn-pt-save-site" class="ra-head-btn ra-head-btn--primary ra-btn-sm">保存站点</button>
+        <footer class="ra-modal-foot sc-modal-foot sc-modal-foot--split" data-modal-actions>
+            <div id="sc-pt-site-modal-edit-actions" class="sc-modal-foot-left hidden">
+                <button type="button" id="sc-btn-pt-modal-test" class="ra-act-btn ra-act-btn--slate">
+                    <i class="fa-solid fa-plug-circle-check"></i><span>测试连通</span>
+                </button>
+                <button type="button" id="sc-btn-pt-modal-refresh" class="ra-act-btn ra-act-btn--blue">
+                    <i class="fa-solid fa-rotate"></i><span>刷新此站数据</span>
+                </button>
+                <button type="button" id="sc-btn-pt-modal-toggle" class="ra-act-btn ra-act-btn--violet">
+                    <span>停用</span>
+                </button>
+                <button type="button" id="sc-btn-pt-modal-delete" class="ra-act-btn ra-act-btn--rose" data-action-tone="danger">
+                    <i class="fa-solid fa-trash"></i><span>删除</span>
+                </button>
+            </div>
+            <div class="sc-modal-foot-right">
+                <button type="button" class="ra-head-btn ra-btn-sm" data-sc-close-modal="sc-pt-site-modal">取消</button>
+                <button type="button" id="sc-btn-pt-save-site" class="ra-head-btn ra-head-btn--primary ra-btn-sm">保存</button>
+            </div>
         </footer>
     </div>
 </div>
@@ -1565,6 +1621,9 @@
                     </div>
                 </div>
             </div>
+            <label class="sc-check-inline">
+                <input id="sc-pt-mp-include-inactive" type="checkbox"><span>含停用站点（将 MP 已停用站点导入为停用状态）</span>
+            </label>
             <div id="sc-pt-mp-import-result" class="hidden sc-surface-tonal text-xs"></div>
         </div>
         <footer class="ra-modal-foot sc-modal-foot" data-modal-actions>
@@ -1726,6 +1785,6 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v7"></script>
+<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v8"></script>
 <script src="/static/js/pt-custom-rss.js?v={{ asset_version }}-crss-v1"></script>
 {% endblock %}
