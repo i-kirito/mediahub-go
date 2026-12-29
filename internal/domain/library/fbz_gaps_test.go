@@ -397,14 +397,20 @@ func TestResolveGapSeriesMetadataRespectsActiveModeAndFiltersIgnored(t *testing.
 	ctx := context.Background()
 
 	// 1. fbz_native mode: local ignored gap_records row (S01E01 status=1) MUST NOT shadow FBZ active S02E03 gap;
-	// whole-series ignore or gap_perfect_series MUST exclude the series (ErrNotFound).
+	// whole-series ignore, completed gap_autofill_state, and expired FBZ cache TTL MUST be respected via fbzGaps.
+	var fbzRemoved atomic.Bool
 	fbzServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/admin/missing-episodes/summary":
 			fmt.Fprint(w, `{"totalMissing":2,"affectedSeriesCount":2,"libraries":[{"id":"L1","name":"TV"}]}`)
 		case "/api/admin/missing-episodes":
+			if fbzRemoved.Load() {
+				fmt.Fprint(w, `{"items":[]}`)
+				return
+			}
 			fmt.Fprint(w, `{"items":[
 				{"seriesId":"S-FBZ","seriesTitle":"Severance","seasonNumber":2,"episodeNumber":3,"status":"missing","tmdbId":95396},
+				{"seriesId":"S-FBZ-DONE","seriesTitle":"DoneFBZ","seasonNumber":1,"episodeNumber":2,"status":"missing","tmdbId":95398},
 				{"seriesId":"S-FBZ-IGN","seriesTitle":"IgnoredFBZ","seasonNumber":1,"episodeNumber":1,"status":"missing","tmdbId":95397}
 			]}`)
 		default:
@@ -413,9 +419,11 @@ func TestResolveGapSeriesMetadataRespectsActiveModeAndFiltersIgnored(t *testing.
 	}))
 	defer fbzServer.Close()
 
+	now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
 	mgr := openTestDB(t)
 	svc := NewService(
 		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithClock(func() time.Time { return now }),
 		WithFBZMissingClient(emby.NewClient(fbzServer.URL+"/emby", "fixture-key", 0)),
 	)
 	if err := svc.EnsureSchema(ctx); err != nil {
@@ -424,12 +432,15 @@ func TestResolveGapSeriesMetadataRespectsActiveModeAndFiltersIgnored(t *testing.
 	if err := svc.saveGapSettings(ctx, map[string]any{"gap_data_source": "fbz_native"}); err != nil {
 		t.Fatal(err)
 	}
-	// Seed a local ignored episode row for S-FBZ (S01E01 status=1) AND a whole-series ignore for S-FBZ-IGN.
+	// Seed a local ignored episode row for S-FBZ (S01E01 status=1), a whole-series ignore for S-FBZ-IGN,
+	// and a completed autofill state for S-FBZ-DONE S01E02.
 	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `
 		INSERT INTO gap_records (series_id, series_name, tmdb_id, season_number, episode_number, status, created_at)
 		VALUES
 			('S-FBZ', 'StaleLocalName', '111', 1, 1, 1, '2026-12-29T00:00:00Z'),
 			('S-FBZ-IGN', 'IgnoredFBZ', '95397', -1, -1, 1, '2026-12-29T00:00:00Z');
+		INSERT INTO gap_autofill_state (series_id, season_number, episode_number, status, updated_at)
+		VALUES ('S-FBZ-DONE', 1, 2, 'completed', 1798500000);
 	`); err != nil {
 		t.Fatal(err)
 	}
@@ -443,6 +454,15 @@ func TestResolveGapSeriesMetadataRespectsActiveModeAndFiltersIgnored(t *testing.
 	}
 	if _, err := svc.ResolveGapSeriesMetadata(ctx, "S-FBZ-IGN", 0); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("fbz_native whole-series ignored must return ErrNotFound, got %v", err)
+	}
+	if _, err := svc.ResolveGapSeriesMetadata(ctx, "S-FBZ-DONE", 0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("fbz_native completed autofill episode must return ErrNotFound, got %v", err)
+	}
+	// Advance clock past fbzCacheTTL after FBZ clears gaps -> expired cache MUST refresh and return ErrNotFound.
+	fbzRemoved.Store(true)
+	now = now.Add(fbzCacheTTL + time.Second)
+	if _, err := svc.ResolveGapSeriesMetadata(ctx, "S-FBZ", 0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expired FBZ cache must refresh and return ErrNotFound once gaps are gone, got %v", err)
 	}
 
 	// 2. self_scan mode: ignored (status=1), completed (status=2), whole-series ignored, and gap_perfect_series

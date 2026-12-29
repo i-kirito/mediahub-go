@@ -1095,6 +1095,74 @@ func TestGapConfigCIDJSONDecodeAndPreUnlockValidation(t *testing.T) {
 	if err != nil || cid != "100" || fromGap {
 		t.Fatalf("valid fallback CID 100 should pass validation, got cid=%q fromGap=%v err=%v", cid, fromGap, err)
 	}
+
+	// 7. P1-1: Locked non-HDHive resourcehub candidate with valid share CID ("100") but INVALID offline CID
+	// ("离线:bad-off-cid" when auto_offline=true) MUST be rejected BEFORE calling site Unlock (0 unlocks).
+	var siteUnlockCount atomic.Int32
+	siteHub := resourcehub.NewService(
+		resourcehub.WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, secretKey),
+	)
+	siteHub.RegisterProvider(&stubLockableRHProvider{key: "framehdr", onUnlock: func() { siteUnlockCount.Add(1) }})
+	if err := siteHub.EnsureSchema(ctx); err != nil {
+		t.Fatalf("siteHub schema: %v", err)
+	}
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `UPDATE resource_provider_configs SET enabled = 1, max_credit = 50 WHERE provider_key = 'framehdr'`); err != nil {
+		t.Fatalf("enable framehdr: %v", err)
+	}
+	if _, err := pluginsSvc.SavePluginConfig(ctx, "cloud115", map[string]any{
+		"dry_run":         false,
+		"target_cid":      "100",
+		"auto_offline":    true,
+		"offline_folders": "离线:bad-off-cid",
+	}, "test"); err != nil {
+		t.Fatalf("save cloud115 invalid offline_folders: %v", err)
+	}
+	siteAdapter := unifiedSubscriptionAdapter{hub: siteHub, plugins: pluginsSvc, library: libSvc, db: mgr.MediaHub.Reader}
+	_, err = siteAdapter.transfer(ctx, subscription.TransferRequest{
+		GapSeriesID:  "s-locked-bad-offline",
+		Automatic:    true,
+		Subscription: sub,
+		Candidate: subscription.SearchCandidate{
+			Provider:     "framehdr",
+			Slug:         "framehdr:locked-1",
+			Title:        "测试剧 S01E01",
+			Episodes:     []int{1},
+			Locked:       true,
+			UnlockPoints: 5,
+		},
+	})
+	if err == nil {
+		t.Fatalf("expected locked candidate with invalid offline target CID to fail before unlock")
+	}
+	if siteUnlockCount.Load() != 0 {
+		t.Fatalf("site Unlock MUST NOT be called when offline target CID is invalid, got siteUnlockCount=%d", siteUnlockCount.Load())
+	}
+}
+
+type stubLockableRHProvider struct {
+	key      string
+	onUnlock func()
+}
+
+func (p *stubLockableRHProvider) Key() string         { return p.key }
+func (p *stubLockableRHProvider) DisplayName() string { return "StubSite" }
+func (p *stubLockableRHProvider) Capabilities() resourcehub.Capabilities {
+	return resourcehub.Capabilities{Search: true, Unlock: true}
+}
+func (p *stubLockableRHProvider) Ping(_ context.Context, _ resourcehub.ProviderConfig) (*resourcehub.PingResult, error) {
+	return &resourcehub.PingResult{Provider: p.key, OK: true, Status: "ok"}, nil
+}
+func (p *stubLockableRHProvider) Checkin(_ context.Context, _ resourcehub.ProviderConfig) (*resourcehub.CheckinResult, error) {
+	return &resourcehub.CheckinResult{Provider: p.key, OK: true}, nil
+}
+func (p *stubLockableRHProvider) Search(_ context.Context, _ resourcehub.ProviderConfig, _ resourcehub.SearchQuery) (*resourcehub.SearchResult, error) {
+	return &resourcehub.SearchResult{Provider: p.key}, nil
+}
+func (p *stubLockableRHProvider) Unlock(_ context.Context, _ resourcehub.ProviderConfig, _ resourcehub.UnlockRequest) (*resourcehub.UnlockResult, error) {
+	if p.onUnlock != nil {
+		p.onUnlock()
+	}
+	return &resourcehub.UnlockResult{OK: true, URL: "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, nil
 }
 
 type stubHDHiveUnlockCounter struct {
@@ -1172,8 +1240,9 @@ func TestResourceHubGapCoverageRequiresPositiveTitleOrTMDBMatch(t *testing.T) {
 		}
 	}
 
-	// 5. P1-2 strict full-name match: target "Dark" MUST reject prefix collision "Dark Matter S01E01 2024 2160p WEB-DL"
-	// (even with matching/unset year) and accept "Dark S01E01 2017 1080p BluRay".
+	// 5. P1-2 strict full-name match: target "Dark" MUST reject prefix/in-word collisions
+	// ("Dark Isolation S01E01 2024 1080p", "Dark Matter S01E01 2024 2160p WEB-DL")
+	// and accept exact base title releases including "Dark.S01E01.2017.BD.ISO".
 	qDark := resources.Query{
 		Title:    "Dark",
 		TMDBID:   70523,
@@ -1181,6 +1250,7 @@ func TestResourceHubGapCoverageRequiresPositiveTitleOrTMDBMatch(t *testing.T) {
 		Episodes: []int{1},
 	}
 	for _, badTitle := range []string{
+		"Dark Isolation S01E01 2024 1080p",
 		"Dark Matter S01E01 2024 2160p WEB-DL",
 		"Dark Matter S01E01 2017 1080p BluRay",
 		"Darkness S01E01 2017 1080p",
@@ -1192,10 +1262,15 @@ func TestResourceHubGapCoverageRequiresPositiveTitleOrTMDBMatch(t *testing.T) {
 			t.Fatalf("target Dark must reject %q, got eps=%v ok=%v", badTitle, eps, ok)
 		}
 	}
-	if eps, ok := adapter.gapCoverage(qDark, "sidhub", map[string]any{
-		"slug":  "sidhub:dark-right",
-		"title": "Dark S01E01 2017 1080p BluRay",
-	}); !ok || len(eps) != 1 || eps[0] != 1 {
-		t.Fatalf("target Dark must accept exact base title release, got eps=%v ok=%v", eps, ok)
+	for _, goodTitle := range []string{
+		"Dark S01E01 2017 1080p BluRay",
+		"Dark.S01E01.2017.BD.ISO",
+	} {
+		if eps, ok := adapter.gapCoverage(qDark, "sidhub", map[string]any{
+			"slug":  "sidhub:dark-right",
+			"title": goodTitle,
+		}); !ok || len(eps) != 1 || eps[0] != 1 {
+			t.Fatalf("target Dark must accept %q, got eps=%v ok=%v", goodTitle, eps, ok)
+		}
 	}
 }

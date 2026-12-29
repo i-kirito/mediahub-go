@@ -999,3 +999,71 @@ func TestCreateOfflineTask_ErrOfflineTaskAlreadyExistsSentinelAndErrno10008(t *t
 		})
 	}
 }
+
+func TestCloud115IsDirStrictlyEmpty(t *testing.T) {
+	const testCookie = "UID=strict_uid; CID=strict_cid; SEID=strict_seid"
+	var respBody atomic.Value
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(respBody.Load().(string)))
+	}))
+	defer srv.Close()
+
+	c, err := NewClientWithOptions(Options{
+		Cookie:   testCookie,
+		BaseURL:  srv.URL,
+		Throttle: throttle.NewBatchThrottle(throttle.Config{BatchSize: 100, BatchCooldown: time.Millisecond}),
+	})
+	if err != nil {
+		t.Fatalf("NewClientWithOptions: %v", err)
+	}
+
+	// 1. Canceled ctx MUST abort immediately with zero HTTP calls.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if empty, err := c.IsDirStrictlyEmpty(canceledCtx, "555"); !errors.Is(err, context.Canceled) || empty {
+		t.Fatalf("canceled ctx: empty=%v err=%v want false/context.Canceled", empty, err)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("canceled ctx must not issue HTTP request, hits=%d", hits.Load())
+	}
+
+	// 2. Strictly empty response (state=true, count=0, data=[]).
+	respBody.Store(`{"state":true,"count":0,"data":[]}`)
+	if empty, err := c.IsDirStrictlyEmpty(context.Background(), "555"); err != nil || !empty {
+		t.Fatalf("expected strictly empty true, got empty=%v err=%v", empty, err)
+	}
+
+	// 3. count > 0 MUST return non-empty even if data is empty.
+	respBody.Store(`{"state":true,"count":2,"data":[]}`)
+	if empty, err := c.IsDirStrictlyEmpty(context.Background(), "555"); err != nil || empty {
+		t.Fatalf("count>0 must return empty=false, got empty=%v err=%v", empty, err)
+	}
+
+	// 4. Malformed/bad entries inside data MUST return non-empty (NEVER silently skipped!).
+	for _, body := range []string{
+		`{"state":true,"count":0,"data":[{"broken":123}]}`,
+		`{"state":true,"count":0,"data":[123]}`,
+		`{"state":true,"count":0,"data":["bad-entry"]}`,
+	} {
+		respBody.Store(body)
+		if empty, err := c.IsDirStrictlyEmpty(context.Background(), "555"); err != nil || empty {
+			t.Fatalf("body %s must NOT report empty=true, got empty=%v err=%v", body, empty, err)
+		}
+	}
+
+	// 5. Missing count, non-array data, or state=false MUST fail closed (empty=false, err!=nil).
+	for _, body := range []string{
+		`{"state":true,"data":[]}`,
+		`{"state":true,"count":0,"data":"not-array"}`,
+		`{"state":false,"errno":99,"error":"failed","count":0,"data":[]}`,
+		`not-json`,
+	} {
+		respBody.Store(body)
+		if empty, err := c.IsDirStrictlyEmpty(context.Background(), "555"); err == nil || empty {
+			t.Fatalf("invalid body %s must fail closed, got empty=%v err=%v", body, empty, err)
+		}
+	}
+}

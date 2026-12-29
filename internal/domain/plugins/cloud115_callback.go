@@ -32,11 +32,11 @@ type Cloud115FolderDeleter interface {
 	DeleteFiles(ctx context.Context, parentCID string, fileIDs []string) error
 }
 
-// Cloud115FileLister is an optional capability interface on Cloud115Client that
-// lists all directory entries (both files and subdirectories) so empty-folder
-// cleanup never mistakes a file-only folder for an empty folder.
-type Cloud115FileLister interface {
-	ListFiles(ctx context.Context, cid string, limit int) ([]cloud115.FileEntry, error)
+// Cloud115StrictEmptyDirChecker is an optional capability interface on Cloud115Client
+// that verifies a directory is strictly empty directly against raw 115 API responses
+// (state == true && count == 0 && len(data) == 0, zero decode errors).
+type Cloud115StrictEmptyDirChecker interface {
+	IsDirStrictlyEmpty(ctx context.Context, cid string) (bool, error)
 }
 
 // IsDefinitePreSubmitTransferError reports whether err is a deterministic
@@ -393,11 +393,13 @@ func (s *Service) ResolveCloud115TMDBFolderCIDWithCreated(ctx context.Context, p
 }
 
 // CleanupEmptyCloud115Folder safely removes a folder that was newly created
-// during the current operation ONLY when the caller confirmed a definite
-// pre-submit failure AND a full directory listing (checking BOTH files and
-// subdirectories) proves files == 0 && subdirs == 0 && err == nil.
-// Pre-existing, non-empty, or unverifiable folders are never removed.
+// during the current operation ONLY when ctx is not canceled, the caller
+// confirmed a definite pre-submit failure, AND IsDirStrictlyEmpty confirms
+// (true, nil). Pre-existing, non-empty, or unverifiable folders are never removed.
 func (s *Service) CleanupEmptyCloud115Folder(ctx context.Context, parentCID, folderCID string) {
+	if ctx == nil || ctx.Err() != nil {
+		return
+	}
 	parentCID = strings.TrimSpace(parentCID)
 	folderCID = strings.TrimSpace(folderCID)
 	if s == nil || s.cloud115 == nil || !s.cloud115.Configured() || s.dryRun ||
@@ -408,22 +410,15 @@ func (s *Service) CleanupEmptyCloud115Folder(ctx context.Context, parentCID, fol
 	if !ok {
 		return
 	}
-	// Require full file+subdir listing capability; never rely on ListFolders alone.
-	fileLister, ok := s.cloud115.(Cloud115FileLister)
+	checker, ok := s.cloud115.(Cloud115StrictEmptyDirChecker)
 	if !ok {
 		return
 	}
-	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	entries, err := fileLister.ListFiles(cleanCtx, folderCID, 1)
-	if err != nil || len(entries) > 0 {
+	empty, err := checker.IsDirStrictlyEmpty(ctx, folderCID)
+	if err != nil || !empty || ctx.Err() != nil {
 		return
 	}
-	folders, fErr := s.cloud115.ListFolders(cleanCtx, folderCID)
-	if fErr != nil || len(folders) > 0 {
-		return
-	}
-	_ = deleter.DeleteFiles(cleanCtx, parentCID, []string{folderCID})
+	_ = deleter.DeleteFiles(ctx, parentCID, []string{folderCID})
 }
 
 // Cloud115CallbackTarget uses the plugin's default CID or its sole named

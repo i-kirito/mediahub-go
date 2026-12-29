@@ -3545,6 +3545,22 @@ func (a *Cloud115PluginAdapter) ListFiles(ctx context.Context, cid string, limit
 	return a.client.ListFiles(ctx, cid, limit)
 }
 
+func (a *Cloud115PluginAdapter) IsDirStrictlyEmpty(ctx context.Context, cid string) (bool, error) {
+	if !a.Configured() {
+		return false, cloud115.ErrNotConfigured
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	checker, ok := a.client.(interface {
+		IsDirStrictlyEmpty(ctx context.Context, cid string) (bool, error)
+	})
+	if !ok {
+		return false, cloud115.ErrNotConfigured
+	}
+	return checker.IsDirStrictlyEmpty(ctx, cid)
+}
+
 func (a *Cloud115PluginAdapter) CreateFolder(ctx context.Context, name, parentCID string) (string, error) {
 	if !a.Configured() {
 		return "", cloud115.ErrNotConfigured

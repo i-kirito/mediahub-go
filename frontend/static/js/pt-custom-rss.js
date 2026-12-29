@@ -985,6 +985,7 @@
     }
 
     async function loadTasks() {
+        if (typeof global !== 'undefined' && global.__EP_NAV_IS_ADMIN === false) return;
         state.loading = true;
         try {
             const [tasksResp, cfgResp, sitesResp] = await Promise.all([
@@ -1116,6 +1117,7 @@
     }
 
     function init() {
+        if (typeof global !== 'undefined' && global.__EP_NAV_IS_ADMIN === false) return;
         if (state.mounted) return;
         const root = byId('sc-pt-custom-rss-root');
         if (!root) return;

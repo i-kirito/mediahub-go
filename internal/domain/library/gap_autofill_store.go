@@ -46,26 +46,12 @@ func (s *Service) ResolveGapSeriesMetadata(ctx context.Context, seriesID string,
 	var activeRows []GapRecord
 
 	if s.nativeGaps(ctx) {
-		s.fbzCache.mu.Lock()
-		cached := slices.Clone(s.fbzCache.rows)
-		s.fbzCache.mu.Unlock()
-		var raw []GapRecord
-		for _, rec := range cached {
-			if rec.SeriesID == seriesID {
-				raw = append(raw, rec)
-			}
+		fbzRows, _, _, err := s.fbzGaps(ctx, false)
+		if err != nil {
+			return nil, err
 		}
-		if len(raw) == 0 && len(cached) == 0 {
-			if fbzRows, _, _, err := s.rawFBZGaps(ctx, false); err == nil {
-				for _, rec := range fbzRows {
-					if rec.SeriesID == seriesID {
-						raw = append(raw, rec)
-					}
-				}
-			}
-		}
-		for _, rec := range s.filterFBZIgnored(ctx, raw) {
-			if rec.Status == 0 && rec.SeasonNumber >= 0 && rec.EpisodeNumber > 0 {
+		for _, rec := range fbzRows {
+			if rec.SeriesID == seriesID && rec.Status == 0 && rec.SeasonNumber >= 0 && rec.EpisodeNumber > 0 {
 				activeRows = append(activeRows, rec)
 			}
 		}
@@ -116,7 +102,13 @@ func (s *Service) ResolveGapSeriesMetadata(ctx context.Context, seriesID string,
 				}
 			}
 		}
-		activeRows = s.filterFBZIgnored(ctx, raw)
+		filtered := s.filterFBZIgnored(ctx, raw)
+		if s.dbReader != nil && len(filtered) > 0 {
+			if states, stErr := s.gapAutoFillStates(ctx); stErr == nil {
+				filtered = slices.DeleteFunc(filtered, func(r GapRecord) bool { return states[episodeKey(r)].status == gapCompleted })
+			}
+		}
+		activeRows = filtered
 	}
 
 	if len(activeRows) == 0 {

@@ -3586,7 +3586,7 @@ test('Phase 2 regression: lazy-loaded 库内缺集 tab (24/page), promote/fill/i
           return { ok: true, json: async () => ({ status: 'success', data: { results: gapSeriesFixtures } }) };
         }
         if (url === '/api/gaps/auto-fill') {
-          return { ok: true, json: async () => ({ status: 'success', data: { jobs: [
+          return { ok: true, json: async () => ({ status: 'success', data: { enabled: true, jobs: [
             { series_id: 's-1', season_number: 1, status: 'waiting_library', provider: 'sidhub', episodes: [1, 2, 4] },
             { series_id: 's-2', season_number: 1, status: 'no_resource', provider: 'hdhive', cooldown_until: 1798500000, episodes: [1, 2, 4] },
           ] } }) };
@@ -3858,6 +3858,7 @@ test('Codex final audit regressions: P1-4 S00 promote disabled, P2-6 ignored pag
   const toasts = [];
   let failToggleAll = false;
   let failAutoFillStatusRead = false;
+  let autoFillReadMode = 'normal'; // normal | bad_json | missing_enabled
   let serverToggleEnabled = false;
   const gapSeries30 = Array.from({ length: 30 }, (_, idx) => ({
     series_id: 's-' + (idx + 1),
@@ -3890,6 +3891,12 @@ test('Codex final audit regressions: P1-4 S00 promote disabled, P2-6 ignored pag
         return { ok: true, json: async () => ({ status: 'success', data: { results: gapSeries30 } }) };
       }
       if (url === '/api/gaps/auto-fill') {
+        if (autoFillReadMode === 'bad_json') {
+          return { ok: true, status: 200, json: async () => { throw new SyntaxError('Unexpected token < in JSON'); } };
+        }
+        if (autoFillReadMode === 'missing_enabled') {
+          return { ok: true, status: 200, json: async () => ({ status: 'success', data: { jobs: [] } }) };
+        }
         return { ok: true, json: async () => ({ status: 'success', data: { enabled: serverToggleEnabled, jobs: [] } }) };
       }
       if (url === '/api/gaps/auto-fill/status') {
@@ -3980,4 +3987,17 @@ test('Codex final audit regressions: P1-4 S00 promote disabled, P2-6 ignored pag
   assert.equal(elements['sc-gaps-autofill-enabled'].checked, true, 'failed authoritative re-read must not fabricate false state');
   assert.equal(toasts.some(t => t.title.includes('已按后端状态刷新')), false, 'must not claim refreshed when re-read failed');
   assert.ok(toasts.some(t => t.type === 'warning' && t.title.includes('当前状态未知')), 'must warn user that current switch state is unknown');
+
+  // 6. P2-8b: HTTP 200 invalid JSON OR missing boolean enabled field MUST also refuse to claim refreshed or fabricate switch state.
+  failAutoFillStatusRead = false;
+  for (const mode of ['bad_json', 'missing_enabled']) {
+    autoFillReadMode = mode;
+    elements['sc-gaps-autofill-enabled'].checked = true;
+    toasts.length = 0;
+    await sc.toggleGapAutoFillEnabled(true);
+    assert.equal(sc.state.gapsSwitchStateUnknown, true, `mode=${mode} must mark switch state unknown`);
+    assert.equal(elements['sc-gaps-autofill-enabled'].checked, true, `mode=${mode} must keep prior switch value without fabricating false`);
+    assert.equal(toasts.some(t => t.title.includes('已按后端状态刷新')), false, `mode=${mode} must not claim refreshed`);
+    assert.ok(toasts.some(t => t.type === 'warning' && t.title.includes('当前状态未知')), `mode=${mode} must warn unknown state`);
+  }
 });

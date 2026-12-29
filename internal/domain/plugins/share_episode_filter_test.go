@@ -41,6 +41,13 @@ func (f *fakeSelectiveCloud115) ListFiles(_ context.Context, cid string, limit i
 	return entries, nil
 }
 
+func (f *fakeSelectiveCloud115) IsDirStrictlyEmpty(ctx context.Context, cid string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return len(f.filesByParent[cid]) == 0 && len(f.foldersByParent[cid]) == 0, nil
+}
+
 func (f *fakeSelectiveCloud115) DeleteFiles(_ context.Context, _ string, fileIDs []string) error {
 	f.deletedFolders = append(f.deletedFolders, fileIDs...)
 	return nil
@@ -596,5 +603,15 @@ func TestTransferCloud115LinkPreChecksBeforeAnchorAndCleansUpNewlyCreatedEmptyAn
 	}
 	if len(existingDrive.deletedFolders) != 0 {
 		t.Fatalf("pre-existing anchor folder must NEVER be deleted on failure, deleted=%v", existingDrive.deletedFolders)
+	}
+
+	// 6. P1-4: Canceled parent context MUST NEVER call DeleteFiles (does not detach ctx).
+	cancelDrive := &fakeSelectiveCloud115{}
+	cancelSvc := newShareFilterTestService(t, &fakeHDHive{}, cancelDrive)
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	cancelSvc.CleanupEmptyCloud115Folder(canceledCtx, "123", "123/new-empty-anchor")
+	if len(cancelDrive.deletedFolders) != 0 {
+		t.Fatalf("canceled ctx MUST NEVER delete folder, deleted=%v", cancelDrive.deletedFolders)
 	}
 }

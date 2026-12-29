@@ -5411,7 +5411,15 @@
             opts.body = JSON.stringify(opts.body);
         }
         const res = await fetch(url, opts);
-        const data = await res.json().catch(() => ({}));
+        let data;
+        try {
+            data = await res.json();
+        } catch (_) {
+            throw new Error('响应不是有效的 JSON (' + res.status + ')');
+        }
+        if (!data || typeof data !== 'object' || Array.isArray(data)) {
+            throw new Error('响应数据格式无效 (' + res.status + ')');
+        }
         if (!res.ok || data.status === 'error') {
             throw new Error(data.message || data.error || ('请求失败 (' + res.status + ')'));
         }
@@ -5545,19 +5553,21 @@
             const afOK = afSettled.status === 'fulfilled';
             const statusOK = statusSettled.status === 'fulfilled';
             const cfgOK = cfgSettled.status === 'fulfilled';
-            const switchSynced = afOK && statusOK;
 
             const progData = (progRes && progRes.data) || {};
-            const afData = afOK && afSettled.value && afSettled.value.data ? afSettled.value.data : {};
-            const statusData = statusOK && statusSettled.value && statusSettled.value.data ? statusSettled.value.data : {};
-            const gapCfg = cfgOK && cfgSettled.value && cfgSettled.value.data ? cfgSettled.value.data : {};
-            const autoCfg = statusData.config || {};
+            const afData = afOK && afSettled.value && afSettled.value.data && typeof afSettled.value.data === 'object' ? afSettled.value.data : null;
+            const statusData = statusOK && statusSettled.value && statusSettled.value.data && typeof statusSettled.value.data === 'object' ? statusSettled.value.data : null;
+            const gapCfg = cfgOK && cfgSettled.value && cfgSettled.value.data && typeof cfgSettled.value.data === 'object' ? cfgSettled.value.data : {};
+            const autoCfg = statusData && statusData.config && typeof statusData.config === 'object' ? statusData.config : null;
+            const afEnabledValid = Boolean(afData && typeof afData.enabled === 'boolean');
+            const cfgEnabledValid = Boolean(autoCfg && typeof autoCfg.enabled === 'boolean');
+            const switchSynced = afEnabledValid && cfgEnabledValid;
 
             state.gapsLoaded = true;
             if (cfgOK) state.gapsConfig = gapCfg;
-            if (statusOK) state.gapsAutoConfig = autoCfg;
+            if (statusOK && autoCfg) state.gapsAutoConfig = autoCfg;
             state.gapsSwitchStateUnknown = !switchSynced;
-            state.gapsAllItems = buildGapSeasonRows(progData.results || [], afOK ? (afData.jobs || []) : []);
+            state.gapsAllItems = buildGapSeasonRows(progData.results || [], afData && Array.isArray(afData.jobs) ? afData.jobs : []);
 
             const uniqueSeries = new Set(state.gapsAllItems.map(it => it.series_id)).size;
             const totalEpisodes = state.gapsAllItems.reduce((sum, it) => sum + (Array.isArray(it.episodes) ? it.episodes.length : 0), 0);
@@ -5582,7 +5592,7 @@
 
             const afSwitch = byId('sc-gaps-autofill-enabled');
             if (afSwitch && switchSynced) {
-                afSwitch.checked = Boolean(autoCfg.enabled && afData.enabled !== false);
+                afSwitch.checked = Boolean(autoCfg.enabled && afData.enabled);
                 afSwitch.indeterminate = false;
             }
             if (cfgOK) {
@@ -5593,7 +5603,7 @@
                 const targetCidEl = byId('sc-gaps-cfg-target-cid');
                 if (targetCidEl) targetCidEl.value = String(gapCfg.cloud115_target_cid || '');
             }
-            if (statusOK) {
+            if (statusOK && autoCfg) {
                 const intervalEl = byId('sc-gaps-cfg-interval');
                 if (intervalEl && autoCfg.interval_minutes != null) intervalEl.value = String(autoCfg.interval_minutes);
                 const maxSeriesEl = byId('sc-gaps-cfg-max-series');

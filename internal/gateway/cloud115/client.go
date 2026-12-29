@@ -358,6 +358,82 @@ func (c *HTTPClient) ListFiles(ctx context.Context, cid string, limit int) ([]Fi
 	return c.decodeFileEntries("/files", body)
 }
 
+// IsDirStrictlyEmpty checks whether a 115 folder is strictly empty by parsing
+// the raw /files API JSON response without silently skipping malformed entries.
+// Returns (true, nil) ONLY when state is truthy, count is explicitly 0, and
+// data is an empty JSON array (len == 0) with zero decode errors.
+func (c *HTTPClient) IsDirStrictlyEmpty(ctx context.Context, cid string) (bool, error) {
+	if !c.Configured() {
+		return false, ErrNotConfigured
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	targetCID := strings.TrimSpace(cid)
+	if targetCID == "" || targetCID == "0" {
+		return false, ErrInvalidArgument
+	}
+	q := url.Values{}
+	q.Set("aid", "1")
+	q.Set("cid", targetCID)
+	q.Set("o", "user_ptime")
+	q.Set("asc", "0")
+	q.Set("offset", "0")
+	q.Set("show_dir", "1")
+	q.Set("limit", "1")
+	q.Set("natsort", "1")
+	q.Set("format", "json")
+
+	body, err := c.doHTTP(ctx, http.MethodGet, "/files", q, nil, false)
+	if err != nil {
+		return false, err
+	}
+	return c.decodeStrictEmptyDir("/files", body)
+}
+
+func (c *HTTPClient) decodeStrictEmptyDir(path string, body []byte) (bool, error) {
+	var raw struct {
+		State   any               `json:"state"`
+		ErrNo   int               `json:"errNo"`
+		Errno   int               `json:"errno"`
+		Error   string            `json:"error"`
+		Message string            `json:"message"`
+		Count   json.RawMessage   `json:"count"`
+		Data    []json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return false, c.sanitizeError(fmt.Errorf("cloud115: decode %s strict empty response: %w", path, err))
+	}
+	if err := c.checkAPIState(http.MethodGet, path, http.StatusOK, nil, raw.State, firstNonZero(raw.ErrNo, raw.Errno), firstNonEmpty(raw.Error, raw.Message), false); err != nil {
+		return false, err
+	}
+	if raw.State == nil {
+		return false, fmt.Errorf("cloud115: %s response missing state", path)
+	}
+	if raw.Data == nil {
+		return false, fmt.Errorf("cloud115: %s response missing data array", path)
+	}
+	if len(raw.Count) == 0 {
+		return false, fmt.Errorf("cloud115: %s response missing count", path)
+	}
+	countStr := strings.TrimSpace(string(raw.Count))
+	if strings.HasPrefix(countStr, "\"") {
+		var s string
+		if err := json.Unmarshal(raw.Count, &s); err != nil {
+			return false, fmt.Errorf("cloud115: invalid count in %s response", path)
+		}
+		countStr = strings.TrimSpace(s)
+	}
+	countVal, err := strconv.ParseInt(countStr, 10, 64)
+	if err != nil || countVal < 0 {
+		return false, fmt.Errorf("cloud115: invalid count %q in %s response", countStr, path)
+	}
+	if countVal != 0 || len(raw.Data) != 0 {
+		return false, nil
+	}
+	return true, nil
+}
+
 // SearchFiles searches files and directories in 115 Cloud Drive via GET /files/search.
 func (c *HTTPClient) SearchFiles(ctx context.Context, keyword string, cid string) ([]FileEntry, error) {
 	if !c.Configured() {

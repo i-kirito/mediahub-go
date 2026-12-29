@@ -365,3 +365,33 @@ test('CSS class audit: every .sc-crss-* class in pt-custom-rss.js exists in subs
   }
   assert.deepEqual(activeBackdrop, [], 'Found active backdrop-filter in subscriptions.css: ' + activeBackdrop.join('; '));
 });
+
+test('P2-9 regression: sub_admin (__EP_NAV_IS_ADMIN = false, even with ["all"]) triggers ZERO /api/pt-sub/* requests', async () => {
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/pt-custom-rss.js'), 'utf8');
+  const rootEl = { id: 'sc-pt-custom-rss-root', innerHTML: '', addEventListener() {} };
+  const apiCalls = [];
+  const ctx = {
+    console,
+    setTimeout,
+    clearTimeout,
+    __EP_NAV_IS_ADMIN: false,
+    __EP_NAV_PERMISSIONS: ['all'],
+    showToast() {},
+    document: {
+      readyState: 'complete',
+      getElementById: id => (id === 'sc-pt-custom-rss-root' ? rootEl : null),
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    async fetch(url) {
+      apiCalls.push(url);
+      return { ok: false, status: 403, json: async () => ({ status: 'error', message: 'forbidden' }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+  await new Promise(r => setImmediate(r));
+  await ctx.PTCustomRSS.loadTasks();
+  assert.equal(ctx.PTCustomRSS.state.mounted, false, 'PTCustomRSS must not mount for sub_admin');
+  assert.deepEqual(apiCalls, [], 'sub_admin must trigger ZERO /api/pt-sub/* requests');
+});
