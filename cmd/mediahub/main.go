@@ -64,6 +64,13 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) >= 2 && os.Args[1] == "custom-rss" {
+		if err := runCustomRSSCommand(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "mediahub-go custom-rss fatal: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(); err != nil {
 		fmt.Fprintf(os.Stderr, "mediahub-go fatal: %v\n", err)
 		if errors.Is(err, config.ErrInvalidEdgeConfig) ||
