@@ -1,5 +1,12 @@
 # MediaHub 更新日志
 
+## [2.1.27] - 2026-12-29
+
+> 2.1.27 版本：新增 `mediahub custom-rss` 服务端运维子命令（`list` / `upsert` / `import-mp` / `run`，PR #81），支持标准输入（`--file -`）无明文迁移与运维自定义 RSS 择优洗版 / 自定义订阅任务，具备全脱敏 JSON 输出、AES-256-GCM 加密落库、默认 `--dry-run=true` 安全演练、输入体积上限校验与零 HTTP / 后台调度副作用。
+
+- **新增 · `mediahub custom-rss` 服务端运维子命令（PR #81）**：新增 `list` / `upsert` / `import-mp` / `run` 子命令，支持标准输入（`--file -`）无明文迁移与运维自定义 RSS 择优洗版 / 自定义订阅任务。
+- **加固 · 全脱敏输出与安全演练机制（PR #81）**：支持全脱敏 JSON 输出、AES-256-GCM 加密落库、默认 `--dry-run=true` 安全演练、输入体积上限校验与零 HTTP / 后台调度副作用。
+
 ## [2.1.26] - 2026-12-29
 
 > 2.1.26 版本：原生迁移 MoviePilot 双 RSS 订阅任务（`RssQualitySubscribe v1.2.0` 与 `RssSubscribe v2.1`，PR #79），补齐统一画质评分 v2、电影双槽位与 REMUX 保护、跨库剧集全分页防降级基线校验、首下择优等待池、5 段 Cron 独立调度、MP 存量脱敏导入 API 与订阅中心 Tab 4 Apple Bento 管理界面。
