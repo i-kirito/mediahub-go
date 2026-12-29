@@ -51,7 +51,7 @@ import (
 )
 
 var (
-	version   = "2.1.25"
+	version   = "2.1.26"
 	commit    = "dev"
 	buildTime = "unknown"
 )
@@ -1018,6 +1018,9 @@ func run() error {
 		ptsub.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer, ptsubSecretKey),
 		ptsub.WithSubscriptionService(subscriptionSvc),
 		ptsub.WithLibraryChecker(web.NewSubscriptionLibraryAdapter(embyCommunityChecker)),
+		ptsub.WithMediaRecognizer(web.NewPTMediaRecognizerAdapter(tmdbClient)),
+		ptsub.WithLibraryBaselineInspector(web.NewPTLibraryBaselineAdapter(embyClient)),
+		ptsub.WithCustomRSSNotifier(web.NewPTCustomRSSNotifierAdapter(notifySvc)),
 		ptsub.WithDownloadClientProvider(web.NewPTDownloadClientAdapter(ingestionSvc)),
 		ptsub.WithMoviePilotClient(moviepilotClient),
 		ptsub.WithProxyURL(cfg.ProxyURL),
