@@ -1223,7 +1223,9 @@ test('MP-Style UX overhaul: full-bleed poster cards, card-click modal with quick
   assert.doesNotMatch(gridHTML, /sc-poster-body/);
   assert.doesNotMatch(gridHTML, /sc-poster-actions/);
   assert.match(gridHTML, /data-sc-card-id="101"/);
-  assert.match(gridHTML, /class="sc-poster-ep-text">S01 · 6\/30 集<\/span>/);
+  assert.match(gridHTML, /class="sc-poster-ep-text">S01 · 6\/30<\/span>/);
+  assert.match(gridHTML, /class="sc-poster-ep-pct">20%<\/span>/);
+  assert.match(gridHTML, /class="sc-poster-status is-chasing">缺 24 集<\/span>/);
   assert.match(gridHTML, /class="sc-poster-progress" role="progressbar"[^>]*aria-valuemax="30" aria-valuenow="6"><span class="sc-poster-progress-bar" style="width:20%"><\/span><\/div>/);
   assert.match(gridHTML, /class="sc-poster-ep-text">电影 · 2024<\/span>/);
   assert.match(gridHTML, /class="sc-poster-status is-paused">已暂停<\/span>/);
@@ -2238,7 +2240,7 @@ test('PR #70 + PR #72 fusion regression: Tab 1 source filter, 115 auto-runner, p
   for (const val of ['request', 'manual', 'popular', 'mp_import', 'gap_autofill']) {
     assert.match(tpl, new RegExp(`<option value="${val}">`), `Expected #sc-filter-source option ${val}`);
   }
-  // Tab 1 auto-runner IDs all present
+  // Auto-runner IDs all present in Tab 2 (#sc-panel-templates)
   for (const id of ['sc-auto-enabled', 'sc-auto-interval', 'sc-auto-limit', 'sc-auto-cooldown', 'sc-auto-save', 'sc-auto-run']) {
     assert.ok(tpl.includes(`id="${id}"`), `Expected #${id} in subscriptions.html`);
   }
@@ -2405,6 +2407,1122 @@ test('PR #70 + PR #72 fusion regression: Tab 1 source filter, 115 auto-runner, p
   assert.ok(srcPut, 'saveSourceSettings must PUT /api/subscription-center/sources');
   assert.deepEqual(srcPut.body, { key: 'hdhive', priority: 15, max_credit: 30 });
   assert.equal(fakeBtn.disabled, false);
+});
+
+test('115 auto patrol moved from #sc-panel-contents to #sc-panel-templates with Apple Bento styling and tab-switch hydration', async () => {
+  const tpl = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../static/css/subscriptions.css'), 'utf8');
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+
+  const contentsStart = tpl.indexOf('id="sc-panel-contents"');
+  const templatesStart = tpl.indexOf('id="sc-panel-templates"');
+  const popularStart = tpl.indexOf('id="sc-panel-popular"');
+  assert.ok(contentsStart !== -1 && templatesStart > contentsStart && popularStart > templatesStart);
+
+  const contentsPanel = tpl.slice(contentsStart, templatesStart);
+  const templatesPanel = tpl.slice(templatesStart, popularStart);
+
+  const patrolIds = [
+    'sc-auto-enabled',
+    'sc-auto-interval',
+    'sc-auto-limit',
+    'sc-auto-cooldown',
+    'sc-auto-save',
+    'sc-auto-run',
+  ];
+
+  // 1. Tab 1 (#sc-panel-contents) MUST NOT contain .sc-auto-toolbar or any #sc-auto-* controls
+  assert.doesNotMatch(contentsPanel, /sc-auto-toolbar/, '#sc-panel-contents must not contain .sc-auto-toolbar');
+  assert.doesNotMatch(contentsPanel, /sc-auto-patrol-card/, '#sc-panel-contents must not contain .sc-auto-patrol-card');
+  for (const id of patrolIds) {
+    assert.equal(contentsPanel.includes(`id="${id}"`), false, `#sc-panel-contents must not contain #${id}`);
+  }
+  assert.match(contentsPanel, /class="sc-filter-grid"/, '#sc-panel-contents must keep filter grid');
+  assert.match(contentsPanel, /id="sc-batch-bar"/, '#sc-panel-contents must keep batch bar');
+
+  // 2. Tab 2 (#sc-panel-templates) MUST place .sc-auto-patrol-card immediately after .sc-quick-actions-card and above .sc-split-shell
+  const quickCardIdx = templatesPanel.indexOf('sc-quick-actions-card');
+  const patrolCardIdx = templatesPanel.indexOf('sc-auto-patrol-card');
+  const splitShellIdx = templatesPanel.indexOf('class="sc-split-shell"');
+  assert.ok(quickCardIdx !== -1 && patrolCardIdx !== -1 && splitShellIdx !== -1);
+  assert.ok(quickCardIdx < patrolCardIdx && patrolCardIdx < splitShellIdx, '.sc-auto-patrol-card must appear between .sc-quick-actions-card and .sc-split-shell');
+
+  const patrolBlock = templatesPanel.slice(patrolCardIdx, splitShellIdx);
+  for (const id of patrolIds) {
+    assert.equal(patrolBlock.includes(`id="${id}"`), true, `#sc-panel-templates must contain #${id} inside .sc-auto-patrol-card`);
+  }
+  assert.match(patrolBlock, /id="sc-auto-enabled"\s+type="checkbox"\s+role="switch"/);
+  assert.match(patrolBlock, /115 自动巡检/);
+  assert.match(patrolBlock, /已审批求片持续跟进。开启后也定时巡检手动、榜单和导入订阅。/);
+  assert.match(patrolBlock, /巡检设置/);
+  assert.match(patrolBlock, /立即巡检/);
+
+  // 3. CSS Bento rules for .sc-auto-patrol-card & .sc-auto-switch have dark/focus/disabled/mobile rules and zero backdrop-filter
+  const patrolCssStart = css.indexOf('.sc-card.sc-auto-patrol-card {');
+  const patrolCssEnd = css.indexOf('.sc-library-progress {');
+  assert.ok(patrolCssStart !== -1 && patrolCssEnd > patrolCssStart, '.sc-card.sc-auto-patrol-card CSS block must exist');
+  const patrolCssBlock = css.slice(patrolCssStart, patrolCssEnd);
+  assert.doesNotMatch(patrolCssBlock, /backdrop-filter/i, 'new 115 patrol CSS must not use backdrop-filter');
+  assert.match(patrolCssBlock, /html\.dark\s+\.sc-card\.sc-auto-patrol-card\s*\{/);
+  assert.match(patrolCssBlock, /\.sc-auto-switch\s+input\[type="checkbox"\]:focus-visible/);
+  assert.match(patrolCssBlock, /\.sc-auto-switch\s+input\[type="checkbox"\]:disabled/);
+  assert.match(patrolCssBlock, /\.sc-auto-settings\[open\]\s+\.sc-auto-settings-chevron/);
+  const mobileCss = css.slice(css.indexOf('@media (max-width: 767px)'));
+  assert.match(mobileCss, /\.sc-card\.sc-auto-patrol-card\s*\{[^}]*padding\s*:\s*13px\s+14px/);
+
+  // 4. Lifecycle: works without #sc-panel-contents, retries hydration when switching to Tab 2 if initial config fetch failed, and supports toggle/save/run
+  const makeInteractiveEl = (id, initial) => {
+    const el = makeElement(id, initial);
+    const evts = {};
+    el.disabled = Boolean(initial && initial.disabled);
+    el.addEventListener = (type, fn) => {
+      evts[type] = evts[type] || [];
+      evts[type].push(fn);
+    };
+    el.trigger = type => (evts[type] || []).forEach(fn => fn({ target: el }));
+    return el;
+  };
+  const elements = {
+    'sc-root': makeElement('sc-root'),
+    'sc-panel-templates': makeElement('sc-panel-templates', { classes: ['hidden'] }),
+    'sc-auto-enabled': makeInteractiveEl('sc-auto-enabled', { disabled: true }),
+    'sc-auto-interval': makeElement('sc-auto-interval', { value: '30' }),
+    'sc-auto-limit': makeElement('sc-auto-limit', { value: '10' }),
+    'sc-auto-cooldown': makeElement('sc-auto-cooldown', { value: '120' }),
+    'sc-auto-save': makeInteractiveEl('sc-auto-save'),
+    'sc-auto-run': makeInteractiveEl('sc-auto-run'),
+  };
+  const runLabel = { textContent: '立即巡检' };
+  elements['sc-auto-run'].querySelector = sel => (sel === 'span' ? runLabel : null);
+
+  let configFetchCount = 0;
+  const apiCalls = [];
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast() {},
+    document: {
+      readyState: 'complete',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    async fetch(url, opts) {
+      const method = (opts && opts.method) || 'GET';
+      const body = opts && opts.body ? JSON.parse(opts.body) : null;
+      apiCalls.push({ url, method, body });
+      if (url.endsWith('/auto-runner/config') && method === 'GET') {
+        configFetchCount++;
+        if (configFetchCount === 1) {
+          return { ok: false, status: 503, json: async () => ({ status: 'error', message: 'temporary unavailable' }) };
+        }
+        return { ok: true, json: async () => ({ status: 'success', data: { enabled: false, interval_minutes: 25, max_per_run: 8, cooldown_minutes: 60 } }) };
+      }
+      if (url.endsWith('/auto-runner/config') && method === 'PUT') {
+        return { ok: true, json: async () => ({ status: 'success', data: Object.assign({ enabled: false, interval_minutes: 25, max_per_run: 8, cooldown_minutes: 60 }, body) }) };
+      }
+      if (url.endsWith('/auto-runner/run') && method === 'POST') {
+        return { ok: true, json: async () => ({ status: 'success', data: { started: true } }) };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: { items: [], total: 0, stats: {} } }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  // First load failed -> autoConfig still null, switch still disabled
+  assert.equal(ctx.SubscriptionCenter.state.autoConfig, null);
+  assert.equal(elements['sc-auto-enabled'].disabled, true);
+
+  // Switching to Tab 2 (templates / 规则与导入) retries loadAutoRunner() and hydrates all fields
+  ctx.SubscriptionCenter.switchTab('templates');
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.equal(elements['sc-panel-templates'].classList.contains('hidden'), false);
+  assert.equal(elements['sc-auto-enabled'].disabled, false);
+  assert.equal(elements['sc-auto-enabled'].checked, false);
+  assert.equal(elements['sc-auto-interval'].value, 25);
+  assert.equal(elements['sc-auto-limit'].value, 8);
+  assert.equal(elements['sc-auto-cooldown'].value, 60);
+
+  // Toggle switch sends toggle-only PUT
+  elements['sc-auto-enabled'].checked = true;
+  elements['sc-auto-enabled'].trigger('change');
+  await new Promise(r => setImmediate(r));
+  const toggleCall = apiCalls.find(c => c.url.endsWith('/auto-runner/config') && c.method === 'PUT');
+  assert.deepEqual(toggleCall.body, { enabled: true });
+
+  // Save settings sends full config PUT
+  elements['sc-auto-limit'].value = '12';
+  elements['sc-auto-save'].trigger('click');
+  await new Promise(r => setImmediate(r));
+  const saveCalls = apiCalls.filter(c => c.url.endsWith('/auto-runner/config') && c.method === 'PUT');
+  assert.equal(saveCalls.length, 2);
+  assert.deepEqual(saveCalls[1].body, { enabled: true, interval_minutes: 25, max_per_run: 12, cooldown_minutes: 60 });
+
+  // Run now sends POST and restores button label
+  elements['sc-auto-run'].trigger('click');
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.ok(apiCalls.some(c => c.url.endsWith('/auto-runner/run') && c.method === 'POST'));
+  assert.equal(elements['sc-auto-run'].disabled, false);
+  assert.equal(runLabel.textContent, '立即巡检');
+});
+
+test('Wash queue (待洗版) full alignment: 5-card KPI grid, dropdown bidirectional sync, poster/table badges, modal status switch, batch action, CSS completeness & zero active backdrop-filter', async () => {
+  const html = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../static/css/subscriptions.css'), 'utf8');
+  const raCss = fs.readFileSync(path.join(__dirname, '../static/css/requests-admin.css'), 'utf8');
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+
+  // 1. HTML structure: 5 KPI cards including 待洗版, filter dropdown, edit modal dropdown, and batch button
+  const kpiMatches = [...html.matchAll(/data-sc-kpi="([^"]+)"/g)].map(m => m[1]);
+  assert.deepEqual(kpiMatches, ['all', 'active', 'wash_pending', 'movie', 'tv']);
+  assert.match(html, /class="ra-kpi-grid sc-kpi-grid"/);
+  assert.doesNotMatch(html, /ra-kpi-grid--4/);
+  assert.match(html, /data-sc-kpi="wash_pending"[\s\S]*?待洗版[\s\S]*?fa-wand-magic-sparkles[\s\S]*?id="sc-stat-wash-pending"[\s\S]*?筛选待洗版/);
+  assert.match(html, /id="sc-filter-status"[\s\S]*?<option value="wash_pending">待洗版 \(wash_pending\)<\/option>/);
+  assert.match(html, /id="sc-f-status"[\s\S]*?<option value="wash_pending">待洗版 \(wash_pending\)<\/option>/);
+  assert.match(html, /id="sc-batch-bar"[\s\S]*?data-sc-batch="wash_pending"[^>]*class="ra-act-btn ra-act-btn--violet"[\s\S]*?移至待洗版/);
+
+  // 2. CSS completeness (light + dark themes), responsive 5-card grid without orphan gaps, and zero active backdrop-filter
+  const combinedCss = css + '\n' + raCss;
+  for (const cls of [
+    'sc-kpi-card--violet',
+    'sc-kpi-icon--violet',
+    'sc-chip-wash',
+    'sc-poster-status.is-wash-pending',
+    'sc-poster-dot.is-wash-pending',
+    'ra-act-btn--violet',
+  ]) {
+    assert.ok(combinedCss.includes('.' + cls), `missing CSS definition for .${cls}`);
+  }
+  assert.match(css, /html\.dark\s+\.sc-kpi-card--violet\b/);
+  assert.match(css, /html\.dark\s+\.sc-kpi-icon--violet\b/);
+  assert.match(css, /html\.dark\s+\.sc-chip-wash\b/);
+  assert.match(css, /html\.dark\s+\.sc-poster-status\.is-wash-pending\b/);
+  assert.match(css, /html\.dark\s+\.sc-poster-dot\.is-wash-pending\b/);
+  assert.match(css, /\.ra-kpi-grid\.sc-kpi-grid\s*>\s*\.sc-kpi-card:first-child\s*\{[^}]*grid-column\s*:\s*1\s*\/\s*-1/);
+  assert.match(css, /@container\s+sc-kpi\s*\(min-width:\s*640px\)\s*and\s*\(max-width:\s*999\.98px\)[\s\S]*?repeat\(6,\s*minmax\(0,\s*1fr\)\)/);
+  assert.match(css, /@container\s+sc-kpi\s*\(min-width:\s*1000px\)[\s\S]*?repeat\(5,\s*minmax\(0,\s*1fr\)\)/);
+  assert.match(css, /@container\s+sc-kpi\s*\(min-width:\s*1000px\)[\s\S]*?\.ra-kpi-grid\.sc-kpi-grid\s*>\s*\.sc-kpi-card:first-child\s*\{[^}]*grid-column\s*:\s*auto/);
+  assert.match(css, /@container\s+sc-kpi\s*\(max-width:\s*460px\)\s*\{[\s\S]*?\.ra-kpi-grid\.sc-kpi-grid\s*\{[^}]*gap\s*:\s*8px/);
+
+  const bfMatches = [...css.matchAll(/backdrop-filter\s*:\s*([^;]+);/gi)];
+  for (const m of bfMatches) {
+    assert.equal(m[1].trim().toLowerCase(), 'none', `subscriptions.css must not use active backdrop-filter: ${m[0]}`);
+  }
+
+  // 3. Interactive runtime test: KPI <-> status dropdown bidirectional sync, poster/table badges, modal switch & batch wash_pending
+  const docListeners = {};
+  const kpiBtns = ['all', 'active', 'wash_pending', 'movie', 'tv'].map(kind => {
+    const btn = makeElement('kpi-' + kind, { classes: kind === 'all' ? ['is-active'] : [] });
+    btn.getAttribute = attr => (attr === 'data-sc-kpi' ? kind : '');
+    return btn;
+  });
+
+  const ids = [
+    'sc-root', 'sc-stat-total', 'sc-stat-active', 'sc-stat-wash-pending', 'sc-stat-movies', 'sc-stat-tv',
+    'sc-filter-q', 'sc-filter-media-type', 'sc-filter-status', 'sc-filter-source',
+    'sc-contents-grid', 'sc-contents-tbody', 'sc-contents-page-info', 'sc-contents-count-pill',
+    'sc-batch-bar', 'sc-batch-count', 'sc-select-all-contents', 'sc-select-all-grid',
+    'sc-content-modal', 'sc-content-modal-title', 'sc-content-edit-summary', 'sc-tmdb-search-box',
+    'sc-tmdb-search-results', 'sc-content-modal-edit-actions',
+    'sc-f-id', 'sc-f-title', 'sc-f-original-title', 'sc-f-media-type', 'sc-f-tmdb-id', 'sc-f-year',
+    'sc-f-season', 'sc-f-start-episode', 'sc-f-total-episodes', 'sc-f-template-id', 'sc-f-status',
+    'sc-f-save-dir', 'sc-f-include-regex', 'sc-f-exclude-regex', 'sc-f-poster-path', 'sc-f-overview', 'sc-f-enabled',
+  ];
+  const elements = {};
+  ids.forEach(id => { elements[id] = makeElement(id); });
+  elements['sc-batch-bar'].classList.add('hidden');
+  elements['sc-content-modal'].classList.add('hidden');
+
+  const sampleItems = [
+    {
+      id: 201,
+      title: 'Synthetic Wash Movie',
+      media_type: 'movie',
+      tmdb_id: 95001,
+      year: 2024,
+      season: 0,
+      source_tag: 'manual',
+      enabled: false,
+      status: 'wash_pending',
+      match_count: 3,
+      effective_save_dir: '/115转存/电影',
+      downloaded_episodes: [],
+    },
+    {
+      id: 202,
+      title: 'Synthetic Active Series',
+      media_type: 'tv',
+      tmdb_id: 95002,
+      year: 2025,
+      season: 1,
+      total_episodes: 10,
+      downloaded_episodes: [1, 2],
+      source_tag: 'request',
+      enabled: true,
+      status: 'active',
+      match_count: 1,
+      effective_save_dir: '/115转存/剧集',
+    },
+  ];
+
+  const apiCalls = [];
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast() {},
+    document: {
+      readyState: 'complete',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: sel => (sel === '[data-sc-kpi]' ? kpiBtns : []),
+      addEventListener(type, fn) {
+        docListeners[type] = docListeners[type] || [];
+        docListeners[type].push(fn);
+      },
+    },
+    async fetch(url, opts) {
+      const method = (opts && opts.method) || 'GET';
+      const body = opts && opts.body ? JSON.parse(opts.body) : null;
+      apiCalls.push({ url, method, body });
+      if (url.startsWith('/api/subscription-center/contents?')) {
+        const u = new URL('http://local' + url);
+        const st = u.searchParams.get('status') || '';
+        const items = st ? sampleItems.filter(it => it.status === st) : sampleItems;
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: {
+              items,
+              total: items.length,
+              page: 1,
+              page_size: 24,
+              stats: { total: 2, active: 1, paused: 0, wash_pending: 1, completed: 0, movies: 1, tv_shows: 1 },
+            },
+          }),
+        };
+      }
+      if (url.startsWith('/api/subscription-center/contents/202') && method === 'PUT') {
+        return { ok: true, json: async () => ({ status: 'success', data: Object.assign({}, sampleItems[1], body) }) };
+      }
+      if (url === '/api/subscription-center/contents/batch' && method === 'POST') {
+        return { ok: true, json: async () => ({ status: 'success', data: { action: body.action, affected: body.ids.length } }) };
+      }
+      if (url.includes('/rule-templates')) {
+        return { ok: true, json: async () => ({ status: 'success', data: [] }) };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: {} }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  // Verify KPI counter renders wash_pending stat
+  assert.equal(elements['sc-stat-wash-pending'].textContent, '1');
+  assert.equal(elements['sc-stat-total'].textContent, '2');
+
+  // Verify poster card and table view render 待洗版 badges
+  assert.match(elements['sc-contents-grid'].innerHTML, /class="sc-poster-status is-wash-pending">待洗版<\/span>/);
+  assert.match(elements['sc-contents-grid'].innerHTML, /class="sc-poster-dot is-wash-pending"/);
+  assert.match(elements['sc-contents-tbody'].innerHTML, /class="sc-chip sc-chip-wash">待洗版<\/span>/);
+
+  // Bidirectional sync A: clicking wash_pending KPI card updates #sc-filter-status, highlights card, and queries ?status=wash_pending
+  const washKpiBtn = kpiBtns.find(b => b.id === 'kpi-wash_pending');
+  const allKpiBtn = kpiBtns.find(b => b.id === 'kpi-all');
+  const clickHandlers = docListeners.click || [];
+  clickHandlers.forEach(fn => fn({ target: { closest: sel => (sel === '[data-sc-kpi]' ? washKpiBtn : null) } }));
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.equal(elements['sc-filter-status'].value, 'wash_pending');
+  assert.equal(washKpiBtn.classList.contains('is-active'), true);
+  assert.equal(allKpiBtn.classList.contains('is-active'), false);
+  assert.ok(apiCalls.some(c => c.url.includes('status=wash_pending')));
+
+  // Bidirectional sync B: changing #sc-filter-status to '' restores 'all' KPI active state, then back to 'wash_pending' re-highlights wash KPI
+  const changeHandlers = docListeners.change || [];
+  elements['sc-filter-status'].value = '';
+  changeHandlers.forEach(fn => fn({ target: elements['sc-filter-status'] }));
+  await new Promise(r => setImmediate(r));
+  assert.equal(washKpiBtn.classList.contains('is-active'), false);
+  assert.equal(allKpiBtn.classList.contains('is-active'), true);
+
+  elements['sc-filter-status'].value = 'wash_pending';
+  changeHandlers.forEach(fn => fn({ target: elements['sc-filter-status'] }));
+  await new Promise(r => setImmediate(r));
+  assert.equal(washKpiBtn.classList.contains('is-active'), true);
+  assert.equal(allKpiBtn.classList.contains('is-active'), false);
+
+  // Edit modal: opens wash_pending item with echoed value, supports bidirectional enabled<->status sync, and changing active -> wash_pending syncs enabled=false and PUTs wash_pending
+  ctx.SubscriptionCenter.openContentModal(sampleItems[0]);
+  assert.equal(elements['sc-f-status'].value, 'wash_pending');
+  assert.equal(elements['sc-f-enabled'].checked, false);
+
+  elements['sc-f-enabled'].checked = true;
+  changeHandlers.forEach(fn => fn({ target: elements['sc-f-enabled'] }));
+  assert.equal(elements['sc-f-status'].value, 'active');
+
+  elements['sc-f-enabled'].checked = false;
+  changeHandlers.forEach(fn => fn({ target: elements['sc-f-enabled'] }));
+  assert.equal(elements['sc-f-status'].value, 'paused');
+
+  ctx.SubscriptionCenter.openContentModal(sampleItems[1]);
+  assert.equal(elements['sc-f-status'].value, 'active');
+  assert.equal(elements['sc-f-enabled'].checked, true);
+  elements['sc-f-status'].value = 'wash_pending';
+  changeHandlers.forEach(fn => fn({ target: elements['sc-f-status'] }));
+  assert.equal(elements['sc-f-enabled'].checked, false);
+  await ctx.SubscriptionCenter.saveContentFromModal();
+  const putCall = apiCalls.find(c => c.url === '/api/subscription-center/contents/202' && c.method === 'PUT');
+  assert.ok(putCall, 'expected PUT /contents/202');
+  assert.equal(putCall.body.status, 'wash_pending');
+  assert.equal(putCall.body.enabled, false);
+
+  // Batch action: clicking [data-sc-batch="wash_pending"] sends POST /contents/batch with action='wash_pending'
+  ctx.SubscriptionCenter.state.selectedContentIDs.add(202);
+  const fakeBatchBtn = { getAttribute: attr => (attr === 'data-sc-batch' ? 'wash_pending' : '') };
+  clickHandlers.forEach(fn => fn({ target: { closest: sel => (sel === '[data-sc-batch]' ? fakeBatchBtn : null) } }));
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  const batchCall = apiCalls.find(c => c.url === '/api/subscription-center/contents/batch' && c.method === 'POST');
+  assert.ok(batchCall, 'expected POST /contents/batch');
+  assert.deepEqual(batchCall.body, { action: 'wash_pending', ids: [202] });
+});
+
+test('v2.1.25 Feature 1: Tab 1 poster cards move source badge to top-left, add missing-ep chasing pill, compact ep/pct row, and 5px gradient progress bar', () => {
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../static/css/subscriptions.css'), 'utf8');
+
+  const elements = { 'sc-contents-grid': makeElement('sc-contents-grid') };
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast() {},
+    document: { readyState: 'complete', getElementById: id => elements[id] || null, querySelectorAll: () => [], addEventListener() {} },
+    async fetch() { return { ok: true, json: async () => ({ status: 'success', data: {} }) }; },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+
+  const sc = ctx.SubscriptionCenter;
+  sc.state.contents = [
+    { id: 1, title: '长篇番剧', media_type: 'tv', season: 1, total_episodes: 580, downloaded_episodes: Array.from({ length: 579 }, (_, i) => i + 1), enabled: true, status: 'active', source_tag: 'mp_import' },
+    { id: 2, title: '完结剧集', media_type: 'tv', season: 2, total_episodes: 12, downloaded_episodes: Array.from({ length: 12 }, (_, i) => i + 1), enabled: true, status: 'completed', source_tag: 'popular' },
+    { id: 3, title: '无总集数剧', media_type: 'tv', season: 1, total_episodes: 0, downloaded_episodes: [], enabled: true, status: 'active', source_tag: 'manual' },
+    { id: 4, title: '待入库电影', media_type: 'movie', year: 2026, enabled: true, status: 'active', last_provider: 'aiying', source_tag: 'request' },
+  ];
+  sc.renderContentsGrid();
+  const html = elements['sc-contents-grid'].innerHTML;
+
+  // Source pill moved before .sc-poster-overlay (not inside any .sc-poster-ep-row)
+  const epRows = [...html.matchAll(/<div class="sc-poster-ep-row">[\s\S]*?<\/div><\/div>/g)].map(m => m[0]);
+  assert.equal(epRows.length, 4);
+  for (const row of epRows) {
+    assert.doesNotMatch(row, /sc-poster-source/);
+  }
+  assert.match(html, /sc-poster-check-wrap[\s\S]*?<span class="sc-poster-source">MP 导入<\/span>/);
+  // Chasing missing badge + compact 3-digit progress + percentage
+  assert.match(html, /<span class="sc-poster-status is-chasing">缺 1 集<\/span>/);
+  assert.match(html, /<span class="sc-poster-ep-text">S01 · 579\/580<\/span>/);
+  assert.match(html, /<span class="sc-poster-ep-pct">99%<\/span>/);
+  // Completed card keeps 已完成 and is-done percentage/bar
+  assert.match(html, /<span class="sc-poster-status is-completed">已完成<\/span>/);
+  assert.match(html, /<span class="sc-poster-ep-pct is-done">100%<\/span>/);
+  assert.match(html, /sc-poster-progress-bar is-done/);
+  // Movie waiting & TV without total_episodes keep clean layout
+  assert.match(html, /<span class="sc-poster-status">待入库<\/span>/);
+  assert.match(html, /<span class="sc-poster-ep-text">S01 · 追更<\/span>/);
+
+  // CSS invariants: top-left fade on hover/focus-within/selected, 5px capsule progress bar with gradients
+  assert.match(css, /\.sc-poster-source\s*\{[^}]*top:\s*8px[^}]*left:\s*8px/);
+  assert.match(css, /\.sc-poster-card:hover\s+\.sc-poster-source[\s\S]*?opacity:\s*0/);
+  assert.match(css, /\.sc-poster-progress\s*\{[^}]*height:\s*5px[^}]*border-radius:\s*9999px/);
+  assert.match(css, /\.sc-poster-progress-bar\s*\{[^}]*linear-gradient\(90deg,\s*#38bdf8\s+0%,\s*#6366f1\s+100%\)/);
+  assert.match(css, /\.sc-poster-progress-bar\.is-done\s*\{[^}]*linear-gradient\(90deg,\s*#34d399\s+0%,\s*#10b981\s+100%\)/);
+});
+
+test('v2.1.25 Feature 2: Tab persistence, PT search localStorage persistence with URL redaction, and missing-episode matching/filtering', async () => {
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+  const localMap = {};
+  const sessionMap = {};
+  const toasts = [];
+  const dimBadges = ['site', 'season', 'promotion', 'videoCodec', 'quality', 'resolution', 'releaseGroup', 'missing', 'all'].map(dim => {
+    const el = makeElement('badge-' + dim, { classes: ['hidden'] });
+    el.getAttribute = a => (a === 'data-sc-mp-badge' ? dim : '');
+    return el;
+  });
+
+  function buildEnv(pushFailMsg) {
+    const ids = [
+      'sc-root', 'sc-panel-contents', 'sc-panel-templates', 'sc-panel-popular', 'sc-panel-pt', 'sc-panel-providers',
+      'sc-contents-grid', 'sc-contents-tbody', 'sc-contents-page-info', 'sc-contents-count-pill',
+      'sc-pt-search-sub', 'sc-pt-search-keyword', 'sc-pt-search-media-type', 'sc-pt-search-free-only',
+      'sc-pt-search-site-select', 'sc-pt-site-selected-count', 'sc-pt-search-site-chips',
+      'sc-pt-search-status', 'sc-pt-result-controls', 'sc-pt-missing-banner',
+      'sc-pt-mp-count-pill', 'sc-pt-mp-count-text', 'sc-pt-mp-sort-btn', 'sc-pt-mp-sort-label',
+      'sc-pt-mp-missing-btn', 'sc-pt-mp-active-bar', 'sc-pt-mp-active-tags',
+      'sc-pt-mp-sort-menu', 'sc-pt-mp-dim-popover', 'sc-pt-mp-all-panel', 'sc-pt-mp-all-dims',
+      'sc-pt-res-matched-only', 'sc-pt-res-free-only', 'sc-pt-res-missing-only',
+      'sc-pt-res-filter', 'sc-pt-res-sort', 'sc-pt-res-count', 'sc-pt-search-tbody',
+      'sc-pt-sites-tbody', 'sc-pt-history-tbody', 'sc-pt-snapshot-tbody',
+    ];
+    const elements = {};
+    ids.forEach(id => { elements[id] = makeElement(id); });
+    ['sc-panel-templates', 'sc-panel-popular', 'sc-panel-pt', 'sc-panel-providers', 'sc-pt-search-status', 'sc-pt-result-controls', 'sc-pt-missing-banner', 'sc-pt-mp-active-bar'].forEach(id => {
+      elements[id].classList.add('hidden');
+    });
+
+    const ctx = {
+      URLSearchParams,
+      console,
+      setTimeout,
+      clearTimeout,
+      localStorage: {
+        getItem: k => (Object.prototype.hasOwnProperty.call(localMap, k) ? localMap[k] : null),
+        setItem: (k, v) => { localMap[k] = String(v); },
+        removeItem: k => { delete localMap[k]; },
+      },
+      sessionStorage: {
+        getItem: k => (Object.prototype.hasOwnProperty.call(sessionMap, k) ? sessionMap[k] : null),
+        setItem: (k, v) => { sessionMap[k] = String(v); },
+        removeItem: k => { delete sessionMap[k]; },
+      },
+      showToast(type, title, msg) { toasts.push({ type, title, msg }); },
+      document: {
+        readyState: 'complete',
+        getElementById: id => elements[id] || null,
+        querySelectorAll(sel) {
+          if (sel === '[data-sc-mp-badge]') return dimBadges;
+          return [];
+        },
+        addEventListener() {},
+      },
+      async fetch(url) {
+        if (url.includes('/contents?')) {
+          return {
+            ok: true,
+            json: async () => ({
+              status: 'success',
+              data: {
+                total: 2,
+                stats: { total: 2, active: 2, movies: 0, tv_shows: 2 },
+                items: [
+                  {
+                    id: 50,
+                    title: '心诉',
+                    original_title: 'Heart Appeal',
+                    media_type: 'tv',
+                    season: 1,
+                    start_episode: 1,
+                    total_episodes: 30,
+                    downloaded_episodes: Array.from({ length: 22 }, (_, i) => i + 1),
+                    status: 'active',
+                    enabled: true,
+                  },
+                  {
+                    id: 51,
+                    title: '三体',
+                    media_type: 'tv',
+                    season: 1,
+                    start_episode: 1,
+                    total_episodes: 30,
+                    downloaded_episodes: [1, 2, 3],
+                    status: 'paused',
+                    enabled: false,
+                  },
+                ],
+              },
+            }),
+          };
+        }
+        if (url.endsWith('/pt/sites')) {
+          return { ok: true, json: async () => ({ status: 'success', data: [{ id: 3, name: 'M-Team', domain: 'm-team.cc', enabled: true, search_enabled: true }] }) };
+        }
+        if (url.endsWith('/pt/search')) {
+          return {
+            ok: true,
+            json: async () => ({
+              status: 'success',
+              data: {
+                site_statuses: [{ site_id: 3, site_name: 'M-Team', count: 5 }],
+                candidates: [
+                  { site_id: 3, site_name: 'M-Team', torrent_id: 'e18', title: '心诉.S01E18.1080p.WEB-DL.mkv', download_url: 'https://pt.example/dl?id=1&passkey=SECRET123&token=TOK456', magnet_url: 'magnet:?xt=urn:btih:abc&tr=https://t.example/a?authkey=AUTH9', guid: 'https://pt.example/g?secret=SEC', seeders: 20, size_bytes: 2e9, is_free: true, rule_matched: true, rule_score: 80 },
+                  { site_id: 3, site_name: 'M-Team', torrent_id: 'e22', title: '心诉.S01E22.1080p.WEB-DL.mkv', seeders: 25, size_bytes: 2e9, is_free: true, rule_matched: true, rule_score: 82 },
+                  { site_id: 3, site_name: 'M-Team', torrent_id: 'e23', title: '心诉.S01E23.1080p.WEB-DL.mkv', seeders: 40, size_bytes: 2e9, is_free: true, rule_matched: true, rule_score: 90 },
+                  { site_id: 3, site_name: 'M-Team', torrent_id: 'e24-25', title: '心诉.S01E24-E25.2160p.WEB-DL.mkv', seeders: 50, size_bytes: 4e9, is_free: true, rule_matched: true, rule_score: 92 },
+                  { site_id: 3, site_name: 'M-Team', torrent_id: 's02', title: '心诉.S02E01.1080p.WEB-DL.mkv', season: 2, episode: 1, seeders: 15, size_bytes: 2e9, is_free: false, rule_matched: true, rule_score: 70 },
+                ],
+              },
+            }),
+          };
+        }
+        if (url.endsWith('/pt/push')) {
+          if (pushFailMsg) {
+            return { ok: false, status: 400, json: async () => ({ status: 'error', message: pushFailMsg }) };
+          }
+          return { ok: true, json: async () => ({ status: 'success', data: { status: 'pushed', message: 'ok' } }) };
+        }
+        return { ok: true, json: async () => ({ status: 'success', data: [] }) };
+      },
+    };
+    ctx.window = ctx;
+    vm.runInNewContext(jsSource, ctx);
+    return { ctx, sc: ctx.SubscriptionCenter, elements };
+  }
+
+  // 1. Pure helpers: formatEpisodeRanges, sanitizePTCandidateForStorage, resolvePTMissingContext, extractPTEpisodeRange, evaluatePTCandidateMissing
+  const env1 = buildEnv('');
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  const sc1 = env1.sc;
+
+  assert.equal(sc1.formatEpisodeRanges([23, 24, 25, 26, 27, 28, 29, 30]), 'E23-E30');
+  assert.equal(sc1.formatEpisodeRanges([12, 8, 10, 11, 10]), 'E08, E10-E12');
+  assert.equal(sc1.formatEpisodeRanges([1, 3, 5, 7, 9]), 'E01, E03, E05, E07 等 5 集');
+
+  const sanitized = sc1.sanitizePTCandidateForStorage({
+    title: 'Test',
+    download_url: 'https://pt.example/download.php?id=9&passkey=MYPASS&key=K99',
+    magnet_url: 'magnet:?xt=urn:btih:123&tr=https%3A%2F%2Ftr.example%2Fa%3Fauthkey%3DA9',
+    guid: 'https://pt.example/t?token=TOK1&secret=SEC2',
+  });
+  assert.doesNotMatch(sanitized.download_url, /MYPASS|K99/);
+  assert.match(sanitized.download_url, /passkey=\*\*\*\*/);
+  assert.doesNotMatch(sanitized.magnet_url, /A9/);
+  assert.doesNotMatch(sanitized.guid, /TOK1|SEC2/);
+
+  assert.deepEqual(Object.assign({}, sc1.extractPTEpisodeRange({ episode: 23, episode_end: 25 })), { start: 23, end: 25, isSeasonPack: false });
+  assert.deepEqual(Object.assign({}, sc1.extractPTEpisodeRange({ title: '心诉.S01E23-E25.2160p' })), { start: 23, end: 25, isSeasonPack: false });
+  assert.deepEqual(Object.assign({}, sc1.extractPTEpisodeRange({ title: '心诉 第23-24集 1080p' })), { start: 23, end: 24, isSeasonPack: false });
+  assert.deepEqual(Object.assign({}, sc1.extractPTEpisodeRange({ title: '心诉 全30集' })), { start: 1, end: 30, isSeasonPack: false });
+  assert.deepEqual(Object.assign({}, sc1.extractPTEpisodeRange({ title: '心诉.S01.Complete.2160p' })), { isSeasonPack: true });
+
+  const tvSubs = [
+    { id: 50, title: '心诉', original_title: 'Heart Appeal', media_type: 'tv', season: 1, start_episode: 1, total_episodes: 30, downloaded_episodes: Array.from({ length: 22 }, (_, i) => i + 1), status: 'active' },
+  ];
+  const mCtx = sc1.resolvePTMissingContext(0, '心诉', tvSubs);
+  assert.ok(mCtx && mCtx.missingCount === 8 && mCtx.missingRangesText === 'E23-E30');
+  assert.equal(sc1.evaluatePTCandidateMissing({ title: '心诉.S01E22.1080p' }, null, mCtx).status, 'downloaded');
+  assert.equal(sc1.evaluatePTCandidateMissing({ title: '心诉.S01E23.1080p' }, null, mCtx).status, 'missing');
+  assert.equal(sc1.evaluatePTCandidateMissing({ title: '心诉.S01E23-E25.1080p' }, null, mCtx).label, '含缺集 E23-E25');
+  assert.equal(sc1.evaluatePTCandidateMissing({ title: '心诉.S02E01.1080p', season: 2 }, null, mCtx).status, 'wrong_season');
+  assert.equal(sc1.evaluatePTCandidateMissing({ title: '心诉.S01.Complete.2160p' }, null, mCtx).status, 'missing');
+
+  // 2. Switch to Tab 4 -> persists in sessionStorage; runPTSearch saves sanitized payload to localStorage
+  sc1.switchTab('pt');
+  await sc1.state.ptLoadPromise;
+  assert.equal(sessionMap.mh_subs_active_tab_v1, 'pt');
+
+  env1.elements['sc-pt-search-keyword'].value = '心诉';
+  await sc1.runPTSearch();
+  assert.ok(localMap.mh_subs_pt_last_search_v1, 'runPTSearch must persist last search to localStorage');
+  assert.doesNotMatch(localMap.mh_subs_pt_last_search_v1, /SECRET123|TOK456|AUTH9|SEC/);
+  assert.match(env1.elements['sc-pt-missing-banner'].innerHTML, /追更比对：心诉 S01 · 已入库 22\/30 集 · 还差 8 集（E23-E30）/);
+
+  // Enable missing-only filter -> only E23 and E24-E25 survive
+  sc1.setPTMPMissingOnly(true);
+  const filteredIdxs = [...env1.elements['sc-pt-search-tbody'].innerHTML.matchAll(/data-sc-pt-push-idx="(\d+)"/g)].map(m => Number(m[1]));
+  assert.deepEqual(filteredIdxs, [3, 2]);
+  assert.match(env1.elements['sc-pt-mp-active-tags'].innerHTML, /仅看还差集/);
+
+  // 3. Simulated page reload: init() restores Tab 4 from sessionStorage and restores PT last search from localStorage
+  const env2 = buildEnv('链接已过期或包含脱敏 passkey');
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  if (env2.sc.state.ptLoadPromise) await env2.sc.state.ptLoadPromise;
+  assert.equal(env2.sc.state.activeTab, 'pt');
+  assert.equal(env2.elements['sc-pt-search-keyword'].value, '心诉');
+  assert.equal(env2.sc.state.ptSearchCandidates.length, 5);
+  assert.equal(env2.sc.state.ptMPMissingOnly, true);
+  assert.match(env2.elements['sc-pt-search-status'].innerHTML, /已恢复上次搜索（\d{2}:\d{2}）/);
+  assert.match(env2.elements['sc-pt-search-status'].innerHTML, /data-sc-pt-clear-saved="true"/);
+
+  // Pushing candidate with expired/redacted error appends refresh hint
+  toasts.length = 0;
+  await env2.sc.pushPTSearchCandidate(2, false);
+  assert.ok(toasts.some(t => t.type === 'error' && String(t.msg).includes('请点击「开始搜种」刷新最新下载链接')));
+
+  // Unmatched keyword with missing-only active displays non-blocking prompt
+  env2.elements['sc-pt-search-keyword'].value = '未知冷门片';
+  env2.elements['sc-pt-search-sub'].value = '';
+  env2.sc.renderPTSearchResults(null);
+  assert.match(env2.elements['sc-pt-missing-banner'].innerHTML, /未匹配到在追剧集，请在上方「绑定内容订阅」选择剧集后筛选还差集/);
+
+  // Clear saved search cleans localStorage and resets UI
+  env2.sc.clearSavedPTSearch();
+  assert.equal(localMap.mh_subs_pt_last_search_v1, undefined);
+  assert.equal(env2.sc.state.ptSearchCandidates.length, 0);
+  assert.equal(env2.elements['sc-pt-search-status'].classList.contains('hidden'), true);
+});
+
+test('v2.1.25 Feature 3: Tab 5 RH provider selection toolbar, real ping verification with concurrency cap, save PUT /sources, and prefs persistence', async () => {
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+  const localMap = {};
+  const toasts = [];
+  const pingCalls = [];
+  let inFlightPings = 0;
+  let maxInFlightPings = 0;
+  let savedSourcesBody = null;
+
+  const providersState = [
+    { provider_key: 'mikan', display_name: '蜜柑计划', enabled: true, last_status: '' },
+    { provider_key: 'framehdr', display_name: '帧影', enabled: true, last_status: '' },
+    { provider_key: 'guanying', display_name: '观影', enabled: false, last_status: '' },
+    { provider_key: 'wn4k', display_name: '玩偶4K', enabled: true, last_status: '' },
+    { provider_key: 'sidhub', display_name: 'SidHub', enabled: true, last_status: '' },
+  ];
+
+  const ids = [
+    'sc-rh-providers-grid', 'sc-rh-search-provider-chips', 'sc-rh-selected-count',
+    'sc-rh-unsaved-badge', 'sc-btn-rh-verify-selected', 'sc-btn-rh-save-selection',
+    'sc-rh-verify-summary', 'sc-rh-search-verify115', 'sc-rh-search-expand',
+    'sc-rh-search-sub', 'sc-rh-snapshots-tbody', 'sc-rh-snapshot-detail',
+  ];
+  const elements = {};
+  ids.forEach(id => { elements[id] = makeElement(id); });
+  elements['sc-rh-unsaved-badge'].classList.add('hidden');
+  elements['sc-rh-verify-summary'].classList.add('hidden');
+  const verifySpan = { textContent: '验证选中站点' };
+  elements['sc-btn-rh-verify-selected'].querySelector = sel => (sel === 'span' ? verifySpan : null);
+
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    localStorage: {
+      getItem: k => (Object.prototype.hasOwnProperty.call(localMap, k) ? localMap[k] : null),
+      setItem: (k, v) => { localMap[k] = String(v); },
+      removeItem: k => { delete localMap[k]; },
+    },
+    showToast(type, title, msg) { toasts.push({ type, title, msg }); },
+    document: {
+      readyState: 'complete',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    async fetch(url, opts) {
+      const method = (opts && opts.method) || 'GET';
+      if (url.endsWith('/providers') && method === 'GET') {
+        return { ok: true, json: async () => ({ status: 'success', data: providersState.map(p => Object.assign({}, p)) }) };
+      }
+      if (url.endsWith('/sources') && method === 'GET') {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            items: providersState.map((p, idx) => ({ key: p.provider_key, name: p.display_name, enabled: p.enabled, priority: (idx + 1) * 10, max_credit: 0, legacy: false })),
+          }),
+        };
+      }
+      if (url.endsWith('/sources') && method === 'PUT') {
+        savedSourcesBody = JSON.parse(opts.body);
+        (savedSourcesBody.items || []).forEach(it => {
+          const found = providersState.find(p => p.provider_key === it.key);
+          if (found) found.enabled = Boolean(it.enabled);
+        });
+        return { ok: true, json: async () => ({ status: 'success', items: [] }) };
+      }
+      const pingM = url.match(/\/providers\/([^/]+)\/ping$/);
+      if (pingM && method === 'POST') {
+        const key = decodeURIComponent(pingM[1]);
+        pingCalls.push(key);
+        inFlightPings++;
+        if (inFlightPings > maxInFlightPings) maxInFlightPings = inFlightPings;
+        await new Promise(r => setTimeout(r, 10));
+        inFlightPings--;
+        const found = providersState.find(p => p.provider_key === key);
+        if (key === 'mikan') {
+          if (found) found.last_status = 'ok';
+          return { ok: true, json: async () => ({ status: 'success', data: { ok: true, status: 'ok', message: '连通正常', latency_ms: 85 } }) };
+        }
+        if (key === 'framehdr') {
+          if (found) { found.last_status = 'auth_required'; found.last_error = 'Cookie 已失效'; }
+          return { ok: true, json: async () => ({ status: 'success', data: { ok: false, status: 'auth_required', message: 'Cookie 已失效', latency_ms: 120 } }) };
+        }
+        if (found) { found.last_status = 'blocked'; found.last_error = 'Cloudflare 拦截'; }
+        return { ok: true, json: async () => ({ status: 'success', data: { ok: false, status: 'blocked', message: 'Cloudflare 拦截', latency_ms: 140 } }) };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: [] }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+
+  const sc = ctx.SubscriptionCenter;
+  await sc.loadProvidersTab();
+
+  // Initial state: 4 selected / 5 total, clean (no unsaved badge)
+  assert.equal(elements['sc-rh-selected-count'].textContent, '已选 4 / 5 站 · 可用 0 站');
+  assert.equal(elements['sc-rh-unsaved-badge'].classList.contains('hidden'), true);
+  assert.match(elements['sc-rh-search-provider-chips'].innerHTML, /data-sc-rh-chip-ping="mikan"/);
+
+  // Preset 'usable' when 0 usable emits warning toast
+  toasts.length = 0;
+  assert.equal(sc.applyRHSelectionPreset('usable'), false);
+  assert.ok(toasts.some(t => t.type === 'warning' && String(t.msg).includes('尚无已验证可用的资源站')));
+
+  // Modify draft selection -> marks dirty & shows unsaved badge
+  sc.state.rhDraftSelectedKeys.add('guanying');
+  sc.syncRHSelectionUI();
+  assert.equal(sc.isRHSelectionDirty(), true);
+  assert.equal(elements['sc-rh-unsaved-badge'].classList.contains('hidden'), false);
+
+  // Verify selected providers -> calls /ping with concurrency <= 3, preserves draft selection, renders summary with 去配置
+  await sc.verifySelectedRHProviders();
+  assert.equal(pingCalls.length, 5);
+  assert.ok(maxInFlightPings <= 3, 'ping concurrency must not exceed 3, got ' + maxInFlightPings);
+  assert.equal(sc.state.rhDraftSelectedKeys.has('guanying'), true, 'draft selection must be preserved after ping refresh');
+  assert.equal(elements['sc-rh-verify-summary'].classList.contains('hidden'), false);
+  assert.match(elements['sc-rh-verify-summary'].innerHTML, /85 ms/);
+  assert.match(elements['sc-rh-verify-summary'].innerHTML, /去配置/);
+  assert.match(elements['sc-rh-search-provider-chips'].innerHTML, /可用/);
+  assert.match(elements['sc-rh-search-provider-chips'].innerHTML, /需Cookie/);
+  assert.match(elements['sc-rh-search-provider-chips'].innerHTML, /CF拦截/);
+
+  // Preset 'usable' now selects only mikan
+  assert.equal(sc.applyRHSelectionPreset('usable'), true);
+  assert.deepEqual(Array.from(sc.state.rhDraftSelectedKeys), ['mikan']);
+
+  // Save selection -> PUT /sources with all items + saves prefs to localStorage + clears unsaved badge
+  elements['sc-rh-search-verify115'].checked = true;
+  elements['sc-rh-search-expand'].checked = true;
+  await sc.saveRHProviderSelection();
+  assert.ok(savedSourcesBody && Array.isArray(savedSourcesBody.items) && savedSourcesBody.items.length === 5);
+  assert.equal(savedSourcesBody.items.find(i => i.key === 'mikan').enabled, true);
+  assert.equal(savedSourcesBody.items.find(i => i.key === 'framehdr').enabled, false);
+  assert.equal(elements['sc-rh-unsaved-badge'].classList.contains('hidden'), true);
+  assert.ok(localMap.mh_subs_rh_prefs_v1, 'RH search prefs must be saved to localStorage');
+
+  // Reload prefs restores verify115 & expand checkboxes
+  elements['sc-rh-search-verify115'].checked = false;
+  elements['sc-rh-search-expand'].checked = false;
+  sc.loadRHPrefs();
+  assert.equal(elements['sc-rh-search-verify115'].checked, true);
+  assert.equal(elements['sc-rh-search-expand'].checked, true);
+});
+
+test('PR #75 Review P1-1/P1-2/P1-3 regression: URL/BasicAuth/double-encoded redaction + pushedKeys fidelity, 4-digit/580-ep/out-of-range missing eval, and HTTP 200 status=failed push hint', async () => {
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+  const localMap = {};
+  const toasts = [];
+  const ids = [
+    'sc-pt-search-sub', 'sc-pt-search-keyword', 'sc-pt-search-media-type', 'sc-pt-search-free-only',
+    'sc-pt-search-status', 'sc-pt-result-controls', 'sc-pt-missing-banner',
+    'sc-pt-mp-count-pill', 'sc-pt-mp-count-text', 'sc-pt-mp-sort-btn', 'sc-pt-mp-sort-label',
+    'sc-pt-mp-missing-btn', 'sc-pt-mp-active-bar', 'sc-pt-mp-active-tags',
+    'sc-pt-res-matched-only', 'sc-pt-res-free-only', 'sc-pt-res-missing-only',
+    'sc-pt-res-filter', 'sc-pt-res-sort', 'sc-pt-res-count', 'sc-pt-search-tbody',
+    'sc-pt-history-tbody',
+  ];
+  const elements = {};
+  ids.forEach(id => { elements[id] = makeElement(id); });
+
+  let pushMode = 'http200_failed';
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    localStorage: {
+      getItem: k => (Object.prototype.hasOwnProperty.call(localMap, k) ? localMap[k] : null),
+      setItem: (k, v) => { localMap[k] = String(v); },
+      removeItem: k => { delete localMap[k]; },
+    },
+    showToast(type, title, msg) { toasts.push({ type, title, msg }); },
+    document: {
+      readyState: 'complete',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    async fetch(url) {
+      if (url.endsWith('/pt/push')) {
+        if (pushMode === 'http200_failed') {
+          return { ok: true, status: 200, json: async () => ({ status: 'success', data: { status: 'failed', message: '下载链接缓存已失效' } }) };
+        }
+        return { ok: false, status: 500, json: async () => ({ status: 'error', message: '下载链接已过期' }) };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: { items: [], total: 0 } }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+  const sc = ctx.SubscriptionCenter;
+
+  // --- P1-1: Extended URL redaction (all params, Basic Auth, single & double encoded %253D) + pushedKeys consistency ---
+  const url1 = 'https://alice:TopSecretPass@pt.example/dl?id=7&apikey=AK1&api_key=AK2&auth=AU3&sign=SG4&dlkey=DL5&password=PW6&rsskey=RK7&torrent_pass=TP8';
+  const red1 = sc.redactSensitiveURL(url1);
+  assert.doesNotMatch(red1, /alice|TopSecretPass|AK1|AK2|AU3|SG4|DL5|PW6|RK7|TP8/);
+  assert.match(red1, /https:\/\/\*\*\*\*:\*\*\*\*@pt\.example\/dl\?id=7/);
+  assert.match(red1, /torrent_pass=\*\*\*\*/);
+
+  const dblEnc = 'https://proxy.example/r?target=https%253A%252F%252Fpt.example%252Fdl%253Fpasskey%253DMYSECRET99%2526id%253D1';
+  const redDbl = sc.redactSensitiveURL(dblEnc);
+  assert.doesNotMatch(redDbl, /MYSECRET99/);
+  assert.match(redDbl, /passkey%253D\*\*\*\*.*%2526id%253D1/);
+
+  const rawCand = {
+    site_id: 9,
+    site_name: 'SiteZ',
+    guid: 'https://user:pw@sitez.example/t?id=42&rsskey=RAWSECRET',
+    download_url: 'https://sitez.example/dl?id=42&dlkey=DLSECRET',
+    title: 'Show.S01E01.1080p.mkv',
+    rule_matched: true,
+    rule_score: 88,
+  };
+  const sanitizedCand = sc.sanitizePTCandidateForStorage(rawCand);
+  assert.equal(sc.ptCandidateKey(rawCand), sc.ptCandidateKey(sanitizedCand));
+  assert.doesNotMatch(sc.ptCandidateKey(rawCand), /RAWSECRET|user:pw/);
+
+  // Simulate legacy unredacted pushedKey in localStorage -> restorePTLastSearchState redacts & still matches restored candidate
+  sc.state.ptSearchCandidates = [rawCand];
+  sc.state.ptSearchSiteStatuses = [{ site_id: 9, site_name: 'SiteZ', count: 1 }];
+  sc.state.ptPushedKeys = new Set(['9:https://user:pw@sitez.example/t?id=42&rsskey=RAWSECRET']);
+  sc.savePTLastSearchState();
+  assert.doesNotMatch(localMap.mh_subs_pt_last_search_v1, /RAWSECRET|DLSECRET|user:pw/);
+
+  // Inject legacy unredacted pushedKey into saved payload and restore
+  const parsed = JSON.parse(localMap.mh_subs_pt_last_search_v1);
+  parsed.pushedKeys = ['9:https://user:pw@sitez.example/t?id=42&rsskey=RAWSECRET'];
+  localMap.mh_subs_pt_last_search_v1 = JSON.stringify(parsed);
+  sc.state.ptSearchCandidates = [];
+  sc.state.ptPushedKeys.clear();
+  assert.equal(sc.restorePTLastSearchState(), true);
+  assert.equal(sc.state.ptPushedKeys.has(sc.ptCandidateKey(sc.state.ptSearchCandidates[0])), true);
+  assert.match(elements['sc-pt-search-tbody'].innerHTML, /已推送/);
+
+  // --- P1-2: 4-digit episode parsing, S01E05-S01E08 range, 580-ep missing E580 (no 500-ep cap), out-of-range -> 'unknown' ---
+  assert.deepEqual(Object.assign({}, sc.extractPTEpisodeRange({ title: 'LongAnime.S01E1050.1080p.WEB-DL.mkv' })), { start: 1050, end: 1050, isSeasonPack: false });
+  assert.deepEqual(Object.assign({}, sc.extractPTEpisodeRange({ title: 'LongAnime.S01E100-E1050.1080p.mkv' })), { start: 100, end: 1050, isSeasonPack: false });
+  assert.deepEqual(Object.assign({}, sc.extractPTEpisodeRange({ title: 'Drama.S01E05-S01E08.2160p.WEB-DL.mkv' })), { start: 5, end: 8, isSeasonPack: false });
+  assert.deepEqual(Object.assign({}, sc.extractPTEpisodeRange({ title: '凡人修仙传 全580集 2160p' })), { start: 1, end: 580, isSeasonPack: false });
+
+  const longSub = {
+    id: 77,
+    title: '凡人修仙传',
+    media_type: 'tv',
+    season: 1,
+    start_episode: 1,
+    total_episodes: 580,
+    downloaded_episodes: Array.from({ length: 579 }, (_, i) => i + 1),
+    status: 'active',
+  };
+  const longCtx = sc.resolvePTMissingContext(77, '', [longSub]);
+  const longEval = sc.evaluatePTCandidateMissing({ title: '凡人修仙传 全580集 2160p' }, null, longCtx);
+  assert.equal(longEval.status, 'missing');
+  assert.deepEqual(Array.from(longEval.matchedMissing), [580]);
+  assert.equal(longEval.label, '含缺集 E580');
+
+  const boundedSub = {
+    id: 78,
+    title: '短剧',
+    media_type: 'tv',
+    season: 1,
+    start_episode: 5,
+    total_episodes: 30,
+    downloaded_episodes: Array.from({ length: 26 }, (_, i) => i + 5),
+    status: 'active',
+  };
+  const boundedCtx = sc.resolvePTMissingContext(78, '', [boundedSub]);
+  assert.equal(sc.evaluatePTCandidateMissing({ title: '短剧.S01E02.1080p' }, null, boundedCtx).status, 'unknown');
+  assert.equal(sc.evaluatePTCandidateMissing({ title: '短剧.S01E31.1080p' }, null, boundedCtx).status, 'unknown');
+  assert.equal(sc.evaluatePTCandidateMissing({ title: '短剧.S01E10.1080p' }, null, boundedCtx).status, 'downloaded');
+
+  // --- P1-3: formatPTPushErrorMessage + HTTP 200 data.status==='failed' emits error toast with refresh hint ---
+  assert.match(sc.formatPTPushErrorMessage('下载链接缓存已失效'), /下载链接缓存已失效（请点击「开始搜种」刷新最新下载链接）/);
+  assert.equal(sc.formatPTPushErrorMessage('网络超时'), '网络超时');
+
+  toasts.length = 0;
+  pushMode = 'http200_failed';
+  await sc.pushPTSearchCandidate(0, false);
+  assert.ok(toasts.some(t => t.type === 'error' && t.title === '推送失败' && String(t.msg).includes('请点击「开始搜种」刷新最新下载链接')));
+
+  toasts.length = 0;
+  pushMode = 'http500';
+  await sc.pushPTSearchCandidate(0, false);
+  assert.ok(toasts.some(t => t.type === 'error' && t.title === '推送失败' && String(t.msg).includes('请点击「开始搜种」刷新最新下载链接')));
+});
+
+test('PR #75 Review P2-1/P2-2 regression: ping/modal/source preserveSelection, rhVerifyInFlight guard, empty-save & empty-search guards, and jumpToPTSearchForSubscription banner refresh', async () => {
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+  const toasts = [];
+  const apiCalls = [];
+  let releasePing;
+
+  const providersState = [
+    { provider_key: 'mikan', display_name: '蜜柑计划', enabled: true, last_status: '' },
+    { provider_key: 'framehdr', display_name: '帧影', enabled: true, last_status: 'auth_required', last_error: '旧Cookie失效' },
+    { provider_key: 'guanying', display_name: '观影', enabled: false, last_status: '' },
+  ];
+
+  const chipPingBtns = [
+    { disabled: false, getAttribute: a => (a === 'data-sc-rh-chip-ping' ? 'mikan' : '') },
+    { disabled: false, getAttribute: a => (a === 'data-sc-rh-chip-ping' ? 'framehdr' : '') },
+  ];
+  const uncheckedRHCheckboxes = [
+    { checked: false, getAttribute: a => (a === 'data-sc-rh-search-provider' ? 'mikan' : '') },
+    { checked: false, getAttribute: a => (a === 'data-sc-rh-search-provider' ? 'framehdr' : '') },
+  ];
+
+  const ids = [
+    'sc-panel-contents', 'sc-panel-templates', 'sc-panel-popular', 'sc-panel-pt', 'sc-panel-providers',
+    'sc-rh-providers-grid', 'sc-rh-search-provider-chips', 'sc-rh-selected-count',
+    'sc-rh-unsaved-badge', 'sc-btn-rh-verify-selected', 'sc-btn-rh-save-selection',
+    'sc-rh-verify-summary', 'sc-rh-search-sub', 'sc-rh-search-keyword',
+    'sc-rh-search-verify115', 'sc-rh-search-expand', 'sc-rh-results-list',
+    'sc-rh-provider-modal', 'sc-rh-f-key', 'sc-rh-f-enabled', 'sc-rh-f-base-url', 'sc-rh-f-mirrors',
+    'sc-rh-f-proxy-url', 'sc-rh-f-username', 'sc-rh-f-priority', 'sc-rh-f-max-credit',
+    'sc-rh-f-cookie', 'sc-rh-f-clear-cookie', 'sc-rh-f-password', 'sc-rh-f-clear-password',
+    'sc-rh-f-api-id', 'sc-rh-f-clear-api-id', 'sc-rh-f-api-key', 'sc-rh-f-clear-api-key',
+    'sc-rh-f-app-token', 'sc-rh-f-clear-app-token',
+    'sc-pt-search-card', 'sc-pt-search-sub', 'sc-pt-search-keyword', 'sc-pt-search-status',
+    'sc-pt-result-controls', 'sc-pt-missing-banner', 'sc-pt-mp-count-text', 'sc-pt-mp-sort-label',
+    'sc-pt-search-tbody',
+  ];
+  const elements = {};
+  ids.forEach(id => { elements[id] = makeElement(id); });
+  const verifySpan = { textContent: '验证选中站点' };
+  elements['sc-btn-rh-verify-selected'].querySelector = sel => (sel === 'span' ? verifySpan : null);
+  elements['sc-btn-rh-verify-selected'].disabled = false;
+
+  let blockFirstPing = false;
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast(type, title, msg) { toasts.push({ type, title, msg }); },
+    document: {
+      readyState: 'complete',
+      getElementById: id => elements[id] || null,
+      querySelectorAll(sel) {
+        if (sel === '[data-sc-rh-chip-ping]') return chipPingBtns;
+        if (sel === '[data-sc-rh-search-provider]') return uncheckedRHCheckboxes;
+        return [];
+      },
+      addEventListener() {},
+    },
+    async fetch(url, opts) {
+      const method = (opts && opts.method) || 'GET';
+      const body = opts && opts.body ? JSON.parse(opts.body) : null;
+      apiCalls.push({ url, method, body });
+      if (url.endsWith('/providers') && method === 'GET') {
+        return { ok: true, json: async () => ({ status: 'success', data: providersState.map(p => Object.assign({}, p)) }) };
+      }
+      if (url.endsWith('/sources') && method === 'GET') {
+        return { ok: true, json: async () => ({ status: 'success', items: providersState.map((p, i) => ({ key: p.provider_key, name: p.display_name, enabled: p.enabled, priority: (i + 1) * 10, legacy: false })) }) };
+      }
+      if (url.endsWith('/sources') && method === 'PUT') {
+        if (body && body.key) {
+          const found = providersState.find(p => p.provider_key === body.key);
+          if (found && typeof body.enabled === 'boolean') found.enabled = body.enabled;
+        }
+        return { ok: true, json: async () => ({ status: 'success', items: [] }) };
+      }
+      if (url.endsWith('/providers/framehdr') && method === 'PUT') {
+        const found = providersState.find(p => p.provider_key === 'framehdr');
+        if (found) { found.enabled = Boolean(body.enabled); found.last_status = ''; found.last_error = ''; }
+        return { ok: true, json: async () => ({ status: 'success', data: found }) };
+      }
+      if (url.includes('/providers/') && url.endsWith('/ping') && method === 'POST') {
+        if (blockFirstPing) {
+          blockFirstPing = false;
+          await new Promise(resolve => { releasePing = resolve; });
+        }
+        return { ok: true, json: async () => ({ status: 'success', data: { ok: true, status: 'ok', message: '连通正常', latency_ms: 42 } }) };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: [] }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+  const sc = ctx.SubscriptionCenter;
+
+  // --- P2-2a: saveRHProviderSelection guards empty rhProviders ---
+  sc.state.rhProviders = [];
+  assert.equal(await sc.saveRHProviderSelection(), false);
+  assert.equal(apiCalls.some(c => c.url.endsWith('/sources') && c.method === 'PUT'), false);
+
+  // Load real provider list and make an unsaved draft change (check guanying)
+  await sc.loadRHProviders();
+  sc.state.rhDraftSelectedKeys.add('guanying');
+  assert.equal(sc.isRHSelectionDirty(), true);
+
+  // --- P2-1a: pingRHProvider updates state.rhVerifyResults and preserves draft selection ---
+  await sc.pingRHProvider(providersState[0]);
+  assert.equal(sc.state.rhVerifyResults.mikan.status, 'ok');
+  assert.equal(sc.state.rhDraftSelectedKeys.has('guanying'), true, 'pingRHProvider must preserve unsaved draft selection');
+
+  // --- P2-1b: saveRHProviderFromModal clears stale verify cache, syncs single key enabled, preserves other draft ---
+  sc.state.rhVerifyResults.framehdr = { provider_key: 'framehdr', ok: false, status: 'auth_required', message: '旧Cookie失效' };
+  elements['sc-rh-f-key'].value = 'framehdr';
+  elements['sc-rh-f-enabled'].checked = false;
+  await sc.saveRHProviderFromModal();
+  assert.equal(sc.state.rhVerifyResults.framehdr, undefined, 'stale verify result must be cleared after saving modal');
+  assert.equal(sc.state.rhDraftSelectedKeys.has('framehdr'), false, 'disabled key synced out of draft');
+  assert.equal(sc.state.rhDraftSelectedKeys.has('guanying'), true, 'unrelated unsaved draft key must be preserved');
+
+  // --- P2-1c: saveSourceSettings syncs toggled key and preserves unrelated draft ---
+  const dummyBtn = { disabled: false };
+  await sc.saveSourceSettings(dummyBtn, { key: 'mikan', enabled: false });
+  assert.equal(sc.state.rhDraftSelectedKeys.has('mikan'), false);
+  assert.equal(sc.state.rhDraftSelectedKeys.has('guanying'), true);
+
+  // --- P2-2b: rhVerifyInFlight prevents concurrent re-entry and disables both batch & chip ping buttons ---
+  blockFirstPing = true;
+  const p1 = sc.verifySelectedRHProviders(['mikan']);
+  assert.equal(sc.state.rhVerifyInFlight, 1);
+  assert.equal(elements['sc-btn-rh-verify-selected'].disabled, true);
+  assert.equal(chipPingBtns[0].disabled, true);
+  assert.equal(chipPingBtns[1].disabled, true);
+  // Second concurrent call is ignored
+  const p2Res = await sc.verifySelectedRHProviders(['framehdr']);
+  assert.deepEqual(Array.from(p2Res), []);
+  releasePing();
+  await p1;
+  assert.equal(sc.state.rhVerifyInFlight, 0);
+  assert.equal(elements['sc-btn-rh-verify-selected'].disabled, false);
+  assert.equal(chipPingBtns[0].disabled, false);
+  assert.equal(verifySpan.textContent, '验证选中站点');
+
+  // --- P2-2c: runRHSearch blocks empty provider selection when checkboxes exist ---
+  toasts.length = 0;
+  const searchBefore = apiCalls.filter(c => c.url.endsWith('/providers/search')).length;
+  elements['sc-rh-search-keyword'].value = '沙丘2';
+  await sc.runRHSearch();
+  assert.equal(apiCalls.filter(c => c.url.endsWith('/providers/search')).length, searchBefore, 'empty RH selection must not call /providers/search');
+  assert.ok(toasts.some(t => t.type === 'warning' && String(t.msg).includes('请至少勾选一个资源站')));
+
+  // --- P2-2d: jumpToPTSearchForSubscription refreshes #sc-pt-missing-banner when candidates already loaded ---
+  const showA = { id: 301, title: '剧集A', media_type: 'tv', season: 1, start_episode: 1, total_episodes: 10, downloaded_episodes: [1, 2], status: 'active' };
+  const showB = { id: 302, title: '剧集B', media_type: 'tv', season: 2, start_episode: 1, total_episodes: 20, downloaded_episodes: [1, 2, 3, 4, 5], status: 'active' };
+  sc.state.ptLoaded = true;
+  sc.state.ptLoadPromise = Promise.resolve();
+  sc.state.ptAllSubscriptions = [showA, showB];
+  sc.state.ptSearchCandidates = [{ site_id: 1, site_name: 'M-Team', title: '剧集B.S02E06.1080p.mkv', rule_matched: true, rule_score: 90 }];
+  elements['sc-pt-search-sub'].value = '301';
+  elements['sc-pt-search-keyword'].value = '剧集A';
+  sc.renderPTSearchResults(null);
+  assert.match(elements['sc-pt-missing-banner'].innerHTML, /追更比对：剧集A S01/);
+
+  await sc.jumpToPTSearchForSubscription(showB);
+  assert.equal(elements['sc-pt-search-sub'].value, '302');
+  assert.equal(elements['sc-pt-search-keyword'].value, '剧集B');
+  assert.match(elements['sc-pt-missing-banner'].innerHTML, /追更比对：剧集B S02 · 已入库 5\/20 集 · 还差 15 集（E06-E20）/);
 });
 
 test('Phase 2 regression: lazy-loaded 库内缺集 tab (24/page), promote/fill/ignore, and 求片工单 quick-approval (?tab=requests) with XSS & showConfirm guards', async () => {

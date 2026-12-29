@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net"
 	"net/http"
@@ -38,6 +39,8 @@ const (
 	initHardTTL            = 300 * time.Second
 	initDegradedTTL        = 5 * time.Second
 	degradedOverviewTTL    = 5 * time.Second
+	librariesCacheTTL      = 10 * time.Minute
+	librariesEmptyTTL      = 5 * time.Second
 )
 
 // Option configures an analytics Service instance.
@@ -202,6 +205,9 @@ type Service struct {
 	recentMu        sync.Mutex
 	recentItems     []RecentMediaItem
 	recentFetchedAt time.Time
+
+	libsMu     sync.RWMutex
+	libsCached []LibraryInfo
 }
 
 // NewService constructs an analytics domain Service.
@@ -295,6 +301,9 @@ func (s *Service) InvalidateCache() {
 	s.initGoodPayload = nil
 	s.initGoodAt = time.Time{}
 	s.initMu.Unlock()
+	s.libsMu.Lock()
+	s.libsCached = nil
+	s.libsMu.Unlock()
 }
 
 const embyUserDirectoryCacheKey = "emby:user_directory"
@@ -424,6 +433,66 @@ func (s *Service) GetOverview(ctx context.Context, forceRefresh bool) (OverviewR
 	resp := raw.(OverviewResponse)
 	resp.Cached = hit
 	return resp, nil
+}
+
+func cloneLibraries(src []LibraryInfo) []LibraryInfo {
+	if len(src) == 0 {
+		return []LibraryInfo{}
+	}
+	cp := make([]LibraryInfo, len(src))
+	copy(cp, src)
+	return cp
+}
+
+// GetLibraries returns ordered library metadata via the lightweight LibraryListProvider
+// when implemented by the configured EmbyProvider, decoupling /api/stats/libraries from
+// the heavy GetOverview aggregation. Results are cached for 10 minutes with singleflight
+// deduplication and stale-cache fallback on transient upstream errors.
+func (s *Service) GetLibraries(ctx context.Context, forceRefresh bool) ([]LibraryInfo, error) {
+	if s == nil || s.emby == nil {
+		return []LibraryInfo{}, nil
+	}
+	if lp, ok := s.emby.(LibraryListProvider); ok && lp != nil {
+		raw, _, err := s.cache.GetOrLoadDynamic(ctx, "libraries", forceRefresh, func(v any) time.Duration {
+			if libs, ok := v.([]LibraryInfo); ok && len(libs) == 0 {
+				return librariesEmptyTTL
+			}
+			return librariesCacheTTL
+		}, func(loadCtx context.Context) (any, error) {
+			libs, loadErr := lp.GetLibraries(loadCtx)
+			if loadErr != nil {
+				return nil, loadErr
+			}
+			cp := cloneLibraries(libs)
+			if len(cp) > 0 {
+				s.libsMu.Lock()
+				s.libsCached = cloneLibraries(cp)
+				s.libsMu.Unlock()
+			}
+			return cp, nil
+		})
+		if err != nil {
+			s.libsMu.RLock()
+			if len(s.libsCached) > 0 {
+				stale := cloneLibraries(s.libsCached)
+				s.libsMu.RUnlock()
+				slog.Warn("analytics: get libraries failed, serving stale cache", "error", err, "cached_count", len(stale))
+				return stale, nil
+			}
+			s.libsMu.RUnlock()
+			return nil, err
+		}
+		if libs, ok := raw.([]LibraryInfo); ok {
+			return cloneLibraries(libs), nil
+		}
+		return []LibraryInfo{}, nil
+	}
+
+	overview, err := s.GetOverview(ctx, forceRefresh)
+	if err != nil {
+		return nil, err
+	}
+	return cloneLibraries(overview.Library.Libraries), nil
 }
 
 // overviewDegraded reports whether an overview is missing critical source data

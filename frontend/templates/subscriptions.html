@@ -63,9 +63,9 @@
         </div>
 
         <div id="sc-subs-view-body" class="space-y-4">
-        <!-- 4-Column Container-Aware Bento KPI Strip (Click to filter / reset) -->
+        <!-- 5-Column Container-Aware Bento KPI Strip (Click to filter / reset) -->
         <div class="sc-kpi-shell">
-            <section class="ra-kpi-grid ra-kpi-grid--4 sc-kpi-grid" aria-label="内容订阅概览">
+            <section class="ra-kpi-grid sc-kpi-grid" aria-label="内容订阅概览">
                 <button type="button" class="ra-kpi-card sc-kpi-card sc-kpi-card--indigo is-active" data-sc-kpi="all">
                     <div class="ra-kpi-top">
                         <span class="ra-kpi-label">总订阅数</span>
@@ -84,6 +84,16 @@
                     <div class="ra-kpi-bottom">
                         <span id="sc-stat-active" class="ra-kpi-val">0</span>
                         <span class="ra-kpi-sub">筛选追更中</span>
+                    </div>
+                </button>
+                <button type="button" class="ra-kpi-card sc-kpi-card sc-kpi-card--violet" data-sc-kpi="wash_pending">
+                    <div class="ra-kpi-top">
+                        <span class="ra-kpi-label">待洗版</span>
+                        <span class="ra-kpi-icon sc-kpi-icon--violet"><i class="fa-solid fa-wand-magic-sparkles"></i></span>
+                    </div>
+                    <div class="ra-kpi-bottom">
+                        <span id="sc-stat-wash-pending" class="ra-kpi-val">0</span>
+                        <span class="ra-kpi-sub">筛选待洗版</span>
                     </div>
                 </button>
                 <button type="button" class="ra-kpi-card sc-kpi-card sc-kpi-card--sky" data-sc-kpi="movie">
@@ -126,6 +136,7 @@
                         <option value="">全部状态</option>
                         <option value="active">追更中 (active)</option>
                         <option value="paused">已暂停 (paused)</option>
+                        <option value="wash_pending">待洗版 (wash_pending)</option>
                         <option value="completed">已完成 (completed)</option>
                     </select>
                     <select id="sc-filter-source" class="ra-select" aria-label="按订阅来源筛选">
@@ -137,26 +148,6 @@
                         <option value="gap_autofill">缺集补齐</option>
                     </select>
                 </div>
-            </div>
-
-            <div class="sc-auto-toolbar sc-divider-top">
-                <label class="sc-auto-switch">
-                    <input id="sc-auto-enabled" type="checkbox" role="switch" disabled>
-                    <span>115 自动巡检</span>
-                </label>
-                <span class="sc-muted text-xs">已审批求片持续跟进。开启后也定时巡检手动、榜单和导入订阅。</span>
-                <details class="sc-auto-settings">
-                    <summary>巡检设置</summary>
-                    <div class="sc-auto-fields">
-                        <label>间隔（分钟）<input id="sc-auto-interval" type="number" min="1" max="1440" class="sc-input" value="30"></label>
-                        <label>单轮上限<input id="sc-auto-limit" type="number" min="1" max="100" class="sc-input" value="10"></label>
-                        <label>冷却（分钟）<input id="sc-auto-cooldown" type="number" min="1" max="10080" class="sc-input" value="120"></label>
-                        <button type="button" id="sc-auto-save" class="ra-head-btn ra-btn-sm">保存设置</button>
-                    </div>
-                </details>
-                <button type="button" id="sc-auto-run" class="ra-head-btn ra-btn-sm">
-                    <i class="fa-solid fa-play text-xs" aria-hidden="true"></i><span>立即巡检</span>
-                </button>
             </div>
 
             <!-- Segmented Batch Action Bar -->
@@ -172,6 +163,9 @@
                     </button>
                     <button type="button" data-sc-batch="pause" class="ra-act-btn ra-act-btn--slate">
                         <i class="fa-solid fa-pause"></i><span>暂停</span>
+                    </button>
+                    <button type="button" data-sc-batch="wash_pending" class="ra-act-btn ra-act-btn--violet">
+                        <i class="fa-solid fa-wand-magic-sparkles"></i><span>移至待洗版</span>
                     </button>
                     <div class="sc-batch-tpl-group">
                         <select id="sc-batch-template-select" class="sc-select sc-select--inline" aria-label="批量套用规则模板"></select>
@@ -325,6 +319,57 @@
                     <i class="fa-solid fa-plus text-xs"></i><span>添加订阅</span>
                 </button>
             </div>
+        </div>
+
+        <!-- 115 Auto Patrol Card (Moved from 内容订阅) -->
+        <div class="apple-card sc-card sc-auto-patrol-card">
+            <div class="sc-auto-patrol-head">
+                <label class="sc-auto-switch">
+                    <span class="sc-card-icon sc-card-icon--emerald"><i class="fa-solid fa-satellite-dish" aria-hidden="true"></i></span>
+                    <span class="sc-auto-switch-copy">
+                        <span class="sc-card-title">115 自动巡检</span>
+                        <span class="sc-card-sub">已审批求片持续跟进。开启后也定时巡检手动、榜单和导入订阅。</span>
+                    </span>
+                    <input id="sc-auto-enabled" type="checkbox" role="switch" disabled>
+                </label>
+                <div class="sc-auto-patrol-actions">
+                    <button type="button" id="sc-auto-run" class="ra-head-btn ra-btn-sm">
+                        <i class="fa-solid fa-play text-xs" aria-hidden="true"></i><span>立即巡检</span>
+                    </button>
+                </div>
+            </div>
+
+            <details class="sc-auto-settings">
+                <summary class="sc-auto-settings-summary">
+                    <span class="sc-auto-settings-title">
+                        <i class="fa-solid fa-sliders text-xs" aria-hidden="true"></i>
+                        <span>巡检设置</span>
+                    </span>
+                    <span class="sc-auto-settings-toggle">
+                        <span>展开 / 收起</span>
+                        <i class="fa-solid fa-chevron-down sc-auto-settings-chevron" aria-hidden="true"></i>
+                    </span>
+                </summary>
+                <div class="sc-auto-fields">
+                    <label class="sc-auto-field">
+                        <span class="sc-field-label">间隔（分钟）</span>
+                        <input id="sc-auto-interval" type="number" min="1" max="1440" class="sc-input sc-input--sm" value="30">
+                    </label>
+                    <label class="sc-auto-field">
+                        <span class="sc-field-label">单轮上限</span>
+                        <input id="sc-auto-limit" type="number" min="1" max="100" class="sc-input sc-input--sm" value="10">
+                    </label>
+                    <label class="sc-auto-field">
+                        <span class="sc-field-label">冷却（分钟）</span>
+                        <input id="sc-auto-cooldown" type="number" min="1" max="10080" class="sc-input sc-input--sm" value="120">
+                    </label>
+                    <div class="sc-auto-fields-action">
+                        <button type="button" id="sc-auto-save" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
+                            <i class="fa-solid fa-floppy-disk text-xs" aria-hidden="true"></i><span>保存设置</span>
+                        </button>
+                    </div>
+                </div>
+            </details>
         </div>
 
         <div class="sc-split-shell">
@@ -727,6 +772,11 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
                             <span>制作组</span>
                             <span class="sc-mp-dim-badge hidden" data-sc-mp-badge="releaseGroup">0</span>
                         </button>
+                        <button type="button" id="sc-pt-mp-missing-btn" class="sc-mp-dim-pill sc-mp-dim-pill--missing" data-sc-mp-missing-toggle="true" aria-pressed="false">
+                            <i class="fa-solid fa-list-check sc-mp-dim-ico" aria-hidden="true"></i>
+                            <span>仅看还差集</span>
+                            <span class="sc-mp-dim-badge hidden" data-sc-mp-badge="missing">0</span>
+                        </button>
                         <button type="button" id="sc-pt-mp-all-btn" class="sc-mp-dim-pill sc-mp-dim-pill--all" data-sc-mp-dim="all" aria-expanded="false">
                             <i class="fa-solid fa-sliders sc-mp-dim-ico" aria-hidden="true"></i>
                             <span>综合筛选</span>
@@ -734,6 +784,9 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
                         </button>
                     </div>
                 </div>
+
+                <!-- Missing Episode Context Banner -->
+                <div id="sc-pt-missing-banner" class="hidden sc-mp-missing-banner"></div>
 
                 <!-- Active Selected Filter Tags Bar -->
                 <div id="sc-pt-mp-active-bar" class="hidden sc-mp-active-bar">
@@ -775,6 +828,9 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
                         </label>
                         <label class="sc-check-inline">
                             <input id="sc-pt-res-free-only" type="checkbox"><span>仅看免费</span>
+                        </label>
+                        <label class="sc-check-inline">
+                            <input id="sc-pt-res-missing-only" type="checkbox"><span>仅看还差集</span>
                         </label>
                         <select id="sc-pt-res-sort" class="hidden" aria-hidden="true" tabindex="-1">
                             <option value="default">默认</option>
@@ -1093,7 +1149,29 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
                 </div>
             </div>
 
-            <div id="sc-rh-search-provider-chips" class="flex flex-wrap gap-2 text-xs"></div>
+            <div id="sc-rh-selection-toolbar" class="sc-rh-selection-toolbar">
+                <div class="sc-rh-selection-left">
+                    <span class="sc-site-scope-label">检索站点</span>
+                    <span id="sc-rh-selected-count" class="sc-chip sc-chip-neutral">已选 0 / 0 站 · 可用 0 站</span>
+                    <span id="sc-rh-unsaved-badge" class="sc-chip sc-chip-warning hidden">未保存</span>
+                    <div class="sc-site-preset-btns">
+                        <button type="button" class="sc-mini-btn" data-sc-rh-preset="all">全选</button>
+                        <button type="button" class="sc-mini-btn" data-sc-rh-preset="usable">仅选可用</button>
+                        <button type="button" class="sc-mini-btn" data-sc-rh-preset="clear">清空</button>
+                    </div>
+                </div>
+                <div class="sc-rh-selection-right">
+                    <button type="button" id="sc-btn-rh-verify-selected" class="ra-act-btn ra-act-btn--slate">
+                        <i class="fa-solid fa-plug-circle-check"></i><span>验证选中站点</span>
+                    </button>
+                    <button type="button" id="sc-btn-rh-save-selection" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
+                        <i class="fa-solid fa-floppy-disk text-xs"></i><span>保存勾选</span>
+                    </button>
+                </div>
+            </div>
+
+            <div id="sc-rh-search-provider-chips" class="sc-rh-chips-list flex flex-wrap gap-2 text-xs"></div>
+            <div id="sc-rh-verify-summary" class="hidden sc-rh-verify-summary"></div>
             <div id="sc-rh-search-status" class="hidden flex flex-wrap gap-2 text-xs"></div>
             <div id="sc-rh-results-list" class="space-y-2.5">
                 <div class="py-8 text-center sc-muted text-xs">启用至少一个资源站或勾选站点标签后，输入关键词点击「多站搜索」</div>
@@ -1143,7 +1221,7 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
     <!-- ==================== TAB 6: 库内缺集 (?tab=gaps) ==================== -->
     <section id="sc-panel-gaps" class="hidden space-y-4">
         <div class="sc-kpi-shell">
-            <section class="ra-kpi-grid ra-kpi-grid--4 sc-kpi-grid" aria-label="库内缺集概览">
+            <section class="ra-kpi-grid sc-gaps-kpi-grid" aria-label="库内缺集概览">
                 <div class="ra-kpi-card sc-kpi-card sc-kpi-card--indigo">
                     <div class="ra-kpi-top">
                         <span class="ra-kpi-label">缺集剧集数</span>
@@ -1388,6 +1466,7 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
                         <select id="sc-f-status" class="sc-select">
                             <option value="active">追更中 (active)</option>
                             <option value="paused">已暂停 (paused)</option>
+                            <option value="wash_pending">待洗版 (wash_pending)</option>
                             <option value="completed">已完成 (completed)</option>
                         </select>
                     </div>

@@ -46,6 +46,11 @@ type EmbyUsersProvider interface {
 	GetUsers(ctx context.Context) ([]EmbyUserBrief, error)
 }
 
+// LibraryListProvider returns ordered library metadata without recursive item counts.
+type LibraryListProvider interface {
+	GetLibraries(ctx context.Context) ([]LibraryInfo, error)
+}
+
 // ItemPosterInfo describes the best poster source and series identity for a recent playback item.
 type ItemPosterInfo struct {
 	PosterItemID string

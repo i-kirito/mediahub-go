@@ -6,6 +6,8 @@ const vm = require('node:vm');
 
 const JS_PATH = path.join(__dirname, '../static/js/layout-beta.js');
 const CSS_PATH = path.join(__dirname, '../static/css/layout-beta.css');
+const EXTRA_CSS_PATH = path.join(__dirname, '../static/css/layout-extra.css');
+const TAILWIND_CSS_PATH = path.join(__dirname, '../static/css/tailwind.min.css');
 const TEMPLATE_PATH = path.join(__dirname, '../templates/layout.html');
 
 function createClassList() {
@@ -317,17 +319,56 @@ test('localStorage save, fresh restore, resize clamping without overwrite, and r
   assert.equal(restored.getResizeDispatches(), 1);
 });
 
-test('html.sidebar-narrow toggles cleanly below 205px threshold', () => {
-  const { ctx, rootClassList } = createLayoutContext({ innerWidth: 1440 });
-
-  ctx.applyDesktopSidebarWidth(204, { persist: false });
-  assert.equal(rootClassList.contains('sidebar-narrow'), true);
-
-  ctx.applyDesktopSidebarWidth(205, { persist: false });
-  assert.equal(rootClassList.contains('sidebar-narrow'), false);
+test('html.sidebar-compact (<=225px) and html.sidebar-narrow (<=215px) toggle cleanly across 180-380px and zoom', () => {
+  const { ctx, rootClassList, resizer, props } = createLayoutContext({ innerWidth: 1440 });
 
   ctx.applyDesktopSidebarWidth(180, { persist: false });
+  assert.equal(rootClassList.contains('sidebar-compact'), true);
   assert.equal(rootClassList.contains('sidebar-narrow'), true);
+
+  ctx.applyDesktopSidebarWidth(215, { persist: false });
+  assert.equal(rootClassList.contains('sidebar-compact'), true);
+  assert.equal(rootClassList.contains('sidebar-narrow'), true);
+
+  ctx.applyDesktopSidebarWidth(216, { persist: false });
+  assert.equal(rootClassList.contains('sidebar-compact'), true);
+  assert.equal(rootClassList.contains('sidebar-narrow'), false);
+
+  ctx.applyDesktopSidebarWidth(225, { persist: false });
+  assert.equal(rootClassList.contains('sidebar-compact'), true);
+  assert.equal(rootClassList.contains('sidebar-narrow'), false);
+
+  ctx.applyDesktopSidebarWidth(226, { persist: false });
+  assert.equal(rootClassList.contains('sidebar-compact'), false);
+  assert.equal(rootClassList.contains('sidebar-narrow'), false);
+
+  ctx.applyDesktopSidebarWidth(380, { persist: false });
+  assert.equal(rootClassList.contains('sidebar-compact'), false);
+  assert.equal(rootClassList.contains('sidebar-narrow'), false);
+
+  // Dragging from 240px down to 180px and back to 260px syncs compact/narrow live
+  ctx.applyDesktopSidebarWidth(240, { persist: false });
+  resizer.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 240, pointerId: 11, preventDefault() {} });
+  resizer.dispatchEvent({ type: 'pointermove', clientX: 220, pointerId: 11 });
+  assert.equal(props.get('--desktop-sidebar-width'), '220px');
+  assert.equal(rootClassList.contains('sidebar-compact'), true);
+  assert.equal(rootClassList.contains('sidebar-narrow'), false);
+
+  resizer.dispatchEvent({ type: 'pointermove', clientX: 180, pointerId: 11 });
+  assert.equal(props.get('--desktop-sidebar-width'), '180px');
+  assert.equal(rootClassList.contains('sidebar-compact'), true);
+  assert.equal(rootClassList.contains('sidebar-narrow'), true);
+
+  resizer.dispatchEvent({ type: 'pointermove', clientX: 260, pointerId: 11 });
+  assert.equal(props.get('--desktop-sidebar-width'), '260px');
+  assert.equal(rootClassList.contains('sidebar-compact'), false);
+  assert.equal(rootClassList.contains('sidebar-narrow'), false);
+  resizer.dispatchEvent({ type: 'pointerup', clientX: 260, pointerId: 11 });
+
+  // Mobile (<768px) clears both classes
+  ctx.applyDesktopSidebarWidth(180, { persist: false, viewportWidth: 640 });
+  assert.equal(rootClassList.contains('sidebar-compact'), false);
+  assert.equal(rootClassList.contains('sidebar-narrow'), false);
 });
 
 test('keyboard controls support ArrowLeft, ArrowRight, Home, End, Enter, and 0', () => {
@@ -432,6 +473,7 @@ test('initDesktopSidebar guards against duplicate listener binding across repeat
 test('static template and CSS include anti-FOUC init, cache-bust query, ARIA attrs, and zero backdrop-filter', () => {
   const html = fs.readFileSync(TEMPLATE_PATH, 'utf8');
   const css = fs.readFileSync(CSS_PATH, 'utf8');
+  const extraCss = fs.readFileSync(EXTRA_CSS_PATH, 'utf8');
 
   // layout.html anti-FOUC in <head>
   const headEnd = html.indexOf('</head>');
@@ -439,12 +481,18 @@ test('static template and CSS include anti-FOUC init, cache-bust query, ARIA att
   const headHtml = html.slice(0, headEnd);
   assert.match(headHtml, /localStorage\.getItem\('desktopSidebarWidth'\)/);
   assert.match(headHtml, /--desktop-sidebar-width/);
+  assert.match(headHtml, /sidebar-compact/);
   assert.match(headHtml, /sidebar-narrow/);
   assert.match(headHtml, /ep_page_zoom/);
 
-  // Cache-bust query strings on both assets
+  // Must not force negative right offset on collapse button that clips against header/edge
+  assert.doesNotMatch(headHtml, /id="mediahub-sidebar-brand-fix"/);
+  assert.doesNotMatch(html, /\.sidebar-toggle-btn\s*\{[^}]*right:\s*-/);
+
+  // Cache-bust query strings on layout assets
   assert.match(html, /\/static\/css\/layout-beta\.css\?v=\{\{\s*asset_version\s*\}\}-sidebar-resize/);
   assert.match(html, /\/static\/js\/layout-beta\.js\?v=\{\{\s*asset_version\s*\}\}-sidebar-resize/);
+  assert.match(html, /\/static\/css\/layout-extra\.css\?v=\{\{\s*asset_version\s*\}\}-sidebar-narrow/);
 
   // #desktopSidebarResizer ARIA attributes
   assert.match(html, /id="desktopSidebarResizer"/);
@@ -456,10 +504,105 @@ test('static template and CSS include anti-FOUC init, cache-bust query, ARIA att
   assert.match(html, /aria-valuenow="240"/);
   assert.match(html, /tabindex="0"/);
 
-  // layout-beta.css assertions
+  // layout-beta.css core rules & zero backdrop-filter
   assert.match(css, /\.desktop-sidebar\s*\{[^}]*width:\s*var\(--desktop-sidebar-width,\s*240px\);/);
   assert.match(css, /html\.sidebar-resizing\s+\.desktop-sidebar/);
   assert.match(css, /html\.sidebar-collapsed\s+\.desktop-sidebar\s*\{[^}]*width:\s*88px;/);
   assert.match(css, /\.sidebar-resize-handle::after/);
   assert.doesNotMatch(css, /backdrop-filter/i);
+  assert.doesNotMatch(extraCss, /backdrop-filter/i);
+});
+
+test('narrow and compact CSS enforce nowrap pills, single-line search, Cmd+K hide, and unclipped toggle geometry', () => {
+  const css = fs.readFileSync(CSS_PATH, 'utf8');
+  const extraCss = fs.readFileSync(EXTRA_CSS_PATH, 'utf8');
+
+  // 1. Version pill & release badge never wrap or shrink, and stay visible in narrow mode
+  assert.match(
+    extraCss,
+    /\.sidebar-version-pill\s*\{[^}]*line-height:\s*1;[^}]*white-space:\s*nowrap;[^}]*flex-shrink:\s*0;/s
+  );
+  assert.match(
+    extraCss,
+    /\.release-build-tag\s*\{[^}]*line-height:\s*1;[^}]*white-space:\s*nowrap;[^}]*flex-shrink:\s*0;/s
+  );
+  assert.match(
+    css,
+    /\.desktop-sidebar\s+\.sidebar-version-pill,\s*\.desktop-sidebar\s+\.release-build-tag\s*\{[^}]*white-space:\s*nowrap;[^}]*flex-shrink:\s*0;[^}]*line-height:\s*1;/s
+  );
+  // Narrow mode must keep .release-build-tag visible (inline-flex), not display: none
+  const narrowReleaseMatch = css.match(
+    /html\.sidebar-narrow:not\(\.sidebar-collapsed\)\s+\.desktop-sidebar\s+\.release-build-tag\s*\{([^}]*)\}/s
+  );
+  assert.ok(narrowReleaseMatch, 'narrow .release-build-tag rule must exist');
+  assert.match(narrowReleaseMatch[1], /display:\s*inline-flex;/);
+  assert.doesNotMatch(narrowReleaseMatch[1], /display:\s*none/);
+  assert.match(narrowReleaseMatch[1], /white-space:\s*nowrap;/);
+  assert.match(narrowReleaseMatch[1], /flex-shrink:\s*0;/);
+  assert.match(narrowReleaseMatch[1], /line-height:\s*1;/);
+
+  // 2. Search button single-line, icon non-shrinking, label ellipsis, Cmd+K hidden <=225px
+  assert.match(
+    css,
+    /\.desktop-sidebar\s+\.sidebar-search-wrap\s+button\s*>\s*i\s*\{[^}]*flex-shrink:\s*0;/s
+  );
+  assert.match(
+    css,
+    /\.desktop-sidebar\s+\.sidebar-search-wrap\s+button\s*>\s*span\s*\{[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/s
+  );
+  assert.match(
+    css,
+    /html\.sidebar-compact:not\(\.sidebar-collapsed\)\s+\.desktop-sidebar\s+\.sidebar-search-wrap\s+kbd\s*\{[^}]*display:\s*none;/s
+  );
+
+  // 3. Toggle button stays cleanly inside sidebar (positive right offset, clear of resizer right:-4px width:8px)
+  const baseToggle = css.match(/\.desktop-sidebar\s+\.sidebar-toggle-btn\s*\{([^}]*)\}/s);
+  assert.ok(baseToggle, 'base toggle rule must exist');
+  const baseRight = Number(baseToggle[1].match(/right:\s*([0-9.]+)px;/)?.[1]);
+  assert.ok(Number.isFinite(baseRight) && baseRight >= 6, `base toggle right (${baseRight}px) must stay inside sidebar clear of resizer`);
+
+  const compactToggle = css.match(/html\.sidebar-compact:not\(\.sidebar-collapsed\)\s+\.desktop-sidebar\s+\.sidebar-toggle-btn\s*\{([^}]*)\}/s);
+  assert.ok(compactToggle, 'compact toggle rule must exist');
+  const compactRight = Number(compactToggle[1].match(/right:\s*([0-9.]+)px;/)?.[1]);
+  assert.ok(Number.isFinite(compactRight) && compactRight >= 6, `compact toggle right (${compactRight}px) must stay inside sidebar clear of resizer`);
+
+  const narrowToggle = css.match(/html\.sidebar-narrow:not\(\.sidebar-collapsed\)\s+\.desktop-sidebar\s+\.sidebar-toggle-btn\s*\{([^}]*)\}/s);
+  assert.ok(narrowToggle, 'narrow toggle rule must exist');
+  const narrowRight = Number(narrowToggle[1].match(/right:\s*([0-9.]+)px;/)?.[1]);
+  assert.ok(Number.isFinite(narrowRight) && narrowRight >= 6, `narrow toggle right (${narrowRight}px) must stay inside sidebar clear of resizer`);
+
+  const collapsedToggle = css.match(/html\.sidebar-collapsed\s+\.desktop-sidebar\s+\.sidebar-toggle-btn\s*\{([^}]*)\}/s);
+  assert.ok(collapsedToggle, 'collapsed toggle rule must exist');
+  assert.match(collapsedToggle[1], /left:\s*50%;/);
+  assert.match(collapsedToggle[1], /right:\s*auto;/);
+  assert.match(collapsedToggle[1], /transform:\s*translateX\(-50%\);/);
+
+  // layout-extra.css must not lock .sidebar-top or #sidebar-nav padding with !important
+  assert.doesNotMatch(extraCss, /\.sidebar-top\s*\{[^}]*padding:[^;]*!important/s);
+  assert.doesNotMatch(extraCss, /#sidebar-nav\s*\{[^}]*padding:[^;]*!important/s);
+});
+
+test('desktop sidebar template introduces zero missing Tailwind utility classes', () => {
+  const html = fs.readFileSync(TEMPLATE_PATH, 'utf8');
+  const twCss = fs.readFileSync(TAILWIND_CSS_PATH, 'utf8');
+  const customCss =
+    fs.readFileSync(path.join(__dirname, '../static/css/layout.css'), 'utf8') +
+    fs.readFileSync(CSS_PATH, 'utf8') +
+    fs.readFileSync(EXTRA_CSS_PATH, 'utf8');
+
+  const asideMatch = html.match(/<aside id="desktopSidebar"[\s\S]*?<\/aside>/);
+  assert.ok(asideMatch, '#desktopSidebar must exist in layout.html');
+
+  // Check key utility classes used on the sidebar container, toggle button, search, nav, and footer
+  const requiredUtilities = [
+    'relative', 'sticky', 'top-0', 'h-screen', 'shrink-0', 'z-50',
+    'absolute', 'rounded-full', 'flex', 'items-center', 'justify-center', 'shadow-md',
+    'min-w-0', 'flex-1', 'truncate', 'overflow-y-auto',
+  ];
+  for (const cls of requiredUtilities) {
+    assert.ok(
+      twCss.includes(`.${cls}{`) || twCss.includes(`.${cls}:`) || customCss.includes(`.${cls}`),
+      `Expected utility class .${cls} to exist in tailwind.min.css or layout CSS`
+    );
+  }
 });
