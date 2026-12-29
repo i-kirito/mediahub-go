@@ -29,15 +29,16 @@ type loadedFont struct {
 // fonts, parses TTF/OTF/TTC via pure-Go opentype, and renders CJK+Latin text
 // cleanly without tofu boxes.
 type FontManager struct {
-	mu          sync.RWMutex
-	userDir     string
-	systemFonts []*loadedFont
-	userFonts   map[string]*loadedFont
-	cjkSans     *loadedFont
-	cjkSerif    *loadedFont
-	latinSans   *loadedFont
-	latinBold   *loadedFont
-	latinSerif  *loadedFont
+	mu                sync.RWMutex
+	userDir           string
+	disableSystemScan bool
+	systemFonts       []*loadedFont
+	userFonts         map[string]*loadedFont
+	cjkSans           *loadedFont
+	cjkSerif          *loadedFont
+	latinSans         *loadedFont
+	latinBold         *loadedFont
+	latinSerif        *loadedFont
 }
 
 // NewFontManager creates a FontManager and performs initial system + custom font discovery.
@@ -45,6 +46,18 @@ func NewFontManager(userDir string) *FontManager {
 	fm := &FontManager{
 		userDir:   strings.TrimSpace(userDir),
 		userFonts: make(map[string]*loadedFont),
+	}
+	fm.Discover()
+	return fm
+}
+
+// newFontManagerWithoutSystemFonts constructs a FontManager that skips OS system
+// font directories and only scans userDir (used for deterministic no-system-CJK tests).
+func newFontManagerWithoutSystemFonts(userDir string) *FontManager {
+	fm := &FontManager{
+		userDir:           strings.TrimSpace(userDir),
+		disableSystemScan: true,
+		userFonts:         make(map[string]*loadedFont),
 	}
 	fm.Discover()
 	return fm
@@ -131,7 +144,7 @@ func fontHasRune(f *opentype.Font, r rune) bool {
 	return err == nil && idx != 0
 }
 
-// Discover scans standard Alpine/Linux/macOS directories and user font storage.
+// Discover scans standard Alpine/Debian/Ubuntu/macOS directories and user font storage.
 func (fm *FontManager) Discover() {
 	candidates := []string{
 		// Alpine 3.21 & Linux CJK + DejaVu fonts
@@ -139,11 +152,19 @@ func (fm *FontManager) Discover() {
 		"/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc",
 		"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
 		"/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+		"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+		"/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
+		"/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
 		"/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+		"/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
 		"/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
 		"/usr/share/fonts/dejavu/DejaVuSans.ttf",
 		"/usr/share/fonts/dejavu/DejaVuSerif-Bold.ttf",
 		"/usr/share/fonts/dejavu/DejaVuSerif.ttf",
+		"/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+		"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+		"/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
+		"/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
 		// macOS CJK & Latin fonts
 		"/System/Library/Fonts/PingFang.ttc",
 		"/System/Library/Fonts/STHeiti Medium.ttc",
@@ -159,20 +180,21 @@ func (fm *FontManager) Discover() {
 
 	seen := make(map[string]bool)
 	var discovered []*loadedFont
+	var foundSystemCJK bool
 
-	tryLoad := func(p string) {
+	loadFontFile := func(p, source, idPrefix string) *loadedFont {
 		p = filepath.Clean(p)
 		if seen[p] {
-			return
+			return nil
 		}
 		seen[p] = true
 		fi, err := os.Stat(p)
 		if err != nil || fi.IsDir() || fi.Size() <= 0 || fi.Size() > 48<<20 {
-			return
+			return nil
 		}
 		raw, err := os.ReadFile(p)
 		if err != nil {
-			return
+			return nil
 		}
 		ext := strings.ToLower(filepath.Ext(p))
 		var parsed *opentype.Font
@@ -188,19 +210,19 @@ func (fm *FontManager) Discover() {
 			format = "ttc"
 			parsed, err = parseBestFromCollection(raw)
 		default:
-			return
+			return nil
 		}
 		if err != nil || parsed == nil {
-			return
+			return nil
 		}
 		base := strings.TrimSuffix(filepath.Base(p), filepath.Ext(p))
 		hasCJK := fontHasCJK(parsed)
-		lf := &loadedFont{
+		return &loadedFont{
 			Record: FontRecord{
-				ID:        "sys:" + strings.ToLower(strings.ReplaceAll(base, " ", "_")),
+				ID:        idPrefix + strings.ToLower(strings.ReplaceAll(base, " ", "_")),
 				Name:      base,
 				Family:    base,
-				Source:    "system",
+				Source:    source,
 				Format:    format,
 				HasCJK:    hasCJK,
 				SizeBytes: fi.Size(),
@@ -208,40 +230,86 @@ func (fm *FontManager) Discover() {
 			},
 			Parsed: parsed,
 		}
-		discovered = append(discovered, lf)
 	}
 
-	for _, c := range candidates {
-		tryLoad(c)
-	}
-	// Additional recursive scan of /usr/share/fonts (bounded) for Linux containers
-	// with alternative font packages.
-	if len(discovered) < 4 {
-		_ = filepath.WalkDir("/usr/share/fonts", func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
-				return nil
+	tryLoadSystem := func(p string) {
+		if lf := loadFontFile(p, "system", "sys:"); lf != nil {
+			discovered = append(discovered, lf)
+			if lf.Record.HasCJK {
+				foundSystemCJK = true
 			}
-			ext := strings.ToLower(filepath.Ext(path))
-			if ext == ".ttf" || ext == ".otf" || ext == ".ttc" {
-				tryLoad(path)
-				if len(discovered) >= 16 {
-					return fs.SkipAll
+		}
+	}
+
+	if !fm.disableSystemScan {
+		for _, c := range candidates {
+			tryLoadSystem(c)
+		}
+		// Additional bounded recursive scan of Debian/Ubuntu/Alpine font roots when
+		// CJK coverage or minimum font set has not yet been discovered.
+		if !foundSystemCJK || len(discovered) < 4 {
+			for _, root := range []string{"/usr/share/fonts/opentype", "/usr/share/fonts/truetype", "/usr/share/fonts"} {
+				if foundSystemCJK && len(discovered) >= 8 {
+					break
+				}
+				_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+					if err != nil || d.IsDir() {
+						return nil
+					}
+					ext := strings.ToLower(filepath.Ext(path))
+					if ext == ".ttf" || ext == ".otf" || ext == ".ttc" || ext == ".otc" {
+						tryLoadSystem(path)
+						if (foundSystemCJK && len(discovered) >= 16) || len(discovered) >= 32 {
+							return fs.SkipAll
+						}
+					}
+					return nil
+				})
+			}
+		}
+	}
+
+	var dirUserFonts []*loadedFont
+	if fm.userDir != "" {
+		entries, err := os.ReadDir(fm.userDir)
+		if err == nil {
+			for _, entry := range entries {
+				if entry.IsDir() {
+					continue
+				}
+				ext := strings.ToLower(filepath.Ext(entry.Name()))
+				if ext != ".ttf" && ext != ".otf" && ext != ".ttc" && ext != ".otc" {
+					continue
+				}
+				if lf := loadFontFile(filepath.Join(fm.userDir, entry.Name()), "upload", "user:"); lf != nil {
+					dirUserFonts = append(dirUserFonts, lf)
 				}
 			}
-			return nil
-		})
+		}
 	}
 
 	fm.mu.Lock()
 	defer fm.mu.Unlock()
 	fm.systemFonts = discovered
+	for _, lf := range dirUserFonts {
+		if _, exists := fm.userFonts[lf.Record.ID]; !exists {
+			fm.userFonts[lf.Record.ID] = lf
+		}
+	}
+	fm.rebuildFallbackChainLocked()
+}
+
+func (fm *FontManager) rebuildFallbackChainLocked() {
 	fm.cjkSans = nil
 	fm.cjkSerif = nil
 	fm.latinSans = nil
 	fm.latinBold = nil
 	fm.latinSerif = nil
 
-	for _, lf := range discovered {
+	consider := func(lf *loadedFont) {
+		if lf == nil || lf.Parsed == nil {
+			return
+		}
 		lname := strings.ToLower(lf.Record.Name)
 		if lf.Record.HasCJK {
 			if strings.Contains(lname, "song") || strings.Contains(lname, "serif") || strings.Contains(lname, "kai") {
@@ -265,6 +333,23 @@ func (fm *FontManager) Discover() {
 			}
 		}
 	}
+
+	for _, lf := range fm.systemFonts {
+		consider(lf)
+	}
+	// Promote uploaded/custom fonts into fallback slots (deterministic order)
+	// whenever the host OS lacks system CJK or Latin fonts.
+	if len(fm.userFonts) > 0 {
+		ids := make([]string, 0, len(fm.userFonts))
+		for id := range fm.userFonts {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			consider(fm.userFonts[id])
+		}
+	}
+
 	if fm.cjkSans == nil {
 		fm.cjkSans = fm.cjkSerif
 	}
@@ -289,6 +374,7 @@ func (fm *FontManager) RegisterUserFont(rec FontRecord, parsed *opentype.Font) {
 	}
 	fm.mu.Lock()
 	fm.userFonts[rec.ID] = &loadedFont{Record: rec, Parsed: parsed}
+	fm.rebuildFallbackChainLocked()
 	fm.mu.Unlock()
 }
 
@@ -299,6 +385,7 @@ func (fm *FontManager) RemoveUserFont(id string) {
 	}
 	fm.mu.Lock()
 	delete(fm.userFonts, id)
+	fm.rebuildFallbackChainLocked()
 	fm.mu.Unlock()
 }
 

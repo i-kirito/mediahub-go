@@ -3,6 +3,7 @@ package coverstudio
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"image"
 	"image/color"
@@ -13,6 +14,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -280,11 +283,216 @@ func TestAll8SubXLayoutsAnd16CuratedThemes(t *testing.T) {
 	}
 }
 
-func TestCJKTextRendersNonBlankPixels(t *testing.T) {
-	fm := NewFontManager("")
-	if !fm.HasCJKFont() {
-		t.Fatalf("expected at least one discovered system CJK font")
+// buildMinimalCJKTestTTF deterministically synthesizes a minimal valid TrueType
+// (.ttf) font containing real vector outlines for the given BMP runes so CJK
+// rendering tests do not depend on host OS system fonts (e.g. GitHub Actions ubuntu-latest).
+func buildMinimalCJKTestTTF(runes []rune) []byte {
+	sorted := append([]rune(nil), runes...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+	// Deduplicate BMP runes.
+	uniq := make([]uint16, 0, len(sorted))
+	for _, r := range sorted {
+		if r <= 0 || r > 0xFFFF {
+			continue
+		}
+		u := uint16(r)
+		if len(uniq) == 0 || uniq[len(uniq)-1] != u {
+			uniq = append(uniq, u)
+		}
 	}
+	numGlyphs := len(uniq) + 1 // gid 0 = .notdef, gids 1..N = runes
+
+	// Build simple TrueType glyph outline: solid 700x700 rectangle (clockwise outer contour).
+	// Points: (120,100) -> (120,800) -> (820,800) -> (820,100)
+	makeRectGlyph := func() []byte {
+		var g bytes.Buffer
+		_ = binary.Write(&g, binary.BigEndian, int16(1))   // numberOfContours
+		_ = binary.Write(&g, binary.BigEndian, int16(120)) // xMin
+		_ = binary.Write(&g, binary.BigEndian, int16(100)) // yMin
+		_ = binary.Write(&g, binary.BigEndian, int16(820)) // xMax
+		_ = binary.Write(&g, binary.BigEndian, int16(800)) // yMax
+		_ = binary.Write(&g, binary.BigEndian, uint16(3))  // endPtsOfContours[0] = 3 (4 points)
+		_ = binary.Write(&g, binary.BigEndian, uint16(0))  // instructionLength = 0
+		// Flags: bit 0 = on-curve (0x01); 16-bit signed deltas for X and Y.
+		g.Write([]byte{0x01, 0x01, 0x01, 0x01})
+		// xCoordinates deltas: +120, 0, +700, 0
+		for _, dx := range []int16{120, 0, 700, 0} {
+			_ = binary.Write(&g, binary.BigEndian, dx)
+		}
+		// yCoordinates deltas: +100, +700, 0, -700
+		for _, dy := range []int16{100, 700, 0, -700} {
+			_ = binary.Write(&g, binary.BigEndian, dy)
+		}
+		for g.Len()%4 != 0 {
+			g.WriteByte(0)
+		}
+		return g.Bytes()
+	}
+
+	// glyf + loca (indexToLocFormat = 1 -> 32-bit offsets)
+	var glyfBuf, locaBuf bytes.Buffer
+	glyphData := makeRectGlyph()
+	for gid := 0; gid < numGlyphs; gid++ {
+		_ = binary.Write(&locaBuf, binary.BigEndian, uint32(glyfBuf.Len()))
+		glyfBuf.Write(glyphData)
+	}
+	_ = binary.Write(&locaBuf, binary.BigEndian, uint32(glyfBuf.Len()))
+
+	// cmap (Format 4, platformID=3 encodingID=1 Unicode BMP)
+	segCount := len(uniq) + 1 // one segment per rune + 0xFFFF terminator
+	segCountX2 := uint16(segCount * 2)
+	searchRange := uint16(2)
+	entrySelector := uint16(0)
+	for searchRange*2 <= segCountX2 {
+		searchRange *= 2
+		entrySelector++
+	}
+	rangeShift := segCountX2 - searchRange
+
+	var fmt4 bytes.Buffer
+	fmt4Len := uint16(16 + segCount*8)
+	_ = binary.Write(&fmt4, binary.BigEndian, uint16(4)) // format
+	_ = binary.Write(&fmt4, binary.BigEndian, fmt4Len)   // length
+	_ = binary.Write(&fmt4, binary.BigEndian, uint16(0)) // language
+	_ = binary.Write(&fmt4, binary.BigEndian, segCountX2)
+	_ = binary.Write(&fmt4, binary.BigEndian, searchRange)
+	_ = binary.Write(&fmt4, binary.BigEndian, entrySelector)
+	_ = binary.Write(&fmt4, binary.BigEndian, rangeShift)
+	for _, u := range uniq {
+		_ = binary.Write(&fmt4, binary.BigEndian, u) // endCode
+	}
+	_ = binary.Write(&fmt4, binary.BigEndian, uint16(0xFFFF))
+	_ = binary.Write(&fmt4, binary.BigEndian, uint16(0)) // reservedPad
+	for _, u := range uniq {
+		_ = binary.Write(&fmt4, binary.BigEndian, u) // startCode
+	}
+	_ = binary.Write(&fmt4, binary.BigEndian, uint16(0xFFFF))
+	for i, u := range uniq {
+		gid := uint16(i + 1)
+		delta := int16(gid - u)
+		_ = binary.Write(&fmt4, binary.BigEndian, delta) // idDelta
+	}
+	_ = binary.Write(&fmt4, binary.BigEndian, int16(1)) // 0xFFFF + 1 == 0
+	for range segCount {
+		_ = binary.Write(&fmt4, binary.BigEndian, uint16(0)) // idRangeOffset
+	}
+
+	var cmapBuf bytes.Buffer
+	_ = binary.Write(&cmapBuf, binary.BigEndian, uint16(0))  // version
+	_ = binary.Write(&cmapBuf, binary.BigEndian, uint16(1))  // numTables
+	_ = binary.Write(&cmapBuf, binary.BigEndian, uint16(3))  // platformID (Windows)
+	_ = binary.Write(&cmapBuf, binary.BigEndian, uint16(1))  // encodingID (Unicode BMP)
+	_ = binary.Write(&cmapBuf, binary.BigEndian, uint32(12)) // subtable offset
+	cmapBuf.Write(fmt4.Bytes())
+
+	// head (54 bytes)
+	head := make([]byte, 54)
+	binary.BigEndian.PutUint32(head[0:4], 0x00010000)   // major.minor
+	binary.BigEndian.PutUint32(head[4:8], 0x00010000)   // fontRevision
+	binary.BigEndian.PutUint32(head[12:16], 0x5F0F3CF5) // magicNumber
+	binary.BigEndian.PutUint16(head[16:18], 0x000B)     // flags
+	binary.BigEndian.PutUint16(head[18:20], 1000)       // unitsPerEm
+	binary.BigEndian.PutUint16(head[36:38], 0)          // xMin
+	binary.BigEndian.PutUint16(head[38:40], 0)          // yMin
+	binary.BigEndian.PutUint16(head[40:42], 900)        // xMax
+	binary.BigEndian.PutUint16(head[42:44], 900)        // yMax
+	binary.BigEndian.PutUint16(head[46:48], 8)          // lowestRecPPEM
+	binary.BigEndian.PutUint16(head[48:50], 2)          // fontDirectionHint
+	binary.BigEndian.PutUint16(head[50:52], 1)          // indexToLocFormat (long 32-bit)
+
+	// hhea (36 bytes)
+	hhea := make([]byte, 36)
+	binary.BigEndian.PutUint32(hhea[0:4], 0x00010000)
+	binary.BigEndian.PutUint16(hhea[4:6], uint16(880))           // ascent
+	descent := int16(-120)
+	binary.BigEndian.PutUint16(hhea[6:8], uint16(descent)) // descent
+	binary.BigEndian.PutUint16(hhea[10:12], 1000)                // advanceWidthMax
+	binary.BigEndian.PutUint16(hhea[34:36], uint16(numGlyphs))   // numberOfHMetrics
+
+	// hmtx
+	var hmtxBuf bytes.Buffer
+	for range numGlyphs {
+		_ = binary.Write(&hmtxBuf, binary.BigEndian, uint16(1000)) // advanceWidth
+		_ = binary.Write(&hmtxBuf, binary.BigEndian, int16(120))   // lsb
+	}
+
+	// maxp (32 bytes, version 1.0)
+	maxp := make([]byte, 32)
+	binary.BigEndian.PutUint32(maxp[0:4], 0x00010000)
+	binary.BigEndian.PutUint16(maxp[4:6], uint16(numGlyphs))
+	binary.BigEndian.PutUint16(maxp[6:8], 4) // maxPoints
+	binary.BigEndian.PutUint16(maxp[8:10], 1) // maxContours
+
+	// name (minimal empty table)
+	name := make([]byte, 6)
+	binary.BigEndian.PutUint16(name[4:6], 6)
+
+	// post (version 3.0, 32 bytes)
+	post := make([]byte, 32)
+	binary.BigEndian.PutUint32(post[0:4], 0x00030000)
+
+	type sfntTable struct {
+		tag  string
+		data []byte
+	}
+	tables := []sfntTable{
+		{"cmap", cmapBuf.Bytes()},
+		{"glyf", glyfBuf.Bytes()},
+		{"head", head},
+		{"hhea", hhea},
+		{"hmtx", hmtxBuf.Bytes()},
+		{"loca", locaBuf.Bytes()},
+		{"maxp", maxp},
+		{"name", name},
+		{"post", post},
+	}
+	sort.Slice(tables, func(i, j int) bool { return tables[i].tag < tables[j].tag })
+
+	checksum := func(b []byte) uint32 {
+		var sum uint32
+		for i := 0; i < len(b); i += 4 {
+			var chunk [4]byte
+			copy(chunk[:], b[i:])
+			sum += binary.BigEndian.Uint32(chunk[:])
+		}
+		return sum
+	}
+
+	numTables := uint16(len(tables))
+	sr := uint16(16)
+	es := uint16(0)
+	for sr*2 <= numTables*16 {
+		sr *= 2
+		es++
+	}
+	rs := numTables*16 - sr
+
+	var out bytes.Buffer
+	_ = binary.Write(&out, binary.BigEndian, uint32(0x00010000)) // sfntVersion (TrueType)
+	_ = binary.Write(&out, binary.BigEndian, numTables)
+	_ = binary.Write(&out, binary.BigEndian, sr)
+	_ = binary.Write(&out, binary.BigEndian, es)
+	_ = binary.Write(&out, binary.BigEndian, rs)
+
+	offset := uint32(12 + len(tables)*16)
+	for _, tbl := range tables {
+		out.WriteString(tbl.tag)
+		_ = binary.Write(&out, binary.BigEndian, checksum(tbl.data))
+		_ = binary.Write(&out, binary.BigEndian, offset)
+		_ = binary.Write(&out, binary.BigEndian, uint32(len(tbl.data)))
+		paddedLen := uint32((len(tbl.data) + 3) &^ 3)
+		offset += paddedLen
+	}
+	for _, tbl := range tables {
+		out.Write(tbl.data)
+		for out.Len()%4 != 0 {
+			out.WriteByte(0)
+		}
+	}
+	return out.Bytes()
+}
+
+func countBrightCJKPixels(fm *FontManager, text string) int {
 	bg := color.RGBA{12, 16, 28, 255}
 	canvas := image.NewRGBA(image.Rect(0, 0, 520, 140))
 	for y := 0; y < 140; y++ {
@@ -292,7 +500,7 @@ func TestCJKTextRendersNonBlankPixels(t *testing.T) {
 			canvas.SetRGBA(x, y, bg)
 		}
 	}
-	fm.DrawText(canvas, "封面工坊中文渲染验证", 260, 88, textDrawOptions{
+	fm.DrawText(canvas, text, 260, 88, textDrawOptions{
 		FontKey: "auto",
 		Size:    44,
 		Color:   color.NRGBA{255, 255, 255, 255},
@@ -308,8 +516,61 @@ func TestCJKTextRendersNonBlankPixels(t *testing.T) {
 			}
 		}
 	}
-	if nonBg < 400 {
-		t.Fatalf("expected Chinese glyphs to paint >400 bright pixels, got %d", nonBg)
+	return nonBg
+}
+
+func TestCJKTextRendersNonBlankPixels(t *testing.T) {
+	// 1. Deterministic zero-system-CJK-font path (mirrors minimal Linux CI runners such as ubuntu-latest):
+	//    write a synthesized valid TrueType font with CJK outlines into a temporary custom fonts dir.
+	fontDir := filepath.Join(t.TempDir(), "fonts")
+	if err := os.MkdirAll(fontDir, 0o755); err != nil {
+		t.Fatalf("mkdir fontDir: %v", err)
+	}
+	ttfBytes := buildMinimalCJKTestTTF([]rune{'影', '剧', '中', '文', '封', '面', '工', '坊'})
+	format, hasCJK, _, err := ValidateFontBytes(ttfBytes)
+	if err != nil || format != "ttf" || !hasCJK {
+		t.Fatalf("synthesized CJK TTF validation failed: format=%q hasCJK=%v err=%v", format, hasCJK, err)
+	}
+	if err := os.WriteFile(filepath.Join(fontDir, "synthetic-cjk.ttf"), ttfBytes, 0o644); err != nil {
+		t.Fatalf("write synthetic-cjk.ttf: %v", err)
+	}
+
+	fmCustomOnly := newFontManagerWithoutSystemFonts(fontDir)
+	if !fmCustomOnly.HasCJKFont() {
+		t.Fatalf("expected FontManager to discover custom CJK font from %s without system fonts", fontDir)
+	}
+	if got := countBrightCJKPixels(fmCustomOnly, "封面工坊中文"); got < 400 {
+		t.Fatalf("expected custom CJK font to paint >400 bright pixels without system fonts, got %d", got)
+	}
+
+	// 2. Complete no-font resilience: when neither system nor custom CJK fonts exist,
+	//    DrawText, RenderFBZ, and RenderSubX must degrade gracefully without panicking or erroring.
+	fmEmpty := newFontManagerWithoutSystemFonts("")
+	_ = countBrightCJKPixels(fmEmpty, "封面工坊中文")
+	dFBZ := DefaultDesign()
+	dFBZ.Mode = "fbz"
+	dFBZ.Width = 320
+	dFBZ.Height = 180
+	dFBZ.Title.Text = "封面工坊"
+	if res, err := RenderFBZ(fmEmpty, RenderRequest{Design: dFBZ}); err != nil || len(res.Data) == 0 {
+		t.Fatalf("RenderFBZ with zero fonts failed: err=%v", err)
+	}
+	dSubX := DefaultDesign()
+	dSubX.Mode = "subx"
+	dSubX.Width = 320
+	dSubX.Height = 180
+	dSubX.Title.Text = "封面工坊"
+	if res, err := RenderSubX(fmEmpty, RenderRequest{Design: dSubX}); err != nil || len(res.Data) == 0 {
+		t.Fatalf("RenderSubX with zero fonts failed: err=%v", err)
+	}
+
+	// 3. When the host OS provides system CJK fonts (macOS / Alpine Docker image), also verify
+	//    system font discovery and CJK pixel rendering.
+	fmSystem := NewFontManager("")
+	if fmSystem.HasCJKFont() {
+		if got := countBrightCJKPixels(fmSystem, "封面工坊中文渲染验证"); got < 400 {
+			t.Fatalf("expected discovered system CJK font to paint >400 bright pixels, got %d", got)
+		}
 	}
 }
 
