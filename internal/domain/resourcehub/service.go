@@ -23,8 +23,9 @@ type Option func(*Service)
 // whitelisted external link expansion, Phase 1A rule gating & scoring, selection snapshots,
 // and 115 transfer delegation + verification.
 type Service struct {
-	store           *store
-	subSvc          *subscription.Service
+	store                 *store
+	legacyPluginSecretKey []byte
+	subSvc                *subscription.Service
 	transferer      subscription.ResourceTransferFunc
 	unifiedTransfer bool
 	shareVerifier   *ShareTransferVerifier
@@ -53,6 +54,16 @@ func (s *Service) AttachUnifiedTransferer(fn subscription.ResourceTransferFunc) 
 func WithDB(reader, writer *sql.DB, secretKey []byte) Option {
 	return func(s *Service) {
 		s.store = newStore(reader, writer, secretKey, s.nowFn)
+	}
+}
+
+// WithLegacyPluginSecretKey injects the legacy plugins-config secret key so EnsureSchema
+// can decrypt and re-encrypt historical hhkan enc:v1: tokens into resourcehub's own key.
+func WithLegacyPluginSecretKey(key []byte) Option {
+	return func(s *Service) {
+		if len(key) > 0 {
+			s.legacyPluginSecretKey = append([]byte(nil), key...)
+		}
 	}
 }
 
@@ -146,6 +157,9 @@ func NewService(opts ...Option) *Service {
 	}
 	if s.store != nil {
 		s.store.nowFn = s.nowFn
+		if len(s.legacyPluginSecretKey) > 0 {
+			s.store.legacyPluginCipher = newSecretCipher(s.legacyPluginSecretKey)
+		}
 	}
 
 	rt := providerRuntime{

@@ -3,6 +3,7 @@ package plugins
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -275,5 +276,86 @@ func TestHHKanConfigProviderOverridesLegacyState(t *testing.T) {
 	enabled.Store(false)
 	if ok, err := svc.HHKanEnabled(ctx); ok || err != ErrPluginDisabled {
 		t.Fatalf("expected ErrPluginDisabled when provider disables hhkan, got (%v, %v)", ok, err)
+	}
+}
+
+func TestHHKanProviderErrorAndTOCTOUNoNilPanic(t *testing.T) {
+	ctx := context.Background()
+	errProvider := errors.New("provider transient db error")
+
+	svc := NewService()
+	t.Cleanup(svc.CloseAiying)
+
+	var calls atomic.Int32
+	svc.SetHHKanConfigProvider(func(context.Context) (HHKanRuntimeConfig, error) {
+		calls.Add(1)
+		return HHKanRuntimeConfig{}, errProvider
+	})
+
+	if _, err := svc.HHKanSearch(ctx, "沙丘", 10); !errors.Is(err, errProvider) {
+		t.Fatalf("HHKanSearch err = %v, want %v", err, errProvider)
+	}
+	if _, err := svc.HHKanBTByVod(ctx, "v1"); !errors.Is(err, errProvider) {
+		t.Fatalf("HHKanBTByVod err = %v, want %v", err, errProvider)
+	}
+	if _, err := svc.HHKanMagnetByID(ctx, "m1"); !errors.Is(err, errProvider) {
+		t.Fatalf("HHKanMagnetByID err = %v, want %v", err, errProvider)
+	}
+	if _, err := svc.HHKanBT(ctx, 0); !errors.Is(err, errProvider) {
+		t.Fatalf("HHKanBT err = %v, want %v", err, errProvider)
+	}
+	if _, err := svc.HHKanMagnet(ctx, 0, 0); !errors.Is(err, errProvider) {
+		t.Fatalf("HHKanMagnet err = %v, want %v", err, errProvider)
+	}
+	if got := calls.Load(); got != 5 {
+		t.Fatalf("expected 1 provider read per call (5 total), got %d", got)
+	}
+
+	// Simulate TOCTOU: provider succeeds on first read, fails on second read.
+	// Because each method performs a single config read, the first call succeeds without panicking
+	// and the second call cleanly returns the error without nil dereference.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/search":
+			_, _ = w.Write([]byte(`{"items":[{"i":0,"vodId":"v1","title":"沙丘"}]}`))
+		case "/bt":
+			_, _ = w.Write([]byte(`{"title":"沙丘","has_bt":true,"count":1,"bt_items":[{"j":0,"magnetId":"m1","name":"Dune.mkv"}]}`))
+		case "/magnet":
+			_, _ = w.Write([]byte(`{"name":"Dune.mkv","magnet":"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	for _, tc := range []struct {
+		name string
+		call func() error
+	}{
+		{"HHKanSearch", func() error { _, err := svc.HHKanSearch(ctx, "沙丘", 5); return err }},
+		{"HHKanBTByVod", func() error { _, err := svc.HHKanBTByVod(ctx, "v1"); return err }},
+		{"HHKanMagnetByID", func() error { _, err := svc.HHKanMagnetByID(ctx, "m1"); return err }},
+		{"HHKanBT", func() error { _, err := svc.HHKanBT(ctx, 0); return err }},
+		{"HHKanMagnet", func() error { _, err := svc.HHKanMagnet(ctx, 0, 0); return err }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var n atomic.Int32
+			svc.SetHHKanConfigProvider(func(context.Context) (HHKanRuntimeConfig, error) {
+				if n.Add(1) == 1 {
+					return HHKanRuntimeConfig{Enabled: true, BaseURL: srv.URL, TimeoutSeconds: 10}, nil
+				}
+				return HHKanRuntimeConfig{}, errProvider
+			})
+			if err := tc.call(); err != nil {
+				t.Fatalf("first call failed (expected single provider read): %v", err)
+			}
+			if got := n.Load(); got != 1 {
+				t.Fatalf("first call read provider %d times, want 1", got)
+			}
+			if err := tc.call(); !errors.Is(err, errProvider) {
+				t.Fatalf("second call err = %v, want %v", err, errProvider)
+			}
+		})
 	}
 }

@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"mediahub-go/internal/domain/subscription"
@@ -24,6 +26,7 @@ const (
 	hhkanTimeoutSecondsMin = 5
 	hhkanTimeoutSecondsMax = 120
 	hhkanTimeoutSecondsVal = 30
+	hhkanMagnetConcurrency = 4
 )
 
 var hhkanBTIHRe = regexp.MustCompile(`(?i)magnet:\?xt=urn:btih:([0-9a-zA-Z]{32,40})`)
@@ -200,7 +203,17 @@ func (p *hhkanProvider) buildClient(cfg ProviderConfig) (*hhkan.Client, hhkanExt
 	if err != nil {
 		return nil, extra, fmt.Errorf("base_url 校验失败: %w", err)
 	}
-	return hhkan.New(u.String(), cfg.AppToken, timeout), extra, nil
+	hc, err := buildSafeHTTPClient(httpClientOptions{
+		Timeout:        timeout,
+		ProxyURL:       firstNonEmpty(cfg.ProxyURL, p.rt.globalProxyURL),
+		AllowedURLs:    []*url.URL{u},
+		AllowPrivate:   p.rt.allowPrivate,
+		BaseHTTPClient: p.rt.baseHTTPClient,
+	})
+	if err != nil {
+		return nil, extra, err
+	}
+	return hhkan.NewWithHTTPClient(u.String(), cfg.AppToken, timeout, hc), extra, nil
 }
 
 func (p *hhkanProvider) Ping(ctx context.Context, cfg ProviderConfig) (*PingResult, error) {
@@ -306,23 +319,26 @@ func (p *hhkanProvider) Search(ctx context.Context, cfg ProviderConfig, q Search
 	}
 
 	probeMax := extra.ProbeMax
-	if probeMax > len(items) {
-		probeMax = len(items)
-	}
-
 	candidates := make([]Candidate, 0, min(maxCandidates, 16))
 	seen := make(map[string]struct{}, 16)
 	var lastProbeErr error
+	probedCount := 0
 	probeFailures := 0
 
-	for k := 0; k < probeMax && len(candidates) < maxCandidates; k++ {
+	for _, item := range items {
+		if probedCount >= probeMax || len(candidates) >= maxCandidates {
+			break
+		}
+		if !hhkanItemMatchesMediaType(q.MediaType, item.Type) {
+			continue
+		}
 		if err := searchCtx.Err(); err != nil {
 			if len(candidates) == 0 {
 				return nil, err
 			}
 			break
 		}
-		item := items[k]
+		probedCount++
 		var bt *hhkan.BTResult
 		var btErr error
 		if strings.TrimSpace(item.VodID) != "" {
@@ -339,71 +355,93 @@ func (p *hhkanProvider) Search(ctx context.Context, cfg ProviderConfig, q Search
 			continue
 		}
 
-		for _, b := range bt.Items {
-			if len(candidates) >= maxCandidates {
-				break
-			}
+		for offset := 0; offset < len(bt.Items) && len(candidates) < maxCandidates; {
 			if searchCtx.Err() != nil {
 				break
 			}
-			var mRes *hhkan.MagnetResult
-			var mErr error
-			if strings.TrimSpace(b.MagnetID) != "" {
-				mRes, mErr = client.MagnetByID(searchCtx, b.MagnetID)
-			} else {
-				mRes, mErr = client.Magnet(searchCtx, b.J)
+			remaining := maxCandidates - len(candidates)
+			batchSize := remaining
+			if batchSize < hhkanMagnetConcurrency {
+				batchSize = hhkanMagnetConcurrency
 			}
-			if mErr != nil || mRes == nil {
-				continue
+			end := offset + batchSize
+			if end > len(bt.Items) {
+				end = len(bt.Items)
 			}
-			link := strings.TrimSpace(mRes.Magnet)
-			if link == "" {
-				continue
-			}
-			lt, transferable := classifyLinkType(link)
-			if !transferable || (lt != "magnet" && lt != "ed2k") {
-				continue
-			}
+			batch := bt.Items[offset:end]
+			offset = end
 
-			candID := hhkanCandidateID(link, item.VodID, b.MagnetID, item.I, b.J)
-			dedupeKey := strings.ToLower(candID)
-			if _, dup := seen[dedupeKey]; dup {
-				continue
-			}
-			seen[dedupeKey] = struct{}{}
+			resolved := resolveHHKanStatelessMagnets(searchCtx, client, batch, hhkanMagnetConcurrency)
 
-			btName := strings.TrimSpace(firstNonEmpty(b.Name, mRes.Name))
-			displayTitle := formatHHKanCandidateTitle(item.Title, btName)
-			sizeText := strings.TrimSpace(firstNonEmpty(mRes.Size, b.Size))
-			tags := buildHHKanTags(item, btName)
+			for idx, b := range batch {
+				if len(candidates) >= maxCandidates {
+					break
+				}
+				if searchCtx.Err() != nil {
+					break
+				}
+				var mRes *hhkan.MagnetResult
+				if strings.TrimSpace(b.MagnetID) != "" {
+					mRes = resolved[idx]
+				} else {
+					var mErr error
+					mRes, mErr = client.Magnet(searchCtx, b.J)
+					if mErr != nil {
+						continue
+					}
+				}
+				if mRes == nil {
+					continue
+				}
+				link := strings.TrimSpace(mRes.Magnet)
+				if link == "" {
+					continue
+				}
+				lt, transferable := classifyLinkType(link)
+				if !transferable || (lt != "magnet" && lt != "ed2k") {
+					continue
+				}
 
-			cand := Candidate{
-				ID:           candID,
-				Provider:     p.Key(),
-				Title:        displayTitle,
-				Filename:     btName,
-				LinkType:     lt,
-				URL:          link,
-				SizeText:     sizeText,
-				SizeGB:       subscription.ParseSizeToGB(sizeText),
-				Year:         strings.TrimSpace(item.Year),
-				Tags:         tags,
-				Transferable: true,
-				UnlockMeta: map[string]any{
-					"vod_id":    strings.TrimSpace(item.VodID),
-					"magnet_id": strings.TrimSpace(b.MagnetID),
-				},
+				candID := hhkanCandidateID(link, item.VodID, b.MagnetID, item.I, b.J)
+				dedupeKey := strings.ToLower(candID)
+				if _, dup := seen[dedupeKey]; dup {
+					continue
+				}
+				seen[dedupeKey] = struct{}{}
+
+				btName := strings.TrimSpace(firstNonEmpty(b.Name, mRes.Name))
+				displayTitle := formatHHKanCandidateTitle(item.Title, btName)
+				sizeText := strings.TrimSpace(firstNonEmpty(mRes.Size, b.Size))
+				tags := buildHHKanTags(item, btName)
+
+				cand := Candidate{
+					ID:           candID,
+					Provider:     p.Key(),
+					Title:        displayTitle,
+					Filename:     btName,
+					LinkType:     lt,
+					URL:          link,
+					SizeText:     sizeText,
+					SizeGB:       subscription.ParseSizeToGB(sizeText),
+					Year:         strings.TrimSpace(item.Year),
+					Tags:         tags,
+					Transferable: true,
+					UnlockMeta: map[string]any{
+						"vod_id":    strings.TrimSpace(item.VodID),
+						"magnet_id": strings.TrimSpace(b.MagnetID),
+					},
+				}
+				if lt == "magnet" {
+					cand.Magnet = link
+				} else if lt == "ed2k" {
+					cand.ED2K = link
+				}
+				candidates = append(candidates, cand)
 			}
-			if lt == "magnet" {
-				cand.Magnet = link
-			} else if lt == "ed2k" {
-				cand.ED2K = link
-			}
-			candidates = append(candidates, cand)
 		}
 	}
 
-	if len(candidates) == 0 && probeFailures == probeMax && lastProbeErr != nil {
+	if len(candidates) == 0 && probedCount > 0 && probeFailures == probedCount && lastProbeErr != nil {
 		return nil, redactError(lastProbeErr, cfg.AppToken)
 	}
 	return &SearchResult{
@@ -411,6 +449,74 @@ func (p *hhkanProvider) Search(ctx context.Context, cfg ProviderConfig, q Search
 		Candidates: candidates,
 		Message:    note,
 	}, nil
+}
+
+func hhkanItemMatchesMediaType(mediaType, itemType string) bool {
+	mt := strings.ToLower(strings.TrimSpace(mediaType))
+	it := strings.TrimSpace(itemType)
+	if mt == "" || it == "" {
+		return true
+	}
+	switch mt {
+	case "movie":
+		switch it {
+		case "剧集", "短剧", "综艺", "综艺纪录", "电视剧", "连续剧":
+			return false
+		}
+	case "tv", "series":
+		if it == "电影" {
+			return false
+		}
+	}
+	return true
+}
+
+func resolveHHKanStatelessMagnets(ctx context.Context, client *hhkan.Client, batch []hhkan.BTItem, concurrency int) []*hhkan.MagnetResult {
+	results := make([]*hhkan.MagnetResult, len(batch))
+	jobs := make([]int, 0, len(batch))
+	for i, b := range batch {
+		if strings.TrimSpace(b.MagnetID) != "" {
+			jobs = append(jobs, i)
+		}
+	}
+	if len(jobs) == 0 {
+		return results
+	}
+	workers := min(concurrency, len(jobs))
+	if workers <= 1 {
+		for _, idx := range jobs {
+			if ctx.Err() != nil {
+				break
+			}
+			if mRes, err := client.MagnetByID(ctx, batch[idx].MagnetID); err == nil {
+				results[idx] = mRes
+			}
+		}
+		return results
+	}
+	jobCh := make(chan int, len(jobs))
+	for _, idx := range jobs {
+		jobCh <- idx
+	}
+	close(jobCh)
+
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobCh {
+				if ctx.Err() != nil {
+					return
+				}
+				if mRes, err := client.MagnetByID(ctx, batch[idx].MagnetID); err == nil {
+					results[idx] = mRes
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return results
 }
 
 func hhkanCandidateID(link, vodID, magnetID string, idx, j int) string {

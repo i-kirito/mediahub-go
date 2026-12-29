@@ -4,12 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"mediahub-go/internal/platform/db"
 	"mediahub-go/migrations"
@@ -381,5 +386,328 @@ func TestMigrateLegacyHHKanUndecryptableEncV1TokenDoesNotBlockStartup(t *testing
 	}
 	if !rc.Enabled || rc.Token != "" || rc.DefaultLimit != 15 {
 		t.Fatalf("unexpected runtime config after undecryptable token skip: %+v", rc)
+	}
+}
+
+type hhkanRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f hhkanRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestHHKanSidecarRedirectSSRFAndProxyValidation(t *testing.T) {
+	ctx := context.Background()
+
+	// 1) Production SSRF mode (allowPrivate=false) MUST block 302 redirects to loopback/private hosts.
+	redirectClient := &http.Client{
+		Transport: hhkanRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusFound,
+				Header:     http.Header{"Location": []string{"http://127.0.0.1:9999/secret"}},
+				Body:       io.NopCloser(strings.NewReader("")),
+				Request:    r,
+			}, nil
+		}),
+	}
+	pRedirect := newHHKanProvider(providerRuntime{
+		allowPrivate:   false,
+		baseHTTPClient: redirectClient,
+	})
+	_, err := pRedirect.Search(ctx, ProviderConfig{
+		ProviderKey: "hhkan",
+		BaseURL:     "https://hhkan-sidecar.example.com",
+		AppToken:    "secret-tok",
+	}, SearchQuery{Keyword: "沙丘"})
+	if !errors.Is(err, ErrSSRFBlocked) {
+		t.Fatalf("expected ErrSSRFBlocked on 302 to 127.0.0.1, got %v", err)
+	}
+
+	// 2) Invalid proxy_url (provider or global) MUST be rejected via buildSafeHTTPClient.
+	pInvalidProxy := newHHKanProvider(providerRuntime{allowPrivate: false})
+	for _, badProxy := range []string{"http://169.254.169.254:8080", "ftp://proxy.local:8080"} {
+		_, err := pInvalidProxy.Search(ctx, ProviderConfig{
+			ProviderKey: "hhkan",
+			BaseURL:     "https://hhkan-sidecar.example.com",
+			ProxyURL:    badProxy,
+		}, SearchQuery{Keyword: "沙丘"})
+		if !errors.Is(err, ErrSSRFBlocked) {
+			t.Fatalf("bad proxy %q: expected ErrSSRFBlocked, got %v", badProxy, err)
+		}
+	}
+
+	// 3) Valid proxy_url routes external sidecar traffic through proxy and still blocks SSRF redirects.
+	var proxyHits atomic.Int32
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		switch r.URL.Path {
+		case "/healthz":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"pid":"via-proxy"}`))
+		case "/search":
+			http.Redirect(w, r, "http://127.0.0.1:8080/internal", http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer proxySrv.Close()
+
+	pProxied := newHHKanProvider(providerRuntime{
+		allowPrivate:   false,
+		globalProxyURL: proxySrv.URL,
+	})
+	pingRes, err := pProxied.Ping(ctx, ProviderConfig{
+		ProviderKey: "hhkan",
+		BaseURL:     "http://192.0.2.1",
+	})
+	if err != nil || !pingRes.OK || !strings.Contains(pingRes.Message, "via-proxy") {
+		t.Fatalf("expected proxied ping to succeed, got res=%+v err=%v", pingRes, err)
+	}
+	if _, err := pProxied.Search(ctx, ProviderConfig{
+		ProviderKey: "hhkan",
+		BaseURL:     "http://192.0.2.1",
+	}, SearchQuery{Keyword: "沙丘"}); !errors.Is(err, ErrSSRFBlocked) {
+		t.Fatalf("expected proxied 302 redirect to loopback to be blocked with ErrSSRFBlocked, got %v", err)
+	}
+	if proxyHits.Load() != 2 {
+		t.Fatalf("expected 2 requests via proxy, got %d", proxyHits.Load())
+	}
+}
+
+func TestMigrateLegacyHHKanReencryptsWithLegacyPluginKey(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	mgr, err := db.Open(ctx, db.Options{
+		MediaHubDBPath:      filepath.Join(dir, "mediahub.db"),
+		TelemetryDBPath:     filepath.Join(dir, "telemetry.db"),
+		MediaHubMigrations:  migrations.MediaHubFS(),
+		TelemetryMigrations: migrations.TelemetryFS(),
+	})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	legacyKey := []byte("legacy-plugins-config-secret-key")
+	rhKey := []byte("resourcehub-provider-credentials-key")
+	const wantPlainToken = "sidecar-prod-token-987654"
+	legacyEnc, err := newSecretCipher(legacyKey).encrypt(wantPlainToken)
+	if err != nil {
+		t.Fatalf("encrypt legacy token: %v", err)
+	}
+
+	_, _ = mgr.MediaHub.Writer.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS plugin_state (plugin_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, config TEXT NOT NULL DEFAULT '{}', retired INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT '')`)
+	_, _ = mgr.MediaHub.Writer.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS plugin_configs (plugin_id TEXT PRIMARY KEY, config_json TEXT NOT NULL DEFAULT '{}', updated_by TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '')`)
+	_, _ = mgr.MediaHub.Writer.ExecContext(ctx, `INSERT INTO plugin_state (plugin_id, enabled, config) VALUES ('hhkan', 1, '{}')`)
+	cfgJSON, _ := json.Marshal(map[string]any{
+		"base_url":      "https://hhkan-prod.example.com",
+		"token":         legacyEnc,
+		"default_limit": 24,
+	})
+	_, _ = mgr.MediaHub.Writer.ExecContext(ctx, `INSERT INTO plugin_configs (plugin_id, config_json, updated_by) VALUES ('hhkan', ?, 'admin')`, string(cfgJSON))
+
+	// Pass WithLegacyPluginSecretKey BEFORE WithDB to verify option-order independence.
+	svc := NewService(
+		WithLegacyPluginSecretKey(legacyKey),
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, rhKey),
+	)
+	if err := svc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+
+	rc, err := svc.GetHHKanRuntimeConfig(ctx)
+	if err != nil {
+		t.Fatalf("GetHHKanRuntimeConfig: %v", err)
+	}
+	if !rc.Enabled || rc.BaseURL != "https://hhkan-prod.example.com" || rc.Token != wantPlainToken || rc.DefaultLimit != 24 {
+		t.Fatalf("unexpected migrated runtime config: %+v", rc)
+	}
+
+	// Verify DB stores re-encrypted ciphertext under rhKey (not legacyEnc).
+	var storedEnc string
+	if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT app_token_enc FROM resource_provider_configs WHERE provider_key = 'hhkan'`).Scan(&storedEnc); err != nil {
+		t.Fatalf("read app_token_enc: %v", err)
+	}
+	if storedEnc == "" || storedEnc == legacyEnc || !strings.HasPrefix(storedEnc, encPrefix) {
+		t.Fatalf("expected re-encrypted app_token_enc distinct from legacy ciphertext, got %q", storedEnc)
+	}
+	if plain, ok := newSecretCipher(rhKey).decrypt(storedEnc); !ok || plain != wantPlainToken {
+		t.Fatalf("rhKey decrypt failed: ok=%v plain=%q", ok, plain)
+	}
+	if _, ok := newSecretCipher(legacyKey).decrypt(storedEnc); ok {
+		t.Fatalf("stored ciphertext should not decrypt with legacyKey")
+	}
+}
+
+func TestHHKanSearchMediaTypeFilterAndProbeBudget(t *testing.T) {
+	ctx := context.Background()
+	var (
+		mu       sync.Mutex
+		probed   []string
+		onlyFilm atomic.Bool
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/search":
+			if onlyFilm.Load() {
+				_, _ = w.Write([]byte(`{"items":[{"i":0,"vodId":"film-only","title":"沙丘","type":"电影","year":"2024"}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"items":[
+				{"i":0,"vodId":"tv1","title":"剧集甲","type":"剧集","year":"2024"},
+				{"i":1,"vodId":"short1","title":"短剧乙","type":"短剧","year":"2024"},
+				{"i":2,"vodId":"var1","title":"综艺丙","type":"综艺纪录","year":"2024"},
+				{"i":3,"vodId":"mov1","title":"电影丁","type":"电影","year":"2024"}
+			]}`))
+		case "/bt":
+			vid := r.URL.Query().Get("vodId")
+			mu.Lock()
+			probed = append(probed, vid)
+			mu.Unlock()
+			_, _ = w.Write([]byte(fmt.Sprintf(`{"title":"%s","has_bt":true,"count":1,"bt_items":[{"j":0,"magnetId":"m-%s","name":"%s.1080p.mkv"}]}`, vid, vid, vid)))
+		case "/magnet":
+			mid := r.URL.Query().Get("magnetId")
+			hash := fmt.Sprintf("%040x", len(mid)+100)
+			if mid == "m-mov1" {
+				hash = strings.Repeat("a", 40)
+			} else if mid == "m-tv1" {
+				hash = strings.Repeat("b", 40)
+			}
+			_, _ = w.Write([]byte(fmt.Sprintf(`{"name":"%s.mkv","magnet":"magnet:?xt=urn:btih:%s"}`, mid, hash)))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	p := newHHKanProvider(providerRuntime{allowPrivate: true})
+	cfg := ProviderConfig{
+		ProviderKey: "hhkan",
+		BaseURL:     srv.URL,
+		Extra:       map[string]any{"probe_max": 1, "default_limit": 20, "timeout_seconds": 15},
+	}
+
+	// Movie search must skip 剧集/短剧/综艺纪录 without wasting probe_max=1 and probe mov1.
+	res, err := p.Search(ctx, cfg, SearchQuery{Keyword: "测试", MediaType: "movie"})
+	if err != nil {
+		t.Fatalf("movie Search: %v", err)
+	}
+	if !slices.Equal(probed, []string{"mov1"}) || len(res.Candidates) != 1 || res.Candidates[0].ID != strings.Repeat("a", 40) {
+		t.Fatalf("movie filter failed: probed=%v cands=%+v", probed, res.Candidates)
+	}
+
+	// TV search must skip 电影 when all items are 电影 and return empty result without error (probedCount == 0).
+	probed = nil
+	onlyFilm.Store(true)
+	res, err = p.Search(ctx, cfg, SearchQuery{Keyword: "沙丘", MediaType: "tv"})
+	if err != nil || len(probed) != 0 || len(res.Candidates) != 0 {
+		t.Fatalf("tv all-filtered failed: err=%v probed=%v cands=%+v", err, probed, res.Candidates)
+	}
+
+	// TV search with mixed list probes tv1 and skips 电影.
+	onlyFilm.Store(false)
+	res, err = p.Search(ctx, cfg, SearchQuery{Keyword: "测试", MediaType: "tv"})
+	if err != nil {
+		t.Fatalf("tv Search: %v", err)
+	}
+	if !slices.Equal(probed, []string{"tv1"}) || len(res.Candidates) != 1 || res.Candidates[0].ID != strings.Repeat("b", 40) {
+		t.Fatalf("tv filter failed: probed=%v cands=%+v", probed, res.Candidates)
+	}
+}
+
+func TestHHKanSearchConcurrentMagnetResolutionPreservesOrderAndLimit(t *testing.T) {
+	ctx := context.Background()
+	var (
+		inFlight    atomic.Int32
+		maxInFlight atomic.Int32
+		twoRunning  = make(chan struct{})
+		closeOnce   sync.Once
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/search":
+			_, _ = w.Write([]byte(`{"items":[{"i":0,"vodId":"v1","title":"长剧","type":"剧集","year":"2024"}]}`))
+		case "/bt":
+			_, _ = w.Write([]byte(`{"title":"长剧","has_bt":true,"count":6,"bt_items":[
+				{"j":0,"magnetId":"m1","name":"Ep01.mkv","size":"1 GB"},
+				{"j":1,"magnetId":"m2","name":"Ep02.mkv","size":"1 GB"},
+				{"j":2,"magnetId":"m3","name":"Ep03.mkv","size":"1 GB"},
+				{"j":3,"magnetId":"m4","name":"Ep04.mkv","size":"1 GB"},
+				{"j":4,"magnetId":"m5","name":"Ep05.mkv","size":"1 GB"},
+				{"j":5,"magnetId":"m6","name":"Ep06.mkv","size":"1 GB"}
+			]}`))
+		case "/magnet":
+			cur := inFlight.Add(1)
+			defer inFlight.Add(-1)
+			for {
+				prev := maxInFlight.Load()
+				if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			if cur >= 2 {
+				closeOnce.Do(func() { close(twoRunning) })
+			}
+			select {
+			case <-twoRunning:
+			case <-time.After(150 * time.Millisecond):
+			}
+			mid := r.URL.Query().Get("magnetId")
+			if mid == "m1" {
+				// Finish m1 slower than m2..m4 to verify original bt.Items order is still preserved.
+				time.Sleep(25 * time.Millisecond)
+			}
+			var idx int
+			_, _ = fmt.Sscanf(mid, "m%d", &idx)
+			hash := fmt.Sprintf("%040x", idx)
+			_, _ = w.Write([]byte(fmt.Sprintf(`{"name":"Ep%02d.mkv","magnet":"magnet:?xt=urn:btih:%s","size":"1 GB"}`, idx, hash)))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	p := newHHKanProvider(providerRuntime{allowPrivate: true})
+	cfg := ProviderConfig{
+		ProviderKey: "hhkan",
+		BaseURL:     srv.URL,
+		Extra:       map[string]any{"probe_max": 2, "default_limit": 20, "timeout_seconds": 15},
+	}
+
+	res, err := p.Search(ctx, cfg, SearchQuery{Keyword: "长剧", Limit: 6})
+	if err != nil {
+		t.Fatalf("Search(Limit=6): %v", err)
+	}
+	if gotMax := maxInFlight.Load(); gotMax < 2 || gotMax > hhkanMagnetConcurrency {
+		t.Fatalf("expected bounded concurrency in [2..%d], got maxInFlight=%d", hhkanMagnetConcurrency, gotMax)
+	}
+	wantIDs := []string{
+		fmt.Sprintf("%040x", 1),
+		fmt.Sprintf("%040x", 2),
+		fmt.Sprintf("%040x", 3),
+		fmt.Sprintf("%040x", 4),
+		fmt.Sprintf("%040x", 5),
+		fmt.Sprintf("%040x", 6),
+	}
+	gotIDs := make([]string, 0, len(res.Candidates))
+	for _, c := range res.Candidates {
+		gotIDs = append(gotIDs, c.ID)
+	}
+	if !slices.Equal(gotIDs, wantIDs) {
+		t.Fatalf("candidate order mismatch: got=%v want=%v", gotIDs, wantIDs)
+	}
+
+	// Verify Limit truncation keeps exact prefix order.
+	res3, err := p.Search(ctx, cfg, SearchQuery{Keyword: "长剧", Limit: 3})
+	if err != nil {
+		t.Fatalf("Search(Limit=3): %v", err)
+	}
+	got3 := make([]string, 0, len(res3.Candidates))
+	for _, c := range res3.Candidates {
+		got3 = append(got3, c.ID)
+	}
+	if !slices.Equal(got3, wantIDs[:3]) {
+		t.Fatalf("limit=3 truncation mismatch: got=%v want=%v", got3, wantIDs[:3])
 	}
 }

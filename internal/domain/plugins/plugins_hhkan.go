@@ -75,35 +75,45 @@ func (s *Service) HHKanEnabled(ctx context.Context) (bool, error) {
 	return s.hhkanEnabled(ctx)
 }
 
-// hhkanEnabled reports whether hhkan is enabled (preferring resourcehub runtime config,
-// falling back to plugin_state in unit tests without an injected provider) and configured.
-func (s *Service) hhkanEnabled(ctx context.Context) (bool, error) {
+// hhkanEnabledClient performs a single config read to verify hhkan is enabled and return its client.
+func (s *Service) hhkanEnabledClient(ctx context.Context) (*hhkan.Client, bool, error) {
 	if rc, injected, err := s.hhkanRuntimeConfig(ctx); injected {
 		if err != nil {
-			return false, err
+			return nil, false, err
 		}
 		if !rc.Enabled {
-			return false, ErrPluginDisabled
+			return nil, false, ErrPluginDisabled
 		}
 		c := s.hhkanSidecarFromRuntime(rc)
 		if c == nil || !c.Configured() {
-			return false, nil
+			return nil, false, nil
 		}
-		return true, nil
+		return c, true, nil
 	}
 	states, err := s.store.getAllStates(ctx)
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
 	st, exists := states["hhkan"]
 	if !exists || !st.Enabled {
-		return false, ErrPluginDisabled
+		return nil, false, ErrPluginDisabled
 	}
-	c := s.hhkanSidecar(ctx)
+	cfg := s.hhkanConfig(ctx)
+	baseURL, _ := cfg["base_url"].(string)
+	rawToken, _ := cfg["token"].(string)
+	token := s.decryptCloud115Secret(rawToken)
+	c := hhkan.NewWithNative(baseURL, token, hhkanTimeout(cfg), s.hhkanNative)
 	if c == nil || !c.Configured() {
-		return false, nil
+		return nil, false, nil
 	}
-	return true, nil
+	return c, true, nil
+}
+
+// hhkanEnabled reports whether hhkan is enabled (preferring resourcehub runtime config,
+// falling back to plugin_state in unit tests without an injected provider) and configured.
+func (s *Service) hhkanEnabled(ctx context.Context) (bool, error) {
+	_, ok, err := s.hhkanEnabledClient(ctx)
+	return ok, err
 }
 
 // HHKanStatus is the hhkan status payload.
@@ -180,7 +190,7 @@ func (s *Service) HHKanSearch(ctx context.Context, query string, limit int) (map
 	if limit <= 0 || limit > 50 {
 		limit = 20
 	}
-	ok, err := s.hhkanEnabled(ctx)
+	sidecar, ok, err := s.hhkanEnabledClient(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +204,6 @@ func (s *Service) HHKanSearch(ctx context.Context, query string, limit int) (map
 			"message": "hhkan plugin is disabled or sidecar base_url is not configured",
 		}, nil
 	}
-	sidecar := s.hhkanSidecar(ctx)
 	raw, note, err := sidecar.Search(ctx, query, limit)
 	if err != nil {
 		return nil, fmt.Errorf("hhkan search failed: %w", err)
@@ -304,14 +313,13 @@ func (s *Service) HHKanSearchWithBT(ctx context.Context, query string, limit, pr
 
 // HHKanBTByVod returns the torrent page for a vodId (stateless).
 func (s *Service) HHKanBTByVod(ctx context.Context, vodID string) (*HHKanBTResult, error) {
-	ok, err := s.hhkanEnabled(ctx)
+	c, ok, err := s.hhkanEnabledClient(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
 		return nil, errors.New("hhkan plugin is disabled or sidecar base_url is not configured")
 	}
-	c := s.hhkanSidecar(ctx)
 	raw, err := c.BTByVod(ctx, vodID)
 	if err != nil {
 		return nil, err
@@ -330,14 +338,14 @@ func hhkanBTFrom(raw *hhkan.BTResult) *HHKanBTResult {
 
 // HHKanMagnetByID resolves a magnet by magnetId (stateless).
 func (s *Service) HHKanMagnetByID(ctx context.Context, magnetID string) (map[string]any, error) {
-	ok, err := s.hhkanEnabled(ctx)
+	c, ok, err := s.hhkanEnabledClient(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
 		return nil, errors.New("hhkan plugin is disabled or sidecar base_url is not configured")
 	}
-	m, err := s.hhkanSidecar(ctx).MagnetByID(ctx, magnetID)
+	m, err := c.MagnetByID(ctx, magnetID)
 	if err != nil {
 		return nil, fmt.Errorf("hhkan magnet failed: %w", err)
 	}
@@ -393,14 +401,14 @@ func hhkanTimeout(cfg map[string]any) time.Duration {
 
 // HHKanBT returns the cloud/BT page for search result idx (falls back to the last search).
 func (s *Service) HHKanBT(ctx context.Context, idx int) (*HHKanBTResult, error) {
-	ok, err := s.hhkanEnabled(ctx)
+	c, ok, err := s.hhkanEnabledClient(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
 		return nil, errors.New("hhkan plugin is disabled or sidecar base_url is not configured")
 	}
-	raw, err := s.hhkanSidecar(ctx).BT(ctx, idx)
+	raw, err := c.BT(ctx, idx)
 	if err != nil {
 		return nil, err
 	}
@@ -409,14 +417,14 @@ func (s *Service) HHKanBT(ctx context.Context, idx int) (*HHKanBTResult, error) 
 
 // HHKanMagnet resolves the magnet link for torrent j of the last /bt page (legacy, stateful).
 func (s *Service) HHKanMagnet(ctx context.Context, idx, j int) (map[string]any, error) {
-	ok, err := s.hhkanEnabled(ctx)
+	c, ok, err := s.hhkanEnabledClient(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
 		return nil, errors.New("hhkan plugin is disabled or sidecar base_url is not configured")
 	}
-	m, err := s.hhkanSidecar(ctx).Magnet(ctx, j)
+	m, err := c.Magnet(ctx, j)
 	if err != nil {
 		return nil, fmt.Errorf("hhkan magnet failed: %w", err)
 	}

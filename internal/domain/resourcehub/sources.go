@@ -193,9 +193,25 @@ func (st *store) migrateLegacyHHKanTx(ctx context.Context, tx *sql.Tx) error {
 			tok := strings.TrimSpace(rawTok)
 			switch {
 			case strings.HasPrefix(tok, encPrefix):
-				// Only re-encrypt if decryptable with resourcehub cipher; otherwise safely skip without blocking startup.
-				if plain, ok := st.cipher.decrypt(tok); ok && strings.TrimSpace(plain) != "" {
-					if enc, encErr := st.cipher.encrypt(strings.TrimSpace(plain)); encErr == nil {
+				// Prefer decrypting with the legacy plugins-config key; fall back to resourcehub's cipher.
+				var (
+					plain     string
+					decrypted bool
+				)
+				if st.legacyPluginCipher.hasKey {
+					if p, ok := st.legacyPluginCipher.decrypt(tok); ok && strings.TrimSpace(p) != "" {
+						plain = strings.TrimSpace(p)
+						decrypted = true
+					}
+				}
+				if !decrypted {
+					if p, ok := st.cipher.decrypt(tok); ok && strings.TrimSpace(p) != "" {
+						plain = strings.TrimSpace(p)
+						decrypted = true
+					}
+				}
+				if decrypted {
+					if enc, encErr := st.cipher.encrypt(plain); encErr == nil {
 						appTokenEnc = enc
 					}
 				}

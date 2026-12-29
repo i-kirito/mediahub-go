@@ -1042,6 +1042,7 @@ func run() error {
 	rhCloudLister := web.NewResourceHubCloud115Lister(cloud115Client)
 	resourceHubSvc := resourcehub.NewService(
 		resourcehub.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer, resourceHubSecretKey),
+		resourcehub.WithLegacyPluginSecretKey(pluginsSecretKey),
 		resourcehub.WithSubscriptionService(subscriptionSvc),
 		resourcehub.WithTransferVerifiers(
 			resourcehub.NewShareTransferVerifier(rhCloudLister, 3, 1500*time.Millisecond),

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -95,25 +96,66 @@ func setupHHKanGap(t *testing.T, s *Service, emby *fakeEmby, rows []GapRecord,
 	t.Cleanup(srv.Close)
 	p := plugins.NewService(plugins.WithDryRun(false), plugins.WithDB(s.dbReader, s.dbWriter), plugins.WithCloud115Client(drive))
 	t.Cleanup(p.CloseAiying)
-	for _, plugin := range []string{"cloud115", "hhkan"} {
-		if _, err := p.EnablePlugin(ctx, plugin); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := p.EnablePlugin(ctx, "cloud115"); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := p.SavePluginConfig(ctx, "cloud115", map[string]any{
 		"target_cid": "123", "offline_folders": "其他离线:456", "dry_run": false,
 	}, "test"); err != nil {
 		t.Fatal(err)
 	}
-	if config == nil {
-		config = map[string]any{}
-	}
-	config["base_url"] = srv.URL
-	if _, err := p.SavePluginConfig(ctx, "hhkan", config, "test"); err != nil {
-		t.Fatal(err)
-	}
+	rc := hhkanGapRuntimeConfig(srv.URL, config)
+	p.SetHHKanConfigProvider(func(context.Context) (plugins.HHKanRuntimeConfig, error) {
+		return rc, nil
+	})
 	s.AttachHHKanGapSource(p.HHKanGapSource, p.TransferHHKanGap, ingest)
 	return p, hits
+}
+
+func hhkanGapRuntimeConfig(baseURL string, config map[string]any) plugins.HHKanRuntimeConfig {
+	rc := plugins.HHKanRuntimeConfig{
+		Enabled:        true,
+		BaseURL:        baseURL,
+		DefaultLimit:   20,
+		ProbeMax:       5,
+		TimeoutSeconds: 30,
+	}
+	if config == nil {
+		return rc
+	}
+	parseInt := func(v any) (int, bool) {
+		switch x := v.(type) {
+		case int:
+			return x, true
+		case int64:
+			return int(x), true
+		case float64:
+			return int(x), true
+		case string:
+			n, err := strconv.Atoi(strings.TrimSpace(x))
+			return n, err == nil
+		}
+		return 0, false
+	}
+	if v, ok := config["offline_target_cid"].(string); ok {
+		rc.OfflineTargetCID = strings.TrimSpace(v)
+	}
+	if v, ok := config["offline_dry_run"].(bool); ok {
+		rc.OfflineDryRun = v
+	}
+	if v, ok := config["allow_whole_season"].(bool); ok {
+		rc.AllowWholeSeason = v
+	}
+	if n, ok := parseInt(config["probe_max"]); ok {
+		rc.ProbeMax = n
+	}
+	if n, ok := parseInt(config["default_limit"]); ok {
+		rc.DefaultLimit = n
+	}
+	if n, ok := parseInt(config["timeout_seconds"]); ok {
+		rc.TimeoutSeconds = n
+	}
+	return rc
 }
 
 func attachHHKanPrimaryLimits(s *Service, notice *string) {
@@ -343,9 +385,9 @@ func TestHHKanGapDryRunAndDisabled(t *testing.T) {
 				}
 			}
 			if mode == "disabled" {
-				if _, err := p.DisablePlugin(ctx, "hhkan"); err != nil {
-					t.Fatal(err)
-				}
+				p.SetHHKanConfigProvider(func(context.Context) (plugins.HHKanRuntimeConfig, error) {
+					return plugins.HHKanRuntimeConfig{Enabled: false}, nil
+				})
 			}
 			run := s.executeGapAutoFill(ctx, defaultGapAutoFillConfig(), mode == "request")
 			if hits.Load() != 0 || len(drive.links) != 0 || len(drive.folderQueries) != 0 || run.HHKan != 0 ||

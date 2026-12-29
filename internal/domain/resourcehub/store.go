@@ -11,10 +11,11 @@ import (
 )
 
 type store struct {
-	reader *sql.DB
-	writer *sql.DB
-	cipher secretCipher
-	nowFn  func() time.Time
+	reader             *sql.DB
+	writer             *sql.DB
+	cipher             secretCipher
+	legacyPluginCipher secretCipher
+	nowFn              func() time.Time
 }
 
 func newStore(reader, writer *sql.DB, secretKey []byte, nowFn func() time.Time) *store {
