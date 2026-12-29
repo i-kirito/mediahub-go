@@ -1792,3 +1792,220 @@ func TestMPImportedPendingReleaseKeyNormalizationAndRuntimeFallback(t *testing.T
 		t.Fatalf("Round 3 expected 3rd-round fallback download (1), got %+v (qb=%d)", r3, qbAdded.Load())
 	}
 }
+
+func TestMovieDualVersionNoResolutionWithQualityTagMarksExists(t *testing.T) {
+	ctx := context.Background()
+	pol := DefaultQualityWashPolicy()
+	pol.MovieDualVersion = true
+
+	libInsp := &fakeLibraryInspector{
+		inv: map[string]*LibraryInventory{
+			"movie:71001": {
+				Exists: true,
+				Title:  "Movie 2025",
+				Files: []LibraryMediaFile{
+					{Path: "/nas/movies/Movie.2025.REMUX.strm", Name: "Movie.2025.REMUX.strm", Label: "Movie.2025.REMUX.strm", IsSTRM: true},
+				},
+			},
+			"movie:71002": {
+				Exists: true,
+				Title:  "Movie 1080p",
+				Files: []LibraryMediaFile{
+					{Path: "/nas/movies/Movie.2025.1080p.WEB-DL.mkv", Name: "Movie.2025.1080p.WEB-DL.mkv", Label: "Movie.2025.1080p.WEB-DL.mkv", SizeBytes: 10 << 30},
+				},
+			},
+			"movie:71003": {
+				Exists: true,
+				Title:  "Movie 720p",
+				Files: []LibraryMediaFile{
+					{Path: "/nas/movies/Movie.2025.720p.WEB-DL.mkv", Name: "Movie.2025.720p.WEB-DL.mkv", Label: "Movie.2025.720p.WEB-DL.mkv", SizeBytes: 4 << 30},
+				},
+			},
+		},
+	}
+
+	svc := NewService(WithLibraryBaselineInspector(libInsp))
+
+	// No resolution but REMUX present -> must mark Exists=true with nil quality baseline (skip_exists)
+	stRemux := svc.inspectLibraryState(ctx, "movie", 71001, 0, nil, "4k", pol, nil, false, map[string]*LibraryInventory{}, map[string]*libraryState{}, "movie:tmdb:71001:4k")
+	if !stRemux.Exists {
+		t.Fatalf("expected st.Exists=true for Movie.2025.REMUX.strm in 4k slot, got %+v", stRemux)
+	}
+	if stRemux.BestProfile != nil || stRemux.UpgradePriority != nil || stRemux.Priority != nil {
+		t.Fatalf("expected nil quality baseline for resolution-less REMUX movie, got %+v", stRemux)
+	}
+
+	// Known 1080p in library -> dual-slot 4k must stay Exists=false so independent 4K download is allowed
+	st1080 := svc.inspectLibraryState(ctx, "movie", 71002, 0, nil, "4k", pol, nil, false, map[string]*LibraryInventory{}, map[string]*libraryState{}, "movie:tmdb:71002:4k")
+	if st1080.Exists {
+		t.Fatalf("expected st.Exists=false for 4k slot when only 1080p exists in dual-version mode, got %+v", st1080)
+	}
+
+	// Known 720p in library -> 1080p slot must stay Exists=false so normal upgrade is allowed
+	st720 := svc.inspectLibraryState(ctx, "movie", 71003, 0, nil, "1080p", pol, nil, false, map[string]*LibraryInventory{}, map[string]*libraryState{}, "movie:tmdb:71003:1080p")
+	if st720.Exists {
+		t.Fatalf("expected st.Exists=false for 1080p slot when only 720p exists, got %+v", st720)
+	}
+}
+
+func TestPendingPoolDedupStateFirstSeenAndInitialReleaseKey(t *testing.T) {
+	const dupTitle = "Dedup.Show.2025.S01E01.2160p.WEB-DL.HEVC-GrpA"
+	const otherTitle = "Dedup.Show.2025.S01E01.2160p.WEB-DL.HEVC-GrpB"
+	const sizeA int64 = 5 << 30
+	const sizeB int64 = 6 << 30
+	const tEarly = "2026-01-01T00:00:00Z"
+	const tLate = "2026-01-02T00:00:00Z"
+
+	t.Run("normalizeImportedPendingPool resets ready on dedup collapse and keeps earliest FirstSeen", func(t *testing.T) {
+		pool := &PendingPool{
+			SchemaVersion:     PendingSchemaVersion,
+			MediaKey:          "tv:tmdb:81001:S01:E01",
+			State:             "ready",
+			InitialReleaseKey: "legacy-rk-2",
+			Candidates: []PendingCandidateSnapshot{
+				{
+					ItemKey:         "ik-1",
+					ReleaseKey:      "legacy-rk-1",
+					TorrentTitle:    dupTitle,
+					Enclosure:       "https://pt.example.com/dl/1?passkey=A",
+					SizeBytes:       sizeA,
+					UpgradePriority: 2000,
+					FirstSeen:       tLate,
+				},
+				{
+					ItemKey:         "ik-2",
+					ReleaseKey:      "legacy-rk-2",
+					TorrentTitle:    dupTitle,
+					Enclosure:       "https://pt.example.com/dl/1?passkey=B",
+					SizeBytes:       sizeA,
+					UpgradePriority: 1000,
+					FirstSeen:       tEarly,
+				},
+			},
+		}
+
+		got := normalizeImportedPendingPool(pool, pool.MediaKey, DefaultPendingMaxItemKeys)
+		if got == nil || len(got.Candidates) != 1 {
+			t.Fatalf("expected 1 deduplicated candidate, got %+v", got)
+		}
+		if got.State != "waiting" {
+			t.Errorf("expected State reset to waiting after collapsing >=2 candidates to 1, got %q", got.State)
+		}
+		if got.Candidates[0].UpgradePriority != 2000 {
+			t.Errorf("expected higher-ranked candidate (UpgradePriority=2000) to win, got %+v", got.Candidates[0])
+		}
+		if got.Candidates[0].FirstSeen != tEarly {
+			t.Errorf("expected earliest FirstSeen=%q preserved when higher-ranked prev had later FirstSeen, got %q", tEarly, got.Candidates[0].FirstSeen)
+		}
+	})
+
+	t.Run("normalizeImportedPendingPool maps InitialReleaseKey to matching non-first candidate and falls back when unmapped", func(t *testing.T) {
+		pool := &PendingPool{
+			SchemaVersion:     PendingSchemaVersion,
+			MediaKey:          "tv:tmdb:81002:S01:E01",
+			State:             "ready",
+			InitialReleaseKey: "legacy-rk-second",
+			Candidates: []PendingCandidateSnapshot{
+				{
+					ItemKey:      "ik-first",
+					ReleaseKey:   "legacy-rk-first",
+					TorrentTitle: dupTitle,
+					Enclosure:    "https://pt.example.com/dl/first",
+					SizeBytes:    sizeA,
+				},
+				{
+					ItemKey:      "ik-second",
+					ReleaseKey:   "legacy-rk-second",
+					TorrentTitle: otherTitle,
+					Enclosure:    "https://pt.example.com/dl/second",
+					SizeBytes:    sizeB,
+				},
+			},
+		}
+
+		got := normalizeImportedPendingPool(pool, pool.MediaKey, DefaultPendingMaxItemKeys)
+		wantSecondRK := ComputeReleaseKey(otherTitle, sizeB, "https://pt.example.com/dl/second", "")
+		if got == nil || len(got.Candidates) != 2 {
+			t.Fatalf("expected 2 distinct candidates, got %+v", got)
+		}
+		if got.InitialReleaseKey != wantSecondRK {
+			t.Errorf("expected InitialReleaseKey mapped to second candidate %q, got %q", wantSecondRK, got.InitialReleaseKey)
+		}
+
+		// Unmapped InitialReleaseKey falls back to Candidates[0].ReleaseKey
+		poolUnmapped := *pool
+		poolUnmapped.InitialReleaseKey = "legacy-rk-missing"
+		gotFallback := normalizeImportedPendingPool(&poolUnmapped, pool.MediaKey, DefaultPendingMaxItemKeys)
+		wantFirstRK := ComputeReleaseKey(dupTitle, sizeA, "https://pt.example.com/dl/first", "")
+		if gotFallback.InitialReleaseKey != wantFirstRK {
+			t.Errorf("expected unmapped InitialReleaseKey fallback to first candidate %q, got %q", wantFirstRK, gotFallback.InitialReleaseKey)
+		}
+	})
+
+	t.Run("mergePendingPool resets ready on dedup collapse, preserves earliest FirstSeen, and keeps single-candidate ready retry", func(t *testing.T) {
+		svc := NewService()
+		pol := DefaultQualityWashPolicy()
+
+		// (a) + (b): existing has State=ready with 2 duplicate candidates (higher rank has later FirstSeen) -> collapses to 1, resets to waiting, keeps earlier FirstSeen
+		existingDup := &PendingPool{
+			SchemaVersion: PendingSchemaVersion,
+			MediaKey:      "tv:tmdb:81003:S01:E01",
+			State:         "ready",
+			Candidates: []PendingCandidateSnapshot{
+				{
+					ItemKey:         "ik-a",
+					ReleaseKey:      "old-rk-a",
+					TorrentTitle:    dupTitle,
+					Enclosure:       "https://pt.example.com/dl/a",
+					SizeBytes:       sizeA,
+					UpgradePriority: 2000,
+					FirstSeen:       tLate,
+				},
+				{
+					ItemKey:         "ik-b",
+					ReleaseKey:      "old-rk-b",
+					TorrentTitle:    dupTitle,
+					Enclosure:       "https://pt.example.com/dl/b",
+					SizeBytes:       sizeA,
+					UpgradePriority: 1000,
+					FirstSeen:       tEarly,
+				},
+			},
+		}
+		mergedDup := svc.mergePendingPool(existingDup, nil, existingDup.MediaKey, pol)
+		if len(mergedDup.Candidates) != 1 {
+			t.Fatalf("expected 1 merged candidate, got %+v", mergedDup.Candidates)
+		}
+		if mergedDup.State != "waiting" {
+			t.Errorf("expected mergePendingPool to reset State to waiting after >=2 collapsed to 1, got %q", mergedDup.State)
+		}
+		if mergedDup.Candidates[0].UpgradePriority != 2000 {
+			t.Errorf("expected higher-ranked candidate (UpgradePriority=2000) to win, got %+v", mergedDup.Candidates[0])
+		}
+		if mergedDup.Candidates[0].FirstSeen != tEarly {
+			t.Errorf("expected earliest FirstSeen=%q preserved in mergePendingPool, got %q", tEarly, mergedDup.Candidates[0].FirstSeen)
+		}
+
+		// Download failure retry preservation: len(existing.Candidates)==1 && existing.State=="ready" MUST stay "ready"
+		existingRetry := &PendingPool{
+			SchemaVersion: PendingSchemaVersion,
+			MediaKey:      "tv:tmdb:81004:S01:E01",
+			State:         "ready",
+			Candidates: []PendingCandidateSnapshot{
+				{
+					ItemKey:         "ik-retry",
+					ReleaseKey:      ComputeReleaseKey(dupTitle, sizeA, "https://pt.example.com/dl/retry", ""),
+					TorrentTitle:    dupTitle,
+					Enclosure:       "https://pt.example.com/dl/retry",
+					SizeBytes:       sizeA,
+					UpgradePriority: 1500,
+					FirstSeen:       tEarly,
+				},
+			},
+		}
+		mergedRetry := svc.mergePendingPool(existingRetry, nil, existingRetry.MediaKey, pol)
+		if len(mergedRetry.Candidates) != 1 || mergedRetry.State != "ready" {
+			t.Errorf("expected single-candidate ready pool (download retry) to preserve State=ready, got len=%d state=%q", len(mergedRetry.Candidates), mergedRetry.State)
+		}
+	})
+}

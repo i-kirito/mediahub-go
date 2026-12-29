@@ -992,6 +992,16 @@ func canonicalSnapshotReleaseKey(snap PendingCandidateSnapshot) string {
 	return strings.TrimSpace(snap.ReleaseKey)
 }
 
+func earliestNonEmptyTimestamp(a, b string) string {
+	if a == "" {
+		return b
+	}
+	if b == "" || a < b {
+		return a
+	}
+	return b
+}
+
 func normalizeImportedPendingPool(pool *PendingPool, mediaKey string, maxItemKeys int) *PendingPool {
 	if pool == nil || len(pool.Candidates) == 0 {
 		return nil
@@ -1006,24 +1016,30 @@ func normalizeImportedPendingPool(pool *PendingPool, mediaKey string, maxItemKey
 	seenKeys := append([]string(nil), cp.SeenItemKeys...)
 	byRel := make(map[string]PendingCandidateSnapshot, len(cp.Candidates))
 	order := make([]string, 0, len(cp.Candidates))
+	origInitRK := strings.TrimSpace(pool.InitialReleaseKey)
+	mappedInitRK := ""
 	for _, snap := range cp.Candidates {
 		if oldIK := strings.TrimSpace(snap.ItemKey); oldIK != "" {
 			seenKeys = append(seenKeys, oldIK)
 		}
+		origRK := strings.TrimSpace(snap.ReleaseKey)
 		newRK := ComputeReleaseKey(snap.TorrentTitle, snap.SizeBytes, snap.Enclosure, snap.Link)
 		newIK := computeItemKey(snap.TorrentTitle, snap.Enclosure, snap.Link)
+		if origInitRK != "" && origRK == origInitRK {
+			mappedInitRK = newRK
+		}
 		snap.ReleaseKey = newRK
 		snap.ItemKey = newIK
 		seenKeys = append(seenKeys, newIK)
 		if prev, exists := byRel[newRK]; exists {
-			if prev.FirstSeen != "" && (snap.FirstSeen == "" || prev.FirstSeen < snap.FirstSeen) {
-				snap.FirstSeen = prev.FirstSeen
-			}
+			earliestFirstSeen := earliestNonEmptyTimestamp(prev.FirstSeen, snap.FirstSeen)
+			winner := snap
 			if compareRankTuple(prev.UpgradePriority, prev.Priority, prev.Seeders, prev.SizeBytes,
 				snap.UpgradePriority, snap.Priority, snap.Seeders, snap.SizeBytes) > 0 {
-				snap = prev
+				winner = prev
 			}
-			byRel[newRK] = snap
+			winner.FirstSeen = earliestFirstSeen
+			byRel[newRK] = winner
 		} else {
 			byRel[newRK] = snap
 			order = append(order, newRK)
@@ -1034,7 +1050,9 @@ func normalizeImportedPendingPool(pool *PendingPool, mediaKey string, maxItemKey
 		normalizedCands = append(normalizedCands, byRel[rk])
 	}
 	cp.Candidates = normalizedCands
-	if len(cp.Candidates) > 0 {
+	if mappedInitRK != "" {
+		cp.InitialReleaseKey = mappedInitRK
+	} else if len(cp.Candidates) > 0 {
 		cp.InitialReleaseKey = cp.Candidates[0].ReleaseKey
 	}
 	cp.SeenItemKeys = mergeItemKeys(nil, seenKeys, maxItemKeys)
@@ -1044,6 +1062,9 @@ func normalizeImportedPendingPool(pool *PendingPool, mediaKey string, maxItemKey
 		} else {
 			cp.State = "waiting"
 		}
+	}
+	if len(pool.Candidates) >= 2 && len(cp.Candidates) < 2 {
+		cp.State = "waiting"
 	}
 	return &cp
 }
@@ -1088,13 +1109,14 @@ func (s *Service) mergePendingPool(existing *PendingPool, cands []*washCandidate
 			}
 			snap.ReleaseKey = rk
 			if prev, exists := byRel[rk]; exists {
-				if prev.FirstSeen != "" && (snap.FirstSeen == "" || prev.FirstSeen < snap.FirstSeen) {
-					snap.FirstSeen = prev.FirstSeen
-				}
+				earliestFirstSeen := earliestNonEmptyTimestamp(prev.FirstSeen, snap.FirstSeen)
+				winner := snap
 				if compareRankTuple(prev.UpgradePriority, prev.Priority, prev.Seeders, prev.SizeBytes,
 					snap.UpgradePriority, snap.Priority, snap.Seeders, snap.SizeBytes) > 0 {
-					snap = prev
+					winner = prev
 				}
+				winner.FirstSeen = earliestFirstSeen
+				snap = winner
 			}
 			byRel[rk] = snap
 			if snap.SizeBytes == 0 {
@@ -1172,6 +1194,8 @@ func (s *Service) mergePendingPool(existing *PendingPool, cands []*washCandidate
 	pool.SeenItemKeys = mergeItemKeys(pool.SeenItemKeys, extraKeys, policy.PendingMaxItemKeys)
 	if len(pool.Candidates) >= 2 {
 		pool.State = "ready"
+	} else if existing != nil && len(existing.Candidates) >= 2 && pool.State == "ready" {
+		pool.State = "waiting"
 	}
 	pool.UpdatedAt = now
 	return pool
@@ -1526,10 +1550,10 @@ func (s *Service) inspectLibraryState(
 		} else {
 			// Movie
 			relevant := make([]scoredFile, 0, len(scored))
-			hasAnyReadable := false
+			hasAnyResolution := false
 			for _, sf := range scored {
-				if hasReadableQualityBaseline(sf.profile) {
-					hasAnyReadable = true
+				if sf.profile.ResolutionTier > 0 {
+					hasAnyResolution = true
 				}
 				if policy.MovieDualVersion && (targetSlot == "4k" || targetSlot == "1080p") {
 					if sf.profile.ResolutionSlot != targetSlot {
@@ -1573,8 +1597,8 @@ func (s *Service) inspectLibraryState(
 						st.Priority = &rp
 					}
 				}
-			} else if inv.Exists && (len(scored) == 0 || !hasAnyReadable) {
-				// Movie exists in library but all files are unprobed/unreadable (unknown resolution slot).
+			} else if inv.Exists && (len(scored) == 0 || !hasAnyResolution) {
+				// Movie exists in library but no file has a known resolution (unknown resolution slot).
 				st.Exists = true
 			}
 		}

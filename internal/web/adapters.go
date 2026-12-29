@@ -4577,7 +4577,12 @@ func buildBaselineFile(rawPath, fallbackName string, sizeBytes int64, streams []
 			hasDV := strings.Contains(combinedHDR, "dovi") || strings.Contains(combinedHDR, "dolby vision") || strings.Contains(combinedHDR, "dolbyvision")
 			hasHDR10Plus := strings.Contains(combinedHDR, "hdr10+") || strings.Contains(combinedHDR, "hdr10plus")
 			hasHLG := strings.Contains(combinedHDR, "hlg")
-			hasHDR := strings.Contains(combinedHDR, "hdr") || strings.Contains(combinedHDR, "pq10") || strings.Contains(combinedHDR, "vivid")
+			hasHDR := strings.Contains(combinedHDR, "hdr") ||
+				strings.Contains(combinedHDR, "pq10") ||
+				strings.Contains(combinedHDR, "vivid") ||
+				strings.Contains(combinedHDR, "smpte2084") ||
+				strings.Contains(combinedHDR, "bt2020") ||
+				vr == "pq"
 			if hasDV {
 				addTag("DV")
 				if hasHDR10Plus {
@@ -4591,9 +4596,6 @@ func buildBaselineFile(rawPath, fallbackName string, sizeBytes int64, streams []
 				addedHDR = true
 			} else if hasHLG {
 				addTag("HLG")
-				addedHDR = true
-			} else if vr != "" && vr != "sdr" {
-				addTag("HDR10")
 				addedHDR = true
 			} else if hasHDR {
 				addTag("HDR10")

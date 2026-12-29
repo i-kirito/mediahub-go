@@ -301,3 +301,61 @@ func TestPTMediaRecognizerAdapterRecognizeMediaByID(t *testing.T) {
 		t.Errorf("unexpected movie recognition: %+v", mvRec)
 	}
 }
+
+func TestPTLibraryBaselineAdapterUnknownVideoRangeNotHDR10(t *testing.T) {
+	t.Run("unprobed 0x0 with Unknown VideoRange stays unreadable", func(t *testing.T) {
+		f := buildBaselineFile(
+			"/nonexistent-nas/Show/S01E01.strm",
+			"S01E01.strm",
+			0,
+			[]emby.MediaStream{{Type: "Video", Width: 0, Height: 0, VideoRange: "Unknown"}},
+			1,
+			1,
+		)
+		if strings.Contains(f.Label, "HDR10") {
+			t.Errorf("expected Label not to contain HDR10 for Unknown VideoRange, got %q", f.Label)
+		}
+		if prof := ptsub.AnalyzeQuality(f.Label, 0); prof.Score != 0 {
+			t.Errorf("expected AnalyzeQuality Score=0 for unprobed 0x0 Unknown VideoRange, got %+v (label=%q)", prof, f.Label)
+		}
+	})
+
+	t.Run("probed 2160p with Unknown or placeholder VideoRange stays SDR", func(t *testing.T) {
+		for _, vr := range []string{"Unknown", "None", "N/A", "-", "SDR"} {
+			f := buildBaselineFile(
+				"/nonexistent-nas/Movies/Test.Movie.2025.strm",
+				"Test.Movie.2025.strm",
+				0,
+				[]emby.MediaStream{{Type: "Video", Width: 3840, Height: 2160, VideoRange: vr}},
+				0,
+				0,
+			)
+			if strings.Contains(f.Label, "HDR10") {
+				t.Errorf("VideoRange=%q: expected Label not to contain HDR10, got %q", vr, f.Label)
+			}
+			prof := ptsub.AnalyzeQuality(f.Label, 0)
+			if prof.ResolutionTier != 4 || prof.HDRTier != 0 {
+				t.Errorf("VideoRange=%q: expected ResolutionTier=4 HDRTier=0, got %+v (label=%q)", vr, prof, f.Label)
+			}
+		}
+	})
+
+	t.Run("explicit positive HDR tokens map to HDR10", func(t *testing.T) {
+		for _, vr := range []string{"HDR", "HDR10", "PQ", "PQ10", "Vivid", "SMPTE2084", "BT2020"} {
+			f := buildBaselineFile(
+				"/nonexistent-nas/Movies/Test.Movie.2025.strm",
+				"Test.Movie.2025.strm",
+				0,
+				[]emby.MediaStream{{Type: "Video", Width: 3840, Height: 2160, VideoRange: vr}},
+				0,
+				0,
+			)
+			if !strings.Contains(f.Label, "HDR10") {
+				t.Errorf("VideoRange=%q: expected Label to contain HDR10, got %q", vr, f.Label)
+			}
+			if prof := ptsub.AnalyzeQuality(f.Label, 0); prof.HDRTier != 2 {
+				t.Errorf("VideoRange=%q: expected HDRTier=2, got %+v (label=%q)", vr, prof, f.Label)
+			}
+		}
+	})
+}
