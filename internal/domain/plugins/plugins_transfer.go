@@ -866,7 +866,7 @@ func (s *Service) TransferCloud115Link(ctx context.Context, req Cloud115Transfer
 		return nil, fmt.Errorf("%w: share_url is required", ErrInvalidArgument)
 	}
 	targetCID := strings.TrimSpace(req.TargetCID)
-	usedDefaultTarget := targetCID == "" || targetCID == "0"
+	usedDefaultTarget := req.ResolveTarget == nil && (targetCID == "" || targetCID == "0")
 	if usedDefaultTarget {
 		if resolved, _, tErr := s.cloud115Target(ctx, false); tErr == nil && strings.TrimSpace(resolved) != "" {
 			targetCID = strings.TrimSpace(resolved)
@@ -898,13 +898,10 @@ func (s *Service) TransferCloud115Link(ctx context.Context, req Cloud115Transfer
 		if targetCID == "" || targetCID == "0" {
 			return nil, fmt.Errorf("%w: 未配置有效的 115 默认转存目录（target_cid）", ErrInvalidArgument)
 		}
-		targetCID, _ = s.ResolveCloud115CategoryCID(ctx, targetCID, req.MediaType)
-	}
-	if req.TMDBID > 0 && targetCID != "" && targetCID != "0" {
-		targetCID, _ = s.ResolveCloud115TMDBFolderCID(ctx, targetCID, req.Title, req.Year, req.TMDBID)
 	}
 	fileIDs := cleanShareFileIDs(req.FileIDs)
 	var matchedEpisodes []int
+	var needsSeasonFolder bool
 	selector, hasSelector := s.cloud115.(Cloud115ShareSelector)
 	if len(fileIDs) == 0 && hasSelector && req.TargetSeason > 0 && len(req.TargetEpisodes) > 0 && !strings.EqualFold(strings.TrimSpace(req.MediaType), "movie") {
 		sel, selErr := SelectShareEpisodeFileIDs(ctx, selector, shareURL, strings.TrimSpace(req.Passcode), req.TargetSeason, req.TargetEpisodes)
@@ -918,16 +915,56 @@ func (s *Service) TransferCloud115Link(ctx context.Context, req Cloud115Transfer
 			if len(sel.FileIDs) > 0 {
 				fileIDs = sel.FileIDs
 				matchedEpisodes = sel.MatchedEpisodes
-				if sel.NeedsSeasonFolder && targetCID != "" && targetCID != "0" {
-					if seasonCID, seasonName := s.lookupOrCreateCategoryFolder(ctx, targetCID, fmt.Sprintf("Season %d", req.TargetSeason)); seasonName != "" && seasonCID != "" {
-						targetCID = seasonCID
-					}
-				}
+				needsSeasonFolder = sel.NeedsSeasonFolder
 			}
 		}
 	}
+	if req.RequireTargetEpisodes && (!hasSelector || len(fileIDs) == 0 || len(matchedEpisodes) != len(req.TargetEpisodes)) {
+		return nil, ErrShareMissingTargetEpisodes
+	}
 	if err := s.throttle.Acquire(ctx); err != nil {
 		return nil, err
+	}
+	if usedDefaultTarget && req.MediaType != "" {
+		targetCID, _ = s.ResolveCloud115CategoryCID(ctx, targetCID, req.MediaType)
+	}
+	var createdAnchorParent, createdAnchorCID string
+	if req.TMDBID > 0 && targetCID != "" && targetCID != "0" {
+		parentCID := targetCID
+		nextCID, folderName, created := s.ResolveCloud115TMDBFolderCIDWithCreated(ctx, parentCID, req.Title, req.Year, req.TMDBID)
+		if folderName != "" && nextCID != "" {
+			targetCID = nextCID
+			if created {
+				createdAnchorParent, createdAnchorCID = parentCID, nextCID
+			}
+		}
+	}
+	if req.ResolveTarget != nil {
+		targetCID, err = req.ResolveTarget(ctx)
+		if err != nil {
+			if createdAnchorCID != "" {
+				s.CleanupEmptyCloud115Folder(ctx, createdAnchorParent, createdAnchorCID)
+			}
+			return nil, err
+		}
+	}
+	var createdSeasonParent, createdSeasonCID string
+	if needsSeasonFolder && targetCID != "" && targetCID != "0" {
+		parentCID := targetCID
+		if seasonCID, seasonName, created := s.lookupOrCreateCategoryFolderDetailed(ctx, parentCID, fmt.Sprintf("Season %d", req.TargetSeason)); seasonName != "" && seasonCID != "" {
+			targetCID = seasonCID
+			if created {
+				createdSeasonParent, createdSeasonCID = parentCID, seasonCID
+			}
+		}
+	}
+	cleanupCreatedFolders := func() {
+		if createdSeasonCID != "" {
+			s.CleanupEmptyCloud115Folder(ctx, createdSeasonParent, createdSeasonCID)
+		}
+		if createdAnchorCID != "" {
+			s.CleanupEmptyCloud115Folder(ctx, createdAnchorParent, createdAnchorCID)
+		}
 	}
 	if req.DryRun != nil && !*req.DryRun && s.IsCloud115DryRun(ctx) {
 		ctx = cloud115.WithoutTransferNotification(ctx)
@@ -941,6 +978,9 @@ func (s *Service) TransferCloud115Link(ctx context.Context, req Cloud115Transfer
 	if err != nil {
 		if isRateLimitErr(err) {
 			s.throttle.RecordRateLimit(0, err.Error())
+		}
+		if IsDefinitePreSubmitTransferError(err) {
+			cleanupCreatedFolders()
 		}
 		return nil, err
 	}

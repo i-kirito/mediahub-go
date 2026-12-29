@@ -22,6 +22,8 @@ type Query struct {
 	Mode            string   `json:"mode,omitempty"`
 	Providers       []string `json:"providers,omitempty"`
 	Title           string   `json:"title"`
+	OriginalTitle   string   `json:"original_title,omitempty"`
+	Aliases         []string `json:"aliases,omitempty"`
 	MediaType       string   `json:"media_type"`
 	TMDBID          int      `json:"tmdb_id"`
 	Year            int      `json:"year,omitempty"`

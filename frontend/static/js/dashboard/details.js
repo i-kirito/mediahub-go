@@ -12,9 +12,9 @@
             links: [['/content', 'fa-ranking-star', '内容排行']]
         },
         subscriptions: {
-            title: '订阅概览', subtitle: '追更状态、PT 站点与近期推送记录', kicker: 'Subscription overview',
+            title: '订阅概览', subtitle: '追更状态、库内缺集补齐、PT 站点与近期推送记录', kicker: 'Subscription overview',
             icon: 'fa-rss', accent: '#4f46e5', rgb: '79, 70, 229', periods: [],
-            links: [['/subscriptions', 'fa-rss', '进入订阅中心']]
+            links: [['/subscriptions', 'fa-rss', '进入订阅中心'], ['/subscriptions?tab=gaps', 'fa-puzzle-piece', '库内缺集']]
         },
         downloads: {
             title: '下载概览', subtitle: '实时传输速率、下载器状态与近期任务', kicker: 'Download overview',
@@ -25,7 +25,7 @@
             title: '追剧日历', subtitle: '一周更新、入库状态与缺失剧集', kicker: 'Series calendar',
             icon: 'fa-calendar-days', accent: '#f43f5e', rgb: '244, 63, 94',
             periods: [['-1', '上周'], ['0', '本周'], ['1', '下周']], defaultPeriod: '0',
-            links: [['/calendar', 'fa-calendar-week', '完整追剧日历'], ['/gaps', 'fa-puzzle-piece', '缺集管理']]
+            links: [['/calendar', 'fa-calendar-week', '完整追剧日历'], ['/subscriptions?tab=gaps', 'fa-puzzle-piece', '库内缺集']]
         },
         operations: {
             title: '核心运营指标', subtitle: '播放、活跃观众与观看趋势', kicker: 'Operation insights',
@@ -41,7 +41,7 @@
         added: {
             title: '本周入库汇总', subtitle: '每日增量与最近进入媒体库的内容', kicker: 'Weekly arrivals',
             icon: 'fa-box-open', accent: '#f97316', rgb: '249, 115, 22', periods: [],
-            links: [['/gaps', 'fa-puzzle-piece', '缺集管理'], ['/content', 'fa-photo-film', '内容排行']]
+            links: [['/subscriptions?tab=gaps', 'fa-puzzle-piece', '库内缺集'], ['/content', 'fa-photo-film', '内容排行']]
         },
         nowplaying: {
             title: '正在热播', subtitle: '实时播放会话、设备和传输状态', kicker: 'Live sessions',
@@ -241,10 +241,15 @@
         const sitesTotal = finite(data.pt_sites_total);
         const rssState = data.pt_rss_enabled ? '运行中' : '未开启';
         const rssMode = '实推模式';
+        const gapSeries = finite(data.gap_series_count);
+        const gapEpisodes = finite(data.gap_missing_episodes);
+        const gapAutoText = data.gap_autofill_enabled ? '自动补集已开启' : '自动补集未开启';
 
         const subSourceLabel = (src) => {
             if (src === 'popular') return '热门自动';
             if (src === 'mp_import') return 'MP 导入';
+            if (src === 'request') return '求片转入';
+            if (src === 'gap_autofill') return '缺集升格';
             return '手动添加';
         };
 
@@ -274,7 +279,10 @@
             }).join('')}</div>`
             : empty('fa-bolt', '暂无 PT 推送记录', 'PT RSS 或搜索命中后会在这里记录');
 
+        const gapRowHtml = `<div class="detail-list-row"><span class="detail-list-icon"><i class="fa-solid fa-puzzle-piece"></i></span><span class="detail-list-main"><strong class="detail-list-title">库内缺集：${number(gapSeries)} 部剧 / ${number(gapEpisodes)} 集待补</strong><small class="detail-list-sub">${safe(gapAutoText)} · 统一由订阅中心 13 源流水线驱动</small></span><a href="/subscriptions?tab=gaps" class="detail-pill ${gapSeries > 0 ? 'is-amber' : 'is-emerald'}">${gapSeries > 0 ? '查看缺集' : '无缺集'}</a></div>`;
+
         return `<div class="detail-kpi-grid four">${kpi('fa-satellite-dish', '追更中', number(active), `共 ${number(total)} 条订阅`)}${kpi('fa-film', '电影 / 剧集', `${number(movies)} / ${number(tv)}`, `暂停 ${number(paused)} · 完成 ${number(completed)}`)}${kpi('fa-server', '活跃 PT 站', `${number(sitesEnabled)} / ${number(sitesTotal)}`, '已启用站点数量')}${kpi('fa-rss', 'PT RSS 引擎', rssState, rssMode)}</div>
+            <section class="detail-section"><div class="detail-section-head"><h3 class="detail-section-title">库内缺集补齐</h3><span class="detail-section-note">${safe(gapAutoText)}</span></div><div class="detail-list">${gapRowHtml}</div></section>
             <div class="detail-section-grid equal"><section class="detail-section"><div class="detail-section-head"><h3 class="detail-section-title">近期活跃订阅</h3><span class="detail-section-note">最新 ${subs.length} 项</span></div>${subsHtml}</section>
             <section class="detail-section"><div class="detail-section-head"><h3 class="detail-section-title">近期 PT 推送命中</h3><span class="detail-section-note">最新 ${pushes.length} 条</span></div>${pushesHtml}</section></div>`;
     }

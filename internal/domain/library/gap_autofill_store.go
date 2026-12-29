@@ -7,8 +7,341 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 )
+
+type gapSubscriptionKey struct{ tmdbID, season int }
+
+func isGapSeasonOwned(owned map[gapSubscriptionKey]bool, tmdbID, season int) bool {
+	if len(owned) == 0 || tmdbID <= 0 {
+		return false
+	}
+	return owned[gapSubscriptionKey{tmdbID, season}] || owned[gapSubscriptionKey{tmdbID, 0}]
+}
+
+// GapSeriesMetadata holds server-authoritative metadata resolved for a gap series.
+type GapSeriesMetadata struct {
+	SeriesID       string `json:"series_id"`
+	Title          string `json:"title"`
+	OriginalTitle  string `json:"original_title"`
+	TMDBID         int64  `json:"tmdb_id"`
+	Year           int    `json:"year"`
+	Season         int    `json:"season"`
+	MissingSeasons []int  `json:"missing_seasons,omitempty"`
+	TotalEpisodes  int    `json:"total_episodes"`
+}
+
+// ResolveGapSeriesMetadata resolves authoritative metadata for a series strictly
+// from the active gap mode (fbz_native vs self_scan) using the same filtered
+// active gap set as /api/gaps (excluding gap_records status IN (1,2) and
+// gap_perfect_series).
+func (s *Service) ResolveGapSeriesMetadata(ctx context.Context, seriesID string, requestedSeason int) (*GapSeriesMetadata, error) {
+	seriesID = strings.TrimSpace(seriesID)
+	if !safeGapIDRe.MatchString(seriesID) {
+		return nil, ErrInvalidArgument
+	}
+	meta := &GapSeriesMetadata{SeriesID: seriesID}
+	var activeRows []GapRecord
+
+	if s.nativeGaps(ctx) {
+		fbzRows, _, _, err := s.fbzGaps(ctx, false)
+		if err != nil {
+			return nil, err
+		}
+		for _, rec := range fbzRows {
+			if rec.SeriesID == seriesID && rec.Status == 0 && rec.SeasonNumber >= 0 && rec.EpisodeNumber > 0 {
+				activeRows = append(activeRows, rec)
+			}
+		}
+	} else {
+		var raw []GapRecord
+		if s.dbReader != nil {
+			rows, err := s.dbReader.QueryContext(ctx, `SELECT COALESCE(series_id, ''), COALESCE(series_name, ''), COALESCE(tmdb_id, ''), season_number, episode_number, status
+				FROM gap_records WHERE series_id = ? AND status = 0 AND season_number >= 0 AND episode_number > 0
+				ORDER BY season_number ASC, episode_number ASC`, seriesID)
+			if err == nil {
+				defer rows.Close()
+				for rows.Next() {
+					var rec GapRecord
+					if scanErr := rows.Scan(&rec.SeriesID, &rec.SeriesName, &rec.TMDBID, &rec.SeasonNumber, &rec.EpisodeNumber, &rec.Status); scanErr == nil {
+						raw = append(raw, rec)
+					}
+				}
+			}
+		}
+		if len(raw) == 0 {
+			for _, item := range s.loadLegacyGapCacheResults(ctx) {
+				sid, _ := item["series_id"].(string)
+				if strings.TrimSpace(sid) != seriesID {
+					continue
+				}
+				sname, _ := item["series_name"].(string)
+				tmdbStr, _ := item["tmdb_id"].(string)
+				gaps, _ := item["gaps"].([]any)
+				for _, gRaw := range gaps {
+					gm, _ := gRaw.(map[string]any)
+					if gm == nil {
+						continue
+					}
+					st, _ := gm["status"].(float64)
+					sn, _ := gm["season"].(float64)
+					ep, _ := gm["episode"].(float64)
+					if int(st) != 0 || int(sn) < 0 || int(ep) <= 0 {
+						continue
+					}
+					raw = append(raw, GapRecord{
+						SeriesID:      seriesID,
+						SeriesName:    strings.TrimSpace(sname),
+						TMDBID:        strings.TrimSpace(tmdbStr),
+						SeasonNumber:  int(sn),
+						EpisodeNumber: int(ep),
+						Status:        0,
+					})
+				}
+			}
+		}
+		filtered := s.filterFBZIgnored(ctx, raw)
+		if s.dbReader != nil && len(filtered) > 0 {
+			states, stErr := s.gapAutoFillStates(ctx)
+			if stErr != nil {
+				return nil, stErr
+			}
+			filtered = slices.DeleteFunc(filtered, func(r GapRecord) bool { return states[episodeKey(r)].status == gapCompleted })
+		}
+		activeRows = filtered
+	}
+
+	if len(activeRows) == 0 {
+		return nil, ErrNotFound
+	}
+
+	seenSeasons := make(map[int]struct{})
+	for _, rec := range activeRows {
+		if meta.Title == "" && strings.TrimSpace(rec.SeriesName) != "" {
+			meta.Title = strings.TrimSpace(rec.SeriesName)
+		}
+		if meta.TMDBID == 0 {
+			if id, _ := strconv.ParseInt(strings.TrimSpace(rec.TMDBID), 10, 64); id > 0 {
+				meta.TMDBID = id
+			}
+		}
+		if rec.Status == 0 && rec.SeasonNumber > 0 && rec.EpisodeNumber > 0 {
+			if _, ok := seenSeasons[rec.SeasonNumber]; !ok {
+				seenSeasons[rec.SeasonNumber] = struct{}{}
+				meta.MissingSeasons = append(meta.MissingSeasons, rec.SeasonNumber)
+			}
+		}
+	}
+	slices.Sort(meta.MissingSeasons)
+	if requestedSeason > 0 && slices.Contains(meta.MissingSeasons, requestedSeason) {
+		meta.Season = requestedSeason
+	} else if len(meta.MissingSeasons) > 0 {
+		meta.Season = meta.MissingSeasons[0]
+	}
+
+	if s.emby != nil {
+		detailCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		item, err := s.emby.GetItemDetail(detailCtx, seriesID)
+		cancel()
+		if err == nil && item != nil {
+			if strings.TrimSpace(item.Name) != "" {
+				meta.Title = strings.TrimSpace(item.Name)
+			}
+			if item.ProductionYear > 0 {
+				meta.Year = item.ProductionYear
+			}
+			if tmdbID := extractTMDBID(item.ProviderIDs); tmdbID > 0 {
+				meta.TMDBID = int64(tmdbID)
+			}
+			if strings.TrimSpace(item.OriginalTitle) != "" {
+				meta.OriginalTitle = strings.TrimSpace(item.OriginalTitle)
+			}
+		}
+	}
+
+	if meta.TMDBID == 0 && s.nativeGaps(ctx) {
+		if id := s.fbzSeriesTMDBID(ctx, seriesID); id > 0 {
+			meta.TMDBID = int64(id)
+		}
+	}
+
+	return meta, nil
+}
+
+// GapOverviewSummary is a lightweight, zero-network summary of open library gaps.
+type GapOverviewSummary struct {
+	SeriesCount     int
+	MissingEpisodes int
+}
+
+// CachedGapSummary computes open gap series & episode counts purely from memory/SQLite
+// without issuing remote HTTP calls, supporting both fbz_native and self_scan modes.
+func (s *Service) CachedGapSummary(ctx context.Context) (GapOverviewSummary, error) {
+	if s == nil || s.dbReader == nil {
+		return GapOverviewSummary{}, nil
+	}
+	blockedSeries := make(map[string]bool)
+	blockedEpisodes := make(map[gapEpisodeKey]bool)
+	if rows, err := s.dbReader.QueryContext(ctx, `SELECT series_id, season_number, episode_number FROM gap_records WHERE status IN (1, 2) AND series_id IS NOT NULL`); err == nil {
+		for rows.Next() {
+			var sid string
+			var sn, ep int
+			if rows.Scan(&sid, &sn, &ep) == nil && sid != "" {
+				if sn < 0 || ep < 0 {
+					blockedSeries[sid] = true
+				} else {
+					blockedEpisodes[gapEpisodeKey{sid, sn, ep}] = true
+				}
+			}
+		}
+		_ = rows.Close()
+	}
+	if rows, err := s.dbReader.QueryContext(ctx, `SELECT series_id FROM gap_perfect_series WHERE series_id IS NOT NULL`); err == nil {
+		for rows.Next() {
+			var sid string
+			if rows.Scan(&sid) == nil && sid != "" {
+				blockedSeries[sid] = true
+			}
+		}
+		_ = rows.Close()
+	}
+	if rows, err := s.dbReader.QueryContext(ctx, `SELECT series_id, season_number, episode_number FROM gap_autofill_state WHERE status = 'completed' AND series_id IS NOT NULL`); err == nil {
+		for rows.Next() {
+			var sid string
+			var sn, ep int
+			if rows.Scan(&sid, &sn, &ep) == nil && sid != "" {
+				blockedEpisodes[gapEpisodeKey{sid, sn, ep}] = true
+			}
+		}
+		_ = rows.Close()
+	}
+
+	if s.nativeGaps(ctx) {
+		s.fbzCache.mu.Lock()
+		cached := slices.Clone(s.fbzCache.rows)
+		s.fbzCache.mu.Unlock()
+		seriesSet := make(map[string]struct{})
+		episodes := 0
+		for _, rec := range cached {
+			if rec.Status != 0 || rec.SeasonNumber < 0 || rec.EpisodeNumber <= 0 || rec.SeriesID == "" {
+				continue
+			}
+			if blockedSeries[rec.SeriesID] || blockedEpisodes[episodeKey(rec)] {
+				continue
+			}
+			seriesSet[rec.SeriesID] = struct{}{}
+			episodes++
+		}
+		return GapOverviewSummary{SeriesCount: len(seriesSet), MissingEpisodes: episodes}, nil
+	}
+
+	var seriesCount, missingEpisodes int
+	err := s.dbReader.QueryRowContext(ctx, `
+		SELECT COUNT(DISTINCT g.series_id), COUNT(*)
+		FROM gap_records g
+		WHERE g.status = 0 AND g.season_number >= 0 AND g.episode_number > 0
+		  AND NOT EXISTS (
+			SELECT 1 FROM gap_records b
+			WHERE b.series_id = g.series_id AND b.status IN (1, 2)
+			  AND (b.season_number < 0 OR b.episode_number < 0)
+		  )
+		  AND NOT EXISTS (
+			SELECT 1 FROM gap_perfect_series p
+			WHERE p.series_id = g.series_id
+		  )
+		  AND NOT EXISTS (
+			SELECT 1 FROM gap_autofill_state s
+			WHERE s.series_id = g.series_id AND s.season_number = g.season_number
+			  AND s.episode_number = g.episode_number AND s.status = 'completed'
+		  )
+	`).Scan(&seriesCount, &missingEpisodes)
+	if err != nil {
+		err = s.dbReader.QueryRowContext(ctx, `
+			SELECT COUNT(DISTINCT g.series_id), COUNT(*)
+			FROM gap_records g
+			WHERE g.status = 0 AND g.season_number >= 0 AND g.episode_number > 0
+			  AND NOT EXISTS (
+				SELECT 1 FROM gap_records b
+				WHERE b.series_id = g.series_id AND b.status IN (1, 2)
+				  AND (b.season_number < 0 OR b.episode_number < 0)
+			  )
+			  AND NOT EXISTS (
+				SELECT 1 FROM gap_perfect_series p
+				WHERE p.series_id = g.series_id
+			  )
+		`).Scan(&seriesCount, &missingEpisodes)
+	}
+	if err == nil && (seriesCount > 0 || missingEpisodes > 0) {
+		return GapOverviewSummary{SeriesCount: seriesCount, MissingEpisodes: missingEpisodes}, nil
+	}
+
+	if legacy := s.loadLegacyGapCacheResults(ctx); len(legacy) > 0 {
+		seriesSet := make(map[string]struct{})
+		episodes := 0
+		for _, item := range legacy {
+			sid, _ := item["series_id"].(string)
+			if sid == "" || blockedSeries[sid] {
+				continue
+			}
+			gaps, _ := item["gaps"].([]any)
+			count := 0
+			for _, raw := range gaps {
+				gm, _ := raw.(map[string]any)
+				if gm == nil {
+					continue
+				}
+				st, _ := gm["status"].(float64)
+				sn, _ := gm["season"].(float64)
+				ep, _ := gm["episode"].(float64)
+				if int(st) != 0 || int(sn) < 0 || int(ep) <= 0 {
+					continue
+				}
+				if blockedEpisodes[gapEpisodeKey{sid, int(sn), int(ep)}] {
+					continue
+				}
+				count++
+			}
+			if count > 0 {
+				seriesSet[sid] = struct{}{}
+				episodes += count
+			}
+		}
+		return GapOverviewSummary{SeriesCount: len(seriesSet), MissingEpisodes: episodes}, nil
+	}
+	return GapOverviewSummary{}, nil
+}
+
+func gapRowsTMDBID(rows []GapRecord) int {
+	for _, row := range rows {
+		if id, _ := strconv.Atoi(strings.TrimSpace(row.TMDBID)); id > 0 {
+			return id
+		}
+	}
+	return 0
+}
+
+func (s *Service) activeGapSubscriptions(ctx context.Context) (map[gapSubscriptionKey]bool, error) {
+	if s.autoFill.pipeline == nil {
+		return nil, nil
+	}
+	rows, err := s.dbReader.QueryContext(ctx, `SELECT tmdb_id, season FROM content_subscriptions
+		WHERE enabled = 1 AND status = 'active' AND media_type = 'tv' AND tmdb_id > 0`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	owned := make(map[gapSubscriptionKey]bool)
+	for rows.Next() {
+		var key gapSubscriptionKey
+		if err := rows.Scan(&key.tmdbID, &key.season); err != nil {
+			return nil, err
+		}
+		owned[key] = true
+	}
+	return owned, rows.Err()
+}
 
 const (
 	gapAutoFillConfigKey      = "gaps_auto_fill_worker_config"

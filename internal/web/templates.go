@@ -70,7 +70,7 @@ var Stage23PageRoutes = []Stage1PageRoute{
 	{Path: "/refiner", Template: "refine_items.html", ActivePage: "refine", Permissions: []string{"refine", "insight"}, Title: "画质与洗版"},
 	{Path: "/downloads", Template: "downloads.html", ActivePage: "downloads", Permissions: []string{"downloads"}, Title: "下载中心"},
 	{Path: "/calendar", Template: "calendar.html", ActivePage: "calendar", Permissions: []string{"calendar"}, Title: "追剧日历"},
-	{Path: "/subscriptions", Template: "subscriptions.html", ActivePage: "subscriptions", Permissions: []string{"subscriptions"}, AdminOnly: true, Title: "订阅中心"},
+	{Path: "/subscriptions", Template: "subscriptions.html", ActivePage: "subscriptions", Permissions: []string{"subscriptions", "gaps", "requests_admin", "requests_approve"}, Title: "订阅中心"},
 	{Path: "/plugins", Template: "plugins.html", ActivePage: "plugins", Permissions: []string{"plugins"}, Title: "插件中心", AdminOnly: true},
 	{Path: "/requests_admin", Template: "requests_admin.html", ActivePage: "requests_admin", Permissions: []string{"requests_admin", "requests_approve"}, Title: "求片管理"},
 	{Path: "/points", Template: "points.html", ActivePage: "points", Permissions: []string{"points"}, Title: "积分中心"},
@@ -534,6 +534,47 @@ func (e *TemplateEngine) MountStage23PagesWithAuth(
 				}
 				if !subAdminPageAllowed(req, rt) {
 					http.Error(w, "无此页面权限", http.StatusForbidden)
+					return
+				}
+				if rt.Path == "/subscriptions" {
+					if p, ok := auth.PrincipalFromContext(req.Context()); ok && isLocalSubAdmin(p) {
+						tab := strings.ToLower(strings.TrimSpace(req.URL.Query().Get("tab")))
+						hasGaps := auth.SubAdminHasPage(p, "gaps")
+						hasReqs := auth.SubAdminHasPage(p, "requests_admin", "requests_approve")
+						switch tab {
+						case "gaps":
+							if !hasGaps {
+								http.Error(w, "无此页面权限", http.StatusForbidden)
+								return
+							}
+						case "requests":
+							if !hasReqs {
+								http.Error(w, "无此页面权限", http.StatusForbidden)
+								return
+							}
+						case "":
+							if hasGaps {
+								redirectLegacyPageToSubscriptions(w, req, "gaps")
+								return
+							}
+							if hasReqs {
+								redirectLegacyPageToSubscriptions(w, req, "requests")
+								return
+							}
+							http.Error(w, "无此页面权限", http.StatusForbidden)
+							return
+						default:
+							http.Error(w, "无此页面权限", http.StatusForbidden)
+							return
+						}
+					}
+				}
+				if (rt.Path == "/gaps" || rt.Path == "/requests_admin") && strings.TrimSpace(req.URL.Query().Get("legacy")) != "1" {
+					tab := "gaps"
+					if rt.Path == "/requests_admin" {
+						tab = "requests"
+					}
+					redirectLegacyPageToSubscriptions(w, req, tab)
 					return
 				}
 				e.RenderPage(w, req, rt.Template, map[string]any{
@@ -1253,6 +1294,32 @@ func redirectInsightToRefine(w http.ResponseWriter, req *http.Request) {
 	target := u.RequestURI()
 	if !strings.HasPrefix(target, "/refine") || strings.HasPrefix(target, "//") {
 		target = "/refine"
+	}
+	http.Redirect(w, req, target, http.StatusFound)
+}
+
+// redirectLegacyPageToSubscriptions issues a safe in-site 302 redirect from legacy
+// /gaps and /requests_admin pages to /subscriptions?tab=<tab>, preserving safe query
+// parameters while strictly anchoring the destination path to "/subscriptions".
+func redirectLegacyPageToSubscriptions(w http.ResponseWriter, req *http.Request, tab string) {
+	q := url.Values{}
+	if req != nil && req.URL != nil && req.URL.RawQuery != "" {
+		if parsed, err := url.ParseQuery(req.URL.RawQuery); err == nil {
+			for k, vals := range parsed {
+				if k == "legacy" || k == "tab" {
+					continue
+				}
+				for _, v := range vals {
+					q.Add(k, v)
+				}
+			}
+		}
+	}
+	q.Set("tab", tab)
+	u := url.URL{Path: "/subscriptions", RawQuery: q.Encode()}
+	target := u.RequestURI()
+	if !strings.HasPrefix(target, "/subscriptions?") || strings.HasPrefix(target, "//") {
+		target = "/subscriptions?tab=" + url.QueryEscape(tab)
 	}
 	http.Redirect(w, req, target, http.StatusFound)
 }

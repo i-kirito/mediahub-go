@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"slices"
+	"strings"
 )
 
 func (s *Service) mountGapAutoFillRoutes(r interface {
@@ -85,10 +87,21 @@ func (s *Service) handleGapAutoFillStatus(w http.ResponseWriter, r *http.Request
 
 func (s *Service) handleGapAutoFillRun(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		DryRun bool `json:"dry_run"`
+		DryRun   bool   `json:"dry_run"`
+		SeriesID string `json:"series_id"`
+		Season   *int   `json:"season"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&input); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&input); err != nil && !errors.Is(err, io.EOF) {
 		writeGapAutoFillError(w, http.StatusBadRequest, "巡检请求格式错误")
+		return
+	}
+	input.SeriesID = strings.TrimSpace(input.SeriesID)
+	if input.SeriesID != "" && !safeGapIDRe.MatchString(input.SeriesID) {
+		writeGapAutoFillError(w, http.StatusBadRequest, "无效的剧集标识")
+		return
+	}
+	if input.Season != nil && *input.Season < 0 {
+		writeGapAutoFillError(w, http.StatusBadRequest, "无效的季号")
 		return
 	}
 	cfg, err := s.loadGapAutoFillConfig(r.Context())
@@ -107,13 +120,13 @@ func (s *Service) handleGapAutoFillRun(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.gapAutoFillDryRun(ctx, input.DryRun) {
 		defer finish()
-		run := s.executeGapAutoFill(ctx, cfg, true)
+		run := s.executeGapAutoFillSelection(ctx, cfg, true, input.SeriesID, input.Season)
 		writeJSON(w, http.StatusOK, map[string]any{"status": "success", "data": run})
 		return
 	}
 	go func() {
 		defer finish()
-		s.executeGapAutoFill(ctx, cfg, false)
+		s.executeGapAutoFillSelection(ctx, cfg, false, input.SeriesID, input.Season)
 	}()
 	writeJSON(w, http.StatusAccepted, map[string]any{"status": "success", "data": map[string]bool{"running": true}})
 }

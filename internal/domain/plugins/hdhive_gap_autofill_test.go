@@ -3,11 +3,100 @@ package plugins
 import (
 	"context"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"mediahub-go/internal/domain/resources"
 )
+
+type concurrentBarrierHDHive struct {
+	entered   chan string
+	release   chan struct{}
+	inFlight  atomic.Int32
+	maxActive atomic.Int32
+}
+
+func (c *concurrentBarrierHDHive) Configured() bool { return true }
+func (c *concurrentBarrierHDHive) Search(_ context.Context, _ HDHiveSearchRequest) ([]HDHiveSearchItem, error) {
+	return nil, nil
+}
+func (c *concurrentBarrierHDHive) Checkin(_ context.Context, _, _ string) (*HDHiveCheckinOutcome, error) {
+	return &HDHiveCheckinOutcome{Success: true}, nil
+}
+func (c *concurrentBarrierHDHive) Unlock(ctx context.Context, req HDHiveUnlockRequest) (*HDHiveUnlockOutcome, error) {
+	cur := c.inFlight.Add(1)
+	defer c.inFlight.Add(-1)
+	for {
+		prev := c.maxActive.Load()
+		if cur <= prev || c.maxActive.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
+	c.entered <- req.Slug
+	select {
+	case <-c.release:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return &HDHiveUnlockOutcome{Success: true, ShareURL: "https://115.com/s/" + req.Slug}, nil
+}
+
+func TestHDHiveGapUnlockDoesNotHoldMutexAcrossNetworkIO(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	mgr := openTestDB(t)
+	hive := &concurrentBarrierHDHive{
+		entered: make(chan string, 2),
+		release: make(chan struct{}),
+	}
+	drive := &fakeCloud115{}
+	s := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer), WithHDHiveClient(hive), WithCloud115Client(drive))
+	if err := s.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SavePluginConfig(ctx, "cloud115", map[string]any{"dry_run": false, "target_cid": "123"}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SavePluginConfig(ctx, "hdhive", map[string]any{"dry_run": false, "unlock_points_limit": 10, "unlock_rate_count": 5}, "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for _, slug := range []string{"slug-a", "slug-b"} {
+		wg.Add(1)
+		go func(sl string) {
+			defer wg.Done()
+			_, err := s.TransferHDHiveGap(ctx, map[string]any{
+				"slug": sl, "title": "Show", "unlock_points": 0, "unlock_points_known": true,
+			})
+			errs <- err
+		}(slug)
+	}
+
+	// Both distinct slugs MUST enter Unlock concurrently (proving gapUnlockMu is NOT held across network I/O).
+	for i := 0; i < 2; i++ {
+		select {
+		case <-hive.entered:
+		case <-time.After(2 * time.Second):
+			close(hive.release)
+			t.Fatalf("gapUnlockMu blocked concurrent Unlock network I/O (only %d entered)", i)
+		}
+	}
+	close(hive.release)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("TransferHDHiveGap failed: %v", err)
+		}
+	}
+	if hive.maxActive.Load() < 2 {
+		t.Fatalf("expected concurrent Unlock network I/O (maxActive>=2), got %d", hive.maxActive.Load())
+	}
+}
 
 func TestHDHiveGapTransferUsesPointsRateAndDryRunGuards(t *testing.T) {
 	ctx := context.Background()
