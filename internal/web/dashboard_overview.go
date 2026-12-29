@@ -108,6 +108,7 @@ type dashboardSubscriptionsData struct {
 	Total          int                `json:"total"`
 	Active         int                `json:"active"`
 	Paused         int                `json:"paused"`
+	WashPending    int                `json:"wash_pending"`
 	Completed      int                `json:"completed"`
 	Movies         int                `json:"movies"`
 	TV             int                `json:"tv"`
@@ -240,21 +241,23 @@ func (h *dashboardOverviewHandler) handleSubscriptions(w http.ResponseWriter, r 
 	reader := h.mediaHubReader()
 	if reader != nil {
 		// 1. Aggregate content_subscriptions counts.
-		var total, active, paused, completed, movies, tv int
+		var total, active, paused, washPending, completed, movies, tv int
 		err := reader.QueryRowContext(ctx, `
 			SELECT
 				COUNT(*),
 				COALESCE(SUM(CASE WHEN status = 'active' AND enabled = 1 THEN 1 ELSE 0 END), 0),
 				COALESCE(SUM(CASE WHEN status = 'paused' OR (status = 'active' AND enabled = 0) THEN 1 ELSE 0 END), 0),
+				COALESCE(SUM(CASE WHEN status = 'wash_pending' THEN 1 ELSE 0 END), 0),
 				COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0),
 				COALESCE(SUM(CASE WHEN media_type = 'movie' THEN 1 ELSE 0 END), 0),
 				COALESCE(SUM(CASE WHEN media_type = 'tv' THEN 1 ELSE 0 END), 0)
 			FROM content_subscriptions
-		`).Scan(&total, &active, &paused, &completed, &movies, &tv)
+		`).Scan(&total, &active, &paused, &washPending, &completed, &movies, &tv)
 		if err == nil {
 			data.Total = total
 			data.Active = active
 			data.Paused = paused
+			data.WashPending = washPending
 			data.Completed = completed
 			data.Movies = movies
 			data.TV = tv

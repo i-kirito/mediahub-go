@@ -90,7 +90,10 @@ const (
 	legacyTitleCacheTTL = 30 * time.Minute
 )
 
-var _ analytics.EmbyProvider = (*EmbyAnalyticsAdapter)(nil)
+var (
+	_ analytics.EmbyProvider        = (*EmbyAnalyticsAdapter)(nil)
+	_ analytics.LibraryListProvider = (*EmbyAnalyticsAdapter)(nil)
+)
 
 // NewEmbyAnalyticsAdapter constructs an EmbyAnalyticsAdapter.
 func NewEmbyAnalyticsAdapter(client emby.Client) *EmbyAnalyticsAdapter {
@@ -124,7 +127,10 @@ type MultiEmbyAnalyticsAdapter struct {
 	extra   []analytics.EmbyProvider
 }
 
-var _ analytics.EmbyProvider = (*MultiEmbyAnalyticsAdapter)(nil)
+var (
+	_ analytics.EmbyProvider        = (*MultiEmbyAnalyticsAdapter)(nil)
+	_ analytics.LibraryListProvider = (*MultiEmbyAnalyticsAdapter)(nil)
+)
 
 // NewMultiEmbyAnalyticsAdapter builds an adapter that reads library/user/recent
 // metrics from primary and merges active sessions from primary + extra.
@@ -137,6 +143,23 @@ func (a *MultiEmbyAnalyticsAdapter) GetLibraryCounts(ctx context.Context) (analy
 		return analytics.LibraryCounts{Libraries: []analytics.LibraryInfo{}}, nil
 	}
 	return a.primary.GetLibraryCounts(ctx)
+}
+
+func (a *MultiEmbyAnalyticsAdapter) GetLibraries(ctx context.Context) ([]analytics.LibraryInfo, error) {
+	if a == nil || a.primary == nil {
+		return []analytics.LibraryInfo{}, nil
+	}
+	if lp, ok := a.primary.(analytics.LibraryListProvider); ok && lp != nil {
+		return lp.GetLibraries(ctx)
+	}
+	counts, err := a.primary.GetLibraryCounts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if counts.Libraries == nil {
+		return []analytics.LibraryInfo{}, nil
+	}
+	return counts.Libraries, nil
 }
 
 func (a *MultiEmbyAnalyticsAdapter) GetUserCount(ctx context.Context) (int, error) {
@@ -275,7 +298,10 @@ type FBZLiveAdapter struct {
 	client  *http.Client
 }
 
-var _ analytics.EmbyProvider = (*FBZLiveAdapter)(nil)
+var (
+	_ analytics.EmbyProvider        = (*FBZLiveAdapter)(nil)
+	_ analytics.LibraryListProvider = (*FBZLiveAdapter)(nil)
+)
 
 // NewFBZLiveAdapter constructs a live-sessions provider for an FBZ instance.
 func NewFBZLiveAdapter(baseURL, token string) *FBZLiveAdapter {
@@ -410,6 +436,10 @@ func (a *FBZLiveAdapter) GetLibraryCounts(ctx context.Context) (analytics.Librar
 	return analytics.LibraryCounts{Libraries: []analytics.LibraryInfo{}}, nil
 }
 
+func (a *FBZLiveAdapter) GetLibraries(ctx context.Context) ([]analytics.LibraryInfo, error) {
+	return []analytics.LibraryInfo{}, nil
+}
+
 func (a *FBZLiveAdapter) GetUserCount(ctx context.Context) (int, error) { return 0, nil }
 
 func (a *FBZLiveAdapter) GetRecentlyAdded(ctx context.Context, limit int) ([]analytics.RecentMediaItem, error) {
@@ -490,6 +520,27 @@ func (a *EmbyAnalyticsAdapter) GetLibraryCounts(ctx context.Context) (analytics.
 	}
 
 	return out, nil
+}
+
+// GetLibraries returns ordered library metadata from /Library/VirtualFolders
+// without calling /Items/Counts or per-folder recursive item count endpoints.
+func (a *EmbyAnalyticsAdapter) GetLibraries(ctx context.Context) ([]analytics.LibraryInfo, error) {
+	if a == nil || a.client == nil || !a.client.Configured() {
+		return []analytics.LibraryInfo{}, emby.ErrNotConfigured
+	}
+	folders, err := a.orderedVirtualFolders(ctx)
+	if err != nil {
+		return []analytics.LibraryInfo{}, err
+	}
+	libs := make([]analytics.LibraryInfo, 0, len(folders))
+	for _, vf := range folders {
+		libs = append(libs, analytics.LibraryInfo{
+			ID:   vf.ItemID,
+			Name: vf.Name,
+			Type: vf.CollectionType,
+		})
+	}
+	return libs, nil
 }
 
 func (a *EmbyAnalyticsAdapter) GetUserCount(ctx context.Context) (int, error) {

@@ -68,10 +68,11 @@ main > .sh-page { padding-top: 32px; }
 
 /* --- 侧边栏菜单美化（桌面端展开 / 收起 + 深浅色双主题） --- */
 #sidebar-nav {
-    padding: 4px 12px 24px !important;
+    padding: 4px 12px 24px;
     display: flex;
     flex-direction: column;
-    gap: 14px !important;
+    gap: 14px;
+    overflow-x: hidden;
 }
 
 #sidebar-nav > div {
@@ -91,13 +92,16 @@ html.dark #sidebar-nav > div + div {
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 0 10px !important;
-    margin-bottom: 6px !important;
-    font-size: 10.5px !important;
-    font-weight: 700 !important;
-    letter-spacing: 0.09em !important;
-    color: rgba(100, 116, 139, 0.85) !important;
-    opacity: 1 !important;
+    padding: 0 10px;
+    margin-bottom: 6px;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.09em;
+    color: rgba(100, 116, 139, 0.85);
+    opacity: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 html.dark #sidebar-nav > div > p {
@@ -119,33 +123,33 @@ html.dark #sidebar-nav > div > p {
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 6px 10px !important;
-    border-radius: 12px !important;
-    font-size: 13.5px !important;
-    font-weight: 600 !important;
+    padding: 6px 10px;
+    border-radius: 12px;
+    font-size: 13.5px;
+    font-weight: 600;
     letter-spacing: 0.01em;
     border: 1px solid transparent;
-    color: #475569 !important;
+    color: #475569;
     transition: background-color 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
                 border-color 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
                 color 180ms ease,
                 box-shadow 180ms ease,
-                transform 140ms ease !important;
+                transform 140ms ease;
 }
 
 html.dark #sidebar-nav .nav-item {
-    color: #9ca3af !important;
+    color: #9ca3af;
 }
 
 #sidebar-nav .nav-item > i {
-    width: 28px !important;
-    height: 28px !important;
+    width: 28px;
+    height: 28px;
     flex: 0 0 28px;
-    display: inline-flex !important;
+    display: inline-flex;
     align-items: center;
     justify-content: center;
     border-radius: 8px;
-    font-size: 13px !important;
+    font-size: 13px;
     background: rgba(15, 23, 42, 0.045);
     color: #64748b;
     transition: background-color 180ms ease, color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
@@ -220,8 +224,8 @@ html.dark #sidebar-nav .nav-item.text-brand-500 {
 /* 侧边栏收起态兼容 */
 @media (min-width: 768px) {
     html.sidebar-collapsed #sidebar-nav {
-        padding: 4px 10px 24px !important;
-        gap: 10px !important;
+        padding: 4px 10px 24px;
+        gap: 10px;
     }
 
     html.sidebar-collapsed #sidebar-nav > div + div {
@@ -229,23 +233,23 @@ html.dark #sidebar-nav .nav-item.text-brand-500 {
     }
 
     html.sidebar-collapsed #sidebar-nav > div > p {
-        display: none !important;
+        display: none;
     }
 
     html.sidebar-collapsed #sidebar-nav .nav-item {
         justify-content: center;
         gap: 0;
-        padding: 6px !important;
-        font-size: 0 !important;
-        line-height: 0 !important;
+        padding: 6px;
+        font-size: 0;
+        line-height: 0;
     }
 
     html.sidebar-collapsed #sidebar-nav .nav-item > i {
-        width: 34px !important;
-        height: 34px !important;
+        width: 34px;
+        height: 34px;
         flex: 0 0 34px;
         border-radius: 10px;
-        font-size: 14px !important;
+        font-size: 14px;
     }
 
     html.sidebar-collapsed #sidebar-nav .nav-item.text-brand-500::before {
@@ -256,7 +260,7 @@ html.dark #sidebar-nav .nav-item.text-brand-500 {
 
 /* --- 侧边栏品牌 Logo、名称与正式版徽章美化 --- */
 .sidebar-top {
-    padding: 18px 36px 16px 16px !important;
+    padding: 18px 44px 16px 16px;
 }
 
 .sidebar-brand-logo {
@@ -289,6 +293,7 @@ html.dark .sidebar-brand-logo {
     font-weight: 800;
     letter-spacing: -0.025em;
     line-height: 1.05;
+    white-space: nowrap;
 }
 
 .sidebar-brand-media {
@@ -317,6 +322,8 @@ html.dark .sidebar-brand-media {
     font-weight: 700;
     letter-spacing: 0.03em;
     line-height: 1;
+    white-space: nowrap;
+    flex-shrink: 0;
     color: #64748b;
     background: rgba(15, 23, 42, 0.05);
     border: 1px solid rgba(15, 23, 42, 0.07);
@@ -339,6 +346,8 @@ html.dark .sidebar-version-pill {
     font-weight: 700;
     letter-spacing: 0.04em;
     line-height: 1;
+    white-space: nowrap;
+    flex-shrink: 0;
     color: #047857;
     background: linear-gradient(135deg, rgba(16, 185, 129, 0.14), rgba(20, 184, 166, 0.12));
     border: 1px solid rgba(16, 185, 129, 0.28);
@@ -353,6 +362,7 @@ html.dark .release-build-tag {
 .release-build-dot {
     width: 5px;
     height: 5px;
+    flex-shrink: 0;
     border-radius: 999px;
     background: #10b981;
     box-shadow: 0 0 6px rgba(16, 185, 129, 0.65);
@@ -366,6 +376,6 @@ html.dark .release-build-tag {
 
 @media (min-width: 768px) {
     html.sidebar-collapsed .desktop-sidebar .sidebar-top {
-        padding: 18px 8px 16px !important;
+        padding: 14px 8px 46px;
     }
 }

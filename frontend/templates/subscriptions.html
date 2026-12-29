@@ -44,9 +44,9 @@
 
     <!-- ==================== TAB 1: 内容订阅 ==================== -->
     <section id="sc-panel-contents" class="space-y-4">
-        <!-- 4-Column Container-Aware Bento KPI Strip (Click to filter / reset) -->
+        <!-- 5-Column Container-Aware Bento KPI Strip (Click to filter / reset) -->
         <div class="sc-kpi-shell">
-            <section class="ra-kpi-grid ra-kpi-grid--4 sc-kpi-grid" aria-label="内容订阅概览">
+            <section class="ra-kpi-grid sc-kpi-grid" aria-label="内容订阅概览">
                 <button type="button" class="ra-kpi-card sc-kpi-card sc-kpi-card--indigo is-active" data-sc-kpi="all">
                     <div class="ra-kpi-top">
                         <span class="ra-kpi-label">总订阅数</span>
@@ -65,6 +65,16 @@
                     <div class="ra-kpi-bottom">
                         <span id="sc-stat-active" class="ra-kpi-val">0</span>
                         <span class="ra-kpi-sub">筛选追更中</span>
+                    </div>
+                </button>
+                <button type="button" class="ra-kpi-card sc-kpi-card sc-kpi-card--violet" data-sc-kpi="wash_pending">
+                    <div class="ra-kpi-top">
+                        <span class="ra-kpi-label">待洗版</span>
+                        <span class="ra-kpi-icon sc-kpi-icon--violet"><i class="fa-solid fa-wand-magic-sparkles"></i></span>
+                    </div>
+                    <div class="ra-kpi-bottom">
+                        <span id="sc-stat-wash-pending" class="ra-kpi-val">0</span>
+                        <span class="ra-kpi-sub">筛选待洗版</span>
                     </div>
                 </button>
                 <button type="button" class="ra-kpi-card sc-kpi-card sc-kpi-card--sky" data-sc-kpi="movie">
@@ -107,6 +117,7 @@
                         <option value="">全部状态</option>
                         <option value="active">追更中 (active)</option>
                         <option value="paused">已暂停 (paused)</option>
+                        <option value="wash_pending">待洗版 (wash_pending)</option>
                         <option value="completed">已完成 (completed)</option>
                     </select>
                     <select id="sc-filter-source" class="ra-select" aria-label="按订阅来源筛选">
@@ -133,6 +144,9 @@
                     </button>
                     <button type="button" data-sc-batch="pause" class="ra-act-btn ra-act-btn--slate">
                         <i class="fa-solid fa-pause"></i><span>暂停</span>
+                    </button>
+                    <button type="button" data-sc-batch="wash_pending" class="ra-act-btn ra-act-btn--violet">
+                        <i class="fa-solid fa-wand-magic-sparkles"></i><span>移至待洗版</span>
                     </button>
                     <div class="sc-batch-tpl-group">
                         <select id="sc-batch-template-select" class="sc-select sc-select--inline" aria-label="批量套用规则模板"></select>
@@ -1203,6 +1217,7 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
                         <select id="sc-f-status" class="sc-select">
                             <option value="active">追更中 (active)</option>
                             <option value="paused">已暂停 (paused)</option>
+                            <option value="wash_pending">待洗版 (wash_pending)</option>
                             <option value="completed">已完成 (completed)</option>
                         </select>
                     </div>

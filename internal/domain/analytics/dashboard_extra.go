@@ -101,7 +101,7 @@ func (s *Service) handleDashboardAttention(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Service) handleLibraries(w http.ResponseWriter, r *http.Request) {
-	overview, err := s.GetOverview(r.Context(), parseRefreshParam(r))
+	rawLibs, err := s.GetLibraries(r.Context(), parseRefreshParam(r))
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status":  "error",
@@ -109,8 +109,8 @@ func (s *Service) handleLibraries(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	libs := make([]LegacyLibraryBrief, 0, len(overview.Library.Libraries))
-	for _, lib := range overview.Library.Libraries {
+	libs := make([]LegacyLibraryBrief, 0, len(rawLibs))
+	for _, lib := range rawLibs {
 		colType := lib.Type
 		if colType == "" {
 			colType = "unknown"

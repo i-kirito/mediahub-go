@@ -237,7 +237,7 @@ html.dark .sc-tab-btn.is-active {
 }
 
 /* ==========================================================================
-   2. Container-Aware 4-Column KPI Strip (paired with .ra-kpi-card)
+   2. Container-Aware 5-Column KPI Strip (paired with .ra-kpi-card)
    ========================================================================== */
 .sc-kpi-shell {
     container-type: inline-size;
@@ -245,10 +245,14 @@ html.dark .sc-tab-btn.is-active {
     min-width: 0;
 }
 
-.sc-kpi-grid {
+.ra-kpi-grid.sc-kpi-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
+}
+
+.ra-kpi-grid.sc-kpi-grid > .sc-kpi-card:first-child {
+    grid-column: 1 / -1;
 }
 
 .sc-kpi-grid .ra-kpi-card {
@@ -343,20 +347,66 @@ html.dark .sc-kpi-card--amber.is-active {
     box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.28), var(--ra-shadow);
 }
 
+.sc-kpi-card--violet {
+    background: linear-gradient(155deg, rgba(139, 92, 246, 0.075) 0%, var(--ra-card) 68%);
+    border-color: rgba(139, 92, 246, 0.18);
+}
+html.dark .sc-kpi-card--violet {
+    background: linear-gradient(155deg, rgba(139, 92, 246, 0.15) 0%, var(--ra-card) 72%);
+    border-color: rgba(167, 139, 250, 0.24);
+}
+.sc-kpi-card--violet:hover {
+    border-color: rgba(139, 92, 246, 0.38);
+}
+.sc-kpi-card--violet.is-active {
+    border-color: rgba(139, 92, 246, 0.66);
+    box-shadow: 0 0 0 2px rgba(139, 92, 246, 0.24), var(--ra-shadow);
+}
+html.dark .sc-kpi-card--violet.is-active {
+    border-color: rgba(167, 139, 250, 0.7);
+    box-shadow: 0 0 0 2px rgba(167, 139, 250, 0.3), var(--ra-shadow);
+}
+
+.sc-kpi-icon--violet {
+    background: rgba(139, 92, 246, 0.12);
+    color: #7c3aed;
+}
+html.dark .sc-kpi-icon--violet {
+    background: rgba(139, 92, 246, 0.2);
+    color: #c4b5fd;
+}
+
 .sc-kpi-grid .ra-kpi-bottom {
     flex-wrap: wrap;
     gap: 4px 8px;
 }
 
-@container sc-kpi (min-width: 820px) {
-    .sc-kpi-grid {
-        grid-template-columns: repeat(4, minmax(0, 1fr));
+@container sc-kpi (min-width: 640px) and (max-width: 999.98px) {
+    .ra-kpi-grid.sc-kpi-grid {
+        grid-template-columns: repeat(6, minmax(0, 1fr));
         gap: 12px;
+    }
+    .ra-kpi-grid.sc-kpi-grid > .sc-kpi-card:nth-child(-n + 3) {
+        grid-column: span 2;
+    }
+    .ra-kpi-grid.sc-kpi-grid > .sc-kpi-card:nth-child(n + 4) {
+        grid-column: span 3;
+    }
+}
+
+@container sc-kpi (min-width: 1000px) {
+    .ra-kpi-grid.sc-kpi-grid {
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        gap: 12px;
+    }
+    .ra-kpi-grid.sc-kpi-grid > .sc-kpi-card,
+    .ra-kpi-grid.sc-kpi-grid > .sc-kpi-card:first-child {
+        grid-column: auto;
     }
 }
 
 @container sc-kpi (max-width: 460px) {
-    .sc-kpi-grid {
+    .ra-kpi-grid.sc-kpi-grid {
         gap: 8px;
     }
     .sc-kpi-grid .ra-kpi-card {
@@ -1359,6 +1409,17 @@ html.dark .sc-chip-warning {
     color: #fcd34d;
 }
 
+.sc-chip-wash {
+    background-color: rgba(139, 92, 246, 0.12);
+    border-color: rgba(139, 92, 246, 0.26);
+    color: #7c3aed;
+}
+html.dark .sc-chip-wash {
+    background-color: rgba(139, 92, 246, 0.2);
+    border-color: rgba(167, 139, 250, 0.34);
+    color: #ddd6fe;
+}
+
 .sc-chip-danger {
     background-color: rgba(244, 63, 94, 0.11);
     border-color: rgba(244, 63, 94, 0.24);
@@ -1653,6 +1714,13 @@ html.dark .sc-poster-fallback.is-tv {
     background: rgba(217, 119, 6, 0.94);
 }
 
+.sc-poster-status.is-wash-pending {
+    background: rgba(124, 58, 237, 0.94);
+}
+html.dark .sc-poster-status.is-wash-pending {
+    background: rgba(139, 92, 246, 0.94);
+}
+
 .sc-poster-status.is-completed {
     background: rgba(2, 132, 199, 0.94);
 }
@@ -1743,6 +1811,13 @@ html.dark .sc-poster-fallback.is-tv {
 
 .sc-poster-dot.is-paused {
     background: #f59e0b;
+}
+
+.sc-poster-dot.is-wash-pending {
+    background: #a855f7;
+}
+html.dark .sc-poster-dot.is-wash-pending {
+    background: #c4b5fd;
 }
 
 .sc-poster-dot.is-completed {
@@ -3800,14 +3875,19 @@ html.dark .sc-rh-chip-state.is-danger {
     transition: background-color 0.14s ease, color 0.14s ease;
 }
 
-.sc-rh-chip-ping:hover {
+.sc-rh-chip-ping:hover:not(:disabled) {
     background-color: rgba(99, 102, 241, 0.15);
     color: #4338ca;
 }
 
-html.dark .sc-rh-chip-ping:hover {
+html.dark .sc-rh-chip-ping:hover:not(:disabled) {
     background-color: rgba(129, 140, 248, 0.24);
     color: #e0e7ff;
+}
+
+.sc-rh-chip-ping:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
 }
 
 .sc-rh-verify-summary {

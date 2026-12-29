@@ -7,6 +7,8 @@ import (
 	"strings"
 )
 
+const migrationCompletedToWashPending = "202604_completed_to_wash_pending_v1"
+
 func validContentSource(source string) bool {
 	switch source {
 	case "manual", "popular", "mp_import", "request", "gap_autofill":
@@ -16,32 +18,46 @@ func validContentSource(source string) bool {
 }
 
 func (st *Store) ensureAutomationSchema(ctx context.Context) error {
+	var ddl string
+	if err := st.writer.QueryRowContext(ctx, "SELECT sql FROM sqlite_schema WHERE name = 'content_subscriptions'").Scan(&ddl); err != nil {
+		return err
+	}
+
+	const oldTags = "source_tag IN ('manual', 'popular', 'mp_import')"
+	const newTags = "source_tag IN ('manual', 'popular', 'mp_import', 'request', 'gap_autofill')"
+	const oldStatuses = "status IN ('active', 'paused', 'completed')"
+	const newStatuses = "status IN ('active', 'paused', 'wash_pending', 'completed')"
+
+	needTagRebuild := !strings.Contains(ddl, newTags)
+	needStatusRebuild := !strings.Contains(ddl, newStatuses)
+	if needTagRebuild && !strings.Contains(ddl, oldTags) {
+		return fmt.Errorf("content_subscriptions: unexpected source_tag constraint")
+	}
+	if needStatusRebuild && !strings.Contains(ddl, oldStatuses) {
+		return fmt.Errorf("content_subscriptions: unexpected status constraint")
+	}
+
+	needRebuild := needTagRebuild || needStatusRebuild
+	if needRebuild {
+		if err := st.upgradeContentSubscriptionsSchema(ctx, ddl, needTagRebuild, oldTags, newTags, needStatusRebuild, oldStatuses, newStatuses); err != nil {
+			return err
+		}
+	} else {
+		for _, column := range []string{"external_ref", "next_check_at", "last_provider", "requester_name"} {
+			if !strings.Contains(ddl, column+" TEXT") {
+				if _, err := st.writer.ExecContext(ctx, "ALTER TABLE content_subscriptions ADD COLUMN "+column+" TEXT NOT NULL DEFAULT ''"); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
 	tx, err := st.writer.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	var ddl string
-	if err := tx.QueryRowContext(ctx, "SELECT sql FROM sqlite_schema WHERE name = 'content_subscriptions'").Scan(&ddl); err != nil {
-		return err
-	}
-	for _, column := range []string{"external_ref", "next_check_at", "last_provider", "requester_name"} {
-		if !strings.Contains(ddl, column+" TEXT") {
-			if _, err := tx.ExecContext(ctx, "ALTER TABLE content_subscriptions ADD COLUMN "+column+" TEXT NOT NULL DEFAULT ''"); err != nil {
-				return err
-			}
-		}
-	}
-	const oldTags = "source_tag IN ('manual', 'popular', 'mp_import')"
-	const newTags = "source_tag IN ('manual', 'popular', 'mp_import', 'request', 'gap_autofill')"
-	if !strings.Contains(ddl, newTags) {
-		if !strings.Contains(ddl, oldTags) {
-			return fmt.Errorf("content_subscriptions: unexpected source_tag constraint")
-		}
-		if err := rebuildContentSubscriptions(ctx, tx, oldTags, newTags); err != nil {
-			return err
-		}
-	}
+
 	for _, stmt := range []string{
 		`CREATE TABLE IF NOT EXISTS subscription_auto_config (
 			id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -60,15 +76,141 @@ func (st *Store) ensureAutomationSchema(ctx context.Context) error {
 			PRIMARY KEY (external_ref, subscription_id)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_subscription_request_links_sub ON subscription_request_links(subscription_id)`,
+		`CREATE TABLE IF NOT EXISTS subscription_migrations (
+			name TEXT PRIMARY KEY,
+			applied_at TEXT NOT NULL DEFAULT ''
+		)`,
 	} {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return err
 		}
 	}
+
+	if err := st.migrateCompletedToWashPendingTx(ctx, tx); err != nil {
+		return err
+	}
+
 	return tx.Commit()
 }
 
-func rebuildContentSubscriptions(ctx context.Context, tx *sql.Tx, oldTags, newTags string) error {
+func (st *Store) upgradeContentSubscriptionsSchema(
+	ctx context.Context,
+	initialDDL string,
+	needTagRebuild bool, oldTags, newTags string,
+	needStatusRebuild bool, oldStatuses, newStatuses string,
+) error {
+	// Per SQLite's 12-step ALTER TABLE procedure, PRAGMA foreign_keys MUST be
+	// toggled outside a transaction on a dedicated connection so DROP TABLE
+	// does not fail or cascade-delete referencing rows in subscription_request_links.
+	conn, err := st.writer.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	var fkEnabled int
+	if err := conn.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&fkEnabled); err != nil {
+		return fmt.Errorf("query foreign_keys pragma: %w", err)
+	}
+	if fkEnabled != 0 {
+		if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = OFF"); err != nil {
+			return fmt.Errorf("disable foreign_keys for content_subscriptions rebuild: %w", err)
+		}
+		defer func() {
+			_, _ = conn.ExecContext(context.WithoutCancel(ctx), "PRAGMA foreign_keys = ON")
+		}()
+	}
+
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	for _, column := range []string{"external_ref", "next_check_at", "last_provider", "requester_name"} {
+		if !strings.Contains(initialDDL, column+" TEXT") {
+			if _, err := tx.ExecContext(ctx, "ALTER TABLE content_subscriptions ADD COLUMN "+column+" TEXT NOT NULL DEFAULT ''"); err != nil {
+				return err
+			}
+		}
+	}
+
+	var replacements [][2]string
+	if needTagRebuild {
+		replacements = append(replacements, [2]string{oldTags, newTags})
+	}
+	if needStatusRebuild {
+		replacements = append(replacements, [2]string{oldStatuses, newStatuses})
+	}
+	if err := rebuildContentSubscriptions(ctx, tx, replacements); err != nil {
+		return err
+	}
+
+	if err := checkContentSubscriptionForeignKeys(ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func checkContentSubscriptionForeignKeys(ctx context.Context, tx *sql.Tx) error {
+	tables := []string{"content_subscriptions"}
+	var hasRequestLinks int
+	if err := tx.QueryRowContext(
+		ctx,
+		`SELECT COUNT(1) FROM sqlite_schema WHERE type = 'table' AND name = 'subscription_request_links'`,
+	).Scan(&hasRequestLinks); err != nil {
+		return fmt.Errorf("check subscription_request_links table existence: %w", err)
+	}
+	if hasRequestLinks > 0 {
+		tables = append(tables, "subscription_request_links")
+	}
+
+	for _, table := range tables {
+		rows, err := tx.QueryContext(ctx, "PRAGMA foreign_key_check("+table+")")
+		if err != nil {
+			return fmt.Errorf("foreign_key_check(%s) after content_subscriptions rebuild: %w", table, err)
+		}
+		hasFKViolation := rows.Next()
+		rowsErr := rows.Err()
+		closeErr := rows.Close()
+		if rowsErr != nil {
+			return fmt.Errorf("foreign_key_check(%s) rows error: %w", table, rowsErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("foreign_key_check(%s) close rows: %w", table, closeErr)
+		}
+		if hasFKViolation {
+			return fmt.Errorf("content_subscriptions rebuild violated foreign key constraints on %s", table)
+		}
+	}
+	return nil
+}
+
+func (st *Store) migrateCompletedToWashPendingTx(ctx context.Context, tx *sql.Tx) error {
+	var applied int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM subscription_migrations WHERE name = ?`, migrationCompletedToWashPending).Scan(&applied); err != nil {
+		return fmt.Errorf("check subscription migration %s: %w", migrationCompletedToWashPending, err)
+	}
+	if applied > 0 {
+		return nil
+	}
+	now := st.nowText()
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE content_subscriptions
+		SET status = ?, enabled = 0, next_check_at = '', updated_at = ?
+		WHERE status = ?
+	`, StatusWashPending, now, StatusCompleted); err != nil {
+		return fmt.Errorf("migrate completed subscriptions to wash_pending: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO subscription_migrations (name, applied_at) VALUES (?, ?)
+	`, migrationCompletedToWashPending, now); err != nil {
+		return fmt.Errorf("record subscription migration %s: %w", migrationCompletedToWashPending, err)
+	}
+	return nil
+}
+
+func rebuildContentSubscriptions(ctx context.Context, tx *sql.Tx, replacements [][2]string) error {
 	var ddl string
 	if err := tx.QueryRowContext(ctx, "SELECT sql FROM sqlite_schema WHERE name = 'content_subscriptions'").Scan(&ddl); err != nil {
 		return err
@@ -99,8 +241,12 @@ func rebuildContentSubscriptions(ctx context.Context, tx *sql.Tx, oldTags, newTa
 	if start < 0 {
 		return fmt.Errorf("content_subscriptions: invalid schema")
 	}
+	newBody := ddl[start:]
+	for _, rep := range replacements {
+		newBody = strings.Replace(newBody, rep[0], rep[1], 1)
+	}
 	statements := []string{
-		"CREATE TABLE content_subscriptions_new " + strings.Replace(ddl[start:], oldTags, newTags, 1),
+		"CREATE TABLE content_subscriptions_new " + newBody,
 		"INSERT INTO content_subscriptions_new SELECT * FROM content_subscriptions",
 		"DROP TABLE content_subscriptions",
 		"ALTER TABLE content_subscriptions_new RENAME TO content_subscriptions",

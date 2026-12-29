@@ -39,6 +39,7 @@ type rawMPSubscribeRecord struct {
 	ExcludeRegex  string  `json:"exclude_regex"`
 	SavePath      string  `json:"save_path"`
 	State         string  `json:"state"`
+	Status        string  `json:"status"`
 }
 
 // PreviewMPImport parses offline MoviePilot JSON or performs an in-memory read-only
@@ -182,7 +183,7 @@ func (s *Service) PreviewMPImport(ctx context.Context, req MPImportPreviewReques
 			IncludeRegex:    firstNonEmpty(rec.IncludeRegex, rec.Include),
 			ExcludeRegex:    firstNonEmpty(rec.ExcludeRegex, rec.Exclude),
 			SaveDirOverride: strings.TrimSpace(rec.SavePath),
-			MPState:         strings.TrimSpace(rec.State),
+			MPState:         firstNonEmpty(rec.State, rec.Status),
 		}
 
 		if dup, err := s.store.FindDuplicateContent(ctx, item.MediaType, item.TMDBID, item.Season, item.Title, item.Year, 0); err == nil && dup != nil {
@@ -211,13 +212,9 @@ func (s *Service) ExecuteMPImport(ctx context.Context, req MPImportExecuteReques
 			return nil, fmt.Errorf("%w: 指定的规则模板不存在", ErrInvalidArgument)
 		}
 	}
-	enabled := true
+	defaultEnabled := true
 	if req.Enabled != nil {
-		enabled = *req.Enabled
-	}
-	status := "active"
-	if !enabled {
-		status = "paused"
+		defaultEnabled = *req.Enabled
 	}
 
 	res := &MPImportExecuteResponse{
@@ -275,6 +272,7 @@ func (s *Service) ExecuteMPImport(ctx context.Context, req MPImportExecuteReques
 			continue
 		}
 
+		itemStatus, itemEnabled := resolveMPImportStatus(item.MPState, defaultEnabled)
 		created, err := s.store.CreateContent(ctx, ContentSubscription{
 			Title:              title,
 			OriginalTitle:      strings.TrimSpace(item.OriginalTitle),
@@ -293,8 +291,8 @@ func (s *Service) ExecuteMPImport(ctx context.Context, req MPImportExecuteReques
 			ExcludeRegex:       excRe,
 			SaveDirOverride:    strings.TrimSpace(item.SaveDirOverride),
 			SourceTag:          "mp_import",
-			Enabled:            enabled,
-			Status:             status,
+			Enabled:            itemEnabled,
+			Status:             itemStatus,
 		})
 		if err != nil {
 			res.Failed++
@@ -319,6 +317,23 @@ func (s *Service) ExecuteMPImport(ctx context.Context, req MPImportExecuteReques
 		})
 	}
 	return res, nil
+}
+
+// resolveMPImportStatus maps MoviePilot subscribe state/status values into MediaHub content
+// subscription status/enabled pairs. Completed MoviePilot items enter the wash_pending queue.
+func resolveMPImportStatus(mpState string, defaultEnabled bool) (status string, enabled bool) {
+	switch strings.ToLower(strings.TrimSpace(mpState)) {
+	case "c", "completed", "complete", "finished", "done", "已完成",
+		StatusWashPending, "washing", "待洗版", "洗版中":
+		return StatusWashPending, false
+	case "s", "paused", "stopped", "暂停", "已暂停":
+		return StatusPaused, false
+	default:
+		if defaultEnabled {
+			return StatusActive, true
+		}
+		return StatusPaused, false
+	}
 }
 
 func parseMPJSONInput(rawJSON string, rawItems []json.RawMessage) ([]rawMPSubscribeRecord, error) {

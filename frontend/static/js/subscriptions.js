@@ -118,6 +118,7 @@
         rhDraftSelectedKeys: new Set(),
         rhDraftInitialized: false,
         rhVerifyResults: {},
+        rhVerifyInFlight: 0,
         sources: [],
         autoConfig: null,
         rhCandidates: [],
@@ -340,6 +341,7 @@
             let active = false;
             if (kind === 'all') active = isAll;
             else if (kind === 'active') active = status === 'active';
+            else if (kind === 'wash_pending') active = status === 'wash_pending';
             else if (kind === 'movie') active = mt === 'movie';
             else if (kind === 'tv') active = mt === 'tv';
             btn.classList.toggle('is-active', active);
@@ -358,6 +360,8 @@
             if (srcEl) srcEl.value = '';
         } else if (kind === 'active') {
             if (stEl) stEl.value = stEl.value === 'active' ? '' : 'active';
+        } else if (kind === 'wash_pending') {
+            if (stEl) stEl.value = stEl.value === 'wash_pending' ? '' : 'wash_pending';
         } else if (kind === 'movie') {
             if (mtEl) mtEl.value = mtEl.value === 'movie' ? '' : 'movie';
         } else if (kind === 'tv') {
@@ -556,6 +560,7 @@
         };
         set('sc-stat-total', stats.total);
         set('sc-stat-active', stats.active);
+        set('sc-stat-wash-pending', stats.wash_pending);
         set('sc-stat-movies', stats.movies);
         set('sc-stat-tv', stats.tv_shows);
     }
@@ -612,27 +617,30 @@
             const isSelected = state.selectedContentIDs.has(item.id);
             const checked = isSelected ? 'checked' : '';
             const isTV = item.media_type === 'tv';
+            const isWashPending = item.status === 'wash_pending';
             const isCompleted = item.status === 'completed';
-            const isActive = !isCompleted && Boolean(item.enabled) && item.status === 'active';
+            const isActive = !isCompleted && !isWashPending && Boolean(item.enabled) && item.status === 'active';
             const isWaiting = isActive && !isTV && Boolean(item.last_provider);
-            const dotCls = isCompleted ? 'is-completed' : (isActive ? 'is-active' : 'is-paused');
+            const dotCls = isWashPending ? 'is-wash-pending' : (isCompleted ? 'is-completed' : (isActive ? 'is-active' : 'is-paused'));
             const totalEps = Number(item.total_episodes || 0);
             const dlEps = Array.isArray(item.downloaded_episodes)
                 ? item.downloaded_episodes.length
                 : (item.downloaded_episodes != null && Number.isFinite(Number(item.downloaded_episodes)) ? Number(item.downloaded_episodes) : 0);
             const hasEpProgress = isTV && totalEps > 0;
-            const missingEps = (isActive && hasEpProgress && !isCompleted) ? Math.max(0, totalEps - dlEps) : 0;
+            const missingEps = (isActive && hasEpProgress && !isCompleted && !isWashPending) ? Math.max(0, totalEps - dlEps) : 0;
             const rawPct = hasEpProgress ? Math.round((dlEps / totalEps) * 100) : 0;
             const pct = hasEpProgress
                 ? (dlEps >= totalEps ? 100 : Math.max(0, Math.min(99, rawPct)))
                 : 0;
-            const isDone = hasEpProgress && (dlEps >= totalEps || isCompleted);
-            const statusPillHTML = isCompleted
-                ? '<span class="sc-poster-status is-completed">已完成</span>'
-                : (!isActive ? '<span class="sc-poster-status is-paused">已暂停</span>'
-                    : (missingEps > 0
-                        ? '<span class="sc-poster-status is-chasing">缺 ' + escapeHTML(missingEps) + ' 集</span>'
-                        : (isWaiting ? '<span class="sc-poster-status">待入库</span>' : '')));
+            const isDone = hasEpProgress && (dlEps >= totalEps || isCompleted || isWashPending);
+            const statusPillHTML = isWashPending
+                ? '<span class="sc-poster-status is-wash-pending">待洗版</span>'
+                : (isCompleted
+                    ? '<span class="sc-poster-status is-completed">已完成</span>'
+                    : (!isActive ? '<span class="sc-poster-status is-paused">已暂停</span>'
+                        : (missingEps > 0
+                            ? '<span class="sc-poster-status is-chasing">缺 ' + escapeHTML(missingEps) + ' 集</span>'
+                            : (isWaiting ? '<span class="sc-poster-status">待入库</span>' : ''))));
             const posterURL = posterProxyURL(item.poster_path, 'w185');
             const imgLoadAttrs = idx < 6
                 ? 'loading="eager" fetchpriority="high" decoding="async"'
@@ -710,11 +718,13 @@
                 ? '<span class="sc-chip sc-chip-primary">剧集' + (item.season > 0 ? ' S' + escapeHTML(item.season) : '') + '</span>'
                 : '<span class="sc-chip sc-chip-neutral">电影</span>';
             const srcChip = '<span class="sc-chip sc-chip-neutral">' + escapeHTML(CONTENT_SOURCE_LABELS[item.source_tag] || item.source_tag) + '</span>';
-            const statusChip = item.status === 'completed'
-                ? '<span class="sc-chip sc-chip-success">已完成</span>'
-                : (item.enabled && item.status === 'active'
-                    ? '<span class="sc-chip sc-chip-success">' + (isTV ? '追更中' : (item.last_provider ? '待入库' : '已启用')) + '</span>'
-                    : '<span class="sc-chip sc-chip-warning">已暂停</span>');
+            const statusChip = item.status === 'wash_pending'
+                ? '<span class="sc-chip sc-chip-wash">待洗版</span>'
+                : (item.status === 'completed'
+                    ? '<span class="sc-chip sc-chip-success">已完成</span>'
+                    : (item.enabled && item.status === 'active'
+                        ? '<span class="sc-chip sc-chip-success">' + (isTV ? '追更中' : (item.last_provider ? '待入库' : '已启用')) + '</span>'
+                        : '<span class="sc-chip sc-chip-warning">已暂停</span>'));
             const metaLine = [
                 item.year > 0 ? String(item.year) : '',
                 item.tmdb_id > 0 ? 'TMDB:' + item.tmdb_id : '',
@@ -792,7 +802,7 @@
             + '</div>'
             + (isTV && totalEps > 0 ? '<progress class="sc-library-progress" aria-label="已入库集数" value="' + escapeHTML(dlEps) + '" max="' + escapeHTML(totalEps) + '"></progress>' : '')
             + (item.requester_name ? '<div class="text-[11px] sc-muted">申请人 ' + escapeHTML(item.requester_name) + '</div>' : '')
-            + (item.last_provider && item.status !== 'completed' ? '<div class="text-[11px] sc-muted">最近提交 · ' + escapeHTML(RESOURCE_SOURCE_LABELS[item.last_provider] || item.last_provider) + '</div>' : '')
+            + (item.last_provider && item.status !== 'completed' && item.status !== 'wash_pending' ? '<div class="text-[11px] sc-muted">最近提交 · ' + escapeHTML(RESOURCE_SOURCE_LABELS[item.last_provider] || item.last_provider) + '</div>' : '')
             + '<div class="sc-edit-summary-dir font-mono" title="' + escapeHTML(saveDir) + '">' + escapeHTML(saveDir) + '</div>'
             + '</div>';
         box.classList.remove('hidden');
@@ -877,6 +887,9 @@
         const kwInput = byId('sc-pt-search-keyword');
         if (kwInput) {
             kwInput.value = item.title || '';
+        }
+        if (state.ptSearchCandidates.length > 0) {
+            renderPTSearchResults(null);
         }
         const card = byId('sc-pt-search-card');
         if (card && typeof card.scrollIntoView === 'function') {
@@ -1911,7 +1924,21 @@
             }
             if (t.id === 'sc-filter-media-type' || t.id === 'sc-filter-status' || t.id === 'sc-filter-source') {
                 state.page = 1;
+                syncKPIActiveState();
                 loadContents();
+                return;
+            }
+            if (t.id === 'sc-f-status') {
+                const en = byId('sc-f-enabled');
+                if (en) en.checked = t.value === 'active';
+                return;
+            }
+            if (t.id === 'sc-f-enabled') {
+                const st = byId('sc-f-status');
+                if (st) {
+                    if (t.checked && st.value !== 'active') st.value = 'active';
+                    else if (!t.checked && st.value === 'active') st.value = 'paused';
+                }
                 return;
             }
             if (t.id === 'sc-backup-file' || t.id === 'sc-mp-json-file' || t.id === 'sc-pt-mp-json-file') {
@@ -2706,15 +2733,18 @@
 
     function ptCandidateKey(c) {
         if (!c) return '';
-        return String(c.site_id || 0) + ':' + String(c.guid || c.torrent_id || c.title || '');
+        const rawId = c.guid ? redactSensitiveURL(c.guid) : String(c.torrent_id || c.title || '');
+        return String(c.site_id || 0) + ':' + rawId;
     }
 
     function redactSensitiveURL(raw) {
         const s = String(raw == null ? '' : raw);
         if (!s) return '';
         return s
-            .replace(/([?&;](?:passkey|authkey|token|key|secret)=)([^&#;\s]+)/gi, '$1****')
-            .replace(/((?:%3F|%26)(?:passkey|authkey|token|key|secret)%3D)([^%&#\s]+)/gi, '$1****');
+            .replace(/([a-z][a-z0-9+.-]*:\/\/)([^\/\s@:]+):([^\/\s@]+)@/gi, '$1****:****@')
+            .replace(/([?&;](?:passkey|authkey|apikey|api_key|token|key|secret|auth|sign|dlkey|password|rsskey|torrent_pass)=)([^&#;\s]+)/gi, '$1****')
+            .replace(/((?:%253F|%2526|%253B|%3F|%26|[?&;])(?:passkey|authkey|apikey|api_key|token|key|secret|auth|sign|dlkey|password|rsskey|torrent_pass)%253D)((?:(?!%2526|%2523|%253B|%26|%23|[&#;\s]).)+)/gi, '$1****')
+            .replace(/((?:%3F|%26|%3B|[?&;])(?:passkey|authkey|apikey|api_key|token|key|secret|auth|sign|dlkey|password|rsskey|torrent_pass)%3D)((?:(?!%26|%23|%3B|[&#;\s]).)+)/gi, '$1****');
     }
 
     function sanitizePTCandidateForStorage(c) {
@@ -2764,7 +2794,7 @@
             dims,
             siteStatuses: Array.isArray(state.ptSearchSiteStatuses) ? state.ptSearchSiteStatuses : [],
             candidates: state.ptSearchCandidates.slice(0, PT_LAST_SEARCH_MAX_CANDIDATES).map(sanitizePTCandidateForStorage),
-            pushedKeys: Array.from(state.ptPushedKeys),
+            pushedKeys: Array.from(state.ptPushedKeys).map(k => redactSensitiveURL(k)),
         };
         try {
             let serialized = JSON.stringify(payload);
@@ -2846,7 +2876,7 @@
 
         state.ptSearchCandidates = candidates;
         state.ptSearchSiteStatuses = siteStatuses;
-        state.ptPushedKeys = new Set(Array.isArray(saved.pushedKeys) ? saved.pushedKeys : []);
+        state.ptPushedKeys = new Set(Array.isArray(saved.pushedKeys) ? saved.pushedKeys.map(k => redactSensitiveURL(k)) : []);
         state.ptRestoredAt = savedAt;
         state.ptLastSavedAt = savedAt;
 
@@ -3011,9 +3041,10 @@
         if (!text) return null;
 
         // Ranges
-        let m = text.match(/S\d{1,2}E(\d{1,3})\s*[-~～]\s*E?(\d{1,3})/i)
-            || text.match(/(?:^|[\s.\[\(_\-【（])EP?(\d{1,3})\s*[-~～]\s*EP?(\d{1,3})(?=$|[\s.\]\)\-_】）])/i)
-            || text.match(/第\s*(\d{1,3})\s*[-~～至到]\s*第?\s*(\d{1,3})\s*集/);
+        let m = text.match(/S\d{1,2}E(\d{1,4})\s*[-~～]\s*S\d{1,2}E(\d{1,4})(?!\d)/i)
+            || text.match(/S\d{1,2}E(\d{1,4})\s*[-~～]\s*E?(\d{1,4})(?!\d)/i)
+            || text.match(/(?:^|[\s.\[\(_\-【（])EP?(\d{1,4})\s*[-~～]\s*EP?(\d{1,4})(?=$|[\s.\]\)\-_】）])/i)
+            || text.match(/第\s*(\d{1,4})\s*[-~～至到]\s*第?\s*(\d{1,4})\s*集/);
         if (m) {
             const s = Number(m[1]);
             const e = Number(m[2]);
@@ -3021,7 +3052,7 @@
                 return { start: s, end: e, isSeasonPack: false };
             }
         }
-        m = text.match(/全\s*(\d{1,3})\s*集/) || text.match(/更新至第?\s*(\d{1,3})\s*集/);
+        m = text.match(/全\s*(\d{1,4})\s*集/) || text.match(/更新至第?\s*(\d{1,4})\s*集/);
         if (m) {
             const n = Number(m[1]);
             if (n > 0 && n <= 9999) {
@@ -3030,9 +3061,9 @@
         }
 
         // Single episode
-        m = text.match(/S\d{1,2}E(\d{1,3})/i)
-            || text.match(/(?:^|[\s.\[\(_\-【（])EP?(\d{1,3})(?=$|[\s.\]\)\-_】）])/i)
-            || text.match(/第\s*(\d{1,3})\s*集/);
+        m = text.match(/S\d{1,2}E(\d{1,4})(?!\d)/i)
+            || text.match(/(?:^|[\s.\[\(_\-【（])EP?(\d{1,4})(?=$|[\s.\]\)\-_】）])/i)
+            || text.match(/第\s*(\d{1,4})\s*集/);
         if (m) {
             const ep = Number(m[1]);
             if (ep > 0 && ep <= 9999) {
@@ -3086,18 +3117,59 @@
         }
 
         const matchedMissing = [];
-        const cap = Math.min(range.end, range.start + 500);
-        for (let ep = range.start; ep <= cap; ep++) {
-            const isMiss = ctx.totalEps > 0
-                ? ctx.missingSet.has(ep)
-                : (ep >= ctx.startEp && !ctx.downloadedSet.has(ep));
-            if (isMiss) matchedMissing.push(ep);
+        if (ctx.totalEps > 0) {
+            for (let i = 0; i < ctx.missingEpisodes.length; i++) {
+                const ep = ctx.missingEpisodes[i];
+                if (ep >= range.start && ep <= range.end) {
+                    matchedMissing.push(ep);
+                }
+            }
+        } else {
+            const effStart = Math.max(range.start, ctx.startEp);
+            const cap = Math.min(range.end, effStart + 5000);
+            for (let ep = effStart; ep <= cap; ep++) {
+                if (!ctx.downloadedSet.has(ep)) {
+                    matchedMissing.push(ep);
+                }
+            }
         }
         if (matchedMissing.length > 0) {
             const label = (range.start === range.end && matchedMissing.length === 1)
                 ? ('缺集 E' + padTwoDigits(matchedMissing[0]))
                 : ('含缺集 ' + formatEpisodeRanges(matchedMissing));
             return { status: 'missing', matchedMissing, label };
+        }
+        if (ctx.totalEps > 0) {
+            let hasOutOfRangeUndownloaded = false;
+            if (range.start < ctx.startEp) {
+                const lowEnd = Math.min(range.end, ctx.startEp - 1);
+                for (let ep = range.start; ep <= lowEnd; ep++) {
+                    if (!ctx.downloadedSet.has(ep)) {
+                        hasOutOfRangeUndownloaded = true;
+                        break;
+                    }
+                }
+            }
+            if (!hasOutOfRangeUndownloaded && range.end > ctx.totalEps) {
+                const highStart = Math.max(range.start, ctx.totalEps + 1);
+                const highCap = Math.min(range.end, highStart + 5000);
+                for (let ep = highStart; ep <= highCap; ep++) {
+                    if (!ctx.downloadedSet.has(ep)) {
+                        hasOutOfRangeUndownloaded = true;
+                        break;
+                    }
+                }
+            }
+            if (hasOutOfRangeUndownloaded) {
+                return { status: 'unknown', matchedMissing: [], label: '' };
+            }
+        } else if (range.start < ctx.startEp) {
+            const lowEnd = Math.min(range.end, ctx.startEp - 1);
+            for (let ep = range.start; ep <= lowEnd; ep++) {
+                if (!ctx.downloadedSet.has(ep)) {
+                    return { status: 'unknown', matchedMissing: [], label: '' };
+                }
+            }
         }
         const epLabel = range.start === range.end
             ? ('E' + padTwoDigits(range.start))
@@ -4155,6 +4227,16 @@
         }).join('');
     }
 
+    function formatPTPushErrorMessage(rawMsg) {
+        const base = String(rawMsg == null ? '' : rawMsg).trim() || '推送失败';
+        const hint = '请点击「开始搜种」刷新最新下载链接';
+        if (base.indexOf(hint) !== -1) return base;
+        if (/过期|expired|失效|invalid|脱敏|\*{4}|passkey|authkey|apikey|api_key|token|下载链接|缓存/i.test(base)) {
+            return base + '（' + hint + '）';
+        }
+        return base;
+    }
+
     async function pushPTSearchCandidate(idx, dryRun, triggerBtn) {
         const c = state.ptSearchCandidates[idx];
         if (!c) return;
@@ -4190,14 +4272,14 @@
                 renderPTSearchResults(null);
                 savePTLastSearchState();
             }
-            notify(ok ? 'success' : 'warning', d.status === 'pushed' ? '已推送至 qBittorrent' : (d.status === 'would_push' ? 'Dry-Run 演练成功' : '推送未执行'), d.message || '');
+            if (d.status === 'failed') {
+                notify('error', '推送失败', formatPTPushErrorMessage(d.message || d.error || '推送失败'));
+            } else {
+                notify(ok ? 'success' : 'warning', d.status === 'pushed' ? '已推送至 qBittorrent' : (d.status === 'would_push' ? 'Dry-Run 演练成功' : '推送未执行'), d.message || '');
+            }
             loadPTHistory();
         } catch (err) {
-            let msg = String((err && err.message) || '推送失败');
-            if (/过期|expired|失效|脱敏|\*{4}|passkey|authkey|token|下载链接/i.test(msg)) {
-                msg += '，请点击「开始搜种」刷新最新下载链接';
-            }
-            notify('error', '推送失败', msg);
+            notify('error', '推送失败', formatPTPushErrorMessage(err && err.message));
         } finally {
             if (triggerBtn) triggerBtn.disabled = false;
         }
@@ -4534,8 +4616,20 @@
         }
     }
 
+    function syncRHVerifyButtonsDisabled() {
+        const busy = state.rhVerifyInFlight > 0;
+        const batchBtn = byId('sc-btn-rh-verify-selected');
+        if (batchBtn) batchBtn.disabled = busy;
+        if (global.document && typeof global.document.querySelectorAll === 'function') {
+            global.document.querySelectorAll('[data-sc-rh-chip-ping]').forEach(btn => {
+                btn.disabled = busy;
+            });
+        }
+    }
+
     function renderRHProviderChips() {
         const box = byId('sc-rh-search-provider-chips');
+        const verifyBusy = state.rhVerifyInFlight > 0;
         if (box) {
             if (!state.rhProviders.length) {
                 box.innerHTML = '';
@@ -4554,7 +4648,7 @@
                         + '<span>' + escapeHTML(sm.label) + '</span>'
                         + '</span>'
                         + '</label>'
-                        + '<button type="button" class="sc-rh-chip-ping" data-sc-rh-chip-ping="' + escapeHTML(p.provider_key) + '" title="验证 ' + escapeHTML(p.display_name || p.provider_key) + ' 连通性">验</button>'
+                        + '<button type="button" class="sc-rh-chip-ping" data-sc-rh-chip-ping="' + escapeHTML(p.provider_key) + '" title="验证 ' + escapeHTML(p.display_name || p.provider_key) + ' 连通性"' + (verifyBusy ? ' disabled' : '') + '>验</button>'
                         + '</span>';
                 }).join('');
             }
@@ -4610,6 +4704,7 @@
     }
 
     async function verifySelectedRHProviders(keysOptional) {
+        if (state.rhVerifyInFlight > 0) return [];
         let targetKeys = [];
         if (Array.isArray(keysOptional) && keysOptional.length > 0) {
             targetKeys = keysOptional.map(k => String(k || '').trim()).filter(Boolean);
@@ -4624,7 +4719,8 @@
 
         const btn = byId('sc-btn-rh-verify-selected');
         const btnLabel = btn && typeof btn.querySelector === 'function' ? btn.querySelector('span') : null;
-        if (btn) btn.disabled = true;
+        state.rhVerifyInFlight++;
+        syncRHVerifyButtonsDisabled();
         if (btnLabel) btnLabel.textContent = '验证中 0/' + targetKeys.length + '...';
 
         const concurrency = Math.min(3, targetKeys.length);
@@ -4682,12 +4778,19 @@
             );
             return results;
         } finally {
-            if (btn) btn.disabled = false;
-            if (btnLabel) btnLabel.textContent = '验证选中站点';
+            state.rhVerifyInFlight = Math.max(0, state.rhVerifyInFlight - 1);
+            if (state.rhVerifyInFlight === 0) {
+                syncRHVerifyButtonsDisabled();
+                if (btnLabel) btnLabel.textContent = '验证选中站点';
+            }
         }
     }
 
     async function saveRHProviderSelection() {
+        if (!Array.isArray(state.rhProviders) || state.rhProviders.length === 0) {
+            notify('warning', '暂无可保存站点', '资源站列表尚未加载完成，请稍后重试');
+            return false;
+        }
         const btn = byId('sc-btn-rh-save-selection');
         if (btn) btn.disabled = true;
         try {
@@ -4795,9 +4898,15 @@
         };
         try {
             await apiFetch('/providers/' + encodeURIComponent(key), { method: 'PUT', body: payload });
+            delete state.rhVerifyResults[key];
+            if (state.rhDraftInitialized) {
+                if (payload.enabled) state.rhDraftSelectedKeys.add(key);
+                else state.rhDraftSelectedKeys.delete(key);
+            }
             notify('success', '资源站配置已保存', key);
             closeModal('sc-rh-provider-modal');
-            loadRHProviders();
+            await loadRHProviders({ preserveSelection: true });
+            renderRHVerifySummary();
         } catch (err) {
             notify('error', '保存资源站配置失败', err.message);
         }
@@ -4807,7 +4916,11 @@
         button.disabled = true;
         try {
             await apiFetch('/sources', { method: 'PUT', body });
-            await loadRHProviders();
+            if (body && body.key && typeof body.enabled === 'boolean' && state.rhDraftInitialized) {
+                if (body.enabled) state.rhDraftSelectedKeys.add(body.key);
+                else state.rhDraftSelectedKeys.delete(body.key);
+            }
+            await loadRHProviders({ preserveSelection: true });
             notify('success', '资源源设置已保存', '');
         } catch (err) {
             notify('error', '保存资源源设置失败', err.message);
@@ -4817,14 +4930,37 @@
     }
 
     async function pingRHProvider(prov) {
+        if (!prov || !prov.provider_key) return;
+        const key = prov.provider_key;
+        const started = Date.now();
         try {
-            const res = await apiFetch('/providers/' + encodeURIComponent(prov.provider_key) + '/ping', { method: 'POST' });
+            const res = await apiFetch('/providers/' + encodeURIComponent(key) + '/ping', { method: 'POST' });
             const d = res.data || {};
-            notify(d.ok ? 'success' : 'warning', (prov.display_name || prov.provider_key) + ' 连通测试', d.message || (d.ok ? '连通正常' : '连通失败'));
-            loadRHProviders();
+            const ok = Boolean(d.ok) || d.status === 'ok';
+            const status = d.status || (ok ? 'ok' : 'error');
+            state.rhVerifyResults[key] = {
+                provider_key: key,
+                ok,
+                status,
+                message: d.message || (ok ? '连通正常' : '连通失败'),
+                latency_ms: Number(d.latency_ms != null ? d.latency_ms : (Date.now() - started)),
+                checkedAt: Date.now(),
+            };
+            notify(ok ? 'success' : 'warning', (prov.display_name || key) + ' 连通测试', d.message || (ok ? '连通正常' : '连通失败'));
+            await loadRHProviders({ preserveSelection: true });
+            renderRHVerifySummary();
         } catch (err) {
+            state.rhVerifyResults[key] = {
+                provider_key: key,
+                ok: false,
+                status: 'error',
+                message: (err && err.message) || '测试连通失败',
+                latency_ms: Date.now() - started,
+                checkedAt: Date.now(),
+            };
             notify('error', '测试连通失败', err.message);
-            loadRHProviders();
+            await loadRHProviders({ preserveSelection: true });
+            renderRHVerifySummary();
         }
     }
 
@@ -4833,10 +4969,10 @@
             const res = await apiFetch('/providers/' + encodeURIComponent(prov.provider_key) + '/checkin', { method: 'POST' });
             const d = res.data || {};
             notify(d.ok ? 'success' : 'warning', (prov.display_name || prov.provider_key) + ' 签到结果', d.message || d.status);
-            loadRHProviders();
+            await loadRHProviders({ preserveSelection: true });
         } catch (err) {
             notify('error', '签到失败', err.message);
-            loadRHProviders();
+            await loadRHProviders({ preserveSelection: true });
         }
     }
 
@@ -4847,11 +4983,19 @@
         const expandLinks = Boolean(byId('sc-rh-search-expand') && byId('sc-rh-search-expand').checked);
 
         let providers = [];
+        let hasCheckboxes = false;
         if (global.document && typeof global.document.querySelectorAll === 'function') {
             const cbs = Array.from(global.document.querySelectorAll('[data-sc-rh-search-provider]'));
-            cbs.forEach(cb => {
-                if (cb.checked) providers.push(cb.getAttribute('data-sc-rh-search-provider'));
-            });
+            if (cbs.length > 0) {
+                hasCheckboxes = true;
+                cbs.forEach(cb => {
+                    if (cb.checked) providers.push(cb.getAttribute('data-sc-rh-search-provider'));
+                });
+            }
+        }
+        if (hasCheckboxes && providers.length === 0) {
+            notify('warning', '请选择资源站', '请至少勾选一个资源站');
+            return;
         }
         const listBox = byId('sc-rh-results-list');
         if (listBox) listBox.innerHTML = '<div class="py-8 text-center sc-muted">正在并发检索资源站并套用 Phase 1A 规则门控...</div>';
@@ -5176,6 +5320,8 @@
         syncPTSiteSelectionUI,
         applyPTSitePreset,
         selectOnlyPTSite,
+        redactSensitiveURL,
+        ptCandidateKey,
         sanitizePTCandidateForStorage,
         savePTLastSearchState,
         restorePTLastSearchState,
@@ -5184,6 +5330,7 @@
         resolvePTMissingContext,
         extractPTEpisodeRange,
         evaluatePTCandidateMissing,
+        formatPTPushErrorMessage,
         extractPTSite,
         extractPTSeason,
         extractPTPromotion,
