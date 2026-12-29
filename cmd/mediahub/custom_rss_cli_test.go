@@ -5,6 +5,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +19,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"mediahub-go/internal/domain/ptsub"
+	"mediahub-go/internal/platform/logx"
 )
 
 func setupCustomRSSCLITestEnv(t *testing.T) (dataDir string) {
@@ -328,9 +331,213 @@ func TestCustomRSSCLIErrorCases(t *testing.T) {
 
 func assertNoSecretLeak(t *testing.T, label, text string, secrets ...string) {
 	t.Helper()
+	lowerText := strings.ToLower(text)
 	for _, s := range secrets {
-		if s != "" && strings.Contains(text, s) {
-			t.Fatalf("%s leaked secret %q", label, s)
+		if s != "" && strings.Contains(lowerText, strings.ToLower(s)) {
+			t.Fatalf("%s leaked secret %q in %q", label, s, text)
 		}
+	}
+}
+
+func TestCustomRSSCLIFlagAndSubcommandRedaction(t *testing.T) {
+	setupCustomRSSCLITestEnv(t)
+	ctx := context.Background()
+
+	cases := []struct {
+		name      string
+		args      []string
+		stdin     []byte
+		secret    string
+		wantInErr string
+	}{
+		{
+			name:      "run invalid flag with passkey url",
+			args:      []string{"run", "--id", "https://pt.example/rss.php?passkey=SECRET_FLAG_123"},
+			secret:    "SECRET_FLAG_123",
+			wantInErr: logx.RedactedValue,
+		},
+		{
+			name:      "upsert invalid flag with torrent_pass kv",
+			args:      []string{"upsert", "--id=torrent_pass=SECRET_TP_456", "--file", "-"},
+			stdin:     []byte(`{}`),
+			secret:    "SECRET_TP_456",
+			wantInErr: logx.RedactedValue,
+		},
+		{
+			name:      "import-mp invalid flag with dlkey url",
+			args:      []string{"import-mp", "--id", "https://pt.example/rss.php?dlkey=SECRET_DLKEY_321", "--file", "-"},
+			stdin:     []byte(`{}`),
+			secret:    "SECRET_DLKEY_321",
+			wantInErr: logx.RedactedValue,
+		},
+		{
+			name:      "unknown subcommand with passkey url",
+			args:      []string{"https://pt.example/rss.php?passkey=SECRET_SUBCMD_789"},
+			secret:    "SECRET_SUBCMD_789",
+			wantInErr: "unknown subcommand",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			err := runCustomRSSCommandWithIO(ctx, tc.args, bytes.NewReader(tc.stdin), &stdout, &stderr)
+			if err == nil {
+				t.Fatalf("expected error, got nil")
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("expected empty stdout on error, got %q", stdout.String())
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("expected empty stderr on flag/subcommand error, got %q", stderr.String())
+			}
+			assertNoSecretLeak(t, "stderr", stderr.String(), tc.secret)
+			assertNoSecretLeak(t, "error", err.Error(), tc.secret)
+			if !strings.Contains(err.Error(), logx.RedactedValue) {
+				t.Fatalf("expected redacted marker %q in error %q", logx.RedactedValue, err.Error())
+			}
+			if tc.wantInErr != "" && !strings.Contains(err.Error(), tc.wantInErr) {
+				t.Fatalf("expected %q in error %q", tc.wantInErr, err.Error())
+			}
+		})
+	}
+
+	t.Run("help flag still prints usage to stderr", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		err := runCustomRSSCommandWithIO(ctx, []string{"run", "-h"}, nil, &stdout, &stderr)
+		if !errors.Is(err, flag.ErrHelp) {
+			t.Fatalf("expected flag.ErrHelp, got %v", err)
+		}
+		if stdout.Len() != 0 {
+			t.Fatalf("expected empty stdout on help, got %q", stdout.String())
+		}
+		if !strings.Contains(stderr.String(), "Usage of custom-rss run") {
+			t.Fatalf("expected usage in stderr, got %q", stderr.String())
+		}
+	})
+}
+
+func TestSanitizeCLIErrorTextPTCredentials(t *testing.T) {
+	cases := []struct {
+		name   string
+		input  string
+		secret string
+	}{
+		{
+			name:   "query passkey",
+			input:  "fetch failed: https://pt.example/rss.php?passkey=SECRET_PASSKEY_01&cat=1",
+			secret: "SECRET_PASSKEY_01",
+		},
+		{
+			name:   "query torrent_pass",
+			input:  "fetch failed: https://pt.example/download.php?id=99&torrent_pass=SECRET_TP_02",
+			secret: "SECRET_TP_02",
+		},
+		{
+			name:   "query dlkey",
+			input:  "fetch failed: https://pt.example/rss.php?id=99&dlkey=SECRET_DLKEY_03",
+			secret: "SECRET_DLKEY_03",
+		},
+		{
+			name:   "query auth",
+			input:  "fetch failed: https://pt.example/rss.php?id=99&auth=SECRET_AUTH_04",
+			secret: "SECRET_AUTH_04",
+		},
+		{
+			name:   "query dl",
+			input:  "fetch failed: https://pt.example/rss.php?id=99&dl=SECRET_DL_05",
+			secret: "SECRET_DL_05",
+		},
+		{
+			name:   "xml escaped amp passkey",
+			input:  "link=https://pt.example/details.php?id=1&amp;passkey=SECRET_AMP_06",
+			secret: "SECRET_AMP_06",
+		},
+		{
+			name:   "url encoded equals passkey",
+			input:  "fetch failed: https://pt.example/rss.php?passkey%3DSECRET_ENC_07&cat=2",
+			secret: "SECRET_ENC_07",
+		},
+		{
+			name:   "json passkey field",
+			input:  `invalid payload {"passkey":"SECRET_JSON_08","name":"demo"}`,
+			secret: "SECRET_JSON_08",
+		},
+		{
+			name:   "kv rsskey",
+			input:  "parse error near rsskey=SECRET_KV_09",
+			secret: "SECRET_KV_09",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := sanitizeCLIErrorText(tc.input)
+			assertNoSecretLeak(t, tc.name, got, tc.secret)
+			if !strings.Contains(got, logx.RedactedValue) {
+				t.Fatalf("expected %q in sanitized output %q", logx.RedactedValue, got)
+			}
+			if strings.Contains(got, logx.RedactedValue+"]") {
+				t.Fatalf("unexpected double-bracket redaction artifact in %q", got)
+			}
+		})
+	}
+}
+
+func TestCustomRSSCLINonObjectJSONPayloadRejected(t *testing.T) {
+	setupCustomRSSCLITestEnv(t)
+	ctx := context.Background()
+
+	cases := []struct {
+		name    string
+		args    []string
+		payload string
+	}{
+		{
+			name:    "upsert create null",
+			args:    []string{"upsert", "--file", "-"},
+			payload: "null",
+		},
+		{
+			name:    "upsert create array",
+			args:    []string{"upsert", "--file", "-"},
+			payload: "[]",
+		},
+		{
+			name:    "upsert update null",
+			args:    []string{"upsert", "--id", "1", "--file", "-"},
+			payload: "  null\n",
+		},
+		{
+			name:    "upsert update array",
+			args:    []string{"upsert", "--id", "1", "--file", "-"},
+			payload: "[]",
+		},
+		{
+			name:    "import-mp null",
+			args:    []string{"import-mp", "--id", "1", "--file", "-"},
+			payload: "null",
+		},
+		{
+			name:    "import-mp array",
+			args:    []string{"import-mp", "--id", "1", "--file", "-"},
+			payload: "[]",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			err := runCustomRSSCommandWithIO(ctx, tc.args, strings.NewReader(tc.payload), &stdout, &stderr)
+			if err == nil {
+				t.Fatalf("expected error for %s, got nil (stdout=%s)", tc.name, stdout.String())
+			}
+			if !strings.Contains(err.Error(), "expected JSON object") {
+				t.Fatalf("expected error containing %q, got %q", "expected JSON object", err.Error())
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("expected empty stdout on error, got %q", stdout.String())
+			}
+		})
 	}
 }

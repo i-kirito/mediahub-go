@@ -34,7 +34,11 @@ const (
 	customRSSUsage                  = "usage: mediahub custom-rss <list|upsert|import-mp|run> [flags]"
 )
 
-var reCustomRSSQuerySecret = regexp.MustCompile(`(?i)([?&](?:passkey|rsskey|authkey|sign|key|token|apikey|api_key|secret)=)([^&\s"'<>]+)`)
+var (
+	reCustomRSSQuerySecret = regexp.MustCompile(`(?i)([?&;](?:passkey|rsskey|authkey|torrent_pass|dlkey|auth|sign|dl|key|token|apikey|api_key|secret)(?:=|%3d))([^&;\s"'<>]+)`)
+	reCustomRSSJSONSecret  = regexp.MustCompile(`(?i)(["'](?:passkey|rsskey|authkey|torrent_pass|dlkey)["']\s*:\s*["'])([^"'\r\n]+)(["'])`)
+	reCustomRSSKVSecret    = regexp.MustCompile(`(?i)\b((?:passkey|rsskey|authkey|torrent_pass|dlkey)\s*[=:]\s*)(\[REDACTED\]|[^\s&;,"'\]\)\}]+)`)
+)
 
 // runCustomRSSCommand implements `mediahub custom-rss <list|upsert|import-mp|run> [flags]`
 // for zero-plaintext server-side operations over SSH stdin pipes without starting HTTP listeners
@@ -73,15 +77,35 @@ func runCustomRSSCommandWithIO(ctx context.Context, args []string, stdin io.Read
 	case "run":
 		return runCustomRSSExecute(ctx, subArgs, stdout, stderr)
 	default:
-		return fmt.Errorf("custom-rss: unknown subcommand %q (%s)", subcmd, customRSSUsage)
+		return fmt.Errorf("custom-rss: unknown subcommand %q (%s)", sanitizeCLIErrorText(subcmd), customRSSUsage)
 	}
+}
+
+func parseCustomRSSFlags(fs *flag.FlagSet, args []string, stderr io.Writer) error {
+	fs.SetOutput(io.Discard)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fs.SetOutput(stderr)
+			fs.Usage()
+			return err
+		}
+		return redactCustomRSSCLIError(err)
+	}
+	return nil
+}
+
+func unmarshalCustomRSSJSONObject(raw []byte, dst any) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return errors.New("expected JSON object")
+	}
+	return json.Unmarshal(trimmed, dst)
 }
 
 func runCustomRSSList(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("custom-rss list", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	if err := fs.Parse(args); err != nil {
-		return redactCustomRSSCLIError(err)
+	if err := parseCustomRSSFlags(fs, args, stderr); err != nil {
+		return err
 	}
 	if fs.NArg() > 0 {
 		return errors.New("custom-rss list: unexpected positional arguments (usage: mediahub custom-rss list)")
@@ -105,11 +129,10 @@ func runCustomRSSList(ctx context.Context, args []string, stdout, stderr io.Writ
 
 func runCustomRSSUpsert(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("custom-rss upsert", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 	id := fs.Int64("id", 0, "existing custom RSS task ID to update (0 to create)")
 	filePath := fs.String("file", "", "path to CustomRSSTaskUpsertRequest JSON file, or '-' for stdin")
-	if err := fs.Parse(args); err != nil {
-		return redactCustomRSSCLIError(err)
+	if err := parseCustomRSSFlags(fs, args, stderr); err != nil {
+		return err
 	}
 	if fs.NArg() > 0 {
 		return errors.New("custom-rss upsert: unexpected positional arguments (usage: mediahub custom-rss upsert [--id <int64>] --file <path|->)")
@@ -128,7 +151,7 @@ func runCustomRSSUpsert(ctx context.Context, args []string, stdin io.Reader, std
 	}
 
 	var req ptsub.CustomRSSTaskUpsertRequest
-	if err := json.Unmarshal(raw, &req); err != nil {
+	if err := unmarshalCustomRSSJSONObject(raw, &req); err != nil {
 		return fmt.Errorf("custom-rss upsert: invalid JSON payload: %s", sanitizeCLIErrorText(err.Error()))
 	}
 
@@ -152,11 +175,10 @@ func runCustomRSSUpsert(ctx context.Context, args []string, stdin io.Reader, std
 
 func runCustomRSSImportMP(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("custom-rss import-mp", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 	id := fs.Int64("id", 0, "target custom RSS task ID (required, > 0)")
 	filePath := fs.String("file", "", "path to MoviePilot plugindata JSON file, or '-' for stdin")
-	if err := fs.Parse(args); err != nil {
-		return redactCustomRSSCLIError(err)
+	if err := parseCustomRSSFlags(fs, args, stderr); err != nil {
+		return err
 	}
 	if fs.NArg() > 0 {
 		return errors.New("custom-rss import-mp: unexpected positional arguments (usage: mediahub custom-rss import-mp --id <int64> --file <path|->)")
@@ -175,7 +197,7 @@ func runCustomRSSImportMP(ctx context.Context, args []string, stdin io.Reader, s
 	}
 
 	var req ptsub.CustomRSSImportMPStateRequest
-	if err := json.Unmarshal(raw, &req); err != nil {
+	if err := unmarshalCustomRSSJSONObject(raw, &req); err != nil {
 		return fmt.Errorf("custom-rss import-mp: invalid JSON payload: %s", sanitizeCLIErrorText(err.Error()))
 	}
 
@@ -194,12 +216,11 @@ func runCustomRSSImportMP(ctx context.Context, args []string, stdin io.Reader, s
 
 func runCustomRSSExecute(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("custom-rss run", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 	id := fs.Int64("id", 0, "target custom RSS task ID (required, > 0)")
 	dryRun := fs.Bool("dry-run", true, "execute in dry-run mode without dispatching downloads (default true)")
 	timeout := fs.Duration("timeout", 5*time.Minute, "execution timeout")
-	if err := fs.Parse(args); err != nil {
-		return redactCustomRSSCLIError(err)
+	if err := parseCustomRSSFlags(fs, args, stderr); err != nil {
+		return err
 	}
 	if fs.NArg() > 0 {
 		return errors.New("custom-rss run: unexpected positional arguments (usage: mediahub custom-rss run --id <int64> [--dry-run=true] [--timeout 5m])")
@@ -412,6 +433,8 @@ func writeCustomRSSCLIJSON(w io.Writer, v any) error {
 func sanitizeCLIErrorText(msg string) string {
 	out := logx.RedactInlineSecrets(msg)
 	out = reCustomRSSQuerySecret.ReplaceAllString(out, "${1}"+logx.RedactedValue)
+	out = reCustomRSSJSONSecret.ReplaceAllString(out, "${1}"+logx.RedactedValue+"${3}")
+	out = reCustomRSSKVSecret.ReplaceAllString(out, "${1}"+logx.RedactedValue)
 	return out
 }
 
