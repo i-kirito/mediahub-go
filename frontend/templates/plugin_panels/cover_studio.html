@@ -1,4 +1,4 @@
-<!-- 封面工坊（FBZ 动态封面 + SubX 封面工坊双引擎） -->
+<!-- 封面工坊（FBZ 动态封面 + SubX 创意工坊双引擎 · Apple Bento Pro Studio） -->
 <div id="cover-studio-modal" data-app-modal role="dialog" aria-modal="true" aria-labelledby="cs-modal-title"
      class="cs-modal-backdrop hidden">
     <div id="cover-studio-dialog" class="cs-modal-dialog">
@@ -13,7 +13,7 @@
                         <h3 id="cs-modal-title" class="cs-title">封面工坊</h3>
                         <span id="cs-status-pill" class="cs-pill cs-pill-info">就绪</span>
                     </div>
-                    <p id="cs-subtitle-bar" class="cs-subtitle">FBZ 8 款动态构图 · SubX 8 布局 × 16 精选主题 · 纯 Go 零 CGO</p>
+                    <p id="cs-subtitle-bar" class="cs-subtitle">FBZ 8 款动态 GIF 封面 · SubX 8 布局 × 16 精选主题 · 纯 Go 实时渲染</p>
                 </div>
             </div>
             <div class="cs-header-actions">
@@ -34,7 +34,7 @@
             </button>
         </div>
 
-        <!-- 功能分区标签栏 -->
+        <!-- 6 大功能分区标签栏 -->
         <nav class="cs-tabs-bar" aria-label="封面工坊功能区">
             <div class="cs-tabs-track" id="cs-tabs">
                 <button type="button" data-cs-tab="studio" class="cs-tab is-active"><i class="fa-solid fa-sliders"></i><span>工坊设计</span></button>
@@ -48,59 +48,17 @@
 
         <!-- 主体滚动内容区 -->
         <main id="cs-body" class="cs-body">
-            <!-- 1. 工坊设计 -->
+            <!-- 1. 工坊设计（2 栏平衡 Sticky Workbench） -->
             <section data-cs-section="studio" class="cs-section">
                 <div class="cs-studio-grid">
-                    <!-- 左侧预览与操作区 -->
+                    <!-- 左侧：粘性影院预览工作台 + 动效风格画廊 -->
                     <div class="cs-preview-column">
-                        <div class="cs-bento-card">
-                            <div class="cs-card-head">
-                                <div>
-                                    <h4 class="cs-card-title">实时服务端渲染预览</h4>
-                                    <p id="cs-preview-meta" class="cs-card-sub">支持静态 PNG/JPEG 与动态 GIF（自动控容 ≤ 8 MiB）</p>
-                                </div>
-                                <div class="cs-btn-group">
-                                    <button type="button" id="cs-refresh-posters-btn" class="cs-btn cs-btn-secondary" title="重新从媒体库拉取海报并刷新"><i class="fa-solid fa-shuffle"></i><span>刷新海报</span></button>
-                                    <button type="button" id="cs-render-btn" class="cs-btn cs-btn-secondary"><i class="fa-solid fa-eye"></i><span>刷新预览</span></button>
-                                    <button type="button" id="cs-download-btn" class="cs-btn cs-btn-secondary"><i class="fa-solid fa-download"></i><span>下载</span></button>
-                                </div>
-                            </div>
-
-                            <div class="cs-stage-frame">
-                                <div id="cs-preview-loading" class="cs-stage-loading hidden" hidden>
-                                    <i class="fa-solid fa-spinner fa-spin"></i>
-                                    <span id="cs-preview-loading-text">正在服务端渲染封面…</span>
-                                </div>
-                                <div id="cs-preview-error" class="cs-stage-error hidden" hidden>
-                                    <i class="fa-solid fa-triangle-exclamation cs-stage-error-icon"></i>
-                                    <p id="cs-preview-error-text" class="cs-stage-error-text">预览渲染失败，请重试</p>
-                                    <button type="button" id="cs-retry-preview-btn" class="cs-btn cs-btn-primary cs-btn-sm"><i class="fa-solid fa-rotate-right"></i><span>重试预览</span></button>
-                                </div>
-                                <img id="cs-preview-img" class="cs-preview-img cs-preview-hidden" alt="封面实时预览">
-                            </div>
-
-                            <!-- 当前媒体库封面与海报来源摘要条 -->
-                            <div id="cs-current-cover-bar" class="cs-current-cover-bar">
-                                <div class="cs-current-cover-thumb-wrap">
-                                    <img id="cs-current-cover-img" class="cs-current-cover-img hidden" alt="当前媒体库封面">
-                                    <span id="cs-current-cover-empty" class="cs-current-cover-empty">暂无现有封面</span>
-                                </div>
-                                <div class="cs-current-cover-info">
-                                    <div id="cs-current-cover-title" class="cs-current-cover-title">当前媒体库封面</div>
-                                    <div id="cs-current-cover-sub" class="cs-current-cover-sub">应用新封面时将自动备份旧封面</div>
-                                </div>
-                                <div class="cs-current-cover-actions">
-                                    <span id="cs-poster-selection-pill" class="cs-pill cs-pill-info">自动海报</span>
-                                    <button type="button" id="cs-clear-posters-btn" class="cs-btn cs-btn-secondary cs-btn-sm hidden">恢复自动海报</button>
-                                    <button type="button" id="cs-reset-project-btn" class="cs-btn cs-btn-secondary cs-btn-sm" title="重置当前库封面设计为默认">重置配置</button>
-                                </div>
-                            </div>
-
-                            <!-- 媒体库与一键应用栏 -->
-                            <div class="cs-toolbar-row">
-                                <div class="cs-field cs-field-grow">
-                                    <label for="cs-library-select" class="cs-label">目标媒体库</label>
-                                    <select id="cs-library-select" class="cs-select"></select>
+                        <!-- 顶栏 + 16:9 影院实时监看屏 -->
+                        <div class="cs-bento-card cs-stage-card">
+                            <div class="cs-library-bar">
+                                <div class="cs-library-select-wrap">
+                                    <i class="fa-solid fa-photo-film cs-library-icon" aria-hidden="true"></i>
+                                    <select id="cs-library-select" class="cs-select cs-library-select" aria-label="目标媒体库"></select>
                                 </div>
                                 <div class="cs-action-bar">
                                     <button type="button" id="cs-save-project-btn" class="cs-btn cs-btn-secondary"><i class="fa-solid fa-floppy-disk"></i><span>保存配置</span></button>
@@ -108,211 +66,544 @@
                                     <button type="button" id="cs-apply-all-btn" class="cs-btn cs-btn-accent"><i class="fa-solid fa-layer-group"></i><span>批量应用</span></button>
                                 </div>
                             </div>
+
+                            <!-- 16:9 影院实时监看舞台 -->
+                            <div class="cs-stage-frame">
+                                <!-- 左上悬浮：实时动效状态胶囊 -->
+                                <div id="cs-motion-pill" class="cs-stage-pill-left" role="status" aria-live="polite">
+                                    <span id="cs-motion-dot" class="cs-live-dot is-live"></span>
+                                    <span id="cs-motion-pill-text">动态 GIF · 16帧 · 10fps</span>
+                                </div>
+
+                                <!-- 右上悬浮：视图切换 + 快捷操作 -->
+                                <div class="cs-stage-overlay-right">
+                                    <div class="cs-stage-view-switch" role="tablist" aria-label="预览视图切换">
+                                        <button type="button" data-cs-stage-view="preview" class="cs-stage-view-btn is-active">实时渲染预览</button>
+                                        <button type="button" data-cs-stage-view="current" class="cs-stage-view-btn">当前库现有封面</button>
+                                    </div>
+                                    <div class="cs-stage-actions">
+                                        <button type="button" id="cs-refresh-posters-btn" class="cs-stage-btn" title="重新拉取库海报"><i class="fa-solid fa-shuffle"></i><span>换海报</span></button>
+                                        <button type="button" id="cs-render-btn" class="cs-stage-btn" title="立即重新渲染"><i class="fa-solid fa-rotate-right"></i><span>重绘</span></button>
+                                        <button type="button" id="cs-download-btn" class="cs-stage-btn" title="下载当前预览"><i class="fa-solid fa-download"></i><span>下载</span></button>
+                                    </div>
+                                </div>
+
+                                <!-- 加载遮罩 -->
+                                <div id="cs-preview-loading" class="cs-stage-loading hidden" hidden>
+                                    <i class="fa-solid fa-spinner fa-spin"></i>
+                                    <span id="cs-preview-loading-text">正在服务端渲染动态 GIF 封面…</span>
+                                </div>
+
+                                <!-- 错误回退层 -->
+                                <div id="cs-preview-error" class="cs-stage-error hidden" hidden>
+                                    <i class="fa-solid fa-triangle-exclamation cs-stage-error-icon"></i>
+                                    <p id="cs-preview-error-text" class="cs-stage-error-text">预览渲染失败，请重试</p>
+                                    <button type="button" id="cs-retry-preview-btn" class="cs-btn cs-btn-primary cs-btn-sm"><i class="fa-solid fa-rotate-right"></i><span>重试预览</span></button>
+                                </div>
+
+                                <!-- 实时渲染预览图 -->
+                                <img id="cs-preview-img" class="cs-preview-img cs-preview-hidden" alt="封面实时预览">
+
+                                <!-- 当前库线上现有封面对照层 -->
+                                <div id="cs-current-cover-stage" class="cs-current-cover-stage hidden">
+                                    <img id="cs-current-cover-img" class="cs-current-cover-img hidden" alt="当前媒体库封面">
+                                    <div id="cs-current-cover-empty" class="cs-current-cover-empty">
+                                        <i class="fa-regular fa-image cs-empty-icon"></i>
+                                        <span>暂无现有封面</span>
+                                    </div>
+                                    <div class="cs-current-cover-caption">
+                                        <span id="cs-current-cover-title" class="cs-current-cover-title">当前媒体库封面</span>
+                                        <span id="cs-current-cover-sub" class="cs-current-cover-sub">应用新封面时将自动备份旧封面</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- 舞台底部元数据摘要条 -->
+                            <div class="cs-stage-footer">
+                                <p id="cs-preview-meta" class="cs-stage-meta">FBZ 动态 GIF · 自动控容 ≤ 8 MiB</p>
+                                <div class="cs-stage-footer-right">
+                                    <span id="cs-poster-selection-pill" class="cs-pill cs-pill-info">自动海报</span>
+                                    <button type="button" id="cs-clear-posters-btn" class="cs-btn cs-btn-secondary cs-btn-sm hidden">恢复自动海报</button>
+                                </div>
+                            </div>
                         </div>
 
-                        <!-- 模式切换 & 风格/主题选择 -->
+                        <!-- 模式切换 & 可视化风格/主题画廊 -->
                         <div class="cs-bento-card">
                             <div class="cs-mode-header">
                                 <div class="cs-segmented" role="tablist" aria-label="渲染引擎切换">
-                                    <button type="button" data-cs-mode="fbz" class="cs-seg-btn is-active"><i class="fa-solid fa-film"></i><span>FBZ 动态封面 (8款)</span></button>
-                                    <button type="button" data-cs-mode="subx" class="cs-seg-btn"><i class="fa-solid fa-palette"></i><span>SubX 封面工坊 (8布局×16主题)</span></button>
+                                    <button type="button" data-cs-mode="fbz" class="cs-seg-btn is-active"><i class="fa-solid fa-film"></i><span>FBZ 动态封面 8款</span></button>
+                                    <button type="button" data-cs-mode="subx" class="cs-seg-btn"><i class="fa-solid fa-palette"></i><span>SubX 创意工坊</span></button>
                                 </div>
                                 <div class="cs-mode-flags">
-                                    <label class="cs-switch-inline">
-                                        <input type="checkbox" id="cs-animated-toggle" class="cs-checkbox">
-                                        <span>动态 GIF</span>
+                                    <label class="cs-ios-pill" for="cs-animated-toggle">
+                                        <input type="checkbox" id="cs-animated-toggle" class="cs-ios-input" checked>
+                                        <span class="cs-ios-track"><span class="cs-ios-thumb"></span></span>
+                                        <span class="cs-ios-label">动态 GIF</span>
                                     </label>
                                     <select id="cs-format-select" class="cs-select cs-select-sm" aria-label="输出格式">
+                                        <option value="gif" selected>GIF</option>
                                         <option value="png">PNG</option>
                                         <option value="jpeg">JPEG</option>
-                                        <option value="gif">GIF 动图</option>
                                     </select>
                                     <select id="cs-res-select" class="cs-select cs-select-sm" aria-label="GIF 分辨率档位">
-                                        <option value="720p">720p</option>
+                                        <option value="720p" selected>720p</option>
                                         <option value="540p">540p</option>
                                     </select>
                                 </div>
                             </div>
 
-                            <!-- FBZ 8 款构图网格 -->
+                            <!-- FBZ 8 款动态微缩构图卡片（4×2） -->
                             <div id="cs-fbz-panel" class="cs-picker-block">
-                                <div id="cs-fbz-grid" class="cs-style-grid"></div>
+                                <div id="cs-fbz-grid" class="cs-diorama-grid"></div>
                             </div>
 
-                            <!-- SubX 8 布局 + 16 精选主题 -->
+                            <!-- SubX 8 可视化布局 + 16 精选主题 -->
                             <div id="cs-subx-panel" class="cs-picker-block hidden">
                                 <div class="cs-subblock-title">布局构图（8 款）</div>
-                                <div id="cs-layout-grid" class="cs-chip-grid"></div>
+                                <div id="cs-layout-grid" class="cs-subx-layout-grid"></div>
                                 <div class="cs-subblock-title cs-mt-3">精选主题预设（16 套）</div>
                                 <div id="cs-theme-grid" class="cs-theme-grid"></div>
                             </div>
                         </div>
                     </div>
 
-                    <!-- 右侧细节微调区 -->
-                    <div class="cs-controls-column">
-                        <!-- 文案与角标 -->
-                        <div class="cs-bento-card">
-                            <h4 class="cs-card-title">标题 · 副标题 · 角标</h4>
-                            <div class="cs-form-grid">
-                                <div class="cs-field cs-span-2">
-                                    <label for="cs-title-text" class="cs-label">主标题</label>
-                                    <input id="cs-title-text" type="text" class="cs-input" placeholder="如：4K 精选电影">
+                    <!-- 右侧：统一 4 标签页 Pro 参数检查器 -->
+                    <div class="cs-inspector-column">
+                        <div class="cs-bento-card cs-inspector-card">
+                            <div class="cs-inspector-tabs" role="tablist" aria-label="参数分组">
+                                <button type="button" data-cs-inspector="motion" class="cs-insp-tab is-active"><i class="fa-solid fa-clapperboard"></i><span>动效与网格</span></button>
+                                <button type="button" data-cs-inspector="typography" class="cs-insp-tab"><i class="fa-solid fa-font"></i><span>标题与角标</span></button>
+                                <button type="button" data-cs-inspector="backdrop" class="cs-insp-tab"><i class="fa-solid fa-droplet"></i><span>背景与滤镜</span></button>
+                                <button type="button" data-cs-inspector="layers" class="cs-insp-tab"><i class="fa-solid fa-layer-group"></i><span>海报与图层</span></button>
+                            </div>
+
+                            <!-- Tab 1: 动效与网格 -->
+                            <div data-cs-inspector-pane="motion" class="cs-insp-pane">
+                                <div class="cs-insp-group">
+                                    <div class="cs-insp-group-head">
+                                        <span class="cs-insp-group-title">GIF 动效节奏</span>
+                                        <div class="cs-preset-pills">
+                                            <button type="button" data-cs-motion-preset="smooth" class="cs-mini-pill">流畅</button>
+                                            <button type="button" data-cs-motion-preset="balanced" class="cs-mini-pill is-active">均衡</button>
+                                            <button type="button" data-cs-motion-preset="light" class="cs-mini-pill">轻巧</button>
+                                        </div>
+                                    </div>
+                                    <div class="cs-slider-stack">
+                                        <div class="cs-slider-field" data-cs-anim-field="true">
+                                            <div class="cs-slider-head">
+                                                <label for="cs-frames-input" class="cs-label">GIF 帧数</label>
+                                                <span id="cs-frames-val" class="cs-val-pill">16 帧</span>
+                                            </div>
+                                            <input id="cs-frames-input" type="range" min="6" max="24" step="1" value="16" class="cs-range">
+                                        </div>
+                                        <div class="cs-slider-field" data-cs-anim-field="true">
+                                            <div class="cs-slider-head">
+                                                <label for="cs-fps-input" class="cs-label">GIF 帧率 (FPS)</label>
+                                                <span id="cs-fps-val" class="cs-val-pill">10 FPS</span>
+                                            </div>
+                                            <input id="cs-fps-input" type="range" min="4" max="18" step="1" value="10" class="cs-range">
+                                        </div>
+                                    </div>
                                 </div>
-                                <div class="cs-field">
-                                    <label for="cs-title-font" class="cs-label">标题字体预设</label>
-                                    <select id="cs-title-font" class="cs-select"></select>
+
+                                <div class="cs-insp-group">
+                                    <div class="cs-insp-group-head">
+                                        <span class="cs-insp-group-title">海报卡片与排版几何</span>
+                                    </div>
+                                    <div class="cs-slider-grid">
+                                        <div class="cs-slider-field">
+                                            <div class="cs-slider-head">
+                                                <label for="cs-poster-radius" class="cs-label">卡片圆角</label>
+                                                <span id="cs-poster-radius-val" class="cs-val-pill">20 px</span>
+                                            </div>
+                                            <input id="cs-poster-radius" type="range" min="0" max="60" step="1" value="20" class="cs-range">
+                                        </div>
+                                        <div class="cs-slider-field">
+                                            <div class="cs-slider-head">
+                                                <label for="cs-poster-opacity" class="cs-label">海报不透明度</label>
+                                                <span id="cs-poster-opacity-val" class="cs-val-pill">96%</span>
+                                            </div>
+                                            <input id="cs-poster-opacity" type="range" min="0.2" max="1" step="0.02" value="0.96" class="cs-range">
+                                        </div>
+                                        <div class="cs-slider-field">
+                                            <div class="cs-slider-head">
+                                                <label for="cs-poster-gap" class="cs-label">海报间隙</label>
+                                                <span id="cs-poster-gap-val" class="cs-val-pill">22 px</span>
+                                            </div>
+                                            <input id="cs-poster-gap" type="range" min="0" max="60" step="1" value="22" class="cs-range">
+                                        </div>
+                                        <div class="cs-slider-field">
+                                            <div class="cs-slider-head">
+                                                <label for="cs-poster-scale" class="cs-label">缩放比例</label>
+                                                <span id="cs-poster-scale-val" class="cs-val-pill">1.00×</span>
+                                            </div>
+                                            <input id="cs-poster-scale" type="range" min="0.5" max="1.6" step="0.05" value="1.0" class="cs-range">
+                                        </div>
+                                        <div class="cs-slider-field">
+                                            <div class="cs-slider-head">
+                                                <label for="cs-poster-cols" class="cs-label">网格列数</label>
+                                                <span id="cs-poster-cols-val" class="cs-val-pill">3 列</span>
+                                            </div>
+                                            <input id="cs-poster-cols" type="range" min="1" max="6" step="1" value="3" class="cs-range">
+                                        </div>
+                                        <div class="cs-slider-field">
+                                            <div class="cs-slider-head">
+                                                <label for="cs-poster-rows" class="cs-label">网格行数</label>
+                                                <span id="cs-poster-rows-val" class="cs-val-pill">2 行</span>
+                                            </div>
+                                            <input id="cs-poster-rows" type="range" min="1" max="4" step="1" value="2" class="cs-range">
+                                        </div>
+                                        <div class="cs-slider-field cs-span-2">
+                                            <div class="cs-slider-head">
+                                                <label for="cs-poster-rotation" class="cs-label">倾斜旋转角度</label>
+                                                <span id="cs-poster-rotation-val" class="cs-val-pill">-10°</span>
+                                            </div>
+                                            <input id="cs-poster-rotation" type="range" min="-35" max="35" step="1" value="-10" class="cs-range">
+                                        </div>
+                                    </div>
                                 </div>
-                                <div class="cs-field">
-                                    <label for="cs-title-color" class="cs-label">标题颜色</label>
-                                    <input id="cs-title-color" type="color" class="cs-color-input" value="#ffffff">
+                            </div>
+
+                            <!-- Tab 2: 标题与角标 -->
+                            <div data-cs-inspector-pane="typography" class="cs-insp-pane hidden">
+                                <div class="cs-insp-group">
+                                    <div class="cs-insp-group-head">
+                                        <span class="cs-insp-group-title">主标题与副标题</span>
+                                    </div>
+                                    <div class="cs-form-grid">
+                                        <div class="cs-field cs-span-2">
+                                            <label for="cs-title-text" class="cs-label">主标题</label>
+                                            <input id="cs-title-text" type="text" class="cs-input" placeholder="如：4K 精选电影">
+                                        </div>
+                                        <div class="cs-field cs-span-2">
+                                            <label for="cs-subtitle-text" class="cs-label">副标题</label>
+                                            <input id="cs-subtitle-text" type="text" class="cs-input" placeholder="CINEMA COLLECTION">
+                                        </div>
+                                        <div class="cs-field cs-span-2">
+                                            <label for="cs-title-font" class="cs-label">标题字体（内置预设 / 自定义上传）</label>
+                                            <select id="cs-title-font" class="cs-select"></select>
+                                        </div>
+                                        <div class="cs-field cs-span-2">
+                                            <span class="cs-label">字重</span>
+                                            <input type="hidden" id="cs-title-weight" value="800">
+                                            <div class="cs-seg-group" role="group" aria-label="字重选择">
+                                                <button type="button" data-cs-weight="500" class="cs-seg-opt">500</button>
+                                                <button type="button" data-cs-weight="600" class="cs-seg-opt">600</button>
+                                                <button type="button" data-cs-weight="700" class="cs-seg-opt">700</button>
+                                                <button type="button" data-cs-weight="800" class="cs-seg-opt is-active">800</button>
+                                                <button type="button" data-cs-weight="900" class="cs-seg-opt">900</button>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <!-- 精致色块胶囊（替代全宽黑色原生条） -->
+                                    <div class="cs-color-stack">
+                                        <div class="cs-color-row">
+                                            <span class="cs-label">标题颜色</span>
+                                            <div class="cs-color-control">
+                                                <label class="cs-color-pill" for="cs-title-color">
+                                                    <span id="cs-title-color-swatch" class="cs-color-chip" style="background:#ffffff"></span>
+                                                    <input id="cs-title-color" type="color" class="cs-color-native" value="#ffffff">
+                                                    <span id="cs-title-color-hex" class="cs-color-hex">#FFFFFF</span>
+                                                </label>
+                                                <div class="cs-quick-dots">
+                                                    <button type="button" data-cs-swatch-target="cs-title-color" data-cs-swatch-color="#ffffff" class="cs-quick-dot" style="background:#ffffff" title="纯白"></button>
+                                                    <button type="button" data-cs-swatch-target="cs-title-color" data-cs-swatch-color="#fef3c7" class="cs-quick-dot" style="background:#fef3c7" title="暖金白"></button>
+                                                    <button type="button" data-cs-swatch-target="cs-title-color" data-cs-swatch-color="#e0f2fe" class="cs-quick-dot" style="background:#e0f2fe" title="星蓝白"></button>
+                                                    <button type="button" data-cs-swatch-target="cs-title-color" data-cs-swatch-color="#fde68a" class="cs-quick-dot" style="background:#fde68a" title="鎏金"></button>
+                                                    <button type="button" data-cs-swatch-target="cs-title-color" data-cs-swatch-color="#0f172a" class="cs-quick-dot" style="background:#0f172a" title="墨黑"></button>
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <div class="cs-color-row">
+                                            <span class="cs-label">副标题颜色</span>
+                                            <div class="cs-color-control">
+                                                <label class="cs-color-pill" for="cs-subtitle-color">
+                                                    <span id="cs-subtitle-color-swatch" class="cs-color-chip" style="background:#cbd5e1"></span>
+                                                    <input id="cs-subtitle-color" type="color" class="cs-color-native" value="#cbd5e1">
+                                                    <span id="cs-subtitle-color-hex" class="cs-color-hex">#CBD5E1</span>
+                                                </label>
+                                                <div class="cs-quick-dots">
+                                                    <button type="button" data-cs-swatch-target="cs-subtitle-color" data-cs-swatch-color="#cbd5e1" class="cs-quick-dot" style="background:#cbd5e1" title="浅银灰"></button>
+                                                    <button type="button" data-cs-swatch-target="cs-subtitle-color" data-cs-swatch-color="#f59e0b" class="cs-quick-dot" style="background:#f59e0b" title="琥珀金"></button>
+                                                    <button type="button" data-cs-swatch-target="cs-subtitle-color" data-cs-swatch-color="#38bdf8" class="cs-quick-dot" style="background:#38bdf8" title="霓虹蓝"></button>
+                                                    <button type="button" data-cs-swatch-target="cs-subtitle-color" data-cs-swatch-color="#f472b6" class="cs-quick-dot" style="background:#f472b6" title="绯红粉"></button>
+                                                    <button type="button" data-cs-swatch-target="cs-subtitle-color" data-cs-swatch-color="#475569" class="cs-quick-dot" style="background:#475569" title="石板灰"></button>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <div class="cs-slider-grid cs-mt-2">
+                                        <div class="cs-slider-field">
+                                            <div class="cs-slider-head">
+                                                <label for="cs-title-size" class="cs-label">主标题字号</label>
+                                                <span id="cs-title-size-val" class="cs-val-pill">124 px</span>
+                                            </div>
+                                            <input id="cs-title-size" type="range" min="48" max="220" step="2" value="124" class="cs-range">
+                                        </div>
+                                        <div class="cs-slider-field">
+                                            <div class="cs-slider-head">
+                                                <label for="cs-subtitle-size" class="cs-label">副标题字号</label>
+                                                <span id="cs-subtitle-size-val" class="cs-val-pill">38 px</span>
+                                            </div>
+                                            <input id="cs-subtitle-size" type="range" min="20" max="88" step="1" value="38" class="cs-range">
+                                        </div>
+                                        <div class="cs-slider-field">
+                                            <div class="cs-slider-head">
+                                                <label for="cs-title-spacing" class="cs-label">标题字距</label>
+                                                <span id="cs-title-spacing-val" class="cs-val-pill">2.0</span>
+                                            </div>
+                                            <input id="cs-title-spacing" type="range" min="-2" max="24" step="0.5" value="2" class="cs-range">
+                                        </div>
+                                        <div class="cs-slider-field">
+                                            <div class="cs-slider-head">
+                                                <label for="cs-title-shadow" class="cs-label">阴影强度</label>
+                                                <span id="cs-title-shadow-val" class="cs-val-pill">0.75</span>
+                                            </div>
+                                            <input id="cs-title-shadow" type="range" min="0" max="1" step="0.05" value="0.75" class="cs-range">
+                                        </div>
+                                    </div>
                                 </div>
-                                <div class="cs-field">
-                                    <label for="cs-title-size" class="cs-label">主标题字号</label>
-                                    <input id="cs-title-size" type="number" min="36" max="260" class="cs-input" value="124">
-                                </div>
-                                <div class="cs-field">
-                                    <label for="cs-title-weight" class="cs-label">字重</label>
-                                    <select id="cs-title-weight" class="cs-select">
-                                        <option value="500">500 常规</option>
-                                        <option value="600">600 半粗</option>
-                                        <option value="700">700 粗体</option>
-                                        <option value="800" selected>800 特粗</option>
-                                        <option value="900">900 极粗</option>
-                                    </select>
-                                </div>
-                                <div class="cs-field">
-                                    <label for="cs-title-spacing" class="cs-label">字距</label>
-                                    <input id="cs-title-spacing" type="number" min="-4" max="30" step="0.5" class="cs-input" value="2">
-                                </div>
-                                <div class="cs-field">
-                                    <label for="cs-title-shadow" class="cs-label">阴影强度 (0-1)</label>
-                                    <input id="cs-title-shadow" type="number" min="0" max="1" step="0.05" class="cs-input" value="0.75">
-                                </div>
-                                <div class="cs-field cs-span-2">
-                                    <label for="cs-subtitle-text" class="cs-label">副标题</label>
-                                    <input id="cs-subtitle-text" type="text" class="cs-input" placeholder="CINEMA COLLECTION">
-                                </div>
-                                <div class="cs-field">
-                                    <label for="cs-subtitle-color" class="cs-label">副标题颜色</label>
-                                    <input id="cs-subtitle-color" type="color" class="cs-color-input" value="#cbd5e1">
-                                </div>
-                                <div class="cs-field">
-                                    <label for="cs-subtitle-size" class="cs-label">副标题字号</label>
-                                    <input id="cs-subtitle-size" type="number" min="18" max="120" class="cs-input" value="38">
-                                </div>
-                                <div class="cs-field">
-                                    <label for="cs-badge-text" class="cs-label">角标文案</label>
-                                    <input id="cs-badge-text" type="text" class="cs-input" placeholder="MEDIAHUB">
-                                </div>
-                                <div class="cs-field">
-                                    <label for="cs-badge-bg" class="cs-label">角标底色</label>
-                                    <input id="cs-badge-bg" type="color" class="cs-color-input" value="#6366f1">
-                                </div>
-                                <div class="cs-field cs-span-2">
-                                    <label class="cs-switch-inline">
-                                        <input type="checkbox" id="cs-badge-autocount" class="cs-checkbox" checked>
-                                        <span>自动统计并附加媒体库条目数（auto_count）</span>
+
+                                <div class="cs-insp-group">
+                                    <div class="cs-insp-group-head">
+                                        <span class="cs-insp-group-title">角标徽章</span>
+                                    </div>
+                                    <div class="cs-form-grid">
+                                        <div class="cs-field cs-span-2">
+                                            <label for="cs-badge-text" class="cs-label">角标文案</label>
+                                            <input id="cs-badge-text" type="text" class="cs-input" placeholder="MEDIAHUB">
+                                        </div>
+                                    </div>
+                                    <div class="cs-color-row cs-mt-2">
+                                        <span class="cs-label">角标底色</span>
+                                        <div class="cs-color-control">
+                                            <label class="cs-color-pill" for="cs-badge-bg">
+                                                <span id="cs-badge-bg-swatch" class="cs-color-chip" style="background:#6366f1"></span>
+                                                <input id="cs-badge-bg" type="color" class="cs-color-native" value="#6366f1">
+                                                <span id="cs-badge-bg-hex" class="cs-color-hex">#6366F1</span>
+                                            </label>
+                                            <div class="cs-quick-dots">
+                                                <button type="button" data-cs-swatch-target="cs-badge-bg" data-cs-swatch-color="#6366f1" class="cs-quick-dot" style="background:#6366f1" title="靛紫"></button>
+                                                <button type="button" data-cs-swatch-target="cs-badge-bg" data-cs-swatch-color="#f59e0b" class="cs-quick-dot" style="background:#f59e0b" title="暖金"></button>
+                                                <button type="button" data-cs-swatch-target="cs-badge-bg" data-cs-swatch-color="#10b981" class="cs-quick-dot" style="background:#10b981" title="翡翠"></button>
+                                                <button type="button" data-cs-swatch-target="cs-badge-bg" data-cs-swatch-color="#e11d48" class="cs-quick-dot" style="background:#e11d48" title="绯红"></button>
+                                                <button type="button" data-cs-swatch-target="cs-badge-bg" data-cs-swatch-color="#0ea5e9" class="cs-quick-dot" style="background:#0ea5e9" title="海蓝"></button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <label class="cs-toggle-row cs-mt-2" for="cs-badge-autocount">
+                                        <span class="cs-toggle-title">自动统计媒体库条目数</span>
+                                        <span class="cs-ios-switch">
+                                            <input type="checkbox" id="cs-badge-autocount" class="cs-ios-input" checked>
+                                            <span class="cs-ios-track"><span class="cs-ios-thumb"></span></span>
+                                        </span>
                                     </label>
                                 </div>
                             </div>
-                        </div>
 
-                        <!-- 背景与遮罩 -->
-                        <div class="cs-bento-card">
-                            <h4 class="cs-card-title">背景渐变 · 遮罩 · 暗角</h4>
-                            <div class="cs-form-grid">
-                                <div class="cs-field">
-                                    <label for="cs-bg-color1" class="cs-label">背景主色</label>
-                                    <input id="cs-bg-color1" type="color" class="cs-color-input" value="#0f172a">
+                            <!-- Tab 3: 背景与滤镜 -->
+                            <div data-cs-inspector-pane="backdrop" class="cs-insp-pane hidden">
+                                <div class="cs-insp-group">
+                                    <div class="cs-insp-group-head">
+                                        <span class="cs-insp-group-title">精选渐变预设</span>
+                                    </div>
+                                    <div class="cs-gradient-presets">
+                                        <button type="button" data-cs-bg-preset="deep-indigo" data-cs-c1="#0f172a" data-cs-c2="#1e1b4b" class="cs-grad-chip">
+                                            <span class="cs-grad-orb" style="background:linear-gradient(135deg,#0f172a,#312e81)"></span><span>深空蓝紫</span>
+                                        </button>
+                                        <button type="button" data-cs-bg-preset="night-cinema" data-cs-c1="#0b090a" data-cs-c2="#2a1f14" class="cs-grad-chip">
+                                            <span class="cs-grad-orb" style="background:linear-gradient(135deg,#0b090a,#451a03)"></span><span>暗夜影院</span>
+                                        </button>
+                                        <button type="button" data-cs-bg-preset="amber-gold" data-cs-c1="#271608" data-cs-c2="#78350f" class="cs-grad-chip">
+                                            <span class="cs-grad-orb" style="background:linear-gradient(135deg,#271608,#b45309)"></span><span>琥珀暖金</span>
+                                        </button>
+                                        <button type="button" data-cs-bg-preset="emerald-forest" data-cs-c1="#06211b" data-cs-c2="#115e59" class="cs-grad-chip">
+                                            <span class="cs-grad-orb" style="background:linear-gradient(135deg,#06211b,#0f766e)"></span><span>翡翠深林</span>
+                                        </button>
+                                        <button type="button" data-cs-bg-preset="crimson-neon" data-cs-c1="#1b0609" data-cs-c2="#5c0a17" class="cs-grad-chip">
+                                            <span class="cs-grad-orb" style="background:linear-gradient(135deg,#1b0609,#9f1239)"></span><span>绯红霓虹</span>
+                                        </button>
+                                    </div>
+
+                                    <div class="cs-color-stack cs-mt-2">
+                                        <div class="cs-color-row">
+                                            <span class="cs-label">背景主色</span>
+                                            <div class="cs-color-control">
+                                                <label class="cs-color-pill" for="cs-bg-color1">
+                                                    <span id="cs-bg-color1-swatch" class="cs-color-chip" style="background:#0f172a"></span>
+                                                    <input id="cs-bg-color1" type="color" class="cs-color-native" value="#0f172a">
+                                                    <span id="cs-bg-color1-hex" class="cs-color-hex">#0F172A</span>
+                                                </label>
+                                            </div>
+                                        </div>
+                                        <div class="cs-color-row">
+                                            <span class="cs-label">背景副色</span>
+                                            <div class="cs-color-control">
+                                                <label class="cs-color-pill" for="cs-bg-color2">
+                                                    <span id="cs-bg-color2-swatch" class="cs-color-chip" style="background:#1e1b4b"></span>
+                                                    <input id="cs-bg-color2" type="color" class="cs-color-native" value="#1e1b4b">
+                                                    <span id="cs-bg-color2-hex" class="cs-color-hex">#1E1B4B</span>
+                                                </label>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <div class="cs-field cs-mt-2">
+                                        <span class="cs-label">渐变方向</span>
+                                        <input type="hidden" id="cs-bg-dir" value="diagonal">
+                                        <div class="cs-seg-group" role="group" aria-label="渐变方向">
+                                            <button type="button" data-cs-bg-dir="diagonal" class="cs-seg-opt is-active">斜向</button>
+                                            <button type="button" data-cs-bg-dir="horizontal" class="cs-seg-opt">水平</button>
+                                            <button type="button" data-cs-bg-dir="vertical" class="cs-seg-opt">垂直</button>
+                                            <button type="button" data-cs-bg-dir="radial" class="cs-seg-opt">径向</button>
+                                        </div>
+                                    </div>
+
+                                    <div class="cs-field cs-mt-2">
+                                        <label for="cs-bg-asset" class="cs-label">自定义背景图</label>
+                                        <select id="cs-bg-asset" class="cs-select">
+                                            <option value="">纯渐变背景</option>
+                                        </select>
+                                    </div>
                                 </div>
-                                <div class="cs-field">
-                                    <label for="cs-bg-color2" class="cs-label">背景副色</label>
-                                    <input id="cs-bg-color2" type="color" class="cs-color-input" value="#1e1b4b">
-                                </div>
-                                <div class="cs-field">
-                                    <label for="cs-bg-dir" class="cs-label">渐变方向</label>
-                                    <select id="cs-bg-dir" class="cs-select">
-                                        <option value="diagonal">斜向渐变</option>
-                                        <option value="horizontal">水平渐变</option>
-                                        <option value="vertical">垂直渐变</option>
-                                        <option value="radial">径向渐变</option>
-                                    </select>
-                                </div>
-                                <div class="cs-field">
-                                    <label for="cs-bg-asset" class="cs-label">自定义背景图</label>
-                                    <select id="cs-bg-asset" class="cs-select">
-                                        <option value="">纯渐变背景</option>
-                                    </select>
-                                </div>
-                                <div class="cs-field">
-                                    <label for="cs-bg-blur" class="cs-label">背景模糊 (0-60)</label>
-                                    <input id="cs-bg-blur" type="number" min="0" max="60" class="cs-input" value="12">
-                                </div>
-                                <div class="cs-field">
-                                    <label for="cs-bg-brightness" class="cs-label">亮度 (0.2-2.0)</label>
-                                    <input id="cs-bg-brightness" type="number" min="0.2" max="2.0" step="0.05" class="cs-input" value="1.0">
-                                </div>
-                                <div class="cs-field">
-                                    <label for="cs-overlay-color" class="cs-label">遮罩颜色</label>
-                                    <input id="cs-overlay-color" type="color" class="cs-color-input" value="#090b14">
-                                </div>
-                                <div class="cs-field">
-                                    <label for="cs-overlay-opacity" class="cs-label">遮罩不透明度</label>
-                                    <input id="cs-overlay-opacity" type="number" min="0" max="1" step="0.05" class="cs-input" value="0.62">
-                                </div>
-                                <div class="cs-field">
-                                    <label for="cs-overlay-dir" class="cs-label">遮罩方向</label>
-                                    <select id="cs-overlay-dir" class="cs-select">
-                                        <option value="left">左侧压暗</option>
-                                        <option value="right">右侧压暗</option>
-                                        <option value="bottom">底部压暗</option>
-                                        <option value="top">顶部压暗</option>
-                                        <option value="full">全幅遮罩</option>
-                                    </select>
-                                </div>
-                                <div class="cs-field">
-                                    <label for="cs-overlay-vignette" class="cs-label">暗角强度 (0-1)</label>
-                                    <input id="cs-overlay-vignette" type="number" min="0" max="1" step="0.05" class="cs-input" value="0.42">
+
+                                <div class="cs-insp-group">
+                                    <div class="cs-insp-group-head">
+                                        <span class="cs-insp-group-title">遮罩与影院滤镜</span>
+                                    </div>
+                                    <div class="cs-color-row">
+                                        <span class="cs-label">遮罩颜色</span>
+                                        <div class="cs-color-control">
+                                            <label class="cs-color-pill" for="cs-overlay-color">
+                                                <span id="cs-overlay-color-swatch" class="cs-color-chip" style="background:#090b14"></span>
+                                                <input id="cs-overlay-color" type="color" class="cs-color-native" value="#090b14">
+                                                <span id="cs-overlay-color-hex" class="cs-color-hex">#090B14</span>
+                                            </label>
+                                            <div class="cs-quick-dots">
+                                                <button type="button" data-cs-swatch-target="cs-overlay-color" data-cs-swatch-color="#090b14" class="cs-quick-dot" style="background:#090b14" title="暗夜黑"></button>
+                                                <button type="button" data-cs-swatch-target="cs-overlay-color" data-cs-swatch-color="#0c1222" class="cs-quick-dot" style="background:#0c1222" title="深靛蓝"></button>
+                                                <button type="button" data-cs-swatch-target="cs-overlay-color" data-cs-swatch-color="#1a0e04" class="cs-quick-dot" style="background:#1a0e04" title="暗暖棕"></button>
+                                                <button type="button" data-cs-swatch-target="cs-overlay-color" data-cs-swatch-color="#18050b" class="cs-quick-dot" style="background:#18050b" title="暗酒红"></button>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <div class="cs-field cs-mt-2">
+                                        <span class="cs-label">遮罩方向</span>
+                                        <input type="hidden" id="cs-overlay-dir" value="left">
+                                        <div class="cs-seg-group" role="group" aria-label="遮罩方向">
+                                            <button type="button" data-cs-overlay-dir="left" class="cs-seg-opt is-active">左侧</button>
+                                            <button type="button" data-cs-overlay-dir="bottom" class="cs-seg-opt">底部</button>
+                                            <button type="button" data-cs-overlay-dir="right" class="cs-seg-opt">右侧</button>
+                                            <button type="button" data-cs-overlay-dir="top" class="cs-seg-opt">顶部</button>
+                                            <button type="button" data-cs-overlay-dir="full" class="cs-seg-opt">全幅</button>
+                                        </div>
+                                    </div>
+
+                                    <div class="cs-slider-grid cs-mt-2">
+                                        <div class="cs-slider-field">
+                                            <div class="cs-slider-head">
+                                                <label for="cs-bg-blur" class="cs-label">背景模糊</label>
+                                                <span id="cs-bg-blur-val" class="cs-val-pill">12 px</span>
+                                            </div>
+                                            <input id="cs-bg-blur" type="range" min="0" max="60" step="1" value="12" class="cs-range">
+                                        </div>
+                                        <div class="cs-slider-field">
+                                            <div class="cs-slider-head">
+                                                <label for="cs-bg-brightness" class="cs-label">画面亮度</label>
+                                                <span id="cs-bg-brightness-val" class="cs-val-pill">1.00×</span>
+                                            </div>
+                                            <input id="cs-bg-brightness" type="range" min="0.2" max="2.0" step="0.05" value="1.0" class="cs-range">
+                                        </div>
+                                        <div class="cs-slider-field">
+                                            <div class="cs-slider-head">
+                                                <label for="cs-overlay-opacity" class="cs-label">遮罩不透明度</label>
+                                                <span id="cs-overlay-opacity-val" class="cs-val-pill">62%</span>
+                                            </div>
+                                            <input id="cs-overlay-opacity" type="range" min="0" max="1" step="0.05" value="0.62" class="cs-range">
+                                        </div>
+                                        <div class="cs-slider-field">
+                                            <div class="cs-slider-head">
+                                                <label for="cs-overlay-vignette" class="cs-label">暗角强度</label>
+                                                <span id="cs-overlay-vignette-val" class="cs-val-pill">42%</span>
+                                            </div>
+                                            <input id="cs-overlay-vignette" type="range" min="0" max="1" step="0.05" value="0.42" class="cs-range">
+                                        </div>
+                                    </div>
                                 </div>
                             </div>
-                        </div>
 
-                        <!-- 海报排版 & 动效参数 -->
-                        <div class="cs-bento-card">
-                            <h4 class="cs-card-title">海报网格与动效参数</h4>
-                            <div class="cs-form-grid">
-                                <div class="cs-field">
-                                    <label for="cs-poster-cols" class="cs-label">列数</label>
-                                    <input id="cs-poster-cols" type="number" min="1" max="6" class="cs-input" value="3">
+                            <!-- Tab 4: 海报与图层 -->
+                            <div data-cs-inspector-pane="layers" class="cs-insp-pane hidden">
+                                <div class="cs-insp-group">
+                                    <div class="cs-insp-group-head">
+                                        <span class="cs-insp-group-title">海报来源与快捷入槽</span>
+                                        <div class="cs-btn-group">
+                                            <button type="button" id="cs-layers-refresh-posters-btn" class="cs-btn cs-btn-secondary cs-btn-sm"><i class="fa-solid fa-shuffle"></i><span>换海报</span></button>
+                                            <button type="button" id="cs-goto-assets-btn" class="cs-btn cs-btn-secondary cs-btn-sm"><i class="fa-solid fa-images"></i><span>素材库</span></button>
+                                        </div>
+                                    </div>
+                                    <p id="cs-layers-poster-hint" class="cs-card-sub">默认自动拉取当前媒体库海报；也可点击下方已上传素材一键入槽。</p>
+                                    <div id="cs-quick-poster-strip" class="cs-quick-poster-strip cs-mt-2"></div>
+                                    <div class="cs-mt-2">
+                                        <button type="button" id="cs-layers-clear-posters-btn" class="cs-btn cs-btn-secondary cs-btn-sm hidden"><i class="fa-solid fa-rotate-left"></i><span>清空自选并恢复自动海报</span></button>
+                                    </div>
                                 </div>
-                                <div class="cs-field">
-                                    <label for="cs-poster-rows" class="cs-label">行数</label>
-                                    <input id="cs-poster-rows" type="number" min="1" max="4" class="cs-input" value="2">
+
+                                <div class="cs-insp-group">
+                                    <div class="cs-insp-group-head">
+                                        <span class="cs-insp-group-title">图层显隐控制</span>
+                                    </div>
+                                    <div class="cs-layer-list">
+                                        <label class="cs-toggle-row" for="cs-layer-title">
+                                            <span class="cs-toggle-title"><i class="fa-solid fa-heading cs-layer-ico"></i>主标题文字</span>
+                                            <span class="cs-ios-switch">
+                                                <input type="checkbox" id="cs-layer-title" class="cs-ios-input" checked>
+                                                <span class="cs-ios-track"><span class="cs-ios-thumb"></span></span>
+                                            </span>
+                                        </label>
+                                        <label class="cs-toggle-row" for="cs-layer-subtitle">
+                                            <span class="cs-toggle-title"><i class="fa-solid fa-align-left cs-layer-ico"></i>副标题文字</span>
+                                            <span class="cs-ios-switch">
+                                                <input type="checkbox" id="cs-layer-subtitle" class="cs-ios-input" checked>
+                                                <span class="cs-ios-track"><span class="cs-ios-thumb"></span></span>
+                                            </span>
+                                        </label>
+                                        <label class="cs-toggle-row" for="cs-layer-badge">
+                                            <span class="cs-toggle-title"><i class="fa-solid fa-tag cs-layer-ico"></i>角标与条目统计</span>
+                                            <span class="cs-ios-switch">
+                                                <input type="checkbox" id="cs-layer-badge" class="cs-ios-input" checked>
+                                                <span class="cs-ios-track"><span class="cs-ios-thumb"></span></span>
+                                            </span>
+                                        </label>
+                                        <label class="cs-toggle-row" for="cs-layer-posters">
+                                            <span class="cs-toggle-title"><i class="fa-solid fa-images cs-layer-ico"></i>海报展示层（SubX）</span>
+                                            <span class="cs-ios-switch">
+                                                <input type="checkbox" id="cs-layer-posters" class="cs-ios-input" checked>
+                                                <span class="cs-ios-track"><span class="cs-ios-thumb"></span></span>
+                                            </span>
+                                        </label>
+                                        <label class="cs-toggle-row" for="cs-layer-overlay">
+                                            <span class="cs-toggle-title"><i class="fa-solid fa-circle-half-stroke cs-layer-ico"></i>遮罩与暗角层（SubX）</span>
+                                            <span class="cs-ios-switch">
+                                                <input type="checkbox" id="cs-layer-overlay" class="cs-ios-input" checked>
+                                                <span class="cs-ios-track"><span class="cs-ios-thumb"></span></span>
+                                            </span>
+                                        </label>
+                                    </div>
                                 </div>
-                                <div class="cs-field">
-                                    <label for="cs-poster-gap" class="cs-label">间隙 (px)</label>
-                                    <input id="cs-poster-gap" type="number" min="0" max="80" class="cs-input" value="22">
-                                </div>
-                                <div class="cs-field">
-                                    <label for="cs-poster-radius" class="cs-label">圆角 (px)</label>
-                                    <input id="cs-poster-radius" type="number" min="0" max="80" class="cs-input" value="20">
-                                </div>
-                                <div class="cs-field">
-                                    <label for="cs-poster-rotation" class="cs-label">旋转角度</label>
-                                    <input id="cs-poster-rotation" type="number" min="-45" max="45" class="cs-input" value="-10">
-                                </div>
-                                <div class="cs-field">
-                                    <label for="cs-poster-scale" class="cs-label">缩放比例</label>
-                                    <input id="cs-poster-scale" type="number" min="0.4" max="1.8" step="0.05" class="cs-input" value="1.0">
-                                </div>
-                                <div class="cs-field">
-                                    <label for="cs-frames-input" class="cs-label">GIF 帧数</label>
-                                    <input id="cs-frames-input" type="number" min="4" max="30" class="cs-input" value="16">
-                                </div>
-                                <div class="cs-field">
-                                    <label for="cs-fps-input" class="cs-label">GIF 帧率 (FPS)</label>
-                                    <input id="cs-fps-input" type="number" min="4" max="20" class="cs-input" value="10">
+
+                                <div class="cs-insp-group cs-reset-box">
+                                    <div class="cs-reset-row">
+                                        <div>
+                                            <div class="cs-insp-group-title">重置当前媒体库设计</div>
+                                            <p class="cs-card-sub">恢复默认 FBZ 动态 GIF 封面配置并清除当前库覆盖。</p>
+                                        </div>
+                                        <button type="button" id="cs-reset-project-btn" class="cs-btn cs-btn-danger cs-btn-sm"><i class="fa-solid fa-rotate-left"></i><span>恢复默认</span></button>
+                                    </div>
                                 </div>
                             </div>
                         </div>

@@ -34,7 +34,9 @@ func RenderFBZContext(ctx context.Context, fm *FontManager, req RenderRequest) (
 	fastPreview := strings.EqualFold(strings.TrimSpace(req.PreviewMode), "fast")
 	w, h := d.Width, d.Height
 	if d.Animated || d.Format == "gif" {
-		if fastPreview || d.Resolution == "540p" {
+		if fastPreview {
+			w, h = 768, 432
+		} else if d.Resolution == "540p" {
 			w, h = 960, 540
 		} else {
 			w, h = 1280, 720
@@ -75,8 +77,8 @@ func RenderFBZContext(ctx context.Context, fm *FontManager, req RenderRequest) (
 	frameCount := 1
 	if d.Animated || d.Format == "gif" {
 		frameCount = d.Frames
-		if fastPreview && frameCount > 10 {
-			frameCount = 10
+		if fastPreview && frameCount > 12 {
+			frameCount = 12
 		}
 		if frameCount < 4 {
 			frameCount = 4
@@ -384,31 +386,40 @@ func renderFBZFrame(
 
 	switch spec.ID {
 	case "fbz_prologue":
-		// 1. 序幕: 6-slot full-screen vertical gallery unfolding + title fade-in
+		// 1. 序幕: 6-slot full-screen vertical gallery unfolding + wave glide + title fade-in
 		paintFBZBase(dst, d, bgImg)
 		cols := 6
 		gap := max(int(14*scaleY), 6)
 		stripW := (w - gap*(cols+1)) / cols
 		shift := t * float64(cols)
+		activeGlowPos := math.Mod(t*float64(cols), float64(cols))
 		for i := 0; i < cols; i++ {
 			idx := (i + int(math.Floor(shift))) % len(posters)
-			frac := shift - math.Floor(shift)
 			x := gap + i*(stripW+gap)
-			// Vertical wave unfold motion.
-			wave := math.Sin(2*math.Pi*(t+float64(i)*0.16)) * float64(h) * 0.045
-			cardH := int(float64(h) * 0.86)
+			// Continuous alternating wave + subtle horizontal breathing sway.
+			phase := 2 * math.Pi * (t + float64(i)*0.18)
+			wave := math.Sin(phase) * float64(h) * 0.075
+			cardH := int(float64(h) * 0.84)
 			y := (h-cardH)/2 + int(wave)
 			crop := cache.cardCrops[idx]
-			if frac > 0.7 && i == 0 {
+			distToBeam := math.Abs(float64(i) - activeGlowPos)
+			if distToBeam > float64(cols)/2 {
+				distToBeam = float64(cols) - distToBeam
+			}
+			if distToBeam < 1.2 {
 				clone := ToRGBA(crop)
-				AdjustBrightness(clone, 0.88+0.12*(1-frac))
+				AdjustBrightness(clone, 1.0+0.18*(1.0-distToBeam/1.2))
 				crop = clone
 			}
-			rounded := RoundCardImage(crop, cardRad, 0.94*cardOp)
+			rounded := RoundCardImage(crop, cardRad, 0.95*cardOp)
 			draw.Draw(dst, image.Rect(x, y, x+stripW, y+cardH), rounded, image.Point{}, draw.Over)
 		}
 		ApplyOverlayScrim(dst, resolveFBZOverlay(d.Overlay, "#060812", 0.62, "bottom", 0.52))
-		fade := 0.72 + 0.28*math.Sin(t*2*math.Pi)
+		// Animated luminous accent bar sweeping beneath the gallery.
+		beamW := max(int(float64(w)*0.22), 96)
+		beamX := int((float64(w)+float64(beamW))*t) - beamW
+		FillRoundedRect(dst, beamX, int(float64(h)*0.96), beamW, max(int(6*scaleY), 3), 3, accent, color.NRGBA{}, 0)
+		fade := 0.76 + 0.24*math.Sin(t*2*math.Pi)
 		tCol := titleCol
 		tCol.A = clampUint8(float64(tCol.A) * fade)
 		drawBadgePill(fm, dst, badgeText, float64(w)*0.5, float64(h)*0.68, d.Badge, scaleY, "center")
@@ -426,33 +437,74 @@ func renderFBZFrame(
 		}
 
 	case "fbz_imax":
-		// 2. 巨幕: 4-slot full-bleed hero backdrop + bold title + floating spotlight poster card
+		// 2. 巨幕: 4-slot full-bleed hero backdrop + bold title + floating glass spotlight poster card
 		heroIdx := int(math.Floor(t*float64(len(posters)))) % len(posters)
 		nextIdx := (heroIdx + 1) % len(posters)
 		if bgImg != nil {
 			draw.Draw(dst, dst.Bounds(), bgImg, image.Point{}, draw.Src)
 		} else {
-			draw.Draw(dst, dst.Bounds(), cache.fullHero[heroIdx], image.Point{}, draw.Src)
+			hero := cache.fullHero[heroIdx]
+			// Smooth cinematic parallax pan on backdrop so every frame glides smoothly.
+			panX := int(math.Sin(t*2*math.Pi) * float64(w) * 0.025)
+			panY := int(math.Cos(t*2*math.Pi) * float64(h) * 0.015)
+			for y := 0; y < h; y++ {
+				sy := min(max(y+panY, 0), h-1)
+				for x := 0; x < w; x++ {
+					sx := min(max(x+panX, 0), w-1)
+					so := hero.PixOffset(sx, sy)
+					do := dst.PixOffset(x, y)
+					dst.Pix[do+0] = hero.Pix[so+0]
+					dst.Pix[do+1] = hero.Pix[so+1]
+					dst.Pix[do+2] = hero.Pix[so+2]
+					dst.Pix[do+3] = 255
+				}
+			}
 		}
 		ApplyOverlayScrim(dst, resolveFBZOverlay(d.Overlay, "#070912", 0.74, "left", 0.55))
 
-		// Subtle luminous spotlight behind the floating card so it pops cleanly.
+		// Continuous luminous spotlight & glass poster card glide + tilt.
 		localT := math.Mod(t*float64(len(posters)), 1.0)
 		slide := math.Sin(localT * math.Pi)
+		wave := math.Sin(t * 2 * math.Pi)
+		waveCos := math.Cos(t * 2 * math.Pi)
 		cardW := int(float64(w) * 0.24)
 		cardH := int(float64(cardW) * 1.44)
-		cx := float64(w)*0.73 - 10
-		cy := float64(h)*0.51 + (1-slide)*float64(h)*0.055
-		// Render aligned luminous backing card with identical angle as the poster card.
+		cx := float64(w)*0.73 - 10 + waveCos*float64(w)*0.022
+		cy := float64(h)*0.50 + (1-slide)*float64(h)*0.085 + wave*float64(h)*0.025
+		cardAngle := -4.5 + wave*3.2
+		cardScale := 0.96 + 0.07*slide
+
+		// Subtle travelling diagonal cinema light beam across right half.
+		beamCenter := float64(w) * (0.28 + 0.72*t)
+		beamSpan := float64(w) * 0.14
+		for y := 0; y < h; y += 2 {
+			slant := float64(y) * 0.35
+			minX := max(int(beamCenter-beamSpan-slant), 0)
+			maxX := min(int(beamCenter+beamSpan-slant), w)
+			for x := minX; x < maxX; x++ {
+				dist := math.Abs(float64(x) + slant - beamCenter)
+				k := 1.0 - dist/beamSpan
+				if k > 0 {
+					a := 0.11 * k * k
+					blendPixel(dst, x, y, accent.R, accent.G, accent.B, a)
+					if y+1 < h {
+						blendPixel(dst, x, y+1, accent.R, accent.G, accent.B, a)
+					}
+				}
+			}
+		}
+
+		// Render aligned luminous backing card with identical angle/scale as the poster card.
 		pad := max(int(12*scaleY), 6)
 		frame := image.NewRGBA(image.Rect(0, 0, cardW+pad*2, cardH+pad*2))
 		FillRoundedRect(frame, 0, 0, cardW+pad*2, cardH+pad*2, cardRad+pad/2,
-			color.NRGBA{255, 255, 255, 26}, color.NRGBA{255, 255, 255, 96}, 2)
-		CompositeCard(dst, frame, cx, cy, -3.5, 1.0, 0.92, cardRad+pad/2)
-		CompositeCard(dst, cache.cardCrops[nextIdx], cx, cy, -3.5, 1.0, 0.98*cardOp, cardRad)
+			color.NRGBA{255, 255, 255, 28}, color.NRGBA{255, 255, 255, 112}, 2)
+		CompositeCard(dst, frame, cx, cy, cardAngle, cardScale, 0.94, cardRad+pad/2)
+		CompositeCard(dst, cache.cardCrops[nextIdx], cx, cy, cardAngle, cardScale, 0.98*cardOp, cardRad)
 
-		// Bold left typography + IMAX accent bar.
-		FillRoundedRect(dst, int(float64(w)*0.07), int(float64(h)*0.33), max(int(88*scaleY), 32), max(int(8*scaleY), 4), 4, accent, color.NRGBA{}, 0)
+		// Bold left typography + animated pulsing IMAX accent bar.
+		accentW := max(int((76+34*(0.5+0.5*wave))*scaleY), 32)
+		FillRoundedRect(dst, int(float64(w)*0.07), int(float64(h)*0.33), accentW, max(int(8*scaleY), 4), 4, accent, color.NRGBA{}, 0)
 		drawBadgePill(fm, dst, badgeText, float64(w)*0.07, float64(h)*0.27, d.Badge, scaleY, "left")
 		titleFont := strings.TrimSpace(d.Title.Font)
 		if titleFont == "" || titleFont == "auto" {
@@ -472,7 +524,7 @@ func renderFBZFrame(
 		}
 
 	case "fbz_404":
-		// 3. 404: pure black (or custom bg) backdrop, giant "404" cutout showing poster through + signal glitch flash
+		// 3. 404: pure black (or custom bg) backdrop, giant "404" cutout with flowing poster + signal glitch flash
 		if bgImg != nil {
 			draw.Draw(dst, dst.Bounds(), bgImg, image.Point{}, draw.Src)
 			ApplyOverlayScrim(dst, OverlayConfig{Color: "#050509", Opacity: 0.72, Direction: "full", Vignette: 0.5})
@@ -483,37 +535,54 @@ func renderFBZFrame(
 		hero := cache.fullHero[idx]
 		flashWindow := math.Mod(t*4.0, 1.0)
 		if flashWindow > 0.78 {
-			// Signal glitch flash revealing full hero with horizontal scanlines.
-			draw.Draw(dst, dst.Bounds(), hero, image.Point{}, draw.Src)
-			for y := 0; y < h; y += 6 {
+			// Signal glitch flash revealing full hero with animated horizontal scanlines & RGB shift.
+			shiftPx := int(math.Sin(t*12*math.Pi) * float64(w) * 0.025)
+			for y := 0; y < h; y++ {
 				for x := 0; x < w; x++ {
-					blendPixel(dst, x, y, 255, 60, 80, 0.16)
+					sx := (x + shiftPx + w) % w
+					ho := hero.PixOffset(sx, y)
+					do := dst.PixOffset(x, y)
+					dst.Pix[do+0] = hero.Pix[ho+0]
+					dst.Pix[do+1] = hero.Pix[ho+1]
+					dst.Pix[do+2] = hero.Pix[ho+2]
+					dst.Pix[do+3] = 255
+				}
+			}
+			scanPhase := int(t*24) % 6
+			for y := scanPhase; y < h; y += 6 {
+				for x := 0; x < w; x++ {
+					blendPixel(dst, x, y, 255, 60, 80, 0.22)
 				}
 			}
 		} else {
-			// Cutout giant "404" showing poster inside the glyph silhouette.
+			// Cutout giant "404" showing continuously scrolling artwork inside the glyph silhouette.
 			mask := fm.DrawTextMask(w, h, "404", float64(w)*0.5, float64(h)*0.66, textDrawOptions{
 				FontKey: "heavy", Size: float64(h) * 0.56, Weight: 900, LetterSpacing: 16 * scaleY, Align: "center",
 			})
+			scrollX := int(t * float64(w) * 0.85)
+			scrollY := int(math.Sin(t*2*math.Pi) * float64(h) * 0.12)
 			glitchOff := 0
-			if flashWindow > 0.65 {
-				glitchOff = int(14 * scaleY)
+			if flashWindow > 0.55 {
+				glitchOff = int(18 * scaleY * math.Sin(t*16*math.Pi))
 			}
 			for y := 0; y < h; y++ {
+				sy := (y + scrollY + h) % h
 				for x := 0; x < w; x++ {
 					mo := mask.PixOffset(x, y)
 					a := float64(mask.Pix[mo+3]) / 255.0
 					if a <= 0.02 {
 						continue
 					}
-					sx := min(max(x+glitchOff, 0), w-1)
-					ho := hero.PixOffset(sx, y)
+					sx := (x + scrollX + glitchOff + w*2) % w
+					ho := hero.PixOffset(sx, sy)
 					blendPixel(dst, x, y, hero.Pix[ho+0], hero.Pix[ho+1], hero.Pix[ho+2], a)
 				}
 			}
-			// Subtle RGB glitch bar.
-			barY := int(float64(h) * (0.2 + 0.6*math.Mod(t*3.7, 1.0)))
-			FillRoundedRect(dst, 0, barY, w, max(int(4*scaleY), 2), 0, color.NRGBA{239, 68, 68, 120}, color.NRGBA{}, 0)
+			// Dual animated RGB glitch scan bars moving smoothly across frame.
+			barY1 := int(float64(h) * math.Mod(t*2.0+0.15, 1.0))
+			barY2 := int(float64(h) * math.Mod(1.0-t*1.5+0.6, 1.0))
+			FillRoundedRect(dst, 0, barY1, w, max(int(6*scaleY), 3), 0, color.NRGBA{239, 68, 68, 145}, color.NRGBA{}, 0)
+			FillRoundedRect(dst, 0, barY2, w, max(int(4*scaleY), 2), 0, color.NRGBA{56, 189, 248, 115}, color.NRGBA{}, 0)
 		}
 		ApplyOverlayScrim(dst, resolveFBZOverlay(d.Overlay, "#000000", 0.32, "bottom", 0.4))
 		drawBadgePill(fm, dst, badgeText, float64(w)*0.5, float64(h)*0.14, d.Badge, scaleY, "center")
@@ -531,16 +600,21 @@ func renderFBZFrame(
 		}
 
 	case "fbz_trailer":
-		// 4. 预告: right parallelogram hero + bottom-left diagonal ticks lighting up sequentially
+		// 4. 预告: right parallelogram hero with continuous kinetic pan + neon sweep divider + sequentially lit slanted ticks
 		paintFBZBase(dst, d, bgImg)
 		idx := int(math.Floor(t*float64(len(posters)))) % len(posters)
 		hero := cache.trailerHero[idx]
-		// Paint clipped parallelogram on right half.
+		// Continuous subtle breathing of the diagonal split and smooth horizontal pan inside hero.
 		skew := float64(h) * 0.16
-		leftTop := float64(w) * 0.44
+		splitDrift := math.Sin(t*2*math.Pi) * float64(w) * 0.022
+		leftTop := float64(w)*0.44 + splitDrift
+		heroPanX := int(math.Sin(t*2*math.Pi)*float64(w)*0.045) + int(t*float64(hero.Bounds().Dx())*0.18)
+		heroPanY := int(math.Cos(t*2*math.Pi) * float64(h) * 0.02)
+		hw := hero.Bounds().Dx()
 		for y := 0; y < h; y++ {
 			ny := float64(y) / float64(max(h-1, 1))
 			edgeX := leftTop - ny*skew
+			sy := min(max(y+heroPanY, 0), h-1)
 			for x := int(edgeX) - 2; x < w; x++ {
 				if x < 0 {
 					continue
@@ -549,34 +623,49 @@ func renderFBZFrame(
 				if cov <= 0 {
 					continue
 				}
-				sx := min(max(x-int(leftTop-skew), 0), hero.Bounds().Dx()-1)
-				ho := hero.PixOffset(sx, y)
+				sx := (x - int(leftTop-skew) + heroPanX + hw*2) % hw
+				ho := hero.PixOffset(sx, sy)
 				blendPixel(dst, x, y, hero.Pix[ho+0], hero.Pix[ho+1], hero.Pix[ho+2], cov)
 			}
 		}
-		// Diagonal neon divider line.
+		// Diagonal neon divider line with animated bright energy pulse travelling down the edge.
+		pulseY := t * float64(h)
+		pulseSpan := float64(h) * 0.22
 		for y := 0; y < h; y++ {
 			ny := float64(y) / float64(max(h-1, 1))
 			ex := int(leftTop - ny*skew)
-			for dx := -3; dx <= 3; dx++ {
+			dyPulse := math.Abs(float64(y) - pulseY)
+			if dyPulse > float64(h)/2 {
+				dyPulse = float64(h) - dyPulse
+			}
+			boost := clampFloat(1.0-dyPulse/pulseSpan, 0, 1)
+			rCol := clampUint8(float64(accent.R) + (255-float64(accent.R))*boost*0.75)
+			gCol := clampUint8(float64(accent.G) + (255-float64(accent.G))*boost*0.75)
+			bCol := clampUint8(float64(accent.B) + (255-float64(accent.B))*boost*0.75)
+			halfW := 3 + int(boost*3)
+			for dx := -halfW; dx <= halfW; dx++ {
 				px := ex + dx
 				if px >= 0 && px < w {
-					blendPixel(dst, px, y, accent.R, accent.G, accent.B, 0.92)
+					blendPixel(dst, px, y, rCol, gCol, bCol, 0.94)
 				}
 			}
 		}
 
-		// Bottom-left slanted indicator ticks lighting up one by one.
-		tickCount := len(posters)
-		activeTick := int(math.Floor(t*float64(tickCount))) % tickCount
+		// Bottom-left slanted indicator ticks lighting up with continuous smooth progress.
+		tickCount := max(len(posters), 4)
+		continuousTick := t * float64(tickCount)
 		for i := 0; i < tickCount; i++ {
 			tx := int(float64(w)*0.07) + i*int(44*scaleY)
 			ty := int(float64(h) * 0.78)
-			col := color.NRGBA{255, 255, 255, 55}
-			if i <= activeTick {
-				col = accent
+			fillFrac := clampFloat(continuousTick-float64(i)+0.35, 0, 1)
+			col := color.NRGBA{
+				R: clampUint8(255*(1-fillFrac) + float64(accent.R)*fillFrac),
+				G: clampUint8(255*(1-fillFrac) + float64(accent.G)*fillFrac),
+				B: clampUint8(255*(1-fillFrac) + float64(accent.B)*fillFrac),
+				A: clampUint8(60 + 195*fillFrac),
 			}
-			for dy := 0; dy < int(36*scaleY); dy++ {
+			tickH := int((32 + 10*fillFrac) * scaleY)
+			for dy := 0; dy < tickH; dy++ {
 				sx := tx - dy/3
 				for dx := 0; dx < max(int(12*scaleY), 5); dx++ {
 					if sx+dx >= 0 && sx+dx < w && ty+dy >= 0 && ty+dy < h {
@@ -615,10 +704,10 @@ func renderFBZFrame(
 		for i := 0; i < n; i++ {
 			theta := (float64(i)/float64(n) + t) * 2 * math.Pi
 			z := math.Cos(theta) // -1 back .. +1 front
-			x := float64(w)*0.5 + math.Sin(theta)*float64(w)*0.42
-			y := float64(h)*0.46 - z*float64(h)*0.06
-			sc := 0.72 + 0.36*(z+1)/2
-			ang := math.Sin(theta) * 9.0
+			x := float64(w)*0.5 + math.Sin(theta)*float64(w)*0.43
+			y := float64(h)*0.45 - z*float64(h)*0.075
+			sc := 0.70 + 0.40*(z+1)/2
+			ang := math.Sin(theta) * 11.0
 			items = append(items, item{idx: i, z: z, x: x, y: y, angle: ang, scale: sc})
 		}
 		// Painter's algorithm: draw farthest first.
@@ -649,7 +738,7 @@ func renderFBZFrame(
 		}
 
 	case "fbz_depth":
-		// 6. 景深: 5-slot receding stacked cards, front card flying toward camera
+		// 6. 景深: 5-slot receding stacked cards, front card flying smoothly toward camera
 		paintFBZBase(dst, d, bgImg)
 		n := len(posters)
 		cycle := t * float64(n)
@@ -662,16 +751,16 @@ func renderFBZFrame(
 			effDepth := float64(depth) - prog
 			sc := 1.0 - effDepth*0.13
 			if effDepth < 0 {
-				// Front card zooms toward viewer and fades out.
-				sc = 1.0 + (-effDepth)*0.45
+				// Front card zooms smoothly toward viewer and fades out.
+				sc = 1.0 + (-effDepth)*0.52
 			}
-			cx := float64(w)*0.68 - effDepth*float64(w)*0.055
-			cy := float64(h)*0.52 - effDepth*float64(h)*0.025
+			cx := float64(w)*0.68 - effDepth*float64(w)*0.06
+			cy := float64(h)*0.52 - effDepth*float64(h)*0.03
 			op := clampFloat(1.0-effDepth*0.15, 0.25, 1.0) * cardOp
 			if effDepth < 0 {
 				op = clampFloat(1.0-(-effDepth)*1.15, 0, 1) * cardOp
 			}
-			CompositeCard(dst, cache.cardCrops[idx], cx, cy, -6+effDepth*2.5, sc, op, cardRad)
+			CompositeCard(dst, cache.cardCrops[idx], cx, cy, -6+effDepth*2.8, sc, op, cardRad)
 		}
 		ApplyOverlayScrim(dst, resolveFBZOverlay(d.Overlay, "#080A16", 0.58, "left", 0.4))
 		drawBadgePill(fm, dst, badgeText, float64(w)*0.07, float64(h)*0.30, d.Badge, scaleY, "left")
@@ -689,7 +778,7 @@ func renderFBZFrame(
 		}
 
 	case "fbz_detail":
-		// 7. 详情: blurred backdrop + featured poster card + right title & play button + bottom thumbnail strip shifting left
+		// 7. 详情: blurred backdrop + floating featured poster card + right title & pulsing play button + bottom thumbnail strip shifting left
 		idx := int(math.Floor(t*float64(len(posters)))) % len(posters)
 		if bgImg != nil {
 			draw.Draw(dst, dst.Bounds(), bgImg, image.Point{}, draw.Src)
@@ -698,8 +787,10 @@ func renderFBZFrame(
 		}
 		ApplyOverlayScrim(dst, resolveFBZOverlay(d.Overlay, "#090B14", 0.35, "left", 0.35))
 
-		// Featured poster on left-upper area.
-		CompositeCard(dst, cache.cardCrops[idx], float64(w)*0.18, float64(h)*0.38, 0, 1.0, 0.99*cardOp, cardRad)
+		// Featured poster on left-upper area with subtle continuous float.
+		floatY := math.Sin(t*2*math.Pi) * float64(h) * 0.022
+		floatAng := math.Sin(t*2*math.Pi) * 2.0
+		CompositeCard(dst, cache.cardCrops[idx], float64(w)*0.18, float64(h)*0.38+floatY, floatAng, 1.0, 0.99*cardOp, cardRad)
 
 		// Right side title + play button pill.
 		drawBadgePill(fm, dst, badgeText, float64(w)*0.33, float64(h)*0.21, d.Badge, scaleY, "left")
@@ -715,45 +806,52 @@ func renderFBZFrame(
 				Weight: 600, LetterSpacing: 3 * scaleY, Align: "left", MaxWidth: float64(w) * 0.58,
 			})
 		}
-		// Play CTA button.
+		// Play CTA button with subtle luminous shimmer sweep.
 		btnX, btnY := int(float64(w)*0.33), int(float64(h)*0.52)
 		btnW, btnH := max(int(180*scaleY), 96), max(int(54*scaleY), 30)
-		FillRoundedRect(dst, btnX, btnY, btnW, btnH, btnH/2, accent, color.NRGBA{255, 255, 255, 80}, 1.5)
+		FillRoundedRect(dst, btnX, btnY, btnW, btnH, btnH/2, accent, color.NRGBA{255, 255, 255, 96}, 1.5)
+		shimmerX := btnX + int(float64(btnW)*math.Mod(t*2.0, 1.0))
+		shimmerW := max(btnW/5, 16)
+		FillRoundedRect(dst, min(shimmerX, btnX+btnW-shimmerW), btnY+3, shimmerW, max(btnH-6, 4), btnH/2, color.NRGBA{255, 255, 255, 42}, color.NRGBA{}, 0)
 		fm.DrawText(dst, "▶  立即观看", float64(btnX+btnW/2), float64(btnY)+float64(btnH)*0.67, textDrawOptions{
 			FontKey: "stream", Size: float64(btnH) * 0.44, Color: color.NRGBA{255, 255, 255, 255}, Weight: 700, Align: "center",
 		})
 
-		// Bottom thumbnail strip smoothly shifting left.
+		// Bottom thumbnail strip smoothly shifting left seamlessly.
 		thumbW := int(float64(w) * 0.145)
 		thumbH := int(float64(thumbW) * 0.62)
 		gap := max(int(18*scaleY), 8)
 		stride := thumbW + gap
-		shiftPx := int(t * float64(len(posters)) * float64(stride))
+		totalCycle := len(posters) * stride
+		shiftPx := int(math.Round(t * float64(totalCycle)))
 		baseY := int(float64(h) * 0.74)
-		for i := 0; i < len(posters)+2; i++ {
-			tx := int(float64(w)*0.07) + i*stride - (shiftPx % (len(posters) * stride))
+		for i := -1; i < len(posters)+3; i++ {
+			tx := int(float64(w)*0.07) + i*stride - (shiftPx % totalCycle)
 			if tx+thumbW < 0 || tx > w {
 				continue
 			}
-			rounded := RoundCardImage(cache.thumbCrops[i%len(posters)], max(int(12*scaleY), 6), 0.94*cardOp)
+			pIdx := ((i % len(posters)) + len(posters)) % len(posters)
+			rounded := RoundCardImage(cache.thumbCrops[pIdx], max(int(12*scaleY), 6), 0.94*cardOp)
 			draw.Draw(dst, image.Rect(tx, baseY, tx+thumbW, baseY+thumbH), rounded, image.Point{}, draw.Over)
 		}
 
 	default: // "fbz_fan"
-		// 8. 扇面: 8-slot vertical posters arranged along a grand circular fan with elastic bounce
+		// 8. 扇面: 8-slot vertical posters arranged along a grand circular fan with elastic bounce & ripple
 		paintFBZBase(dst, d, bgImg)
 		n := len(posters)
 		pivotX := float64(w) * 0.66
 		pivotY := float64(h) * 1.24
 		radius := float64(h) * 0.76
-		// Elastic bounce oscillation.
-		bounce := math.Sin(t*2*math.Pi)*10.0 + math.Sin(t*4*math.Pi)*2.5
+		// Elastic bounce oscillation with harmonic rebound.
+		bounce := math.Sin(t*2*math.Pi)*13.5 + math.Sin(t*4*math.Pi)*3.2
 		for i := 0; i < n; i++ {
 			u := float64(i)/float64(max(n-1, 1)) - 0.5 // -0.5 .. +0.5
-			deg := u*62.0 + bounce
+			ripple := math.Sin(t*2*math.Pi+u*2.8) * 2.4
+			deg := u*64.0 + bounce + ripple
 			rad := deg * math.Pi / 180.0
-			cx := pivotX + math.Sin(rad)*radius
-			cy := pivotY - math.Cos(rad)*radius
+			rDyn := radius + math.Cos(t*2*math.Pi+u*2.2)*float64(h)*0.018
+			cx := pivotX + math.Sin(rad)*rDyn
+			cy := pivotY - math.Cos(rad)*rDyn
 			CompositeCard(dst, cache.cardCrops[i], cx, cy, deg, 1.0, 0.97*cardOp, cardRad)
 		}
 		ApplyOverlayScrim(dst, resolveFBZOverlay(d.Overlay, "#080A14", 0.68, "left", 0.45))

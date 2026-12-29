@@ -265,6 +265,8 @@ func TestAll8SubXLayoutsAnd16CuratedThemes(t *testing.T) {
 	for _, l := range layouts {
 		d := DefaultDesign()
 		d.Mode = "subx"
+		d.Animated = false
+		d.Format = "png"
 		d.Layout = l.ID
 		d.Width = 640
 		d.Height = 360
@@ -568,6 +570,8 @@ func TestCJKTextRendersNonBlankPixels(t *testing.T) {
 	_ = countBrightCJKPixels(fmEmpty, "封面工坊中文")
 	dFBZ := DefaultDesign()
 	dFBZ.Mode = "fbz"
+	dFBZ.Animated = false
+	dFBZ.Format = "png"
 	dFBZ.Width = 320
 	dFBZ.Height = 180
 	dFBZ.Title.Text = "封面工坊"
@@ -576,6 +580,8 @@ func TestCJKTextRendersNonBlankPixels(t *testing.T) {
 	}
 	dSubX := DefaultDesign()
 	dSubX.Mode = "subx"
+	dSubX.Animated = false
+	dSubX.Format = "png"
 	dSubX.Width = 320
 	dSubX.Height = 180
 	dSubX.Title.Text = "封面工坊"
@@ -604,6 +610,8 @@ func TestBackupBeforeOverwriteAndRestoreFlow(t *testing.T) {
 
 	d := DefaultDesign()
 	d.Mode = "subx"
+	d.Animated = false
+	d.Format = "png"
 	d.Width = 480
 	d.Height = 270
 	d.Title.Text = "新电影库封面"
@@ -895,6 +903,8 @@ func TestBatchGenerateUsesRealLibraryNamesForDefaultAndSharedTemplate(t *testing
 	// 2. Multi-library shared template must override template title with each library's real name.
 	tplDesign := DefaultDesign()
 	tplDesign.Mode = "subx"
+	tplDesign.Animated = false
+	tplDesign.Format = "png"
 	tplDesign.Width = 480
 	tplDesign.Height = 270
 	tplDesign.Title.Text = "模板旧标题"
@@ -966,6 +976,8 @@ func TestRestoreBackupTranscodesWebPToPNG(t *testing.T) {
 	// Persist backup via normal overwrite flow.
 	d := DefaultDesign()
 	d.Mode = "subx"
+	d.Animated = false
+	d.Format = "png"
 	d.Width = 320
 	d.Height = 180
 	if _, err := svc.StartGenerateJob(ctx, GenerateRequest{
@@ -1050,6 +1062,8 @@ func TestCancelJobPreservesCancelledStatusAndHonorsContext(t *testing.T) {
 
 	d := DefaultDesign()
 	d.Mode = "subx"
+	d.Animated = false
+	d.Format = "png"
 	d.Width = 320
 	d.Height = 180
 	job, err := svc.StartGenerateJob(ctx, GenerateRequest{
@@ -1254,6 +1268,8 @@ func TestFBZImaxRespectsCustomFontSelection(t *testing.T) {
 
 	base := DefaultDesign()
 	base.Mode = "fbz"
+	base.Animated = false
+	base.Format = "png"
 	base.FBZStyle = "fbz_imax"
 	base.Width = 480
 	base.Height = 270
@@ -1789,5 +1805,139 @@ func TestFBZStaticAndCustomBackgroundCacheNoPanic(t *testing.T) {
 	detailCacheBg := newFBZFrameCache(detailSpec, DefaultDesign(), 480, 270, decoded, 1, true)
 	if detailCacheBg.blurBackdrop != nil {
 		t.Fatalf("expected fbz_detail with custom bg to skip blurBackdrop allocation")
+	}
+}
+
+func gifFrameAvgDiff(a, b *image.Paletted) float64 {
+	ba := a.Bounds()
+	bb := b.Bounds()
+	w := min(ba.Dx(), bb.Dx())
+	h := min(ba.Dy(), bb.Dy())
+	if w <= 0 || h <= 0 {
+		return 0
+	}
+	var sum float64
+	var count int
+	for y := 0; y < h; y += 2 {
+		for x := 0; x < w; x += 2 {
+			r1, g1, b1, _ := a.At(ba.Min.X+x, ba.Min.Y+y).RGBA()
+			r2, g2, b2, _ := b.At(bb.Min.X+x, bb.Min.Y+y).RGBA()
+			dr := int(r1>>8) - int(r2>>8)
+			dg := int(g1>>8) - int(g2>>8)
+			db := int(b1>>8) - int(b2>>8)
+			if dr < 0 {
+				dr = -dr
+			}
+			if dg < 0 {
+				dg = -dg
+			}
+			if db < 0 {
+				db = -db
+			}
+			sum += float64(dr+dg+db) / 3.0
+			count++
+		}
+	}
+	if count == 0 {
+		return 0
+	}
+	return sum / float64(count)
+}
+
+func TestAllFBZStylesProduceMovingGIF(t *testing.T) {
+	// 1. DefaultDesign() defaults to animated FBZ GIF.
+	def := DefaultDesign()
+	if def.Mode != "fbz" || !def.Animated || def.Format != "gif" || def.Resolution != "720p" || def.Frames != 16 || def.FPS != 10 {
+		t.Fatalf("DefaultDesign() unexpected animation defaults: %+v", def)
+	}
+
+	// 2. NormalizeDesign() preserves explicitly saved static PNG / JPEG projects.
+	for _, fmtName := range []string{"png", "jpeg"} {
+		staticDesign := DefaultDesign()
+		staticDesign.Animated = false
+		staticDesign.Format = fmtName
+		norm := NormalizeDesign(staticDesign)
+		if norm.Animated || norm.Format != fmtName {
+			t.Fatalf("NormalizeDesign must preserve static %s project, got animated=%v format=%q", fmtName, norm.Animated, norm.Format)
+		}
+	}
+
+	fm := NewFontManager("")
+	posters := [][]byte{
+		makeSyntheticPNG(240, 360, color.RGBA{45, 95, 220, 255}),
+		makeSyntheticPNG(240, 360, color.RGBA{220, 75, 55, 255}),
+		makeSyntheticPNG(240, 360, color.RGBA{35, 185, 125, 255}),
+		makeSyntheticPNG(240, 360, color.RGBA{215, 155, 35, 255}),
+	}
+
+	verifyMovingGIF := func(label string, res *RenderResult) {
+		t.Helper()
+		if res.MimeType != "image/gif" || res.Format != "gif" {
+			t.Fatalf("%s: expected image/gif, got mime=%q format=%q", label, res.MimeType, res.Format)
+		}
+		if len(res.Data) == 0 || len(res.Data) > MaxCoverBytes {
+			t.Fatalf("%s: invalid GIF size %d bytes (limit %d)", label, len(res.Data), MaxCoverBytes)
+		}
+		g, err := gif.DecodeAll(bytes.NewReader(res.Data))
+		if err != nil {
+			t.Fatalf("%s: gif.DecodeAll failed: %v", label, err)
+		}
+		if len(g.Image) < 8 {
+			t.Fatalf("%s: expected >= 8 GIF frames, got %d", label, len(g.Image))
+		}
+		if g.LoopCount != 0 {
+			t.Fatalf("%s: expected infinite LoopCount=0, got %d", label, g.LoopCount)
+		}
+		pairs := len(g.Image) - 1
+		movingPairs := 0
+		for i := 0; i < pairs; i++ {
+			if diff := gifFrameAvgDiff(g.Image[i], g.Image[i+1]); diff > 0.25 {
+				movingPairs++
+			}
+		}
+		minRequired := (pairs*3 + 3) / 4 // >= 75% of consecutive frame pairs
+		if movingPairs < minRequired {
+			t.Fatalf("%s: expected >= %d/%d moving consecutive frame pairs, got %d", label, minRequired, pairs, movingPairs)
+		}
+	}
+
+	// 3. Verify all 8 FBZ styles render genuinely moving multi-frame GIFs.
+	for _, spec := range FBZStyles() {
+		d := DefaultDesign()
+		d.Mode = "fbz"
+		d.FBZStyle = spec.ID
+		d.Title.Text = "动态测试 " + spec.Name
+		res, err := RenderFBZContext(context.Background(), fm, RenderRequest{
+			Design:      d,
+			PosterBytes: posters,
+			PreviewMode: "fast",
+			ItemCount:   128,
+		})
+		if err != nil {
+			t.Fatalf("RenderFBZContext(%s): %v", spec.ID, err)
+		}
+		verifyMovingGIF("fbz/"+spec.ID, res)
+	}
+
+	// 4. Verify animated SubX mode also renders genuinely moving multi-frame GIFs.
+	for _, layout := range []string{"poster-wall", "spotlight", "banner"} {
+		d := DefaultDesign()
+		d.Mode = "subx"
+		d.Layout = layout
+		d.Animated = true
+		d.Format = "gif"
+		d.Frames = 12
+		d.FPS = 10
+		d.Title.Text = "SubX 动图 " + layout
+		res, err := RenderSubXContext(context.Background(), fm, RenderRequest{
+			Design:      d,
+			PosterBytes: posters,
+			PreviewMode: "fast",
+			ItemCount:   64,
+		})
+		if err != nil {
+			t.Fatalf("RenderSubXContext(%s): %v", layout, err)
+		}
+		verifyMovingGIF("subx/"+layout, res)
 	}
 }

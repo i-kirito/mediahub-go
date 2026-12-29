@@ -59,12 +59,13 @@ test('Zero active backdrop-filter across cover-studio.css and cover_studio.html'
   assert.doesNotMatch(html, /\bbackdrop-blur\b|backdrop-filter/i, 'cover_studio.html must not use backdrop-blur or backdrop-filter');
 });
 
-test('plugins.html and plugin-center.js share cache-busting tag and allowlist standalone cover-studio assets', () => {
+test('plugins.html bumps cover-studio-v3 cache-busting tag and plugin-center.js allowlists standalone cover-studio assets', () => {
   const tpl = fs.readFileSync(PLUGINS_HTML_PATH, 'utf8');
   const loader = fs.readFileSync(PLUGIN_CENTER_JS_PATH, 'utf8');
 
-  assert.match(tpl, /plugin-center\.js\?v=.*cover-studio-v2/);
-  assert.match(loader, /PLUGIN_ASSET_VERSION.*cover-studio-v2/);
+  assert.match(tpl, /EMBYPULSE_PLUGIN_CONFIG.*cover-studio-v3/);
+  assert.match(tpl, /plugin-center\.js\?v=.*cover-studio-v3/);
+  assert.match(loader, /PLUGIN_ASSET_VERSION/);
   assert.match(loader, /cover_studio/);
   assert.match(loader, /\/static\/\$\{directory\}\/cover-studio\.\$\{extension\}/);
 });
@@ -757,4 +758,194 @@ test('cover-studio.js commits preview state atomically, revokes failed ObjectURL
   assert.equal(panel.state.previewMime, 'image/jpeg');
   assert.equal(img.src, '/api/plugins/cover_studio/preview/tok-second');
   assert.equal(panel.state.previewImageCleanup, null);
+});
+
+test('cover-studio.js defaults to animated GIF in FBZ mode, switches inspector sub-tabs, and syncs color swatches & sliders', async () => {
+  const js = fs.readFileSync(JS_PATH, 'utf8');
+  const elements = {};
+  const selectorBuckets = {
+    '[data-cs-inspector]': [],
+    '[data-cs-inspector-pane]': [],
+    '[data-cs-mode]': [],
+    '[data-cs-swatch-target]': [],
+    '[data-cs-motion-preset]': [],
+  };
+  const makeEl = (id, extra = {}) => {
+    const classes = new Set();
+    const listeners = new Map();
+    const el = {
+      id,
+      value: '',
+      checked: false,
+      disabled: false,
+      type: 'text',
+      tagName: 'INPUT',
+      style: {},
+      src: '',
+      innerHTML: '',
+      textContent: '',
+      dataset: {},
+      className: '',
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        contains(c) { return classes.has(c); },
+        toggle(c, force) {
+          if (force === undefined) classes.has(c) ? classes.delete(c) : classes.add(c);
+          else if (force) classes.add(c);
+          else classes.delete(c);
+        },
+      },
+      addEventListener(ev, fn) {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push(fn);
+      },
+      dispatch(ev, payload = {}) {
+        (listeners.get(ev) || []).forEach(fn => fn({ target: el, preventDefault() {}, ...payload }));
+      },
+      closest: () => null,
+      querySelectorAll: (sel) => selectorBuckets[sel] || [],
+      querySelector: () => null,
+      ...extra,
+    };
+    if (id) elements[id] = el;
+    return el;
+  };
+
+  const modal = makeEl('cover-studio-modal');
+  modal.classList.add('hidden');
+  for (const id of [
+    'cs-status-pill', 'cs-notice-bar', 'cs-notice-text', 'cs-preview-loading',
+    'cs-preview-img', 'cs-preview-meta', 'cs-motion-dot', 'cs-motion-pill-text',
+    'cs-library-select', 'cs-fbz-panel', 'cs-subx-panel', 'cs-fbz-grid',
+    'cs-layout-grid', 'cs-theme-grid', 'cs-title-font', 'cs-bg-asset',
+    'cs-title-text', 'cs-subtitle-text', 'cs-badge-text', 'cs-res-select',
+    'cs-frames-val', 'cs-fps-val', 'cs-title-color-swatch', 'cs-title-color-hex',
+    'cs-quick-poster-strip', 'cs-current-cover-stage', 'cs-current-cover-img',
+    'cs-current-cover-empty',
+  ]) {
+    makeEl(id);
+  }
+  makeEl('cs-animated-toggle', { type: 'checkbox', checked: true });
+  makeEl('cs-format-select', { tagName: 'SELECT', value: 'gif' });
+  makeEl('cs-frames-input', { type: 'range', value: '16' });
+  makeEl('cs-fps-input', { type: 'range', value: '10' });
+  makeEl('cs-title-color', { type: 'color', value: '#ffffff' });
+
+  for (const pane of ['motion', 'typography', 'backdrop', 'layers']) {
+    const btn = makeEl('', { dataset: { csInspector: pane } });
+    const box = makeEl('', { dataset: { csInspectorPane: pane } });
+    if (pane === 'motion') btn.classList.add('is-active');
+    else box.classList.add('hidden');
+    selectorBuckets['[data-cs-inspector]'].push(btn);
+    selectorBuckets['[data-cs-inspector-pane]'].push(box);
+  }
+  for (const mode of ['fbz', 'subx']) {
+    const btn = makeEl('', { dataset: { csMode: mode } });
+    if (mode === 'fbz') btn.classList.add('is-active');
+    selectorBuckets['[data-cs-mode]'].push(btn);
+  }
+  const quickSwatch = makeEl('', { dataset: { csSwatchTarget: 'cs-title-color', csSwatchColor: '#fde68a' } });
+  selectorBuckets['[data-cs-swatch-target]'].push(quickSwatch);
+
+  const previewBodies = [];
+  const ctx = {
+    console,
+    AbortController,
+    URL: { createObjectURL: () => 'blob:gif', revokeObjectURL() {} },
+    structuredClone: v => JSON.parse(JSON.stringify(v)),
+    setTimeout: () => 1,
+    clearTimeout() {},
+    document: {
+      cookie: '',
+      body: { classList: { add() {}, remove() {} } },
+      getElementById: id => elements[id] || null,
+      querySelector: () => null,
+      addEventListener() {},
+    },
+    async fetch(url, opts = {}) {
+      if (url.includes('/preview')) {
+        previewBodies.push(JSON.parse(opts.body));
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map([['Content-Type', 'application/json']]),
+          async json() {
+            return {
+              status: 'success',
+              data: {
+                preview_url: '/api/plugins/cover_studio/preview/gif-tok',
+                mime_type: 'image/gif',
+                width: 768,
+                height: 432,
+                frames: 12,
+                size_bytes: 512000,
+                poster_source: 'media',
+                poster_count: 4,
+              },
+            };
+          },
+        };
+      }
+      const data = url.endsWith('/status')
+        ? { gateway_ready: true, media_server_type: 'fbz', has_cjk_font: true }
+        : url.endsWith('/catalog')
+          ? { fbz_styles: [{ id: 'fbz_imax', name: '巨幕', slots: 4, description: '满幅大图' }], subx_layouts: [], curated_themes: [], font_presets: [] }
+          : url.endsWith('/libraries')
+            ? [{ id: 'lib-1', name: '4K 电影', item_count: 42 }]
+            : url.endsWith('/fonts')
+              ? { presets: [], system: [], uploads: [], has_cjk: true }
+              : [];
+      return { ok: true, status: 200, async json() { return { status: 'success', data }; } };
+    },
+  };
+  ctx.window = ctx;
+
+  vm.runInNewContext(js, ctx);
+  const panel = ctx.window.CoverStudioPanel;
+
+  // 1. Default open in FBZ mode renders animated GIF immediately with sliders enabled.
+  await panel.open();
+  assert.equal(panel.state.design.mode, 'fbz');
+  assert.equal(panel.state.design.animated, true);
+  assert.equal(panel.state.design.format, 'gif');
+  assert.equal(elements['cs-animated-toggle'].checked, true);
+  assert.equal(elements['cs-format-select'].value, 'gif');
+  assert.equal(elements['cs-frames-input'].disabled, false);
+  assert.equal(elements['cs-fps-input'].disabled, false);
+  assert.equal(previewBodies[0].design.animated, true);
+  assert.equal(previewBodies[0].design.format, 'gif');
+  assert.equal(elements['cs-motion-dot'].classList.contains('is-live'), true);
+  assert.match(elements['cs-motion-pill-text'].textContent, /动态 GIF 播放中.*12帧.*10fps/);
+
+  // 2. Switching to SubX mode defaults to static PNG; switching back to FBZ restores animated GIF.
+  selectorBuckets['[data-cs-mode]'][1].dispatch('click');
+  assert.equal(panel.state.design.mode, 'subx');
+  assert.equal(panel.state.design.animated, false);
+  assert.equal(panel.state.design.format, 'png');
+  selectorBuckets['[data-cs-mode]'][0].dispatch('click');
+  assert.equal(panel.state.design.mode, 'fbz');
+  assert.equal(panel.state.design.animated, true);
+  assert.equal(panel.state.design.format, 'gif');
+
+  // 3. Switching all 4 inspector sub-tabs toggles active tab & visible pane cleanly.
+  for (let i = 0; i < 4; i++) {
+    selectorBuckets['[data-cs-inspector]'][i].dispatch('click');
+    selectorBuckets['[data-cs-inspector-pane]'].forEach((paneEl, idx) => {
+      assert.equal(paneEl.classList.contains('hidden'), idx !== i);
+    });
+  }
+
+  // 4. Quick color swatch dot syncs native color input, swatch preview chip, uppercase Hex text, and design state.
+  quickSwatch.dispatch('click');
+  assert.equal(elements['cs-title-color'].value, '#fde68a');
+  assert.equal(elements['cs-title-color-swatch'].style.background, '#FDE68A');
+  assert.equal(elements['cs-title-color-hex'].textContent, '#FDE68A');
+  assert.equal(panel.state.design.title.color, '#fde68a');
+
+  // 5. Slider input updates numeric value capsule and design state live.
+  elements['cs-frames-input'].value = '20';
+  elements['cs-frames-input'].dispatch('input');
+  assert.equal(elements['cs-frames-val'].textContent, '20 帧');
+  assert.equal(panel.state.design.frames, 20);
 });

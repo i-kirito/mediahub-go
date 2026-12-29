@@ -32,7 +32,9 @@ func RenderSubXContext(ctx context.Context, fm *FontManager, req RenderRequest) 
 	fastPreview := strings.EqualFold(strings.TrimSpace(req.PreviewMode), "fast")
 	w, h := d.Width, d.Height
 	if d.Animated || d.Format == "gif" {
-		if fastPreview || d.Resolution == "540p" {
+		if fastPreview {
+			w, h = 768, 432
+		} else if d.Resolution == "540p" {
 			w, h = 960, 540
 		} else {
 			w, h = 1280, 720
@@ -72,11 +74,11 @@ func RenderSubXContext(ctx context.Context, fm *FontManager, req RenderRequest) 
 	frameCount := 1
 	if d.Animated || d.Format == "gif" {
 		frameCount = d.Frames
-		if fastPreview && frameCount > 10 {
-			frameCount = 10
+		if fastPreview && frameCount > 12 {
+			frameCount = 12
 		}
-		if frameCount > 16 {
-			frameCount = 16
+		if frameCount > 24 {
+			frameCount = 24
 		}
 		if frameCount < 6 {
 			frameCount = 6
@@ -119,7 +121,7 @@ func RenderSubXContext(ctx context.Context, fm *FontManager, req RenderRequest) 
 	}
 
 	if d.Animated || d.Format == "gif" {
-		delayCS := max(int(math.Round(100.0/float64(max(d.FPS, 6)))), 6)
+		delayCS := max(int(math.Round(100.0/float64(max(d.FPS, 4)))), 5)
 		data, outW, outH, outFrames, downgraded, err := EncodeGIFWithSizeCap(frames, delayCS, MaxCoverBytes)
 		if err != nil {
 			return nil, err
@@ -161,7 +163,9 @@ func renderSubXFrame(
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
 	scaleX := float64(w) / float64(DefaultCanvasWidth)
 	scaleY := float64(h) / float64(DefaultCanvasHeight)
+	animated := d.Animated || d.Format == "gif"
 	drift := math.Sin(phase * 2 * math.Pi)
+	driftCos := math.Cos(phase * 2 * math.Pi)
 
 	visibleLayer := func(kind string) bool {
 		if len(d.Layers) == 0 {
@@ -188,9 +192,12 @@ func renderSubXFrame(
 		case "background":
 			paintSubXBackground(dst, d, bgImg)
 		case "posters":
-			paintSubXPosters(dst, d, posters, w, h, scaleX, scaleY, drift)
+			paintSubXPosters(dst, d, posters, w, h, scaleX, scaleY, drift, driftCos, animated)
 		case "overlay":
 			ApplyOverlayScrim(dst, d.Overlay)
+			if animated {
+				applySubXLightingSweep(dst, d, phase)
+			}
 		case "badge":
 			if badgeText != "" {
 				tx := resolveCoord(d.Title.X, w)
@@ -272,7 +279,38 @@ func paintSubXBackground(dst *image.RGBA, d DesignSchema, bgImg *image.RGBA) {
 	}
 }
 
-func paintSubXPosters(dst *image.RGBA, d DesignSchema, posters []*image.RGBA, w, h int, scaleX, scaleY, drift float64) {
+// applySubXLightingSweep paints a smooth, looping diagonal studio sheen
+// across the canvas when SubX is rendered as an animated GIF.
+func applySubXLightingSweep(dst *image.RGBA, d DesignSchema, phase float64) {
+	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
+	if w == 0 || h == 0 {
+		return
+	}
+	accent := ParseHexColor(d.Badge.BgColor, color.NRGBA{129, 140, 248, 255})
+	sweepX := float64(w) * (-0.25 + 1.5*phase)
+	span := float64(w) * 0.16
+	for y := 0; y < h; y += 2 {
+		slant := float64(y) * 0.42
+		minX := max(int(sweepX-span-slant), 0)
+		maxX := min(int(sweepX+span-slant), w)
+		for x := minX; x < maxX; x++ {
+			dist := math.Abs(float64(x) + slant - sweepX)
+			k := 1.0 - dist/span
+			if k > 0 {
+				a := 0.13 * k * k
+				r := clampUint8(float64(accent.R)*0.45 + 255*0.55)
+				g := clampUint8(float64(accent.G)*0.45 + 255*0.55)
+				b := clampUint8(float64(accent.B)*0.45 + 255*0.55)
+				blendPixel(dst, x, y, r, g, b, a)
+				if y+1 < h {
+					blendPixel(dst, x, y+1, r, g, b, a)
+				}
+			}
+		}
+	}
+}
+
+func paintSubXPosters(dst *image.RGBA, d DesignSchema, posters []*image.RGBA, w, h int, scaleX, scaleY, drift, driftCos float64, animated bool) {
 	if len(posters) == 0 {
 		return
 	}
@@ -283,6 +321,10 @@ func paintSubXPosters(dst *image.RGBA, d DesignSchema, posters []*image.RGBA, w,
 	sc := p.Scale
 	op := p.Opacity
 	rot := p.Rotation
+	floatAmp := 1.0
+	if animated {
+		floatAmp = 1.65
+	}
 
 	switch d.Layout {
 	case "diagonal":
@@ -298,10 +340,10 @@ func paintSubXPosters(dst *image.RGBA, d DesignSchema, posters []*image.RGBA, w,
 		for c := 0; c < cols; c++ {
 			for r := 0; r < 2; r++ {
 				idx := (c*2 + r) % len(posters)
-				cx := float64(w)*0.54 + float64(c)*(float64(cardW)+gap) + float64(r)*24*scaleX + offX
-				cy := float64(h)*0.22 + float64(r)*(float64(cardH)+gap) + float64(c)*36*scaleY + offY + drift*float64(14*((c%2)*2-1))*scaleY
+				cx := float64(w)*0.54 + float64(c)*(float64(cardW)+gap) + float64(r)*24*scaleX + offX + driftCos*float64(8*((r%2)*2-1))*floatAmp*scaleX
+				cy := float64(h)*0.22 + float64(r)*(float64(cardH)+gap) + float64(c)*36*scaleY + offY + drift*float64(18*((c%2)*2-1))*floatAmp*scaleY
 				crop := SmartCrop(posters[idx], cardW, cardH, false)
-				CompositeCard(dst, crop, cx, cy, angle, 1.0, op, rad)
+				CompositeCard(dst, crop, cx, cy, angle+drift*1.6*floatAmp, 1.0, op, rad)
 			}
 		}
 
@@ -315,10 +357,10 @@ func paintSubXPosters(dst *image.RGBA, d DesignSchema, posters []*image.RGBA, w,
 		arcR := float64(h) * 0.65
 		for i := 0; i < n; i++ {
 			u := float64(i)/float64(max(n-1, 1)) - 0.5
-			deg := u*44.0 + rot*0.3 + drift*3.0
+			deg := u*44.0 + rot*0.3 + drift*5.5*floatAmp
 			radAng := deg * math.Pi / 180.0
 			cx := pivotX + math.Sin(radAng)*arcR
-			cy := pivotY - math.Cos(radAng)*arcR
+			cy := pivotY - math.Cos(radAng)*arcR + driftCos*6*floatAmp*scaleY
 			crop := SmartCrop(posters[i], cardW, cardH, false)
 			CompositeCard(dst, crop, cx, cy, deg, 1.0, op, rad)
 		}
@@ -329,10 +371,10 @@ func paintSubXPosters(dst *image.RGBA, d DesignSchema, posters []*image.RGBA, w,
 		cardW := int(float64(w) * 0.24 * sc)
 		cardH := int(float64(cardW) * 1.46)
 		for i := n - 1; i >= 0; i-- {
-			cx := float64(w)*0.64 + float64(i)*float64(w)*0.055 + offX + drift*float64(i+1)*4*scaleX
-			cy := float64(h)*0.52 - float64(i)*float64(h)*0.025 + offY
+			cx := float64(w)*0.64 + float64(i)*float64(w)*0.055 + offX + drift*float64(i+1)*7*floatAmp*scaleX
+			cy := float64(h)*0.52 - float64(i)*float64(h)*0.025 + offY + driftCos*float64(i+1)*4*floatAmp*scaleY
 			cardScale := 1.0 - float64(i)*0.08
-			deg := rot*0.5 + float64(i)*5.5
+			deg := rot*0.5 + float64(i)*5.5 + drift*1.8*floatAmp
 			crop := SmartCrop(posters[i], cardW, cardH, false)
 			CompositeCard(dst, crop, cx, cy, deg, cardScale, op*(1.0-float64(i)*0.12), rad)
 		}
@@ -343,10 +385,10 @@ func paintSubXPosters(dst *image.RGBA, d DesignSchema, posters []*image.RGBA, w,
 		cardH := int(float64(cardW) * 1.46)
 		if len(posters) > 1 {
 			back := SmartCrop(posters[1], cardW, cardH, false)
-			CompositeCard(dst, back, float64(w)*0.77+offX, float64(h)*0.50+offY, 6+drift*1.5, 0.86, op*0.52, rad)
+			CompositeCard(dst, back, float64(w)*0.77+offX+driftCos*12*floatAmp*scaleX, float64(h)*0.50+offY-drift*8*floatAmp*scaleY, 6+drift*3.2*floatAmp, 0.86, op*0.52, rad)
 		}
 		main := SmartCrop(posters[0], cardW, cardH, true)
-		CompositeCard(dst, main, float64(w)*0.71+offX, float64(h)*0.50+offY+drift*6*scaleY, rot*0.25, 1.0, op, rad)
+		CompositeCard(dst, main, float64(w)*0.71+offX-driftCos*8*floatAmp*scaleX, float64(h)*0.50+offY+drift*12*floatAmp*scaleY, rot*0.25+drift*1.6*floatAmp, 1.0, op, rad)
 
 	case "filmstrip":
 		// Vintage cinema filmstrip with sprocket perforations across right/center band.
@@ -355,7 +397,14 @@ func paintSubXPosters(dst *image.RGBA, d DesignSchema, posters []*image.RGBA, w,
 		FillRoundedRect(dst, int(float64(w)*0.40), stripY, int(float64(w)*0.62), stripH, 12, color.NRGBA{15, 15, 20, 235}, color.NRGBA{255, 255, 255, 35}, 2)
 		// Sprocket holes top & bottom.
 		holeW, holeH := max(int(24*scaleX), 10), max(int(16*scaleY), 7)
-		for hx := int(float64(w) * 0.42); hx < w-holeW; hx += int(46 * scaleX) {
+		holeShift := 0
+		if animated {
+			holeShift = int(drift * 16 * scaleX)
+		}
+		for hx := int(float64(w)*0.42) + holeShift; hx < w-holeW; hx += int(46 * scaleX) {
+			if hx < int(float64(w)*0.41) {
+				continue
+			}
 			FillRoundedRect(dst, hx, stripY+int(16*scaleY), holeW, holeH, 4, color.NRGBA{240, 240, 245, 140}, color.NRGBA{}, 0)
 			FillRoundedRect(dst, hx, stripY+stripH-int(32*scaleY), holeW, holeH, 4, color.NRGBA{240, 240, 245, 140}, color.NRGBA{}, 0)
 		}
@@ -364,8 +413,8 @@ func paintSubXPosters(dst *image.RGBA, d DesignSchema, posters []*image.RGBA, w,
 		cellW := int(float64(cellH) * 0.72 * sc)
 		gap := max(int(float64(p.Gap)*scaleX), 12)
 		for i := 0; i < n; i++ {
-			cx := float64(w)*0.44 + float64(cellW)/2 + float64(i)*(float64(cellW)+float64(gap)) + offX + drift*18*scaleX
-			cy := float64(stripY) + float64(stripH)/2
+			cx := float64(w)*0.44 + float64(cellW)/2 + float64(i)*(float64(cellW)+float64(gap)) + offX + drift*24*floatAmp*scaleX
+			cy := float64(stripY) + float64(stripH)/2 + driftCos*5*floatAmp*scaleY
 			crop := SmartCrop(posters[i], cellW, cellH, false)
 			CompositeCard(dst, crop, cx, cy, 0, 1.0, op, max(rad/2, 6))
 		}
@@ -373,8 +422,8 @@ func paintSubXPosters(dst *image.RGBA, d DesignSchema, posters []*image.RGBA, w,
 	case "spotlight":
 		// Dramatic radial glow spotlight behind centered-right hero + flanking posters.
 		accent := ParseHexColor(d.Badge.BgColor, color.NRGBA{245, 158, 11, 255})
-		cxGlow, cyGlow := float64(w)*0.70+offX, float64(h)*0.50+offY
-		maxR := float64(h) * 0.56
+		cxGlow, cyGlow := float64(w)*0.70+offX+driftCos*18*floatAmp*scaleX, float64(h)*0.50+offY+drift*12*floatAmp*scaleY
+		maxR := float64(h) * (0.56 + 0.05*drift*floatAmp)
 		for y := 0; y < h; y++ {
 			for x := int(float64(w) * 0.30); x < w; x++ {
 				dist := math.Hypot(float64(x)-cxGlow, float64(y)-cyGlow)
@@ -388,14 +437,14 @@ func paintSubXPosters(dst *image.RGBA, d DesignSchema, posters []*image.RGBA, w,
 		cardH := int(float64(cardW) * 1.46)
 		if len(posters) > 1 {
 			cL := SmartCrop(posters[1], cardW, cardH, false)
-			CompositeCard(dst, cL, cxGlow-float64(cardW)*0.76, cyGlow+16*scaleY, -10, 0.84, op*0.8, rad)
+			CompositeCard(dst, cL, cxGlow-float64(cardW)*0.76, cyGlow+16*scaleY-drift*10*floatAmp*scaleY, -10+drift*2.2*floatAmp, 0.84, op*0.8, rad)
 		}
 		if len(posters) > 2 {
 			cR := SmartCrop(posters[2], cardW, cardH, false)
-			CompositeCard(dst, cR, cxGlow+float64(cardW)*0.76, cyGlow+16*scaleY, 10, 0.84, op*0.8, rad)
+			CompositeCard(dst, cR, cxGlow+float64(cardW)*0.76, cyGlow+16*scaleY+drift*10*floatAmp*scaleY, 10-drift*2.2*floatAmp, 0.84, op*0.8, rad)
 		}
 		hero := SmartCrop(posters[0], cardW, cardH, true)
-		CompositeCard(dst, hero, cxGlow, cyGlow+drift*6*scaleY, rot*0.2, 1.04, op, rad)
+		CompositeCard(dst, hero, cxGlow, cyGlow+drift*10*floatAmp*scaleY, rot*0.2+driftCos*1.8*floatAmp, 1.04, op, rad)
 
 	case "banner":
 		// Widescreen top triptych banner with crisp bottom editorial bar.
@@ -404,8 +453,9 @@ func paintSubXPosters(dst *image.RGBA, d DesignSchema, posters []*image.RGBA, w,
 		gap := max(int(float64(p.Gap)*scaleX*0.6), 8)
 		slotW := (w - gap*(n+1)) / n
 		for i := 0; i < n; i++ {
-			x := gap + i*(slotW+gap) + int(offX*0.3)
-			y := gap + int(offY*0.3) + int(drift*4*scaleY)
+			dirSign := float64((i%2)*2 - 1)
+			x := gap + i*(slotW+gap) + int(offX*0.3) + int(driftCos*8*dirSign*floatAmp*scaleX)
+			y := gap + int(offY*0.3) + int(drift*12*dirSign*floatAmp*scaleY)
 			crop := SmartCrop(posters[i], slotW, bandH, false)
 			rounded := RoundCardImage(crop, max(rad, 12), op)
 			draw.Draw(dst, image.Rect(x, y, x+slotW, y+bandH), rounded, image.Point{}, draw.Over)
@@ -430,10 +480,10 @@ func paintSubXPosters(dst *image.RGBA, d DesignSchema, posters []*image.RGBA, w,
 			colOffset := float64(c%2) * float64(cardH) * 0.22
 			for r := 0; r < rows; r++ {
 				idx := (c*rows + r) % len(posters)
-				cx := originX + float64(c)*(float64(cardW)+gap)
-				cy := originY + colOffset + float64(r)*(float64(cardH)+gap) + drift*float64(10*((c%2)*2-1))*scaleY
+				cx := originX + float64(c)*(float64(cardW)+gap) + driftCos*float64(8*((r%2)*2-1))*floatAmp*scaleX
+				cy := originY + colOffset + float64(r)*(float64(cardH)+gap) + drift*float64(16*((c%2)*2-1))*floatAmp*scaleY
 				crop := SmartCrop(posters[idx], cardW, cardH, false)
-				CompositeCard(dst, crop, cx, cy, rot, 1.0, op, rad)
+				CompositeCard(dst, crop, cx, cy, rot+drift*1.4*floatAmp, 1.0, op, rad)
 			}
 		}
 	}
