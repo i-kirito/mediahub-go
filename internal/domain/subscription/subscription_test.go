@@ -1345,3 +1345,181 @@ func TestP1_5_MPBaseURLValidationNoRedirectLeakAndProxyRedaction(t *testing.T) {
 		t.Fatalf("expected redacted proxy URI, got: %s", redacted.Error())
 	}
 }
+
+type stubChartProvider struct {
+	sourceKey string
+	items     []ChartItem
+}
+
+func (p *stubChartProvider) Name() string { return "stub" }
+
+func (p *stubChartProvider) Supports(sourceKey string) bool { return sourceKey == p.sourceKey }
+
+func (p *stubChartProvider) Fetch(_ context.Context, _ string, _ int) ([]ChartItem, error) {
+	return p.items, nil
+}
+
+func TestPopularEngine_TMDBEnrichmentPrefersTMDBPosterOverExternalURL(t *testing.T) {
+	doubanPoster := "https://img3.doubanio.com/view/photo/s_ratio_poster/public/p2912345678.jpg"
+	bgmPoster := "https://lain.bgm.tv/pic/cover/l/8f/2a/123456_AbCdE.jpg"
+
+	prov := &stubChartProvider{
+		sourceKey: "douban_movie",
+		items: []ChartItem{
+			{
+				Source:     "douban_movie",
+				MediaType:  "movie",
+				Title:      "有TMDB海报的豆瓣片",
+				Year:       2026,
+				Rating:     8.5,
+				PosterPath: doubanPoster,
+			},
+			{
+				Source:     "douban_movie",
+				MediaType:  "movie",
+				Title:      "无TMDB海报的外部片",
+				Year:       2026,
+				Rating:     8.2,
+				PosterPath: bgmPoster,
+			},
+			{
+				Source:     "douban_movie",
+				MediaType:  "movie",
+				Title:      "空海报匹配TMDB片",
+				Year:       2026,
+				Rating:     8.0,
+				PosterPath: "",
+			},
+		},
+	}
+	resolver := &stubTMDBResolver{
+		matches: map[string]*TMDBMetadataMatch{
+			"有TMDB海报的豆瓣片": {
+				TMDBID:     700001,
+				MediaType:  "movie",
+				Year:       2026,
+				PosterPath: "/tmdbPreferredPoster1.jpg",
+			},
+			"无TMDB海报的外部片": {
+				TMDBID:     700002,
+				MediaType:  "movie",
+				Year:       2026,
+				PosterPath: "",
+			},
+			"空海报匹配TMDB片": {
+				TMDBID:     700003,
+				MediaType:  "movie",
+				Year:       2026,
+				PosterPath: "/tmdbFilledPoster3.jpg",
+			},
+		},
+	}
+
+	svc, _, _ := newTestService(t, WithChartProviders(prov), WithTMDBResolver(resolver))
+	ctx := context.Background()
+	_, err := svc.UpdatePopularConfig(ctx, PopularConfig{
+		Enabled:      true,
+		MaxAddPerRun: 10,
+		Sources: PopularSourcesConfig{
+			DoubanMovie: PopularSourceConfig{Enabled: true, MaxItems: 10},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdatePopularConfig: %v", err)
+	}
+
+	dryRun := false
+	run, err := svc.RunPopularOnce(ctx, PopularRunRequest{DryRun: &dryRun})
+	if err != nil {
+		t.Fatalf("RunPopularOnce: %v", err)
+	}
+	if run.AddedCount != 3 {
+		t.Fatalf("expected 3 added items, got %+v", run)
+	}
+
+	listed, err := svc.ListContents(ctx, ContentFilter{PageSize: 20})
+	if err != nil {
+		t.Fatalf("ListContents: %v", err)
+	}
+	byTitle := map[string]ContentSubscription{}
+	for _, it := range listed.Items {
+		byTitle[it.Title] = it
+	}
+	if got := byTitle["有TMDB海报的豆瓣片"].PosterPath; got != "/tmdbPreferredPoster1.jpg" {
+		t.Fatalf("expected TMDB poster to override Douban external URL, got %q", got)
+	}
+	if got := byTitle["无TMDB海报的外部片"].PosterPath; got != bgmPoster {
+		t.Fatalf("expected original external URL retained when TMDB match has no poster, got %q", got)
+	}
+	if got := byTitle["空海报匹配TMDB片"].PosterPath; got != "/tmdbFilledPoster3.jpg" {
+		t.Fatalf("expected TMDB poster filled for empty poster, got %q", got)
+	}
+}
+
+func TestBangumiChartProvider_NormalizesHTTPPosterURL(t *testing.T) {
+	bgmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			{
+				"items": []map[string]any{
+					{
+						"id":       1,
+						"name":     "Anime A",
+						"name_cn":  "番剧HTTP升级",
+						"air_date": "2026-04-01",
+						"images": map[string]any{
+							"large": "http://lain.bgm.tv/pic/cover/l/44/89/707667_JL0l8.jpg",
+						},
+					},
+					{
+						"id":       2,
+						"name":     "Anime B",
+						"name_cn":  "番剧端口80升级",
+						"air_date": "2026-04-02",
+						"images": map[string]any{
+							"common": "http://LAIN.BGM.TV:80/pic/cover/c/0a/ff/998877_xy-1.jpg",
+						},
+					},
+					{
+						"id":       3,
+						"name":     "Anime C",
+						"name_cn":  "番剧非80端口不误改",
+						"air_date": "2026-04-03",
+						"images": map[string]any{
+							"large": "http://lain.bgm.tv:8080/pic/cover/l/8f/2a/123456_AbCdE.jpg",
+						},
+					},
+					{
+						"id":       4,
+						"name":     "Anime D",
+						"name_cn":  "番剧非白名单域名不误改",
+						"air_date": "2026-04-04",
+						"images": map[string]any{
+							"medium": "http://evil.example/pic/cover/l/8f/2a/123456_AbCdE.jpg",
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer bgmSrv.Close()
+
+	prov := &BangumiChartProvider{BaseURL: bgmSrv.URL, HTTPClient: bgmSrv.Client()}
+	items, err := prov.Fetch(context.Background(), "bangumi_calendar", 10)
+	if err != nil {
+		t.Fatalf("BangumiChartProvider.Fetch: %v", err)
+	}
+	if len(items) != 4 {
+		t.Fatalf("expected 4 items, got %d", len(items))
+	}
+	wantPosters := []string{
+		"https://lain.bgm.tv/pic/cover/l/44/89/707667_JL0l8.jpg",
+		"https://lain.bgm.tv/pic/cover/c/0a/ff/998877_xy-1.jpg",
+		"http://lain.bgm.tv:8080/pic/cover/l/8f/2a/123456_AbCdE.jpg",
+		"http://evil.example/pic/cover/l/8f/2a/123456_AbCdE.jpg",
+	}
+	for i, want := range wantPosters {
+		if items[i].PosterPath != want {
+			t.Fatalf("item[%d] (%s) PosterPath = %q, want %q", i, items[i].Title, items[i].PosterPath, want)
+		}
+	}
+}

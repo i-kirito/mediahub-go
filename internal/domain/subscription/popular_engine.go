@@ -11,6 +11,18 @@ import (
 
 var popularCronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
 
+func isTMDBPosterPath(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	if strings.HasPrefix(s, "/") {
+		return true
+	}
+	lower := strings.ToLower(s)
+	return strings.HasPrefix(lower, "https://image.tmdb.org/") || strings.HasPrefix(lower, "https://image.tmdb.org:443/")
+}
+
 // ValidatePopularCronExpr validates a standard 5-field cron expression for popular scheduling.
 func ValidatePopularCronExpr(expr string) error {
 	trimmed := strings.TrimSpace(expr)
@@ -147,8 +159,8 @@ func (s *Service) RunPopularOnce(ctx context.Context, req PopularRunRequest) (*P
 					if ci.Year == 0 && match.Year > 0 {
 						ci.Year = match.Year
 					}
-					if ci.PosterPath == "" {
-						ci.PosterPath = match.PosterPath
+					if mp := strings.TrimSpace(match.PosterPath); mp != "" && (strings.TrimSpace(ci.PosterPath) == "" || !isTMDBPosterPath(ci.PosterPath)) {
+						ci.PosterPath = mp
 					}
 					if ci.Overview == "" {
 						ci.Overview = match.Overview

@@ -239,3 +239,92 @@ test('dashboard.css bento responsive rules prevent bar overflow and narrow-card 
   assert.match(block470, /\.dash-dl-bar\s*\{[^}]*height:\s*auto\s*;/);
   assert.match(block470, /\.dash-dl-bar\s*\{[^}]*flex-wrap:\s*wrap\s*;/);
 });
+
+test('fetchSubscriptionsOverview renders TMDB via tmdb_poster and Douban/Bangumi via external_poster', async () => {
+  const elements = {};
+  for (const id of [
+    'subs-overview-list', 'subs-kpi-active', 'subs-kpi-total',
+    'subs-kpi-split', 'subs-kpi-sites', 'subs-kpi-sites-tile', 'subs-pt-pill', 'subs-gap-pill',
+  ]) {
+    const classes = new Set();
+    elements[id] = {
+      id,
+      textContent: '',
+      innerHTML: '',
+      className: '',
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        contains(c) { return classes.has(c); },
+        toggle(c, force) { if (force === undefined) { classes.has(c) ? classes.delete(c) : classes.add(c); } else if (force) classes.add(c); else classes.delete(c); },
+      },
+    };
+  }
+
+  const doubanURL = 'https://img3.doubanio.com/view/photo/s_ratio_poster/public/p2912345678.jpg';
+  const bgmURL = 'https://lain.bgm.tv/pic/cover/l/8f/2a/123456_AbCdE.jpg';
+
+  const mockData = {
+    active: 4, total: 4, movies: 2, tv: 2,
+    pt_sites_enabled: 1, pt_sites_total: 1,
+    pt_rss_enabled: true, pt_dry_run: false,
+    subscriptions: [
+      { id: 1, title: '夜店小子', media_type: 'movie', year: 2026, poster_path: doubanURL },
+      { id: 2, title: '罗摩衍那', media_type: 'tv', season: 1, year: 2026, poster_path: bgmURL },
+      { id: 3, title: 'TMDB电影', media_type: 'movie', year: 2025, poster_path: '/tmdbPoster99.jpg' },
+      { id: 4, title: '异常HTTP', media_type: 'movie', year: 2025, poster_path: 'http://evil.example/bad.jpg' },
+    ],
+    pt_pushes: [],
+  };
+
+  const widgetsCode = fs.readFileSync(path.join(__dirname, '../static/js/dashboard/widgets.js'), 'utf8');
+  const utilsCode = fs.readFileSync(path.join(__dirname, '../static/js/dashboard/utils.js'), 'utf8');
+  const embyLinksCode = fs.readFileSync(path.join(__dirname, '../static/js/emby-links.js'), 'utf8');
+  const detailsCode = fs.readFileSync(path.join(__dirname, '../static/js/dashboard/details.js'), 'utf8');
+  const indexTpl = fs.readFileSync(path.join(__dirname, '../templates/index.html'), 'utf8');
+
+  const testCtx = {
+    console,
+    URL,
+    URLSearchParams,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    requestAnimationFrame: fn => fn(),
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    location: { origin: 'https://hub.example.com', hostname: 'hub.example.com', pathname: '/', search: '' },
+    document: {
+      hidden: false,
+      getElementById: id => elements[id] || null,
+      createElement: () => ({ style: {}, dataset: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {} }),
+      createTextNode: text => ({ text }),
+      body: { appendChild() {} },
+    },
+    getDashboardSignal: () => undefined,
+    autoFitPosterGrid() {},
+    autoFitLibraryHeight() {},
+    showToast() {},
+    async fetch() {
+      return { ok: true, status: 200, json: async () => ({ status: 'success', data: mockData }) };
+    },
+  };
+  testCtx.window = testCtx;
+  vm.createContext(testCtx);
+  vm.runInContext(embyLinksCode, testCtx);
+  vm.runInContext(utilsCode, testCtx);
+  vm.runInContext(widgetsCode, testCtx);
+
+  await testCtx.fetchSubscriptionsOverview();
+  const html = elements['subs-overview-list'].innerHTML;
+
+  assert.ok(html.includes(`src="/api/proxy/external_poster?url=${encodeURIComponent(doubanURL)}"`), 'expected Douban poster to use external_poster proxy');
+  assert.ok(html.includes(`src="/api/proxy/external_poster?url=${encodeURIComponent(bgmURL)}"`), 'expected Bangumi poster to use external_poster proxy');
+  assert.ok(html.includes('src="/api/proxy/tmdb_poster?path=%2FtmdbPoster99.jpg&amp;size=w185"'), 'expected TMDB poster to use tmdb_poster proxy with escaped ampersand');
+  assert.equal(html.includes('evil.example'), false, 'expected non-https external poster dropped');
+  assert.equal((html.match(/<img\b/g) || []).length, 3, 'expected exactly 3 img tags rendered');
+
+  // details.js must also route https:// to /api/proxy/external_poster
+  assert.match(detailsCode, /\/api\/proxy\/external_poster\?url=/);
+  // index.html bumps cache version for widgets.js and details.js
+  assert.match(indexTpl, /widgets\.js\?v=\{\{\s*asset_version\s*\}\}-20261225-recentv7-20261229-extposter/);
+  assert.match(indexTpl, /details\.js\?v=\{\{\s*asset_version\s*\}\}-20261229-extposter/);
+});

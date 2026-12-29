@@ -80,6 +80,16 @@ func normalizeDashboardTMDBPosterPath(raw string) string {
 	return normalizeExt(filePath)
 }
 
+func normalizeDashboardPosterPath(raw string) string {
+	if tmdbPath := normalizeDashboardTMDBPosterPath(raw); tmdbPath != "" {
+		return tmdbPath
+	}
+	if extURL, _, _, ok := normalizeExternalPosterURL(raw); ok {
+		return extURL
+	}
+	return ""
+}
+
 type dashboardSubItem struct {
 	ID                 int64  `json:"id"`
 	Title              string `json:"title"`
@@ -304,7 +314,7 @@ func (h *dashboardOverviewHandler) handleSubscriptions(w http.ResponseWriter, r 
 					&item.TotalEpisodes,
 					&downloadedJSON,
 				); scanErr == nil {
-					item.PosterPath = normalizeDashboardTMDBPosterPath(rawPoster)
+					item.PosterPath = normalizeDashboardPosterPath(rawPoster)
 					if trimmed := strings.TrimSpace(downloadedJSON); trimmed != "" {
 						var eps []any
 						if json.Unmarshal([]byte(trimmed), &eps) == nil {

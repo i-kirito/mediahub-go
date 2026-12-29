@@ -572,7 +572,7 @@ test('Subscription Center template, CSS and layout sidebar entry exist with 5 ta
   assert.equal(js.includes(retiredApi), false, 'retired automation API must be absent from JS');
   assert.doesNotMatch(js, /['"`]\/automation\//);
 
-  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v5/);
+  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v6/);
   assert.doesNotMatch(tpl, /\/api\/download-center/);
   assert.match(css, /var\(--ra-card\)/);
   assert.match(css, /var\(--ra-subtle\)/);
@@ -4130,4 +4130,133 @@ test('Tab 2 adaptive rule templates Bento grid & rule sandbox removal regression
   assert.equal(elements['sc-templates-count'].textContent, '共 0 个');
   assert.match(elements['sc-templates-list'].innerHTML, /class="sc-tpl-empty py-8 text-center sc-muted text-\[13px\]"/);
   assert.match(elements['sc-templates-list'].innerHTML, /暂无规则模板/);
+});
+
+test('External poster whitelist (Douban & Bangumi) & proxy URL routing in subscriptions.js', async () => {
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+  const elements = {
+    'sc-root': makeElement('sc-root'),
+    'sc-contents-grid': makeElement('sc-contents-grid'),
+    'sc-contents-tbody': makeElement('sc-contents-tbody'),
+    'sc-contents-page-info': makeElement('sc-contents-page-info'),
+  };
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast() {},
+    document: {
+      readyState: 'loading',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    async fetch() {
+      return { ok: true, json: async () => ({ status: 'success', data: { items: [], total: 0, stats: {} } }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+
+  const sc = ctx.SubscriptionCenter;
+  assert.equal(typeof sc.normalizePosterPath, 'function');
+  assert.equal(typeof sc.normalizeExternalPosterURL, 'function');
+  assert.equal(typeof sc.posterProxyURL, 'function');
+
+  // 1. Existing TMDB normalizePosterPath remains unchanged
+  assert.equal(sc.normalizePosterPath('/AbCd_1234.JPG'), '/AbCd_1234.jpg');
+  assert.equal(sc.normalizePosterPath('https://image.tmdb.org/t/p/w500/kyeqWdyUXW608qlYkRqosgbbJyK.jpg'), '/kyeqWdyUXW608qlYkRqosgbbJyK.jpg');
+  assert.equal(sc.normalizePosterPath('https://img3.doubanio.com/view/photo/s_ratio_poster/public/p2912345678.jpg'), '');
+
+  // 2. Valid Douban (img3/img9, .jpg/.webp, :443) and Bangumi (lain.bgm.tv https & http upgraded to https)
+  const doubanJpg = 'https://img3.doubanio.com/view/photo/s_ratio_poster/public/p2912345678.jpg';
+  const doubanWebp = 'https://img9.doubanio.com/view/photo/l/public/p2987654321.webp';
+  const douban443 = 'https://IMG3.DOUBANIO.COM:443/view/photo/s_ratio_poster/public/p2912345678.JPG';
+  const bgmJpg = 'https://lain.bgm.tv/pic/cover/l/8f/2a/123456_AbCdE.jpg';
+  const bgmPng = 'https://LAIN.BGM.TV:443/pic/cover/c/0a/ff/654321_xy.png';
+  const bgmHttpJpg = 'http://lain.bgm.tv/pic/cover/l/8f/2a/123456_AbCdE.jpg';
+  const bgmHttpPort80Png = 'http://LAIN.BGM.TV:80/pic/cover/c/0a/ff/654321_xy.png';
+
+  assert.equal(sc.normalizeExternalPosterURL(doubanJpg), doubanJpg);
+  assert.equal(sc.normalizeExternalPosterURL(doubanWebp), doubanWebp);
+  assert.equal(sc.normalizeExternalPosterURL(douban443), 'https://img3.doubanio.com/view/photo/s_ratio_poster/public/p2912345678.JPG');
+  assert.equal(sc.normalizeExternalPosterURL(bgmJpg), bgmJpg);
+  assert.equal(sc.normalizeExternalPosterURL(bgmPng), 'https://lain.bgm.tv/pic/cover/c/0a/ff/654321_xy.png');
+  assert.equal(sc.normalizeExternalPosterURL(bgmHttpJpg), bgmJpg);
+  assert.equal(sc.normalizeExternalPosterURL(bgmHttpPort80Png), 'https://lain.bgm.tv/pic/cover/c/0a/ff/654321_xy.png');
+
+  // 3. Rejects malicious domains, non-Bangumi HTTP, mismatched ports, userinfo, query, fragment, traversal, double slash, backslash, percent-encoding
+  const badExternal = [
+    '',
+    'http://img3.doubanio.com/view/photo/s_ratio_poster/public/p2912345678.jpg',
+    'http://lain.bgm.tv:443/pic/cover/l/8f/2a/123456_AbCdE.jpg',
+    'http://lain.bgm.tv:8080/pic/cover/l/8f/2a/123456_AbCdE.jpg',
+    'https://lain.bgm.tv:80/pic/cover/l/8f/2a/123456_AbCdE.jpg',
+    'https://evil.example/view/photo/s_ratio_poster/public/p2912345678.jpg',
+    'https://img0.doubanio.com/view/photo/s_ratio_poster/public/p2912345678.jpg',
+    'https://img10.doubanio.com/view/photo/s_ratio_poster/public/p2912345678.jpg',
+    'https://img3.doubanio.com.evil.example/view/photo/s_ratio_poster/public/p2912345678.jpg',
+    'https://user:pass@img3.doubanio.com/view/photo/s_ratio_poster/public/p2912345678.jpg',
+    'https://img3.doubanio.com/view/photo/s_ratio_poster/public/p2912345678.jpg?x=1',
+    'https://lain.bgm.tv/pic/cover/l/8f/2a/123456_AbCdE.jpg#top',
+    'https://img3.doubanio.com/view/photo/s_ratio_poster/public/../public/p2912345678.jpg',
+    'https://img3.doubanio.com/view/photo//s_ratio_poster/public/p2912345678.jpg',
+    'https://img3.doubanio.com/view/photo/s_ratio_poster/public\\p2912345678.jpg',
+    'https://img3.doubanio.com:8443/view/photo/s_ratio_poster/public/p2912345678.jpg',
+    'https://lain.bgm.tv:/pic/cover/l/8f/2a/123456_AbCdE.jpg',
+    'https://img3.doubanio.com/view/photo/s_ratio_poster/public/%702912345678.jpg',
+    'https://img3.doubanio.com/view/photo/s_ratio_poster/public/p2912345678.svg',
+    'https://lain.bgm.tv/pic/cover/x/8f/2a/123456_AbCdE.jpg',
+    'https://image.tmdb.org/t/p/w185/abcDEF1234.jpg',
+  ];
+  for (const bad of badExternal) {
+    assert.equal(sc.normalizeExternalPosterURL(bad), '', `expected reject for ${bad}`);
+  }
+
+  // 4. posterProxyURL routes TMDB -> /api/proxy/tmdb_poster and Douban/Bangumi -> /api/proxy/external_poster
+  assert.equal(
+    sc.posterProxyURL('/abcDEF1234.jpg', 'w185'),
+    '/api/proxy/tmdb_poster?path=%2FabcDEF1234.jpg&size=w185'
+  );
+  assert.equal(
+    sc.posterProxyURL(doubanJpg, 'w185'),
+    '/api/proxy/external_poster?url=' + encodeURIComponent(doubanJpg)
+  );
+  assert.equal(
+    sc.posterProxyURL(bgmJpg, 'w185'),
+    '/api/proxy/external_poster?url=' + encodeURIComponent(bgmJpg)
+  );
+  assert.equal(
+    sc.posterProxyURL(bgmHttpJpg, 'w185'),
+    '/api/proxy/external_poster?url=' + encodeURIComponent(bgmJpg)
+  );
+  assert.equal(
+    sc.posterProxyURL(bgmHttpPort80Png, 'w185'),
+    '/api/proxy/external_poster?url=' + encodeURIComponent('https://lain.bgm.tv/pic/cover/c/0a/ff/654321_xy.png')
+  );
+  assert.equal(sc.posterProxyURL('https://evil.example/a.jpg', 'w185'), '');
+
+  // 5. renderContentsGrid & renderContentsTable emit external_poster proxy URLs for Douban/Bangumi and omit unsafe URLs
+  sc.state.contents = [
+    { id: 1, title: '夜店小子', media_type: 'movie', year: 2026, poster_path: doubanJpg, source_tag: 'popular', enabled: true, status: 'active' },
+    { id: 2, title: '墨', media_type: 'tv', year: 2026, season: 1, poster_path: bgmJpg, source_tag: 'popular', enabled: true, status: 'active' },
+    { id: 3, title: 'TMDB影片', media_type: 'movie', year: 2026, poster_path: '/tmdbPoster99.jpg', source_tag: 'manual', enabled: true, status: 'active' },
+    { id: 4, title: '非法海报', media_type: 'movie', year: 2026, poster_path: 'http://evil.example/x.jpg', source_tag: 'manual', enabled: true, status: 'active' },
+  ];
+  sc.state.total = 4;
+  sc.renderContentsGrid();
+  sc.renderContentsTable();
+
+  const gridHTML = elements['sc-contents-grid'].innerHTML;
+  const tbodyHTML = elements['sc-contents-tbody'].innerHTML;
+  assert.ok(gridHTML.includes('/api/proxy/external_poster?url=' + encodeURIComponent(doubanJpg)));
+  assert.ok(gridHTML.includes('/api/proxy/external_poster?url=' + encodeURIComponent(bgmJpg)));
+  assert.ok(gridHTML.includes('/api/proxy/tmdb_poster?path=%2FtmdbPoster99.jpg&amp;size=w185'));
+  assert.equal(gridHTML.includes('evil.example'), false);
+
+  assert.ok(tbodyHTML.includes('/api/proxy/external_poster?url=' + encodeURIComponent(doubanJpg)));
+  assert.ok(tbodyHTML.includes('/api/proxy/external_poster?url=' + encodeURIComponent(bgmJpg)));
+  assert.ok(tbodyHTML.includes('/api/proxy/tmdb_poster?path=%2FtmdbPoster99.jpg&amp;size=w185'));
+  assert.equal(tbodyHTML.includes('evil.example'), false);
 });

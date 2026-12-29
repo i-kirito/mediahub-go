@@ -824,3 +824,66 @@ func TestDashboardSubscriptions_PosterAndEpisodes(t *testing.T) {
 		t.Fatalf("expected invalid poster dropped and malformed json tolerated, got %+v", third)
 	}
 }
+
+func TestDashboardSubscriptions_ExternalPostersAllowedAndUnsafeDropped(t *testing.T) {
+	env := newDashboardOverviewTestEnv(t, true)
+	w := env.dbMgr.MediaHub.Writer
+
+	doubanPoster := "https://img3.doubanio.com/view/photo/s_ratio_poster/public/p2912345678.jpg"
+	bgmPoster := "https://lain.bgm.tv/pic/cover/l/8f/2a/123456_AbCdE.jpg"
+	bgmHTTPPoster := "http://lain.bgm.tv/pic/cover/l/44/89/707667_JL0l8.jpg"
+	bgmHTTPSCanonical := "https://lain.bgm.tv/pic/cover/l/44/89/707667_JL0l8.jpg"
+
+	rows := []struct {
+		title     string
+		mediaType string
+		poster    string
+		updatedAt string
+	}{
+		{"夜店小子", "movie", doubanPoster, "2026-12-28T12:05:00Z"},
+		{"轻音少女", "tv", bgmPoster, "2026-12-28T12:04:00Z"},
+		{"存量HTTP番剧", "tv", bgmHTTPPoster, "2026-12-28T12:03:00Z"},
+		{"TMDB剧集", "tv", "https://image.tmdb.org/t/p/w500/tmdbOk1234.jpg", "2026-12-28T12:02:00Z"},
+		{"恶意链接", "movie", "https://img3.doubanio.com/view/photo/s_ratio_poster/public/p2912345678.jpg?x=1", "2026-12-28T12:01:00Z"},
+	}
+	for _, row := range rows {
+		if _, err := w.Exec(`
+			INSERT INTO content_subscriptions (
+				title, media_type, tmdb_id, year, season, poster_path,
+				total_episodes, downloaded_episodes_json, source_tag, enabled, status, created_at, updated_at
+			) VALUES (?, ?, 0, 2026, 0, ?, 0, '[]', 'popular', 1, 'active', ?, ?)
+		`, row.title, row.mediaType, row.poster, row.updatedAt, row.updatedAt); err != nil {
+			t.Fatalf("seed sub %s: %v", row.title, err)
+		}
+	}
+
+	rec := env.doAdminGet("/api/dashboard/subscriptions")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Status string                     `json:"status"`
+		Data   dashboardSubscriptionsData `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(resp.Data.Subscriptions) != 5 {
+		t.Fatalf("expected 5 subscriptions, got %d", len(resp.Data.Subscriptions))
+	}
+	if resp.Data.Subscriptions[0].PosterPath != doubanPoster {
+		t.Fatalf("expected douban poster preserved, got %q", resp.Data.Subscriptions[0].PosterPath)
+	}
+	if resp.Data.Subscriptions[1].PosterPath != bgmPoster {
+		t.Fatalf("expected bangumi poster preserved, got %q", resp.Data.Subscriptions[1].PosterPath)
+	}
+	if resp.Data.Subscriptions[2].PosterPath != bgmHTTPSCanonical {
+		t.Fatalf("expected legacy http bangumi poster upgraded to %q, got %q", bgmHTTPSCanonical, resp.Data.Subscriptions[2].PosterPath)
+	}
+	if resp.Data.Subscriptions[3].PosterPath != "/tmdbOk1234.jpg" {
+		t.Fatalf("expected tmdb poster normalized, got %q", resp.Data.Subscriptions[3].PosterPath)
+	}
+	if resp.Data.Subscriptions[4].PosterPath != "" {
+		t.Fatalf("expected unsafe query poster dropped, got %q", resp.Data.Subscriptions[4].PosterPath)
+	}
+}
