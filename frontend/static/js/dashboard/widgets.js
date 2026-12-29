@@ -310,8 +310,14 @@ async function fetchSubscriptionsOverview() {
                 if (totalEps > 0) metaParts.push(`${dlEps}/${totalEps}`);
 
                 const posterPath = typeof item.poster_path === 'string' ? item.poster_path.trim() : '';
-                const posterImg = posterPath
-                    ? `<img src="/api/proxy/tmdb_poster?path=${encodeURIComponent(posterPath)}&size=w185" loading="lazy" decoding="async" alt="" onerror="this.remove()">`
+                let posterSrc = '';
+                if (posterPath.startsWith('/')) {
+                    posterSrc = `/api/proxy/tmdb_poster?path=${encodeURIComponent(posterPath)}&size=w185`;
+                } else if (posterPath.startsWith('https://')) {
+                    posterSrc = `/api/proxy/external_poster?url=${encodeURIComponent(posterPath)}`;
+                }
+                const posterImg = posterSrc
+                    ? `<img src="${escapeHtml(posterSrc)}" loading="lazy" decoding="async" alt="" onerror="this.remove()">`
                     : '';
                 const titleText = item.title || '未命名订阅';
 

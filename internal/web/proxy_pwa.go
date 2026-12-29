@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"encoding/binary"
@@ -57,6 +58,10 @@ const (
 	// mediaHubUserAgent identifies MediaHub-Go to media servers / image hosts;
 	// Go's default Go-http-client UA is blocked by FBZ client admission rules.
 	mediaHubUserAgent = "MediaHub-Go/2.1.0"
+	// externalPosterBrowserUserAgent is sent to allowlisted external poster hosts
+	// (such as Douban CDN) that reject non-browser user agents with HTTP 418.
+	externalPosterBrowserUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+	doubanPosterReferer            = "https://movie.douban.com/"
 	// fbzAvatarMissTTL caches explicit FBZ 404 avatar misses briefly so repeated
 	// user list renders do not re-hit FBZ for accounts without custom avatars.
 	fbzAvatarMissTTL     = 60 * time.Second
@@ -64,10 +69,13 @@ const (
 )
 
 var (
-	safeEmbyIDRe    = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
-	safePWAIconIDRe = regexp.MustCompile(`^custom_icon_[A-Za-z0-9_-]{1,64}$`)
-	safePWAFileRe   = regexp.MustCompile(`^custom_icon_[A-Za-z0-9_-]{1,64}\.png$`)
-	allowedImgTypes = map[string]string{
+	safeEmbyIDRe            = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
+	safePWAIconIDRe         = regexp.MustCompile(`^custom_icon_[A-Za-z0-9_-]{1,64}$`)
+	safePWAFileRe           = regexp.MustCompile(`^custom_icon_[A-Za-z0-9_-]{1,64}\.png$`)
+	safeDoubanPosterHostRe  = regexp.MustCompile(`^img[1-9]\.doubanio\.com$`)
+	safeDoubanPosterPathRe  = regexp.MustCompile(`(?i)^/view/photo/[A-Za-z0-9_-]{1,40}/public/p[0-9]{4,16}\.(jpg|jpeg|png|webp)$`)
+	safeBangumiPosterPathRe = regexp.MustCompile(`(?i)^/pic/cover/[lcmsg]/[0-9a-f]{2}/[0-9a-f]{2}/[A-Za-z0-9_-]{4,80}\.(jpg|jpeg|png|webp)$`)
+	allowedImgTypes         = map[string]string{
 		"primary":  "Primary",
 		"backdrop": "Backdrop",
 		"thumb":    "Thumb",
@@ -335,11 +343,48 @@ func (h *proxyPWAHandler) mountPublicRoutes(r chi.Router) {
 func (h *proxyPWAHandler) mountAdminRoutes(admin chi.Router) {
 	admin.Get("/api/library/open/{item_id}", h.handleLibraryOpen)
 	admin.Get("/api/proxy/tmdb_poster", h.handleProxyTMDBPoster)
+	admin.Get("/api/proxy/external_poster", h.handleProxyExternalPoster)
 	admin.Post("/api/proxy/clear_cache", h.handleClearProxyCache)
 	admin.Post("/api/pwa/set_default_icon", h.handlePWASetDefaultIcon)
 	admin.Post("/api/pwa/set_app_name", h.handlePWASetAppName)
 	admin.Post("/api/pwa/upload_icon", h.handlePWAUploadIcon)
 	admin.Delete("/api/pwa/delete_icon/{icon_id}", h.handlePWADeleteIcon)
+}
+
+func normalizeExternalPosterURL(raw string) (canonicalURL, referer, userAgent string, ok bool) {
+	s := strings.TrimSpace(raw)
+	if !strings.HasPrefix(s, "https://") {
+		return "", "", "", false
+	}
+	if strings.ContainsAny(s, "?#\\@% \t\r\n") {
+		return "", "", "", false
+	}
+	afterScheme := strings.TrimPrefix(s, "https://")
+	if afterScheme == "" || strings.Contains(afterScheme, "//") || strings.Contains(afterScheme, "..") {
+		return "", "", "", false
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" {
+		return "", "", "", false
+	}
+	if strings.HasSuffix(u.Host, ":") {
+		return "", "", "", false
+	}
+	if port := u.Port(); port != "" && port != "443" {
+		return "", "", "", false
+	}
+	host := strings.ToLower(u.Hostname())
+	path := u.Path
+	if host == "" || path == "" || strings.Contains(path, "..") || strings.Contains(path, "//") || strings.Contains(path, "\\") {
+		return "", "", "", false
+	}
+	if safeDoubanPosterHostRe.MatchString(host) && safeDoubanPosterPathRe.MatchString(path) {
+		return "https://" + host + path, doubanPosterReferer, externalPosterBrowserUserAgent, true
+	}
+	if host == "lain.bgm.tv" && safeBangumiPosterPathRe.MatchString(path) {
+		return "https://" + host + path, "", "", true
+	}
+	return "", "", "", false
 }
 
 func (h *proxyPWAHandler) handleProxyTMDBPoster(w http.ResponseWriter, r *http.Request) {
@@ -362,6 +407,28 @@ func (h *proxyPWAHandler) handleProxyTMDBPoster(w http.ResponseWriter, r *http.R
 		cacheControl:     tmdbPosterBrowserCache,
 		diskPath:         diskPath,
 		negativeCache404: true,
+	})
+	if status != http.StatusOK {
+		w.Header().Set("Cache-Control", "no-store")
+		http.NotFound(w, r)
+	}
+}
+
+func (h *proxyPWAHandler) handleProxyExternalPoster(w http.ResponseWriter, r *http.Request) {
+	rawURL := strings.TrimSpace(r.URL.Query().Get("url"))
+	canonicalURL, referer, userAgent, ok := normalizeExternalPosterURL(rawURL)
+	if !ok {
+		http.Error(w, "invalid poster url", http.StatusBadRequest)
+		return
+	}
+	diskPath, _ := h.externalPosterDiskFilePath(canonicalURL)
+	status := h.proxyRemoteImageWithOptions(w, r, "ext-poster:"+canonicalURL, canonicalURL, remoteImageOptions{
+		memTTL:           tmdbPosterMemCacheTTL,
+		cacheControl:     tmdbPosterBrowserCache,
+		diskPath:         diskPath,
+		negativeCache404: true,
+		referer:          referer,
+		userAgent:        userAgent,
 	})
 	if status != http.StatusOK {
 		w.Header().Set("Cache-Control", "no-store")
@@ -1184,6 +1251,8 @@ type remoteImageOptions struct {
 	cacheControl     string
 	diskPath         string
 	negativeCache404 bool
+	referer          string
+	userAgent        string
 }
 
 func (h *proxyPWAHandler) tmdbPosterCacheDir() string {
@@ -1210,6 +1279,20 @@ func (h *proxyPWAHandler) tmdbPosterDiskFilePath(size, posterPath string) (strin
 	}
 	cleanDir := filepath.Clean(dir)
 	full := filepath.Clean(filepath.Join(cleanDir, size+"_"+base))
+	if !strings.HasPrefix(full, cleanDir+string(filepath.Separator)) {
+		return "", false
+	}
+	return full, true
+}
+
+func (h *proxyPWAHandler) externalPosterDiskFilePath(canonicalURL string) (string, bool) {
+	dir := h.tmdbPosterCacheDir()
+	if dir == "" || canonicalURL == "" {
+		return "", false
+	}
+	sum := sha256.Sum256([]byte(canonicalURL))
+	cleanDir := filepath.Clean(dir)
+	full := filepath.Clean(filepath.Join(cleanDir, "ext_"+hex.EncodeToString(sum[:])+".img"))
 	if !strings.HasPrefix(full, cleanDir+string(filepath.Separator)) {
 		return "", false
 	}
@@ -1440,7 +1523,7 @@ func (h *proxyPWAHandler) proxyRemoteImageWithOptions(w http.ResponseWriter, r *
 		h.remoteFlights[cacheKey] = flight
 		go func() {
 			defer cancel()
-			img, status := h.fetchRemoteImageStatus(ctx, imageURL)
+			img, status := h.fetchRemoteImageStatusWithOptions(ctx, imageURL, opts)
 			if status == http.StatusOK {
 				img.expiresAt = time.Now().Add(opts.memTTL)
 				if opts.diskPath != "" {
@@ -1492,19 +1575,44 @@ func (h *proxyPWAHandler) fetchRemoteImage(ctx context.Context, imageURL string)
 }
 
 func (h *proxyPWAHandler) fetchRemoteImageStatus(ctx context.Context, imageURL string) (cachedImage, int) {
-	target, err := url.Parse(imageURL)
-	// TMDB is the existing remote artwork allowlist. Exact host matching also
-	// excludes IP literals, lookalike domains and relative redirects.
-	if err != nil || target.Scheme != "https" || target.User != nil ||
-		(target.Host != "image.tmdb.org" && target.Host != "image.tmdb.org:443") {
+	return h.fetchRemoteImageStatusWithOptions(ctx, imageURL, remoteImageOptions{})
+}
+
+func (h *proxyPWAHandler) fetchRemoteImageStatusWithOptions(ctx context.Context, imageURL string, opts remoteImageOptions) (cachedImage, int) {
+	var fetchURL string
+	var referer string
+	var userAgent string
+
+	if target, err := url.Parse(imageURL); err == nil && target.Scheme == "https" && target.User == nil &&
+		(target.Host == "image.tmdb.org" || target.Host == "image.tmdb.org:443") {
+		fetchURL = target.String()
+		userAgent = mediaHubUserAgent
+	} else if canonicalURL, normReferer, normUA, ok := normalizeExternalPosterURL(imageURL); ok {
+		fetchURL = canonicalURL
+		referer = normReferer
+		userAgent = normUA
+		if trimmedRef := strings.TrimSpace(opts.referer); trimmedRef != "" && normReferer != "" {
+			referer = trimmedRef
+		}
+		if trimmedUA := strings.TrimSpace(opts.userAgent); trimmedUA != "" && (normUA != "" || normReferer != "") {
+			userAgent = trimmedUA
+		}
+		if userAgent == "" {
+			userAgent = mediaHubUserAgent
+		}
+	} else {
 		return cachedImage{}, 0
 	}
+
 	// Build a fresh request without any headers or cookies from Emby or the browser.
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fetchURL, nil)
 	if err != nil {
 		return cachedImage{}, 0
 	}
-	req.Header.Set("User-Agent", mediaHubUserAgent)
+	req.Header.Set("User-Agent", userAgent)
+	if referer != "" {
+		req.Header.Set("Referer", referer)
+	}
 	resp, err := h.remoteImages.Do(req)
 	if err != nil {
 		return cachedImage{}, 0

@@ -264,8 +264,14 @@
                 const metaParts = [tag, subSourceLabel(item.source)];
                 if (totalEps > 0) metaParts.push(`已更 ${dlEps}/${totalEps}`);
                 const posterPath = typeof item.poster_path === 'string' ? item.poster_path.trim() : '';
-                const posterImg = posterPath
-                    ? `<img src="/api/proxy/tmdb_poster?path=${encodeURIComponent(posterPath)}&size=w185" alt="" loading="lazy" decoding="async" onerror="this.remove()">`
+                let posterSrc = '';
+                if (posterPath.startsWith('/')) {
+                    posterSrc = `/api/proxy/tmdb_poster?path=${encodeURIComponent(posterPath)}&size=w185`;
+                } else if (posterPath.startsWith('https://')) {
+                    posterSrc = `/api/proxy/external_poster?url=${encodeURIComponent(posterPath)}`;
+                }
+                const posterImg = posterSrc
+                    ? `<img src="${safe(posterSrc)}" alt="" loading="lazy" decoding="async" onerror="this.remove()">`
                     : '';
                 return `<div class="detail-list-row"><span class="detail-sub-poster ${isTV ? 'is-tv' : 'is-movie'}"><i class="fa-solid ${isTV ? 'fa-tv' : 'fa-film'}" aria-hidden="true"></i>${posterImg}</span><span class="detail-list-main"><strong class="detail-list-title">${safe(item.title || '未命名订阅')}</strong><small class="detail-list-sub">${safe(metaParts.join(' · '))}</small></span><span class="detail-pill is-indigo">追更中</span></div>`;
             }).join('')}</div>`

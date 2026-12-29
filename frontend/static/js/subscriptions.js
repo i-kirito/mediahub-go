@@ -18,6 +18,9 @@
     const RESOURCE_SOURCE_LABELS = { aiying: '爱影', hdhive: '影巢', tg_monitor: 'TG', hhkan: '好好看' };
     const SAFE_POSTER_FILE_RE = /^[A-Za-z0-9_-]{4,80}\.(jpg|jpeg|png|webp)$/i;
     const SAFE_POSTER_SIZE_RE = /^[A-Za-z0-9_]{1,24}$/;
+    const SAFE_DOUBAN_POSTER_HOST_RE = /^img[1-9]\.doubanio\.com$/;
+    const SAFE_DOUBAN_POSTER_PATH_RE = /^\/view\/photo\/[A-Za-z0-9_-]{1,40}\/public\/p[0-9]{4,16}\.(jpg|jpeg|png|webp)$/i;
+    const SAFE_BANGUMI_POSTER_PATH_RE = /^\/pic\/cover\/[lcmsg]\/[0-9a-f]{2}\/[0-9a-f]{2}\/[A-Za-z0-9_-]{4,80}\.(jpg|jpeg|png|webp)$/i;
     const PT_MP_DIMENSIONS = [
         { key: 'site', label: '站点', icon: 'fa-server' },
         { key: 'season', label: '季', icon: 'fa-tv' },
@@ -182,11 +185,40 @@
         return '';
     }
 
+    function normalizeExternalPosterURL(raw) {
+        const s = String(raw == null ? '' : raw).trim();
+        if (!s || !s.startsWith('https://')) return '';
+        if (/[?#\\@%\s]/.test(s)) return '';
+        const afterScheme = s.slice('https://'.length);
+        if (!afterScheme || afterScheme.includes('//') || afterScheme.includes('..')) return '';
+        const slash = afterScheme.indexOf('/');
+        if (slash <= 0) return '';
+        let authority = afterScheme.slice(0, slash).toLowerCase();
+        if (authority.endsWith(':443')) {
+            authority = authority.slice(0, -4);
+        }
+        if (!authority || authority.includes(':')) return '';
+        const path = afterScheme.slice(slash);
+        if (SAFE_DOUBAN_POSTER_HOST_RE.test(authority) && SAFE_DOUBAN_POSTER_PATH_RE.test(path)) {
+            return 'https://' + authority + path;
+        }
+        if (authority === 'lain.bgm.tv' && SAFE_BANGUMI_POSTER_PATH_RE.test(path)) {
+            return 'https://' + authority + path;
+        }
+        return '';
+    }
+
     function posterProxyURL(rawPath, size) {
         const norm = normalizePosterPath(rawPath);
-        if (!norm) return '';
-        const sz = size || 'w185';
-        return '/api/proxy/tmdb_poster?path=' + encodeURIComponent(norm) + '&size=' + encodeURIComponent(sz);
+        if (norm) {
+            const sz = size || 'w185';
+            return '/api/proxy/tmdb_poster?path=' + encodeURIComponent(norm) + '&size=' + encodeURIComponent(sz);
+        }
+        const extURL = normalizeExternalPosterURL(rawPath);
+        if (extURL) {
+            return '/api/proxy/external_poster?url=' + encodeURIComponent(extURL);
+        }
+        return '';
     }
 
     function titleInitial(title) {
@@ -5367,6 +5399,8 @@
         PT_MP_SORT_OPTIONS,
         escapeHTML,
         normalizePosterPath,
+        normalizeExternalPosterURL,
+        posterProxyURL,
         setViewMode,
         renderContentsGrid,
         renderContentsTable,
