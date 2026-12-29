@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"mediahub-go/internal/domain/community"
 	"mediahub-go/internal/domain/library"
@@ -337,8 +338,24 @@ func extractGapBaseTitles(candidate string) []string {
 	}
 	// Truncate at earliest release/season/year/quality suffix boundary.
 	cut := len(s)
-	if loc := gapReleaseCutRe.FindStringIndex(s); loc != nil && loc[0] > 0 && loc[0] < cut {
-		cut = loc[0]
+	if loc := gapReleaseCutRe.FindStringIndex(s); loc != nil {
+		if loc[0] > 0 {
+			if loc[0] < cut {
+				cut = loc[0]
+			}
+		} else if loc[1] < len(s) {
+			next := loc[1]
+			if r, size := utf8.DecodeLastRuneInString(s[:loc[1]]); size > 0 && (unicode.IsSpace(r) || strings.ContainsRune("._-/", r)) {
+				next = loc[1] - size
+			}
+			if next > 0 && next < len(s) {
+				if loc2 := gapReleaseCutRe.FindStringIndex(s[next:]); loc2 != nil {
+					if absCut := next + loc2[0]; absCut > 0 && absCut < cut {
+						cut = absCut
+					}
+				}
+			}
+		}
 	}
 	if loc := gapCJKSeasonCutRe.FindStringSubmatchIndex(s); loc != nil && len(loc) >= 4 && loc[2] > 0 && loc[2] < cut {
 		cut = loc[2]

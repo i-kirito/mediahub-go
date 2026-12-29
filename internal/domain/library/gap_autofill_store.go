@@ -58,7 +58,7 @@ func (s *Service) ResolveGapSeriesMetadata(ctx context.Context, seriesID string,
 	} else {
 		var raw []GapRecord
 		if s.dbReader != nil {
-			rows, err := s.dbReader.QueryContext(ctx, `SELECT series_id, series_name, tmdb_id, season_number, episode_number, status
+			rows, err := s.dbReader.QueryContext(ctx, `SELECT COALESCE(series_id, ''), COALESCE(series_name, ''), COALESCE(tmdb_id, ''), season_number, episode_number, status
 				FROM gap_records WHERE series_id = ? AND status = 0 AND season_number >= 0 AND episode_number > 0
 				ORDER BY season_number ASC, episode_number ASC`, seriesID)
 			if err == nil {
@@ -207,6 +207,16 @@ func (s *Service) CachedGapSummary(ctx context.Context) (GapOverviewSummary, err
 		}
 		_ = rows.Close()
 	}
+	if rows, err := s.dbReader.QueryContext(ctx, `SELECT series_id, season_number, episode_number FROM gap_autofill_state WHERE status = 'completed' AND series_id IS NOT NULL`); err == nil {
+		for rows.Next() {
+			var sid string
+			var sn, ep int
+			if rows.Scan(&sid, &sn, &ep) == nil && sid != "" {
+				blockedEpisodes[gapEpisodeKey{sid, sn, ep}] = true
+			}
+		}
+		_ = rows.Close()
+	}
 
 	if s.nativeGaps(ctx) {
 		s.fbzCache.mu.Lock()
@@ -241,7 +251,28 @@ func (s *Service) CachedGapSummary(ctx context.Context) (GapOverviewSummary, err
 			SELECT 1 FROM gap_perfect_series p
 			WHERE p.series_id = g.series_id
 		  )
+		  AND NOT EXISTS (
+			SELECT 1 FROM gap_autofill_state s
+			WHERE s.series_id = g.series_id AND s.season_number = g.season_number
+			  AND s.episode_number = g.episode_number AND s.status = 'completed'
+		  )
 	`).Scan(&seriesCount, &missingEpisodes)
+	if err != nil {
+		err = s.dbReader.QueryRowContext(ctx, `
+			SELECT COUNT(DISTINCT g.series_id), COUNT(*)
+			FROM gap_records g
+			WHERE g.status = 0 AND g.season_number >= 0 AND g.episode_number > 0
+			  AND NOT EXISTS (
+				SELECT 1 FROM gap_records b
+				WHERE b.series_id = g.series_id AND b.status IN (1, 2)
+				  AND (b.season_number < 0 OR b.episode_number < 0)
+			  )
+			  AND NOT EXISTS (
+				SELECT 1 FROM gap_perfect_series p
+				WHERE p.series_id = g.series_id
+			  )
+		`).Scan(&seriesCount, &missingEpisodes)
+	}
 	if err == nil && (seriesCount > 0 || missingEpisodes > 0) {
 		return GapOverviewSummary{SeriesCount: seriesCount, MissingEpisodes: missingEpisodes}, nil
 	}

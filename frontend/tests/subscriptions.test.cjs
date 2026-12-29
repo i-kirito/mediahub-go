@@ -4001,3 +4001,133 @@ test('Codex final audit regressions: P1-4 S00 promote disabled, P2-6 ignored pag
     assert.ok(toasts.some(t => t.type === 'warning' && t.title.includes('当前状态未知')), `mode=${mode} must warn unknown state`);
   }
 });
+
+test('PR #80 autofix regressions: unknown-switch saveGapPolicy guard, targetCID/scanHours bounds, toggle clear unknown, and requests pager out-of-range clamp', async () => {
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+  const ids = [
+    'sc-root', 'sc-panel-contents', 'sc-panel-gaps', 'sc-subs-view-body', 'sc-requests-view-body',
+    'sc-gaps-autofill-enabled', 'sc-gaps-cfg-auto-scan', 'sc-gaps-cfg-scan-hours',
+    'sc-gaps-cfg-interval', 'sc-gaps-cfg-max-series', 'sc-gaps-cfg-target-cid',
+    'sc-gaps-tbody', 'sc-gaps-filter-q', 'sc-gaps-filter-status',
+    'sc-req-filter-q', 'sc-req-filter-status', 'sc-req-count-pill', 'sc-req-page-info',
+    'sc-req-page-prev', 'sc-req-page-next', 'sc-requests-tbody', 'sc-requests-tab-badge',
+  ];
+  const elements = {};
+  ids.forEach(id => { elements[id] = makeElement(id); });
+  elements['sc-gaps-filter-status'].value = 'all';
+  elements['sc-req-filter-status'].value = 'all';
+
+  const calls = [];
+  const toasts = [];
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    location: { search: '' },
+    __EP_NAV_IS_ADMIN: true,
+    __EP_NAV_PERMISSIONS: ['all'],
+    showToast(type, title, msg) { toasts.push({ type, title, msg }); },
+    async showConfirm() { return true; },
+    document: {
+      readyState: 'complete',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    async fetch(url, opts) {
+      const method = (opts && opts.method) || 'GET';
+      const body = opts && opts.body ? JSON.parse(opts.body) : null;
+      calls.push({ url, method, body });
+      if (url.startsWith('/api/manage/requests?')) {
+        const qs = new URLSearchParams(url.split('?')[1] || '');
+        const page = Number(qs.get('page') || 1);
+        if (page === 2) {
+          return { ok: true, json: async () => ({ status: 'success', total: 24, counts: {}, data: [] }) };
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            total: 24,
+            counts: { '0': 1 },
+            data: [{ id: 101, tmdb_id: 550, media_type: 'movie', title: '搏击俱乐部', year: '1999', status: 0, requested_by_name: 'Bob' }],
+          }),
+        };
+      }
+      if (url === '/api/gaps/auto-fill/config' && method === 'POST') {
+        return { ok: true, json: async () => ({ status: 'success', data: Object.assign({ enabled: true }, body) }) };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: { items: [], total: 0, stats: {} } }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+  await new Promise(r => setImmediate(r));
+  const sc = ctx.SubscriptionCenter;
+
+  // 1. Unknown switch state + checkbox=false: saveGapPolicy must NOT call toggle-all and must omit `enabled` from /api/gaps/auto-fill/config.
+  calls.length = 0;
+  toasts.length = 0;
+  sc.state.gapsSwitchStateUnknown = true;
+  sc.state.gapsAutoConfig = { enabled: true, interval_minutes: 30, max_series_per_run: 10 };
+  elements['sc-gaps-autofill-enabled'].checked = false;
+  elements['sc-gaps-cfg-auto-scan'].checked = true;
+  elements['sc-gaps-cfg-scan-hours'].value = '24';
+  elements['sc-gaps-cfg-interval'].value = '45';
+  elements['sc-gaps-cfg-max-series'].value = '15';
+  elements['sc-gaps-cfg-target-cid'].value = '123456';
+  await sc.saveGapPolicy();
+
+  assert.equal(calls.some(c => c.url === '/api/gaps/auto-fill/toggle-all'), false, 'unknown switch state must never POST toggle-all');
+  const afCall = calls.find(c => c.url === '/api/gaps/auto-fill/config' && c.method === 'POST');
+  assert.ok(afCall, 'expected POST /api/gaps/auto-fill/config');
+  assert.equal(Object.prototype.hasOwnProperty.call(afCall.body, 'enabled'), false, 'config body must omit enabled when switch state is unknown');
+  assert.equal(afCall.body.interval_minutes, 45);
+  assert.equal(afCall.body.max_series_per_run, 15);
+  assert.ok(toasts.some(t => t.type === 'warning' && t.title.includes('未修改未知状态的自动补集开关')));
+
+  // 2. Invalid targetCID ('abc', '0') must warn and issue zero POST requests.
+  for (const badCID of ['abc', '0', '-12', '123abc']) {
+    calls.length = 0;
+    toasts.length = 0;
+    elements['sc-gaps-cfg-target-cid'].value = badCID;
+    await sc.saveGapPolicy();
+    assert.equal(calls.filter(c => c.method === 'POST').length, 0, `invalid targetCID=${badCID} must not send any POST`);
+    assert.ok(toasts.some(t => t.type === 'warning' && t.title.includes('CID')), `invalid targetCID=${badCID} must emit warning toast`);
+  }
+
+  // 3. scanHours clamping: '999' -> 168, 'abc' -> 12.
+  elements['sc-gaps-cfg-target-cid'].value = '';
+  elements['sc-gaps-cfg-scan-hours'].value = '999';
+  calls.length = 0;
+  await sc.saveGapPolicy();
+  const gapCfg999 = calls.find(c => c.url === '/api/gaps/config' && c.method === 'POST');
+  assert.ok(gapCfg999);
+  assert.equal(gapCfg999.body.cache_interval_hours, 168);
+
+  elements['sc-gaps-cfg-scan-hours'].value = 'abc';
+  calls.length = 0;
+  await sc.saveGapPolicy();
+  const gapCfgNaN = calls.find(c => c.url === '/api/gaps/config' && c.method === 'POST');
+  assert.ok(gapCfgNaN);
+  assert.equal(gapCfgNaN.body.cache_interval_hours, 12);
+
+  // 4. Manual toggleGapAutoFillEnabled(true) succeeding on both writes resets gapsSwitchStateUnknown = false.
+  sc.state.gapsSwitchStateUnknown = true;
+  await sc.toggleGapAutoFillEnabled(true);
+  assert.equal(sc.state.gapsSwitchStateUnknown, false, 'successful toggleGapAutoFillEnabled must clear gapsSwitchStateUnknown');
+
+  // 5. Requests pager out-of-range clamp: page=2 returns empty with total=24 -> auto-clamps to page=1, re-fetches, renders non-empty table.
+  calls.length = 0;
+  sc.state.requestsPage = 2;
+  sc.state.requestsPageSize = 24;
+  await sc.loadRequestsTab();
+  assert.equal(sc.state.requestsPage, 1);
+  assert.ok(calls.some(c => c.url.includes('/api/manage/requests?') && c.url.includes('page=2')));
+  assert.ok(calls.some(c => c.url.includes('/api/manage/requests?') && c.url.includes('page=1')));
+  assert.match(elements['sc-requests-tbody'].innerHTML, /搏击俱乐部/);
+  assert.equal(elements['sc-req-page-info'].textContent, '第 1 / 1 页 · 共 24 条');
+  assert.equal(elements['sc-req-page-prev'].disabled, true);
+  assert.equal(elements['sc-req-page-next'].disabled, true);
+});

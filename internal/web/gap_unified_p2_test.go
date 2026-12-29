@@ -22,6 +22,7 @@ import (
 	"mediahub-go/internal/domain/resourcehub"
 	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/domain/subscription"
+	"mediahub-go/internal/gateway/emby"
 	"mediahub-go/internal/platform/db"
 	"mediahub-go/migrations"
 )
@@ -681,7 +682,9 @@ func TestDashboardSubscriptionsOverviewIncludesGapSummary(t *testing.T) {
 	}
 	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `
 		INSERT INTO kv_state (key, value_json, updated_at)
-		VALUES ('gaps_auto_fill_worker_config', '{"enabled":true}', '2026-12-29T00:00:00Z')
+		VALUES
+			('gaps_auto_fill_worker_config', '{"enabled":true}', '2026-12-29T00:00:00Z'),
+			('gaps_auto_fill', '{"_all":true}', '2026-12-29T00:00:00Z')
 		ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json
 	`); err != nil {
 		t.Fatalf("seed autofill config: %v", err)
@@ -704,6 +707,42 @@ func TestDashboardSubscriptionsOverviewIncludesGapSummary(t *testing.T) {
 		t.Fatalf("unexpected gap summary: %+v", payload.Data)
 	}
 
+	// P2-2a: worker_config.enabled=true with gaps_auto_fill={"_all":false} MUST report GapAutoFillEnabled=false;
+	// enabling a single series {"s1":true,"_all":false} MUST report GapAutoFillEnabled=true.
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `
+		UPDATE kv_state SET value_json = '{"_all":false}' WHERE key = 'gaps_auto_fill'
+	`); err != nil {
+		t.Fatalf("disable gaps_auto_fill: %v", err)
+	}
+	recOff := httptest.NewRecorder()
+	h.handleSubscriptions(recOff, httptest.NewRequest(http.MethodGet, "/api/dashboard/subscriptions", nil))
+	var payloadOff struct {
+		Data dashboardSubscriptionsData `json:"data"`
+	}
+	if err := json.Unmarshal(recOff.Body.Bytes(), &payloadOff); err != nil {
+		t.Fatalf("unmarshal dashboard subscriptions off: %v", err)
+	}
+	if payloadOff.Data.GapAutoFillEnabled {
+		t.Fatalf("expected GapAutoFillEnabled=false when gaps_auto_fill has no true entry, got %+v", payloadOff.Data)
+	}
+
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `
+		UPDATE kv_state SET value_json = '{"s1":true,"_all":false}' WHERE key = 'gaps_auto_fill'
+	`); err != nil {
+		t.Fatalf("enable single series gaps_auto_fill: %v", err)
+	}
+	recSingle := httptest.NewRecorder()
+	h.handleSubscriptions(recSingle, httptest.NewRequest(http.MethodGet, "/api/dashboard/subscriptions", nil))
+	var payloadSingle struct {
+		Data dashboardSubscriptionsData `json:"data"`
+	}
+	if err := json.Unmarshal(recSingle.Body.Bytes(), &payloadSingle); err != nil {
+		t.Fatalf("unmarshal dashboard subscriptions single: %v", err)
+	}
+	if !payloadSingle.Data.GapAutoFillEnabled {
+		t.Fatalf("expected GapAutoFillEnabled=true when single series toggle is enabled, got %+v", payloadSingle.Data)
+	}
+
 	// P2-1 regression: gap_perfect_series must also be excluded from dashboard summary.
 	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `
 		INSERT INTO gap_perfect_series (series_id, series_name) VALUES ('s2', '剧集B')
@@ -720,6 +759,120 @@ func TestDashboardSubscriptionsOverviewIncludesGapSummary(t *testing.T) {
 	}
 	if payload2.Data.GapSeriesCount != 1 || payload2.Data.GapMissingEpisodes != 2 {
 		t.Fatalf("expected gap_perfect_series s2 excluded (1 series / 2 eps), got %+v", payload2.Data)
+	}
+
+	// P2-2b: gap_autofill_state(status='completed') MUST be excluded from self_scan, fallback SQL (Library==nil), and fbz_native summary.
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `
+		INSERT INTO gap_autofill_state (series_id, season_number, episode_number, status, updated_at)
+		VALUES ('s1', 1, 2, 'completed', 1798500000)
+	`); err != nil {
+		t.Fatalf("seed gap_autofill_state completed ep2: %v", err)
+	}
+	recComp1 := httptest.NewRecorder()
+	h.handleSubscriptions(recComp1, httptest.NewRequest(http.MethodGet, "/api/dashboard/subscriptions", nil))
+	var payloadComp1 struct {
+		Data dashboardSubscriptionsData `json:"data"`
+	}
+	if err := json.Unmarshal(recComp1.Body.Bytes(), &payloadComp1); err != nil {
+		t.Fatalf("unmarshal dashboard subscriptions comp1: %v", err)
+	}
+	if payloadComp1.Data.GapSeriesCount != 1 || payloadComp1.Data.GapMissingEpisodes != 1 {
+		t.Fatalf("expected completed ep2 excluded (1 series / 1 ep), got %+v", payloadComp1.Data)
+	}
+
+	// Fallback SQL path when Dependencies.Library is nil must match.
+	hNoLib := newDashboardOverviewHandler(Dependencies{DB: mgr, Subscription: subSvc})
+	recNoLib := httptest.NewRecorder()
+	hNoLib.handleSubscriptions(recNoLib, httptest.NewRequest(http.MethodGet, "/api/dashboard/subscriptions", nil))
+	var payloadNoLib struct {
+		Data dashboardSubscriptionsData `json:"data"`
+	}
+	if err := json.Unmarshal(recNoLib.Body.Bytes(), &payloadNoLib); err != nil {
+		t.Fatalf("unmarshal dashboard subscriptions no-lib: %v", err)
+	}
+	if payloadNoLib.Data.GapSeriesCount != 1 || payloadNoLib.Data.GapMissingEpisodes != 1 {
+		t.Fatalf("fallback SQL must also exclude completed ep2 (1 series / 1 ep), got %+v", payloadNoLib.Data)
+	}
+
+	// Completing the remaining episode of s1 drops both GapSeriesCount and GapMissingEpisodes to 0.
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `
+		INSERT INTO gap_autofill_state (series_id, season_number, episode_number, status, updated_at)
+		VALUES ('s1', 1, 3, 'completed', 1798500001)
+	`); err != nil {
+		t.Fatalf("seed gap_autofill_state completed ep3: %v", err)
+	}
+	recCompAll := httptest.NewRecorder()
+	h.handleSubscriptions(recCompAll, httptest.NewRequest(http.MethodGet, "/api/dashboard/subscriptions", nil))
+	var payloadCompAll struct {
+		Data dashboardSubscriptionsData `json:"data"`
+	}
+	if err := json.Unmarshal(recCompAll.Body.Bytes(), &payloadCompAll); err != nil {
+		t.Fatalf("unmarshal dashboard subscriptions compAll: %v", err)
+	}
+	if payloadCompAll.Data.GapSeriesCount != 0 || payloadCompAll.Data.GapMissingEpisodes != 0 {
+		t.Fatalf("expected all completed episodes excluded (0 series / 0 eps), got %+v", payloadCompAll.Data)
+	}
+
+	// Verify fbz_native CachedGapSummary also excludes gap_autofill_state(status='completed').
+	fbzSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/admin/missing-episodes/summary":
+			_, _ = w.Write([]byte(`{"totalMissing":3,"totalUnaired":0,"totalIgnored":0,"affectedSeriesCount":2,"libraries":[{"id":"L1","name":"TV"}]}`))
+		case "/api/admin/missing-episodes":
+			_, _ = w.Write([]byte(`{"items":[
+				{"seriesId":"s1","seriesTitle":"剧集A","seasonNumber":1,"episodeNumber":2,"status":"missing","libraryId":"L1","tmdbId":101},
+				{"seriesId":"s1","seriesTitle":"剧集A","seasonNumber":1,"episodeNumber":3,"status":"missing","libraryId":"L1","tmdbId":101},
+				{"seriesId":"s4","seriesTitle":"剧集D","seasonNumber":1,"episodeNumber":1,"status":"missing","libraryId":"L1","tmdbId":104}
+			]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer fbzSrv.Close()
+	fbzLib := library.NewService(
+		library.WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		library.WithFBZMissingClient(emby.NewClient(fbzSrv.URL+"/emby", "test-key", 0)),
+	)
+	fbzRouter := fbzLib.Routes()
+	recCfg := httptest.NewRecorder()
+	fbzRouter.ServeHTTP(recCfg, httptest.NewRequest(http.MethodPost, "/api/gaps/config", strings.NewReader(`{"gap_data_source":"fbz_native"}`)))
+	if recCfg.Code != http.StatusOK {
+		t.Fatalf("enable fbz_native = %d: %s", recCfg.Code, recCfg.Body.String())
+	}
+	recWarm := httptest.NewRecorder()
+	fbzRouter.ServeHTTP(recWarm, httptest.NewRequest(http.MethodGet, "/api/gaps/scan/progress", nil))
+	if recWarm.Code != http.StatusOK {
+		t.Fatalf("warm fbz_native cache = %d: %s", recWarm.Code, recWarm.Body.String())
+	}
+	fbzSummary, err := fbzLib.CachedGapSummary(ctx)
+	if err != nil {
+		t.Fatalf("fbzLib.CachedGapSummary: %v", err)
+	}
+	if fbzSummary.SeriesCount != 1 || fbzSummary.MissingEpisodes != 1 {
+		t.Fatalf("expected fbz_native CachedGapSummary to exclude completed s1 S01E02/E03 and count only s4 (1 series / 1 ep), got %+v", fbzSummary)
+	}
+
+	// Verify ResolveGapSeriesMetadata handles legacy nullable series_name/tmdb_id in gap_records without dropping rows.
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `
+		INSERT INTO gap_config(key, value) VALUES('gap_data_source', '"self_scan"') ON CONFLICT(key) DO UPDATE SET value=excluded.value;
+		DROP TABLE gap_records;
+		CREATE TABLE gap_records (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			series_id TEXT,
+			series_name TEXT,
+			tmdb_id TEXT,
+			season_number INTEGER,
+			episode_number INTEGER,
+			status INTEGER DEFAULT 0
+		);
+		INSERT INTO gap_records (series_id, series_name, tmdb_id, season_number, episode_number, status)
+		VALUES ('s-null', NULL, NULL, 3, 1, 0);
+	`); err != nil {
+		t.Fatalf("seed nullable gap_records: %v", err)
+	}
+	nullMeta, err := libSvc.ResolveGapSeriesMetadata(ctx, "s-null", 3)
+	if err != nil || nullMeta == nil || nullMeta.Season != 3 {
+		t.Fatalf("expected ResolveGapSeriesMetadata to tolerate NULL series_name/tmdb_id, got meta=%+v err=%v", nullMeta, err)
 	}
 }
 
@@ -1274,5 +1427,31 @@ func TestResourceHubGapCoverageRequiresPositiveTitleOrTMDBMatch(t *testing.T) {
 		}); !ok || len(eps) != 1 || eps[0] != 1 {
 			t.Fatalf("target Dark must accept %q, got eps=%v ok=%v", goodTitle, eps, ok)
 		}
+	}
+
+	// 6. Year-prefixed series title ("1923") must still cut at subsequent release/season markers
+	// while rejecting spin-off titles with extra words.
+	qYearTitle := resources.Query{
+		Title:    "1923",
+		TMDBID:   157744,
+		Season:   1,
+		Episodes: []int{1},
+	}
+	for _, goodTitle := range []string{
+		"1923 S01E01 2022 2160p WEB-DL",
+		"1923.S01E01.1080p.BluRay",
+	} {
+		if eps, ok := adapter.gapCoverage(qYearTitle, "sidhub", map[string]any{
+			"slug":  "sidhub:1923-right",
+			"title": goodTitle,
+		}); !ok || len(eps) != 1 || eps[0] != 1 {
+			t.Fatalf("target 1923 must accept %q, got eps=%v ok=%v", goodTitle, eps, ok)
+		}
+	}
+	if eps, ok := adapter.gapCoverage(qYearTitle, "sidhub", map[string]any{
+		"slug":  "sidhub:1923-spinoff",
+		"title": "1923 Spin Off S01E01 2024 1080p",
+	}); ok || len(eps) != 0 {
+		t.Fatalf("target 1923 must reject spin-off title, got eps=%v ok=%v", eps, ok)
 	}
 }

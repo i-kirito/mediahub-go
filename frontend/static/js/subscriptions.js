@@ -5854,6 +5854,7 @@
         const toggleOK = toggleRes.status === 'fulfilled';
         if (cfgOK && toggleOK) {
             state.gapsAutoConfig = (cfgRes.value && cfgRes.value.data) || nextCfg;
+            state.gapsSwitchStateUnknown = false;
             notify('success', flag ? '自动补集已开启' : '自动补集已暂停', '');
             return;
         }
@@ -5873,13 +5874,61 @@
     }
 
     async function saveGapPolicy() {
-        const autoScan = Boolean(byId('sc-gaps-cfg-auto-scan') && byId('sc-gaps-cfg-auto-scan').checked);
-        const scanHours = Math.max(1, Number((byId('sc-gaps-cfg-scan-hours') && byId('sc-gaps-cfg-scan-hours').value) || 12));
-        const intervalMin = Math.min(1440, Math.max(10, Number((byId('sc-gaps-cfg-interval') && byId('sc-gaps-cfg-interval').value) || 30)));
-        const maxSeries = Math.min(50, Math.max(1, Number((byId('sc-gaps-cfg-max-series') && byId('sc-gaps-cfg-max-series').value) || 10)));
         const targetCID = String((byId('sc-gaps-cfg-target-cid') && byId('sc-gaps-cfg-target-cid').value) || '').trim();
-        const enabled = Boolean(byId('sc-gaps-autofill-enabled') && byId('sc-gaps-autofill-enabled').checked);
+        if (targetCID !== '' && !/^[1-9]\d*$/.test(targetCID)) {
+            notify('warning', '115 目标目录 CID 格式无效', '请填写正整数 CID 或留空复用默认目录');
+            return;
+        }
+        const parseClampedInt = (raw, fallback, min, max) => {
+            const str = String(raw == null ? '' : raw).trim();
+            const n = str === '' ? NaN : Number(str);
+            const base = Number.isFinite(n) ? Math.trunc(n) : fallback;
+            return Math.min(max, Math.max(min, base));
+        };
+        const autoScan = Boolean(byId('sc-gaps-cfg-auto-scan') && byId('sc-gaps-cfg-auto-scan').checked);
+        const scanHours = parseClampedInt(byId('sc-gaps-cfg-scan-hours') && byId('sc-gaps-cfg-scan-hours').value, 12, 1, 168);
+        const intervalMin = parseClampedInt(byId('sc-gaps-cfg-interval') && byId('sc-gaps-cfg-interval').value, 30, 10, 1440);
+        const maxSeries = parseClampedInt(byId('sc-gaps-cfg-max-series') && byId('sc-gaps-cfg-max-series').value, 10, 1, 50);
+        const preserveSwitchState = Boolean(state.gapsSwitchStateUnknown);
+        const gapCfgBody = {
+            auto_scan_enabled: autoScan,
+            cache_interval_hours: scanHours,
+            cloud115_target_cid: targetCID,
+        };
 
+        if (preserveSwitchState) {
+            const nextAutoCfg = Object.assign({}, state.gapsAutoConfig || {}, {
+                interval_minutes: intervalMin,
+                max_series_per_run: maxSeries,
+            });
+            delete nextAutoCfg.enabled;
+            const [afRes, gapCfgRes] = await Promise.allSettled([
+                rawFetch('/api/gaps/auto-fill/config', { method: 'POST', body: nextAutoCfg }),
+                rawFetch('/api/gaps/config', { method: 'POST', body: gapCfgBody }),
+            ]);
+            const okCount = [afRes, gapCfgRes].filter(r => r.status === 'fulfilled').length;
+            if (okCount === 2) {
+                state.gapsAutoConfig = (afRes.value && afRes.value.data) || nextAutoCfg;
+                notify('warning', '补集策略已保存（未修改未知状态的自动补集开关）', '请刷新缺集列表确认自动补集总开关状态');
+                return;
+            }
+            const errMsgs = [];
+            if (afRes.status === 'rejected') errMsgs.push((afRes.reason && afRes.reason.message) || '补集策略写入失败');
+            if (gapCfgRes.status === 'rejected') errMsgs.push((gapCfgRes.reason && gapCfgRes.reason.message) || '扫描与目录配置写入失败');
+            const reloadRes = await loadGapsTab({ force: true });
+            if (reloadRes && reloadRes.switchSynced) {
+                if (okCount > 0) {
+                    notify('warning', '补集策略部分保存失败，已按后端状态刷新', errMsgs.join('；'));
+                } else {
+                    notify('error', '保存补集策略失败', errMsgs.join('；'));
+                }
+            } else {
+                notify('warning', '补集策略保存失败且状态刷新失败，当前状态未知', errMsgs.join('；'));
+            }
+            return;
+        }
+
+        const enabled = Boolean(byId('sc-gaps-autofill-enabled') && byId('sc-gaps-autofill-enabled').checked);
         const nextAutoCfg = Object.assign({}, state.gapsAutoConfig || {}, {
             enabled: enabled,
             interval_minutes: intervalMin,
@@ -5890,11 +5939,7 @@
             rawFetch('/api/gaps/auto-fill/toggle-all', { method: 'POST', body: { enabled: enabled } }),
             rawFetch('/api/gaps/config', {
                 method: 'POST',
-                body: {
-                    auto_scan_enabled: autoScan,
-                    cache_interval_hours: scanHours,
-                    cloud115_target_cid: targetCID,
-                },
+                body: gapCfgBody,
             }),
         ]);
         const okCount = [afRes, toggleRes, gapCfgRes].filter(r => r.status === 'fulfilled').length;
@@ -5973,6 +6018,10 @@
             state.requestsItems = Array.isArray(res.data) ? res.data : (Array.isArray(res.items) ? res.items : []);
             state.requestsTotal = Number(res.total) || state.requestsItems.length;
             state.requestsCounts = res.counts || {};
+            if (state.requestsPage > 1 && state.requestsItems.length === 0 && state.requestsTotal > 0 && !(opts && opts._clamped)) {
+                state.requestsPage = Math.max(1, Math.ceil(state.requestsTotal / state.requestsPageSize));
+                return loadRequestsTab(Object.assign({}, opts || {}, { _clamped: true }));
+            }
             const attentionCount = (Number(state.requestsCounts['0']) || 0) + (Number(state.requestsCounts['4']) || 0);
             const badge = byId('sc-requests-tab-badge');
             if (badge) {
@@ -5996,10 +6045,11 @@
         if (!tbody) return;
         const total = state.requestsTotal;
         const totalPages = Math.max(1, Math.ceil(total / state.requestsPageSize));
+        const displayPage = Math.min(state.requestsPage, totalPages);
         if (byId('sc-req-count-pill')) byId('sc-req-count-pill').textContent = '共 ' + total + ' 条';
-        if (byId('sc-req-page-info')) byId('sc-req-page-info').textContent = '第 ' + state.requestsPage + ' / ' + totalPages + ' 页 · 共 ' + total + ' 条';
-        if (byId('sc-req-page-prev')) byId('sc-req-page-prev').disabled = state.requestsPage <= 1;
-        if (byId('sc-req-page-next')) byId('sc-req-page-next').disabled = state.requestsPage * state.requestsPageSize >= total;
+        if (byId('sc-req-page-info')) byId('sc-req-page-info').textContent = '第 ' + displayPage + ' / ' + totalPages + ' 页 · 共 ' + total + ' 条';
+        if (byId('sc-req-page-prev')) byId('sc-req-page-prev').disabled = displayPage <= 1;
+        if (byId('sc-req-page-next')) byId('sc-req-page-next').disabled = displayPage >= totalPages;
 
         if (!state.requestsItems.length) {
             tbody.innerHTML = '<tr><td colspan="4" class="text-center py-8 sc-muted">当前筛选条件下暂无求片工单</td></tr>';

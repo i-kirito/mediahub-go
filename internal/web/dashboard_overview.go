@@ -350,7 +350,7 @@ func (h *dashboardOverviewHandler) handleSubscriptions(w http.ResponseWriter, r 
 			}
 		} else {
 			var gapSeries, gapEpisodes int
-			if err := reader.QueryRowContext(ctx, `
+			err := reader.QueryRowContext(ctx, `
 				SELECT COUNT(DISTINCT g.series_id), COUNT(*)
 				FROM gap_records g
 				WHERE g.status = 0 AND g.season_number >= 0 AND g.episode_number > 0
@@ -363,7 +363,29 @@ func (h *dashboardOverviewHandler) handleSubscriptions(w http.ResponseWriter, r 
 					SELECT 1 FROM gap_perfect_series p
 					WHERE p.series_id = g.series_id
 				  )
-			`).Scan(&gapSeries, &gapEpisodes); err == nil {
+				  AND NOT EXISTS (
+					SELECT 1 FROM gap_autofill_state s
+					WHERE s.series_id = g.series_id AND s.season_number = g.season_number
+					  AND s.episode_number = g.episode_number AND s.status = 'completed'
+				  )
+			`).Scan(&gapSeries, &gapEpisodes)
+			if err != nil {
+				err = reader.QueryRowContext(ctx, `
+					SELECT COUNT(DISTINCT g.series_id), COUNT(*)
+					FROM gap_records g
+					WHERE g.status = 0 AND g.season_number >= 0 AND g.episode_number > 0
+					  AND NOT EXISTS (
+						SELECT 1 FROM gap_records b
+						WHERE b.series_id = g.series_id AND b.status IN (1, 2)
+						  AND (b.season_number < 0 OR b.episode_number < 0)
+					  )
+					  AND NOT EXISTS (
+						SELECT 1 FROM gap_perfect_series p
+						WHERE p.series_id = g.series_id
+					  )
+				`).Scan(&gapSeries, &gapEpisodes)
+			}
+			if err == nil {
 				data.GapSeriesCount = gapSeries
 				data.GapMissingEpisodes = gapEpisodes
 			}
@@ -373,8 +395,19 @@ func (h *dashboardOverviewHandler) handleSubscriptions(w http.ResponseWriter, r 
 			var afCfg struct {
 				Enabled bool `json:"enabled"`
 			}
-			if json.Unmarshal([]byte(autofillCfgRaw), &afCfg) == nil {
-				data.GapAutoFillEnabled = afCfg.Enabled
+			if json.Unmarshal([]byte(autofillCfgRaw), &afCfg) == nil && afCfg.Enabled {
+				var toggleRaw string
+				if err := reader.QueryRowContext(ctx, `SELECT value_json FROM kv_state WHERE key = 'gaps_auto_fill'`).Scan(&toggleRaw); err == nil && strings.TrimSpace(toggleRaw) != "" {
+					var toggles map[string]any
+					if json.Unmarshal([]byte(toggleRaw), &toggles) == nil {
+						for _, v := range toggles {
+							if on, ok := v.(bool); ok && on {
+								data.GapAutoFillEnabled = true
+								break
+							}
+						}
+					}
+				}
 			}
 		}
 	}
