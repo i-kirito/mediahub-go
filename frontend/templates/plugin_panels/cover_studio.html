@@ -60,17 +60,40 @@
                                     <p id="cs-preview-meta" class="cs-card-sub">支持静态 PNG/JPEG 与动态 GIF（自动控容 ≤ 8 MiB）</p>
                                 </div>
                                 <div class="cs-btn-group">
+                                    <button type="button" id="cs-refresh-posters-btn" class="cs-btn cs-btn-secondary" title="重新从媒体库拉取海报并刷新"><i class="fa-solid fa-shuffle"></i><span>刷新海报</span></button>
                                     <button type="button" id="cs-render-btn" class="cs-btn cs-btn-secondary"><i class="fa-solid fa-eye"></i><span>刷新预览</span></button>
                                     <button type="button" id="cs-download-btn" class="cs-btn cs-btn-secondary"><i class="fa-solid fa-download"></i><span>下载</span></button>
                                 </div>
                             </div>
 
                             <div class="cs-stage-frame">
-                                <div id="cs-preview-loading" class="cs-stage-loading hidden">
+                                <div id="cs-preview-loading" class="cs-stage-loading hidden" hidden>
                                     <i class="fa-solid fa-spinner fa-spin"></i>
-                                    <span>正在服务端渲染封面…</span>
+                                    <span id="cs-preview-loading-text">正在服务端渲染封面…</span>
                                 </div>
-                                <img id="cs-preview-img" class="cs-preview-img" alt="封面实时预览">
+                                <div id="cs-preview-error" class="cs-stage-error hidden" hidden>
+                                    <i class="fa-solid fa-triangle-exclamation cs-stage-error-icon"></i>
+                                    <p id="cs-preview-error-text" class="cs-stage-error-text">预览渲染失败，请重试</p>
+                                    <button type="button" id="cs-retry-preview-btn" class="cs-btn cs-btn-primary cs-btn-sm"><i class="fa-solid fa-rotate-right"></i><span>重试预览</span></button>
+                                </div>
+                                <img id="cs-preview-img" class="cs-preview-img cs-preview-hidden" alt="封面实时预览">
+                            </div>
+
+                            <!-- 当前媒体库封面与海报来源摘要条 -->
+                            <div id="cs-current-cover-bar" class="cs-current-cover-bar">
+                                <div class="cs-current-cover-thumb-wrap">
+                                    <img id="cs-current-cover-img" class="cs-current-cover-img hidden" alt="当前媒体库封面">
+                                    <span id="cs-current-cover-empty" class="cs-current-cover-empty">暂无现有封面</span>
+                                </div>
+                                <div class="cs-current-cover-info">
+                                    <div id="cs-current-cover-title" class="cs-current-cover-title">当前媒体库封面</div>
+                                    <div id="cs-current-cover-sub" class="cs-current-cover-sub">应用新封面时将自动备份旧封面</div>
+                                </div>
+                                <div class="cs-current-cover-actions">
+                                    <span id="cs-poster-selection-pill" class="cs-pill cs-pill-info">自动海报</span>
+                                    <button type="button" id="cs-clear-posters-btn" class="cs-btn cs-btn-secondary cs-btn-sm hidden">恢复自动海报</button>
+                                    <button type="button" id="cs-reset-project-btn" class="cs-btn cs-btn-secondary cs-btn-sm" title="重置当前库封面设计为默认">重置配置</button>
+                                </div>
                             </div>
 
                             <!-- 媒体库与一键应用栏 -->
@@ -381,6 +404,10 @@
                     <form id="cs-schedule-form" class="cs-inline-form">
                         <input id="cs-sched-name" type="text" class="cs-input" placeholder="任务名称，例如：每日凌晨刷新全库封面" required>
                         <input id="cs-sched-cron" type="text" class="cs-input cs-mono" placeholder="0 4 * * *" value="0 4 * * *" required>
+                        <select id="cs-sched-scope" class="cs-select cs-select-sm" aria-label="定时任务覆盖范围">
+                            <option value="all">全部媒体库</option>
+                            <option value="current">仅当前选中库</option>
+                        </select>
                         <label class="cs-switch-inline">
                             <input type="checkbox" id="cs-sched-apply" class="cs-checkbox" checked>
                             <span>自动写入媒体服务器</span>

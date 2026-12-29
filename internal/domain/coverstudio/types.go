@@ -329,21 +329,25 @@ type CatalogPayload struct {
 
 // RenderRequest drives POST /preview and internal generation.
 type RenderRequest struct {
-	LibraryID   string        `json:"library_id,omitempty"`
-	LibraryName string        `json:"library_name,omitempty"`
-	ItemCount   int           `json:"item_count,omitempty"`
-	Design      DesignSchema  `json:"design"`
-	PosterBytes [][]byte      `json:"-"`
-	BgBytes     []byte        `json:"-"`
+	LibraryID      string       `json:"library_id,omitempty"`
+	LibraryName    string       `json:"library_name,omitempty"`
+	ItemCount      int          `json:"item_count,omitempty"`
+	Design         DesignSchema `json:"design"`
+	PreviewMode    string       `json:"preview_mode,omitempty"`    // "" = full quality, "fast" = interactive preview
+	RefreshPosters bool         `json:"refresh_posters,omitempty"` // bypass per-library poster cache
+	PosterBytes    [][]byte     `json:"-"`
+	BgBytes        []byte       `json:"-"`
 }
 
 // RenderResult is the encoded binary output of a render pass.
 type RenderResult struct {
-	Data       []byte
-	MimeType   string
-	Format     string
-	Width      int
-	Height     int
-	Frames     int
-	Downgraded bool
+	Data         []byte
+	MimeType     string
+	Format       string
+	Width        int
+	Height       int
+	Frames       int
+	Downgraded   bool
+	PosterSource string // "custom", "assets", "media", "placeholder"
+	PosterCount  int
 }

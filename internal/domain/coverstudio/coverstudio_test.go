@@ -1378,3 +1378,194 @@ func TestUserFontDedupAndCleanupAfterDiscoverAndDelete(t *testing.T) {
 		t.Fatalf("expected RemoveUserFontByFilename to purge pre-scanned user: entry")
 	}
 }
+
+// buildUnalignedTestTTC wraps a valid minimal CJK TTF into a TTC collection whose
+// table offsets are deliberately unaligned (offset % 4 == 1), reproducing the
+// exact structure of Alpine's font-wqy-zenhei / wqy-zenhei.ttc that causes
+// golang.org/x/image/font/sfnt to return "sfnt: invalid table offset".
+func buildUnalignedTestTTC(ttf []byte) []byte {
+	numTables := int(binary.BigEndian.Uint16(ttf[4:6]))
+	ttcHeaderSize := 16 // ttcf(4) + ver(4) + numFonts(4) + offset[0](4)
+	subfontOff := ttcHeaderSize
+	tableDirSize := 12 + numTables*16
+	// Shift table payload by +1 byte so every table offset is mod 4 == 1.
+	payloadStart := subfontOff + tableDirSize + 1
+
+	var out bytes.Buffer
+	out.WriteString("ttcf")
+	_ = binary.Write(&out, binary.BigEndian, uint32(0x00010000))
+	_ = binary.Write(&out, binary.BigEndian, uint32(1))
+	_ = binary.Write(&out, binary.BigEndian, uint32(subfontOff))
+
+	// Copy SFNT header (12 bytes).
+	out.Write(ttf[0:12])
+
+	// Recompute table directory pointing into unaligned payload area.
+	var payload bytes.Buffer
+	for i := 0; i < numTables; i++ {
+		recOff := 12 + i*16
+		origOff := int(binary.BigEndian.Uint32(ttf[recOff+8 : recOff+12]))
+		origLen := int(binary.BigEndian.Uint32(ttf[recOff+12 : recOff+16]))
+		newOff := payloadStart + payload.Len()
+		out.Write(ttf[recOff : recOff+8]) // tag + checksum
+		_ = binary.Write(&out, binary.BigEndian, uint32(newOff))
+		_ = binary.Write(&out, binary.BigEndian, uint32(origLen))
+		payload.Write(ttf[origOff : origOff+origLen])
+		// Intentionally pack tightly without 4-byte padding.
+	}
+	out.WriteByte(0) // 1-byte skew so payloadStart % 4 == 1
+	out.Write(payload.Bytes())
+	return out.Bytes()
+}
+
+func TestUnalignedTTCRepackFallbackParsesCJKLikeAlpineWQYZenHei(t *testing.T) {
+	ttf := buildMinimalCJKTestTTF([]rune{'影', '剧', '中', '文', '封', '面', '工', '坊'})
+	ttc := buildUnalignedTestTTC(ttf)
+
+	format, hasCJK, parsed, err := ValidateFontBytes(ttc)
+	if err != nil {
+		t.Fatalf("ValidateFontBytes(unaligned TTC) failed: %v", err)
+	}
+	if format != "ttc" || !hasCJK || parsed == nil {
+		t.Fatalf("expected ttc with CJK glyphs, got format=%q hasCJK=%v parsed=%v", format, hasCJK, parsed != nil)
+	}
+}
+
+func TestPreviewURLDeliveryLibraryCoverBackupImageScheduleRunAndPosterCache(t *testing.T) {
+	var posterFetches int
+	gw := newFakeGateway(true)
+	gw.libraries = []MediaLibrary{
+		{ID: "lib-cinema", Name: "4K 影院", ItemCount: 64},
+	}
+	gw.covers["lib-cinema"] = makeSyntheticPNG(480, 270, color.RGBA{30, 80, 160, 255})
+	gw.coverMIMEs["lib-cinema"] = "image/png"
+	countingGW := &countingPosterGateway{fakeMediaGateway: gw, fetches: &posterFetches}
+	svc, _ := openTestService(t, countingGW)
+	r := svc.Routes()
+
+	// 1. POST /preview?delivery=url returns JSON with same-origin preview_url and caches posters.
+	reqBody := `{"library_id":"lib-cinema","library_name":"4K 影院","preview_mode":"fast","design":{"mode":"fbz","fbz_style":"fbz_imax","title":{"text":"4K 影院"}}}`
+	rec1 := httptest.NewRecorder()
+	r.ServeHTTP(rec1, httptest.NewRequest(http.MethodPost, "/api/plugins/cover_studio/preview?delivery=url", strings.NewReader(reqBody)))
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("POST /preview?delivery=url: code=%d body=%s", rec1.Code, rec1.Body.String())
+	}
+	var env struct {
+		Status string `json:"status"`
+		Data   struct {
+			PreviewURL   string `json:"preview_url"`
+			Width        int    `json:"width"`
+			Height       int    `json:"height"`
+			PosterSource string `json:"poster_source"`
+			PosterCount  int    `json:"poster_count"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec1.Body.Bytes(), &env); err != nil {
+		t.Fatalf("decode preview url envelope: %v", err)
+	}
+	if !strings.HasPrefix(env.Data.PreviewURL, "/api/plugins/cover_studio/preview/") {
+		t.Fatalf("unexpected preview_url=%q", env.Data.PreviewURL)
+	}
+	if env.Data.Width != 1280 || env.Data.Height != 720 {
+		t.Fatalf("fast preview expected 1280x720, got %dx%d", env.Data.Width, env.Data.Height)
+	}
+	if env.Data.PosterSource != "media" || env.Data.PosterCount != 4 {
+		t.Fatalf("expected media poster_source with 4 posters, got %q (%d)", env.Data.PosterSource, env.Data.PosterCount)
+	}
+	if posterFetches != 4 {
+		t.Fatalf("expected 4 initial poster fetches, got %d", posterFetches)
+	}
+
+	// 2. GET /preview/{token} returns valid PNG image; ?download=1 adds Content-Disposition.
+	imgRec := httptest.NewRecorder()
+	r.ServeHTTP(imgRec, httptest.NewRequest(http.MethodGet, env.Data.PreviewURL, nil))
+	if imgRec.Code != http.StatusOK || imgRec.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("GET preview artifact: code=%d ct=%q", imgRec.Code, imgRec.Header().Get("Content-Type"))
+	}
+	if _, _, err := DecodeImage(imgRec.Body.Bytes()); err != nil {
+		t.Fatalf("decode preview artifact PNG: %v", err)
+	}
+	dlRec := httptest.NewRecorder()
+	r.ServeHTTP(dlRec, httptest.NewRequest(http.MethodGet, env.Data.PreviewURL+"?download=1", nil))
+	if dlRec.Code != http.StatusOK || !strings.Contains(dlRec.Header().Get("Content-Disposition"), "attachment") {
+		t.Fatalf("GET preview download: code=%d cd=%q", dlRec.Code, dlRec.Header().Get("Content-Disposition"))
+	}
+
+	// 3. Second preview reuses cached posters (no additional gateway fetches); refresh_posters=true refreshes.
+	rec2 := httptest.NewRecorder()
+	r.ServeHTTP(rec2, httptest.NewRequest(http.MethodPost, "/api/plugins/cover_studio/preview?delivery=url", strings.NewReader(reqBody)))
+	if rec2.Code != http.StatusOK || posterFetches != 4 {
+		t.Fatalf("expected cached posters (fetches=4), got code=%d fetches=%d", rec2.Code, posterFetches)
+	}
+	refreshBody := `{"library_id":"lib-cinema","library_name":"4K 影院","preview_mode":"fast","refresh_posters":true,"design":{"mode":"fbz","fbz_style":"fbz_imax"}}`
+	rec3 := httptest.NewRecorder()
+	r.ServeHTTP(rec3, httptest.NewRequest(http.MethodPost, "/api/plugins/cover_studio/preview?delivery=url", strings.NewReader(refreshBody)))
+	if rec3.Code != http.StatusOK || posterFetches != 8 {
+		t.Fatalf("expected refresh_posters to refetch (fetches=8), got code=%d fetches=%d", rec3.Code, posterFetches)
+	}
+
+	// 4. GET /libraries/{id}/cover serves current live cover.
+	covRec := httptest.NewRecorder()
+	r.ServeHTTP(covRec, httptest.NewRequest(http.MethodGet, "/api/plugins/cover_studio/libraries/lib-cinema/cover", nil))
+	if covRec.Code != http.StatusOK || covRec.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("GET library cover: code=%d ct=%q", covRec.Code, covRec.Header().Get("Content-Type"))
+	}
+
+	// 5. POST /schedules/{id}/run triggers immediate job and creates backup with GET /backups/{id}/image.
+	sc, err := svc.SaveSchedule(context.Background(), Schedule{
+		Name:          "Immediate Test",
+		CronExpr:      "0 4 * * *",
+		LibraryIDs:    []string{"lib-cinema"},
+		ApplyToServer: true,
+		Enabled:       true,
+	})
+	if err != nil {
+		t.Fatalf("SaveSchedule: %v", err)
+	}
+	runRec := httptest.NewRecorder()
+	r.ServeHTTP(runRec, httptest.NewRequest(http.MethodPost, "/api/plugins/cover_studio/schedules/"+sc.ID+"/run", nil))
+	if runRec.Code != http.StatusOK {
+		t.Fatalf("POST /schedules/{id}/run: code=%d body=%s", runRec.Code, runRec.Body.String())
+	}
+	var runEnv struct {
+		Data Job `json:"data"`
+	}
+	if err := json.Unmarshal(runRec.Body.Bytes(), &runEnv); err != nil || runEnv.Data.ID == "" {
+		t.Fatalf("decode run schedule response: err=%v body=%s", err, runRec.Body.String())
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		j, jErr := svc.GetJob(context.Background(), runEnv.Data.ID)
+		if jErr == nil && j != nil && (j.Status == "succeeded" || j.Status == "failed") {
+			if j.Status != "succeeded" {
+				t.Fatalf("schedule run job failed: %+v", j)
+			}
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	svc.StopScheduler()
+
+	backups, err := svc.ListBackups(context.Background())
+	if err != nil || len(backups) == 0 {
+		t.Fatalf("expected backup created by schedule run, got %d (err=%v)", len(backups), err)
+	}
+	bkRec := httptest.NewRecorder()
+	r.ServeHTTP(bkRec, httptest.NewRequest(http.MethodGet, "/api/plugins/cover_studio/backups/"+backups[0].ID+"/image", nil))
+	if bkRec.Code != http.StatusOK || !strings.HasPrefix(bkRec.Header().Get("Content-Type"), "image/") {
+		t.Fatalf("GET backup image: code=%d ct=%q", bkRec.Code, bkRec.Header().Get("Content-Type"))
+	}
+}
+
+type countingPosterGateway struct {
+	*fakeMediaGateway
+	mu      sync.Mutex
+	fetches *int
+}
+
+func (c *countingPosterGateway) FetchItemImage(ctx context.Context, itemID, imagePath string, maxWidth int) ([]byte, string, error) {
+	c.mu.Lock()
+	*c.fetches++
+	c.mu.Unlock()
+	return c.fakeMediaGateway.FetchItemImage(ctx, itemID, imagePath, maxWidth)
+}

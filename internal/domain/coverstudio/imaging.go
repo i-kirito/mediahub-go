@@ -10,9 +10,11 @@ import (
 	"image/jpeg"
 	"image/png"
 	"math"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/math/f64"
@@ -537,75 +539,73 @@ func CompositeCard(dst *image.RGBA, card *image.RGBA, centerX, centerY, angleDeg
 	xdraw.BiLinear.Transform(dst, mat, rounded, rounded.Bounds(), draw.Over, nil)
 }
 
-// GeneratePlaceholderPoster creates an attractive geometric gradient + typographic
-// fallback poster when a media library has no posters or is offline.
-func GeneratePlaceholderPoster(fm *FontManager, width, height int, seed int, label string) *image.RGBA {
+// GeneratePlaceholderPoster creates a clean, cinematic abstract art poster card
+// when a media library has no posters or is offline. It intentionally avoids
+// duplicating the library's main cover title in large text so backdrops (such as
+// fbz_imax) stay visually clean and never clash with the foreground typography.
+func GeneratePlaceholderPoster(fm *FontManager, width, height int, seed int, _ string) *image.RGBA {
 	palettes := [][3]string{
-		{"#1E1B4B", "#4F46E5", "#A5B4FC"},
-		{"#134E4A", "#0D9488", "#99F6E4"},
-		{"#4C1D95", "#9333EA", "#E9D5FF"},
-		{"#7C2D12", "#EA580C", "#FED7AA"},
-		{"#1E3A8A", "#2563EB", "#BFDBFE"},
-		{"#831843", "#DB2777", "#FBCFE8"},
-		{"#1F2937", "#4B5563", "#E5E7EB"},
-		{"#064E3B", "#059669", "#A7F3D0"},
+		{"#0F172A", "#3730A3", "#818CF8"},
+		{"#042F2E", "#0F766E", "#5EEAD4"},
+		{"#2E1065", "#7E22CE", "#D8B4FE"},
+		{"#431407", "#C2410C", "#FDBA74"},
+		{"#172554", "#1D4ED8", "#93C5FD"},
+		{"#500724", "#BE185D", "#F9A8D4"},
+		{"#111827", "#374151", "#D1D5DB"},
+		{"#022C22", "#047857", "#6EE7B7"},
 	}
 	pal := palettes[absInt(seed)%len(palettes)]
-	c1 := ParseHexColor(pal[0], color.NRGBA{30, 27, 75, 255})
-	c2 := ParseHexColor(pal[1], color.NRGBA{79, 70, 229, 255})
-	c3 := ParseHexColor(pal[2], color.NRGBA{165, 180, 252, 255})
+	c1 := ParseHexColor(pal[0], color.NRGBA{15, 23, 42, 255})
+	c2 := ParseHexColor(pal[1], color.NRGBA{55, 48, 163, 255})
+	c3 := ParseHexColor(pal[2], color.NRGBA{129, 140, 248, 255})
 
 	img := image.NewRGBA(image.Rect(0, 0, width, height))
 	FillGradient(img, c1, c2, "diagonal")
 
-	// Subtle geometric circles & diagonal bands.
-	cx1, cy1 := float64(width)*0.78, float64(height)*0.24
-	r1 := float64(min(width, height)) * 0.38
-	cx2, cy2 := float64(width)*0.22, float64(height)*0.78
-	r2 := float64(min(width, height)) * 0.32
+	// Layered cinematic glow orbs + geometric horizon sweep.
+	cx1, cy1 := float64(width)*0.74, float64(height)*0.26
+	r1 := float64(min(width, height)) * 0.56
+	cx2, cy2 := float64(width)*0.24, float64(height)*0.76
+	r2 := float64(min(width, height)) * 0.44
 	for y := 0; y < height; y++ {
+		ny := float64(y) / float64(max(height-1, 1))
 		for x := 0; x < width; x++ {
 			d1 := math.Hypot(float64(x)-cx1, float64(y)-cy1)
 			if d1 < r1 {
-				blendPixel(img, x, y, c3.R, c3.G, c3.B, 0.14*(1-d1/r1))
+				k := 1 - d1/r1
+				blendPixel(img, x, y, c3.R, c3.G, c3.B, 0.24*k*k)
 			}
 			d2 := math.Hypot(float64(x)-cx2, float64(y)-cy2)
 			if d2 < r2 {
-				blendPixel(img, x, y, 255, 255, 255, 0.10*(1-d2/r2))
+				k := 1 - d2/r2
+				blendPixel(img, x, y, 255, 255, 255, 0.12*k*k)
 			}
-			if ((x + y) / max(width/18, 12))%2 == 0 {
-				blendPixel(img, x, y, 255, 255, 255, 0.03)
+			// Subtle bottom gradient anchor for poster card depth.
+			if ny > 0.62 {
+				blendPixel(img, x, y, 6, 8, 16, (ny-0.62)*0.95)
 			}
 		}
 	}
 
-	// Inner thin frame.
-	pad := max(width/14, 12)
+	// Minimalist editorial frame & abstract film reel aperture motif.
+	pad := max(width/16, 10)
 	FillRoundedRect(img, pad, pad, width-pad*2, height-pad*2, max(width/18, 10),
-		color.NRGBA{255, 255, 255, 10}, color.NRGBA{255, 255, 255, 48}, 2)
+		color.NRGBA{255, 255, 255, 8}, color.NRGBA{255, 255, 255, 36}, 1.5)
 
-	if fm != nil {
-		txt := strings.TrimSpace(label)
-		if txt == "" {
-			txt = fmt.Sprintf("MEDIA %02d", (absInt(seed)%99)+1)
-		}
-		fm.DrawText(img, txt, float64(width)/2, float64(height)*0.54, textDrawOptions{
-			FontKey:     "auto",
-			Size:        float64(min(width, height)) * 0.16,
-			Color:       color.NRGBA{255, 255, 255, 235},
-			Weight:      800,
-			ShadowAlpha: 0.45,
-			Align:       "center",
-			MaxWidth:    float64(width) * 0.78,
-		})
-		fm.DrawText(img, fmt.Sprintf("VOL · %02d", (absInt(seed)%24)+1), float64(width)/2, float64(height)*0.72, textDrawOptions{
+	// Decorative accent bar & subtle series marker at bottom-left.
+	barW := max(width/4, 36)
+	barH := max(height/90, 4)
+	FillRoundedRect(img, pad*2, height-pad*3-barH, barW, barH, barH/2, c3, color.NRGBA{}, 0)
+
+	if fm != nil && width >= 180 {
+		fm.DrawText(img, fmt.Sprintf("EDITION · %02d", (absInt(seed)%24)+1), float64(pad*2), float64(height-pad*2+4), textDrawOptions{
 			FontKey:       "wide",
-			Size:          float64(min(width, height)) * 0.075,
-			Color:         c3,
+			Size:          float64(min(width, height)) * 0.052,
+			Color:         color.NRGBA{255, 255, 255, 165},
 			Weight:        600,
-			LetterSpacing: 3,
-			Align:         "center",
-			MaxWidth:      float64(width) * 0.7,
+			LetterSpacing: 2.5,
+			Align:         "left",
+			MaxWidth:      float64(width) * 0.72,
 		})
 	}
 	return img
@@ -945,9 +945,28 @@ func EncodeGIFWithSizeCap(frames []*image.RGBA, delayCS int, maxBytes int) ([]by
 			LoopCount: 0,
 		}
 		effDelay := delayCS * att.frameStep
-		for i, f := range selected {
-			anim.Image[i] = quantizeFrameFloydSteinberg(f, att.colors)
-			anim.Delay[i] = effDelay
+		workers := min(runtime.NumCPU(), 4)
+		if workers < 1 || len(selected) <= 1 {
+			for i, f := range selected {
+				anim.Image[i] = quantizeFrameFloydSteinberg(f, att.colors)
+				anim.Delay[i] = effDelay
+			}
+		} else {
+			sem := make(chan struct{}, workers)
+			var wg sync.WaitGroup
+			for i, f := range selected {
+				idxFrame := i
+				frameImg := f
+				anim.Delay[idxFrame] = effDelay
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					sem <- struct{}{}
+					defer func() { <-sem }()
+					anim.Image[idxFrame] = quantizeFrameFloydSteinberg(frameImg, att.colors)
+				}()
+			}
+			wg.Wait()
 		}
 		var buf bytes.Buffer
 		if err := gif.EncodeAll(&buf, anim); err != nil {

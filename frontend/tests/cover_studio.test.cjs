@@ -63,8 +63,8 @@ test('plugins.html and plugin-center.js share cache-busting tag and allowlist st
   const tpl = fs.readFileSync(PLUGINS_HTML_PATH, 'utf8');
   const loader = fs.readFileSync(PLUGIN_CENTER_JS_PATH, 'utf8');
 
-  assert.match(tpl, /plugin-center\.js\?v=.*cover-studio-v1/);
-  assert.match(loader, /PLUGIN_ASSET_VERSION.*cover-studio-v1/);
+  assert.match(tpl, /plugin-center\.js\?v=.*cover-studio-v2/);
+  assert.match(loader, /PLUGIN_ASSET_VERSION.*cover-studio-v2/);
   assert.match(loader, /cover_studio/);
   assert.match(loader, /\/static\/\$\{directory\}\/cover-studio\.\$\{extension\}/);
 });
@@ -161,7 +161,7 @@ test('cover-studio.js registers with PluginPanelLoader, escapes XSS, sends CSRF,
     },
     async fetch(url, opts = {}) {
       fetchCalls.push({ url, opts });
-      if (url.endsWith('/preview')) {
+      if (url.includes('/preview')) {
         return {
           ok: true,
           status: 200,
@@ -209,7 +209,7 @@ test('cover-studio.js registers with PluginPanelLoader, escapes XSS, sends CSRF,
   assert.match(elements['cs-library-select'].innerHTML, /&lt;img src=x onerror=alert\(1\)&gt;/);
 
   // Verify POST /preview included X-CSRF-Token header.
-  const previewCall = fetchCalls.find(c => c.url.endsWith('/preview'));
+  const previewCall = fetchCalls.find(c => c.url.includes('/preview'));
   assert.ok(previewCall, 'expected POST /preview call on open');
   assert.equal(previewCall.opts.headers['X-CSRF-Token'], 'synthetic_csrf_token');
 
@@ -285,7 +285,7 @@ test('cover-studio.js renderPreview guards out-of-order responses and closeModal
       addEventListener() {},
     },
     fetch(url, opts = {}) {
-      if (url.endsWith('/preview')) {
+      if (url.includes('/preview')) {
         return new Promise((resolve, reject) => {
           pendingPreviews.push({ signal: opts.signal, resolve, reject });
         });
@@ -347,4 +347,189 @@ test('cover-studio.js renderPreview guards out-of-order responses and closeModal
   pendingPreviews[2].reject(abortErr);
   await p3;
   assert.equal(elements['cs-notice-text'].textContent, '', 'AbortError must be silently ignored');
+});
+
+test('cover-studio.js supports URL-delivery preview, blob->dataURL fallback on img error, and clears loading on failure', async () => {
+  const js = fs.readFileSync(JS_PATH, 'utf8');
+  const elements = {};
+  const makeEl = (id) => {
+    const classes = new Set();
+    const listeners = new Map();
+    const el = {
+      id,
+      value: '',
+      checked: false,
+      type: 'text',
+      hidden: false,
+      complete: false,
+      naturalWidth: 0,
+      naturalHeight: 0,
+      _src: '',
+      get src() { return this._src; },
+      set src(v) {
+        this._src = v;
+        const handlers = [...(listeners.get('load') || []), ...(listeners.get('error') || [])];
+        void handlers;
+        if (typeof this.onSrcAssigned === 'function') this.onSrcAssigned(v);
+      },
+      innerHTML: '',
+      textContent: '',
+      dataset: {},
+      className: '',
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        contains(c) { return classes.has(c); },
+        toggle(c, force) {
+          if (force === undefined) classes.has(c) ? classes.delete(c) : classes.add(c);
+          else if (force) classes.add(c);
+          else classes.delete(c);
+        },
+      },
+      addEventListener(ev, fn) {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push(fn);
+      },
+      removeEventListener(ev, fn) {
+        if (!listeners.has(ev)) return;
+        listeners.set(ev, listeners.get(ev).filter(x => x !== fn));
+      },
+      emit(ev) {
+        const list = [...(listeners.get(ev) || [])];
+        listeners.set(ev, []);
+        list.forEach(fn => fn());
+      },
+      querySelectorAll: () => [],
+      querySelector: () => null,
+    };
+    elements[id] = el;
+    return el;
+  };
+
+  makeEl('cover-studio-modal');
+  for (const id of [
+    'cs-preview-loading', 'cs-preview-loading-text', 'cs-preview-error', 'cs-preview-error-text',
+    'cs-preview-img', 'cs-preview-meta', 'cs-notice-bar', 'cs-notice-text', 'cs-title-text', 'cs-format-select',
+  ]) {
+    makeEl(id);
+  }
+  elements['cs-preview-loading'].classList.add('hidden');
+  elements['cs-preview-loading'].hidden = true;
+  elements['cs-preview-error'].classList.add('hidden');
+  elements['cs-preview-error'].hidden = true;
+
+  let mode = 'url';
+  const ctx = {
+    console,
+    Image: function () {},
+    AbortController,
+    URL: {
+      createObjectURL: () => 'blob:blocked-by-csp',
+      revokeObjectURL() {},
+    },
+    FileReader: class {
+      readAsDataURL() {
+        this.result = 'data:image/png;base64,iVBORw0KGgo=';
+        setTimeout(() => this.onload && this.onload(), 0);
+      }
+    },
+    structuredClone: v => JSON.parse(JSON.stringify(v)),
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval() {},
+    document: {
+      cookie: '',
+      body: { classList: { add() {}, remove() {} } },
+      getElementById: id => elements[id] || null,
+      querySelector: () => null,
+      addEventListener() {},
+    },
+    async fetch(url) {
+      if (!url.includes('/preview')) {
+        return { ok: true, status: 200, async json() { return { status: 'success', success: true, data: {} }; } };
+      }
+      if (mode === 'url') {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map([['Content-Type', 'application/json; charset=utf-8']]),
+          async json() {
+            return {
+              status: 'success',
+              success: true,
+              data: {
+                preview_url: '/api/plugins/cover_studio/preview/tok123',
+                mime_type: 'image/png',
+                width: 1280,
+                height: 720,
+                frames: 1,
+                size_bytes: 204800,
+                poster_source: 'media',
+                poster_count: 6,
+              },
+            };
+          },
+        };
+      }
+      if (mode === 'blob-fallback') {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map([['Content-Type', 'image/png'], ['X-Cover-Width', '1280'], ['X-Cover-Height', '720'], ['X-Cover-Frames', '1']]),
+          async blob() { return { size: 4096, type: 'image/png' }; },
+        };
+      }
+      return {
+        ok: false,
+        status: 500,
+        headers: new Map([['Content-Type', 'application/json']]),
+        async json() { return { status: 'error', message: 'render failed' }; },
+      };
+    },
+  };
+  ctx.window = ctx;
+
+  // Simulate browser image load/error transitions.
+  elements['cs-preview-img'].onSrcAssigned = (v) => {
+    setTimeout(() => {
+      if (v.startsWith('blob:')) {
+        elements['cs-preview-img'].naturalWidth = 0;
+        elements['cs-preview-img'].naturalHeight = 0;
+        elements['cs-preview-img'].emit('error');
+      } else {
+        elements['cs-preview-img'].complete = true;
+        elements['cs-preview-img'].naturalWidth = 1280;
+        elements['cs-preview-img'].naturalHeight = 720;
+        elements['cs-preview-img'].emit('load');
+      }
+    }, 0);
+  };
+
+  vm.runInNewContext(js, ctx);
+  const panel = ctx.window.CoverStudioPanel;
+
+  // 1. Same-origin URL delivery succeeds and hides loading mask cleanly.
+  mode = 'url';
+  await panel.renderPreview();
+  assert.equal(elements['cs-preview-img'].src, '/api/plugins/cover_studio/preview/tok123');
+  assert.equal(elements['cs-preview-loading'].classList.contains('hidden'), true);
+  assert.equal(elements['cs-preview-loading'].hidden, true);
+  assert.equal(elements['cs-preview-error'].hidden, true);
+  assert.match(elements['cs-preview-meta'].textContent, /真实海报 6 张/);
+
+  // 2. When blob: URL errors (e.g. strict CSP), falls back automatically to data: URL.
+  mode = 'blob-fallback';
+  await panel.renderPreview();
+  assert.equal(elements['cs-preview-img'].src, 'data:image/png;base64,iVBORw0KGgo=');
+  assert.equal(elements['cs-preview-loading'].hidden, true);
+  assert.equal(elements['cs-preview-error'].hidden, true);
+
+  // 3. On server error, loading hides and error overlay displays readable message.
+  mode = 'fail';
+  await panel.renderPreview();
+  assert.equal(elements['cs-preview-loading'].classList.contains('hidden'), true);
+  assert.equal(elements['cs-preview-loading'].hidden, true);
+  assert.equal(elements['cs-preview-error'].hidden, false);
+  assert.match(elements['cs-preview-error-text'].textContent, /render failed/);
 });

@@ -6,7 +6,9 @@ import (
 	"image/color"
 	"image/draw"
 	"math"
+	"runtime"
 	"strings"
+	"sync"
 )
 
 // RenderSubX renders a Design Schema v1 composition using one of the 8 SubX layouts
@@ -27,13 +29,17 @@ func RenderSubXContext(ctx context.Context, fm *FontManager, req RenderRequest) 
 	d := NormalizeDesign(req.Design)
 	// Apply curated theme defaults only when background colors were not customized
 	// or caller specified ThemeID explicitly with zeroed fields.
+	fastPreview := strings.EqualFold(strings.TrimSpace(req.PreviewMode), "fast")
 	w, h := d.Width, d.Height
 	if d.Animated || d.Format == "gif" {
-		if d.Resolution == "540p" {
+		if fastPreview || d.Resolution == "540p" {
 			w, h = 960, 540
 		} else {
 			w, h = 1280, 720
 		}
+	} else if fastPreview && w > 1280 {
+		h = max(int(math.Round(float64(h)*1280.0/float64(w))), 180)
+		w = 1280
 	}
 
 	title := strings.TrimSpace(d.Title.Text)
@@ -55,7 +61,7 @@ func RenderSubXContext(ctx context.Context, fm *FontManager, req RenderRequest) 
 	var bgImg *image.RGBA
 	if len(req.BgBytes) > 0 {
 		if dec, _, err := DecodeImage(req.BgBytes); err == nil {
-			bgImg = SmartCrop(dec, w, h, !d.Animated)
+			bgImg = SmartCrop(dec, w, h, !d.Animated && !fastPreview)
 			if d.Background.Blur > 0 {
 				bgImg = FastBlur(bgImg, d.Background.Blur)
 			}
@@ -66,6 +72,9 @@ func RenderSubXContext(ctx context.Context, fm *FontManager, req RenderRequest) 
 	frameCount := 1
 	if d.Animated || d.Format == "gif" {
 		frameCount = d.Frames
+		if fastPreview && frameCount > 10 {
+			frameCount = 10
+		}
 		if frameCount > 16 {
 			frameCount = 16
 		}
@@ -75,15 +84,35 @@ func RenderSubXContext(ctx context.Context, fm *FontManager, req RenderRequest) 
 	}
 
 	frames := make([]*image.RGBA, frameCount)
-	for f := 0; f < frameCount; f++ {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+	if frameCount <= 1 {
+		frames[0] = renderSubXFrame(fm, d, w, h, 0, title, subtitle, badgeText, bgImg, posters)
+	} else {
+		workers := min(runtime.NumCPU(), 4)
+		sem := make(chan struct{}, max(workers, 1))
+		var wg sync.WaitGroup
+		for f := 0; f < frameCount; f++ {
+			if err := ctx.Err(); err != nil {
+				wg.Wait()
+				return nil, err
+			}
+			idx := f
+			phase := float64(idx) / float64(frameCount)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-ctx.Done():
+					return
+				}
+				if ctx.Err() != nil {
+					return
+				}
+				frames[idx] = renderSubXFrame(fm, d, w, h, phase, title, subtitle, badgeText, bgImg, posters)
+			}()
 		}
-		phase := 0.0
-		if frameCount > 1 {
-			phase = float64(f) / float64(frameCount)
-		}
-		frames[f] = renderSubXFrame(fm, d, w, h, phase, title, subtitle, badgeText, bgImg, posters)
+		wg.Wait()
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -369,9 +398,9 @@ func paintSubXPosters(dst *image.RGBA, d DesignSchema, posters []*image.RGBA, w,
 		CompositeCard(dst, hero, cxGlow, cyGlow+drift*6*scaleY, rot*0.2, 1.04, op, rad)
 
 	case "banner":
-		// Widescreen top/full triptych banner with bottom editorial bar.
+		// Widescreen top triptych banner with crisp bottom editorial bar.
 		n := min(len(posters), 3)
-		bandH := int(float64(h) * 0.72)
+		bandH := int(float64(h) * 0.68)
 		gap := max(int(float64(p.Gap)*scaleX*0.6), 8)
 		slotW := (w - gap*(n+1)) / n
 		for i := 0; i < n; i++ {
@@ -381,6 +410,13 @@ func paintSubXPosters(dst *image.RGBA, d DesignSchema, posters []*image.RGBA, w,
 			rounded := RoundCardImage(crop, max(rad, 12), op)
 			draw.Draw(dst, image.Rect(x, y, x+slotW, y+bandH), rounded, image.Point{}, draw.Over)
 		}
+		// Subtle bottom editorial gradient band so text always stands out cleanly.
+		ApplyOverlayScrim(dst, OverlayConfig{
+			Color:     d.Overlay.Color,
+			Opacity:   math.Max(d.Overlay.Opacity, 0.58),
+			Direction: "bottom",
+			Vignette:  0.22,
+		})
 
 	default: // "poster-wall"
 		cols := max(p.Columns, 2)

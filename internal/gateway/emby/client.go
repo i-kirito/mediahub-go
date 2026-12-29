@@ -656,6 +656,12 @@ func (c *HTTPClient) GetAdminLibraries(ctx context.Context) ([]AdminLibrary, err
 		return nil, ErrNotConfigured
 	}
 	raw, err := c.doRaw(ctx, http.MethodGet, "/api/admin/libraries", nil, nil, true)
+	if err != nil && strings.HasSuffix(c.baseURL, "/emby") {
+		root := c.fbzNoRedirect(strings.TrimSuffix(c.baseURL, "/emby"))
+		if rootRaw, rErr := root.doRaw(ctx, http.MethodGet, "/api/admin/libraries", nil, nil, true); rErr == nil {
+			raw, err = rootRaw, nil
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -3,6 +3,8 @@ package coverstudio
 import (
 	"context"
 	"strings"
+	"sync"
+	"time"
 
 	"mediahub-go/internal/gateway/emby"
 )
@@ -60,6 +62,7 @@ func (g *EmbyMediaGateway) ListLibraries(ctx context.Context) ([]MediaLibrary, e
 	}
 
 	out := make([]MediaLibrary, 0, len(folders))
+	missingIdx := make([]int, 0, len(folders))
 	for _, f := range folders {
 		id := strings.TrimSpace(f.ItemID)
 		if id == "" {
@@ -70,9 +73,7 @@ func (g *EmbyMediaGateway) ListLibraries(ctx context.Context) ([]MediaLibrary, e
 		}
 		cnt := adminCounts[normalizeLibraryIDKey(id)]
 		if cnt == 0 {
-			if c, cErr := g.client.GetLibraryFolderTotal(ctx, id); cErr == nil {
-				cnt = c
-			}
+			missingIdx = append(missingIdx, len(out))
 		}
 		out = append(out, MediaLibrary{
 			ID:             id,
@@ -80,6 +81,34 @@ func (g *EmbyMediaGateway) ListLibraries(ctx context.Context) ([]MediaLibrary, e
 			CollectionType: strings.TrimSpace(f.CollectionType),
 			ItemCount:      cnt,
 		})
+	}
+	// Enrich any missing item counts concurrently with bounded parallelism & short
+	// per-library timeout so opening Cover Studio on 15+ libraries never blocks serially.
+	if len(missingIdx) > 0 {
+		countCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		sem := make(chan struct{}, 4)
+		var wg sync.WaitGroup
+		for _, idx := range missingIdx {
+			i := idx
+			libID := out[i].ID
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-countCtx.Done():
+					return
+				}
+				perCtx, perCancel := context.WithTimeout(countCtx, 2500*time.Millisecond)
+				defer perCancel()
+				if c, cErr := g.client.GetLibraryFolderTotal(perCtx, libID); cErr == nil && c > 0 {
+					out[i].ItemCount = c
+				}
+			}()
+		}
+		wg.Wait()
 	}
 	return out, nil
 }
@@ -102,7 +131,7 @@ func (g *EmbyMediaGateway) ListLibraryPosterRefs(ctx context.Context, libraryID 
 		ParentID:     libraryID,
 		IncludeTypes: []string{"Movie", "Series"},
 		Recursive:    true,
-		Limit:        limit * 2,
+		Limit:        limit * 3,
 		SortBy:       "DateCreated",
 		SortOrder:    "Descending",
 		Fields:       "PrimaryImageAspectRatio,DateCreated",
@@ -110,17 +139,51 @@ func (g *EmbyMediaGateway) ListLibraryPosterRefs(ctx context.Context, libraryID 
 	if err != nil {
 		return nil, err
 	}
-	out := make([]MediaPosterRef, 0, limit)
+	// Fallback for non-Movie/Series libraries (e.g. Music, BoxSet, MusicVideo, Mixed, Photo).
+	if len(items) == 0 {
+		fallback, fErr := g.client.QueryItems(ctx, emby.ItemQueryOptions{
+			ParentID:  libraryID,
+			Recursive: true,
+			Limit:     limit * 3,
+			SortBy:    "DateCreated",
+			SortOrder: "Descending",
+			Fields:    "PrimaryImageAspectRatio,DateCreated",
+		})
+		if fErr == nil && len(fallback) > 0 {
+			items = fallback
+		}
+	}
+
+	// Prioritize items that report a Primary image tag so poster fetches succeed on first try.
+	withTag := make([]MediaPosterRef, 0, limit)
+	withoutTag := make([]MediaPosterRef, 0, limit)
+	seen := make(map[string]bool, len(items))
 	for _, it := range items {
 		id := strings.TrimSpace(it.ID)
-		if id == "" {
+		if id == "" || seen[id] {
 			continue
 		}
-		out = append(out, MediaPosterRef{
+		seen[id] = true
+		ref := MediaPosterRef{
 			ItemID:    id,
 			Name:      strings.TrimSpace(it.Name),
 			ImagePath: "Primary",
-		})
+		}
+		if it.ImageTags != nil && strings.TrimSpace(it.ImageTags["Primary"]) != "" {
+			withTag = append(withTag, ref)
+		} else {
+			withoutTag = append(withoutTag, ref)
+		}
+	}
+	out := make([]MediaPosterRef, 0, limit)
+	for _, ref := range withTag {
+		out = append(out, ref)
+		if len(out) >= limit {
+			return out, nil
+		}
+	}
+	for _, ref := range withoutTag {
+		out = append(out, ref)
 		if len(out) >= limit {
 			break
 		}

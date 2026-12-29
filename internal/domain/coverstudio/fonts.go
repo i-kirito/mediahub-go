@@ -1,6 +1,7 @@
 package coverstudio
 
 import (
+	"encoding/binary"
 	"fmt"
 	"image"
 	"image/color"
@@ -75,10 +76,10 @@ func ValidateFontBytes(data []byte) (format string, hasCJK bool, parsed *opentyp
 	switch {
 	case data[0] == 0x00 && data[1] == 0x01 && data[2] == 0x00 && data[3] == 0x00, head == "true":
 		format = "ttf"
-		parsed, err = opentype.Parse(data)
+		parsed, err = parseSFNTWithAlignmentFallback(data)
 	case head == "OTTO":
 		format = "otf"
-		parsed, err = opentype.Parse(data)
+		parsed, err = parseSFNTWithAlignmentFallback(data)
 	case head == "ttcf":
 		format = "ttc"
 		parsed, err = parseBestFromCollection(data)
@@ -91,32 +92,180 @@ func ValidateFontBytes(data []byte) (format string, hasCJK bool, parsed *opentyp
 	return format, fontHasCJK(parsed), parsed, nil
 }
 
-func parseBestFromCollection(data []byte) (*opentype.Font, error) {
-	col, err := opentype.ParseCollection(data)
-	if err != nil {
+func parseSFNTWithAlignmentFallback(data []byte) (*opentype.Font, error) {
+	f, err := opentype.Parse(data)
+	if err == nil && f != nil {
+		return f, nil
+	}
+	repacked, ok := repackSFNTAtOffset(data, 0)
+	if !ok {
 		return nil, err
 	}
-	n := col.NumFonts()
-	if n == 0 {
-		return nil, fmt.Errorf("empty font collection")
+	f2, err2 := opentype.Parse(repacked)
+	if err2 == nil && f2 != nil {
+		return f2, nil
 	}
+	return nil, err
+}
+
+func parseBestFromCollection(data []byte) (*opentype.Font, error) {
+	col, err := opentype.ParseCollection(data)
 	var first *opentype.Font
-	for i := 0; i < n; i++ {
-		f, err := col.Font(i)
-		if err != nil || f == nil {
-			continue
+	if err == nil && col != nil {
+		n := col.NumFonts()
+		for i := 0; i < n; i++ {
+			f, fErr := col.Font(i)
+			if fErr != nil || f == nil {
+				continue
+			}
+			if first == nil {
+				first = f
+			}
+			if fontHasCJK(f) {
+				return f, nil
+			}
 		}
-		if first == nil {
-			first = f
-		}
-		if fontHasCJK(f) {
-			return f, nil
+	}
+	// Fallback: some real-world TrueType Collections (notably Alpine's
+	// font-wqy-zenhei / wqy-zenhei.ttc) store table offsets that are not
+	// 4-byte aligned, which golang.org/x/image/font/sfnt rejects with
+	// "sfnt: invalid table offset". Repacking each subfont into a clean
+	// 4-byte-aligned standalone SFNT buffer allows pure-Go opentype.Parse
+	// to load full CJK outlines cleanly with zero CGO.
+	if offsets := readTTCSubfontOffsets(data); len(offsets) > 0 {
+		for _, off := range offsets {
+			repacked, ok := repackSFNTAtOffset(data, off)
+			if !ok {
+				continue
+			}
+			f, fErr := opentype.Parse(repacked)
+			if fErr != nil || f == nil {
+				continue
+			}
+			if first == nil {
+				first = f
+			}
+			if fontHasCJK(f) {
+				return f, nil
+			}
 		}
 	}
 	if first == nil {
+		if err != nil {
+			return nil, err
+		}
 		return nil, fmt.Errorf("no valid subfont in collection")
 	}
 	return first, nil
+}
+
+func readTTCSubfontOffsets(data []byte) []int {
+	if len(data) < 16 || string(data[:4]) != "ttcf" {
+		return nil
+	}
+	n := int(binary.BigEndian.Uint32(data[8:12]))
+	if n <= 0 || n > 128 {
+		return nil
+	}
+	if 12+n*4 > len(data) {
+		return nil
+	}
+	offsets := make([]int, 0, n)
+	for i := 0; i < n; i++ {
+		off := int(binary.BigEndian.Uint32(data[12+i*4 : 16+i*4]))
+		if off >= 12 && off+12 <= len(data) {
+			offsets = append(offsets, off)
+		}
+	}
+	return offsets
+}
+
+// repackSFNTAtOffset extracts a single SFNT font starting at baseOffset in data
+// (either offset 0 for standalone TTF/OTF or a subfont offset inside a TTC) and
+// re-emits it with every table copied to a strict 4-byte aligned offset.
+func repackSFNTAtOffset(data []byte, baseOffset int) ([]byte, bool) {
+	if baseOffset < 0 || baseOffset+12 > len(data) {
+		return nil, false
+	}
+	sfntVer := data[baseOffset : baseOffset+4]
+	head := string(sfntVer)
+	validVer := (sfntVer[0] == 0x00 && sfntVer[1] == 0x01 && sfntVer[2] == 0x00 && sfntVer[3] == 0x00) ||
+		head == "true" || head == "OTTO"
+	if !validVer {
+		return nil, false
+	}
+	numTables := int(binary.BigEndian.Uint16(data[baseOffset+4 : baseOffset+6]))
+	if numTables <= 0 || numTables > 256 {
+		return nil, false
+	}
+	dirEnd := baseOffset + 12 + numTables*16
+	if dirEnd > len(data) {
+		return nil, false
+	}
+
+	type tblRec struct {
+		tag      [4]byte
+		checksum uint32
+		srcOff   int
+		length   int
+	}
+	tables := make([]tblRec, 0, numTables)
+	totalPayload := 0
+	for i := 0; i < numTables; i++ {
+		recOff := baseOffset + 12 + i*16
+		var tag [4]byte
+		copy(tag[:], data[recOff:recOff+4])
+		csum := binary.BigEndian.Uint32(data[recOff+4 : recOff+8])
+		tOff := int(binary.BigEndian.Uint32(data[recOff+8 : recOff+12]))
+		tLen := int(binary.BigEndian.Uint32(data[recOff+12 : recOff+16]))
+		if tLen <= 0 || tOff < 0 || tOff > len(data) || tLen > len(data)-tOff {
+			continue
+		}
+		tables = append(tables, tblRec{
+			tag:      tag,
+			checksum: csum,
+			srcOff:   tOff,
+			length:   tLen,
+		})
+		totalPayload += (tLen + 3) &^ 3
+	}
+	if len(tables) == 0 || totalPayload <= 0 || totalPayload > 64<<20 {
+		return nil, false
+	}
+
+	sort.Slice(tables, func(i, j int) bool {
+		return string(tables[i].tag[:]) < string(tables[j].tag[:])
+	})
+
+	n := len(tables)
+	entrySelector := uint16(0)
+	maxPow2 := 1
+	for maxPow2*2 <= n {
+		maxPow2 *= 2
+		entrySelector++
+	}
+	searchRange := uint16(maxPow2 * 16)
+	rangeShift := uint16(n*16) - searchRange
+
+	headerSize := 12 + n*16
+	out := make([]byte, headerSize+totalPayload)
+	copy(out[0:4], sfntVer)
+	binary.BigEndian.PutUint16(out[4:6], uint16(n))
+	binary.BigEndian.PutUint16(out[6:8], searchRange)
+	binary.BigEndian.PutUint16(out[8:10], entrySelector)
+	binary.BigEndian.PutUint16(out[10:12], rangeShift)
+
+	cursor := headerSize
+	for i, tbl := range tables {
+		recOff := 12 + i*16
+		copy(out[recOff:recOff+4], tbl.tag[:])
+		binary.BigEndian.PutUint32(out[recOff+4:recOff+8], tbl.checksum)
+		binary.BigEndian.PutUint32(out[recOff+8:recOff+12], uint32(cursor))
+		binary.BigEndian.PutUint32(out[recOff+12:recOff+16], uint32(tbl.length))
+		copy(out[cursor:cursor+tbl.length], data[tbl.srcOff:tbl.srcOff+tbl.length])
+		cursor += (tbl.length + 3) &^ 3
+	}
+	return out, true
 }
 
 func fontHasCJK(f *opentype.Font) bool {
@@ -149,6 +298,10 @@ func (fm *FontManager) Discover() {
 	candidates := []string{
 		// Alpine 3.21 & Linux CJK + DejaVu fonts
 		"/usr/share/fonts/wqy-zenhei/wqy-zenhei.ttc",
+		"/usr/share/fonts/noto/NotoSansCJK-Bold.ttc",
+		"/usr/share/fonts/noto/NotoSansCJK-Regular.ttc",
+		"/usr/share/fonts/noto/NotoSerifCJK-Bold.ttc",
+		"/usr/share/fonts/noto/NotoSerifCJK-Regular.ttc",
 		"/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc",
 		"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
 		"/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
@@ -202,10 +355,10 @@ func (fm *FontManager) Discover() {
 		switch ext {
 		case ".ttf":
 			format = "ttf"
-			parsed, err = opentype.Parse(raw)
+			parsed, err = parseSFNTWithAlignmentFallback(raw)
 		case ".otf":
 			format = "otf"
-			parsed, err = opentype.Parse(raw)
+			parsed, err = parseSFNTWithAlignmentFallback(raw)
 		case ".ttc", ".otc":
 			format = "ttc"
 			parsed, err = parseBestFromCollection(raw)
