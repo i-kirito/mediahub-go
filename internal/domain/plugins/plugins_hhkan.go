@@ -75,13 +75,28 @@ func (s *Service) HHKanEnabled(ctx context.Context) (bool, error) {
 	return s.hhkanEnabled(ctx)
 }
 
-// hhkanEnabled reports whether the plugin is enabled and its sidecar is configured.
+// hhkanEnabled reports whether hhkan is enabled (preferring resourcehub runtime config,
+// falling back to plugin_state in unit tests without an injected provider) and configured.
 func (s *Service) hhkanEnabled(ctx context.Context) (bool, error) {
-	def, err := s.GetPlugin(ctx, "hhkan")
+	if rc, injected, err := s.hhkanRuntimeConfig(ctx); injected {
+		if err != nil {
+			return false, err
+		}
+		if !rc.Enabled {
+			return false, ErrPluginDisabled
+		}
+		c := s.hhkanSidecarFromRuntime(rc)
+		if c == nil || !c.Configured() {
+			return false, nil
+		}
+		return true, nil
+	}
+	states, err := s.store.getAllStates(ctx)
 	if err != nil {
 		return false, err
 	}
-	if !def.Enabled {
+	st, exists := states["hhkan"]
+	if !exists || !st.Enabled {
 		return false, ErrPluginDisabled
 	}
 	c := s.hhkanSidecar(ctx)
@@ -91,10 +106,14 @@ func (s *Service) hhkanEnabled(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// HHKanStatus is the plugin status payload.
+// HHKanStatus is the hhkan status payload.
 func (s *Service) HHKanStatus(ctx context.Context) map[string]any {
-	def, err := s.GetPlugin(ctx, "hhkan")
-	enabled := err == nil && def.Enabled
+	enabled := false
+	if rc, injected, err := s.hhkanRuntimeConfig(ctx); injected {
+		enabled = err == nil && rc.Enabled
+	} else if states, err := s.store.getAllStates(ctx); err == nil {
+		enabled = states["hhkan"].Enabled
+	}
 	cfg := s.hhkanConfig(ctx)
 	baseURL, _ := cfg["base_url"].(string)
 	timeout := hhkanTimeout(cfg)
@@ -337,10 +356,25 @@ func (s *Service) HHKanMagnetByID(ctx context.Context, magnetID string) (map[str
 	}, nil
 }
 
-// hhkanSidecar resolves the hhkan client from the plugin's raw config.
-// By default (empty base_url or retired local 127.0.0.1:8899), it uses the
-// shared in-process NativeClient so no external sidecar service is needed.
+func (s *Service) hhkanSidecarFromRuntime(rc HHKanRuntimeConfig) *hhkan.Client {
+	seconds := rc.TimeoutSeconds
+	if seconds <= 0 {
+		seconds = 30
+	}
+	timeout := time.Duration(seconds) * time.Second
+	return hhkan.NewWithNative(strings.TrimSpace(rc.BaseURL), strings.TrimSpace(rc.Token), timeout, s.hhkanNative)
+}
+
+// hhkanSidecar resolves the hhkan client from resourcehub runtime config (preferred)
+// or the legacy plugin config fallback. By default (empty base_url or retired local
+// 127.0.0.1:8899), it uses the shared in-process NativeClient so no external sidecar is needed.
 func (s *Service) hhkanSidecar(ctx context.Context) *hhkan.Client {
+	if rc, injected, err := s.hhkanRuntimeConfig(ctx); injected {
+		if err != nil {
+			return nil
+		}
+		return s.hhkanSidecarFromRuntime(rc)
+	}
 	cfg := s.hhkanConfig(ctx)
 	baseURL, _ := cfg["base_url"].(string)
 	rawToken, _ := cfg["token"].(string)

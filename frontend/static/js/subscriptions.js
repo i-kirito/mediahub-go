@@ -4505,7 +4505,9 @@
                 ? '<a href="/plugins" class="sc-chip sc-chip-indigo sc-rh-plugin-link">在插件中心配置</a>'
                 : (creds.length
                     ? creds.map(c => '<span class="sc-chip sc-chip-indigo">' + c + '</span>').join(' ')
-                    : '<span class="sc-chip sc-chip-neutral">未配置凭据</span>');
+                    : (p.provider_key === 'hhkan' && !p.base_url
+                        ? '<span class="sc-chip sc-chip-success">内置协议免鉴权</span>'
+                        : '<span class="sc-chip sc-chip-neutral">未配置凭据</span>'));
             const checkinBtn = caps.checkin
                 ? '<button type="button" class="ra-act-btn ra-act-btn--emerald sc-rh-act-pill" data-sc-rh-action="checkin" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-calendar-check"></i><span>签到</span></button>'
                 : '';
@@ -4517,7 +4519,9 @@
                 + '<div class="sc-rh-card-title" title="' + escapeHTML(p.display_name || p.provider_key) + '">' + escapeHTML(p.display_name || p.provider_key) + '</div>'
                 + (p.base_url
                     ? '<div class="sc-rh-card-domain font-mono" title="' + escapeHTML(p.base_url) + '">' + escapeHTML(formatProviderHost(p.base_url)) + '</div>'
-                    : (source.legacy ? '<div class="sc-rh-card-domain">内置插件源</div>' : ''))
+                    : (source.legacy
+                        ? '<div class="sc-rh-card-domain">内置插件源</div>'
+                        : (p.provider_key === 'hhkan' ? '<div class="sc-rh-card-domain">内置协议直连</div>' : '')))
                 + '</div>'
                 + '<button type="button" class="sc-rh-status-toggle ' + (p.enabled ? 'is-on' : 'is-off') + '" data-sc-rh-action="toggle" data-sc-rh-key="' + escapeHTML(p.provider_key) + '">'
                 + '<span class="sc-status-dot ' + (p.enabled ? 'is-on' : 'is-off') + '" aria-hidden="true"></span>'
@@ -4851,6 +4855,9 @@
         const setVal = (id, v) => { const el = byId(id); if (el) el.value = v == null ? '' : String(v); };
         const setChk = (id, v) => { const el = byId(id); if (el) el.checked = Boolean(v); };
         const setText = (id, v) => { const el = byId(id); if (el) el.textContent = v || ''; };
+        const setHidden = (id, hide) => { const el = byId(id); if (el && el.classList) el.classList.toggle('hidden', Boolean(hide)); };
+
+        const isHHKan = String(prov.provider_key || '').toLowerCase() === 'hhkan';
 
         setText('sc-rh-modal-title', '配置资源站 · ' + (prov.display_name || prov.provider_key));
         setVal('sc-rh-f-key', prov.provider_key);
@@ -4861,6 +4868,34 @@
         setVal('sc-rh-f-priority', prov.priority != null ? prov.priority : 100);
         setVal('sc-rh-f-max-credit', prov.max_credit != null ? prov.max_credit : 0);
         setChk('sc-rh-f-enabled', prov.enabled);
+
+        setHidden('sc-rh-hhkan-fields', !isHHKan);
+        [
+            'sc-rh-wrap-mirrors',
+            'sc-rh-wrap-username',
+            'sc-rh-wrap-max-credit',
+            'sc-rh-wrap-cookie',
+            'sc-rh-wrap-password',
+            'sc-rh-wrap-api-creds',
+        ].forEach(id => setHidden(id, isHHKan));
+
+        const baseUrlInput = byId('sc-rh-f-base-url');
+        if (isHHKan) {
+            setText('sc-rh-f-base-url-label', '外部后端地址（可选，留空直连内置好好看协议）');
+            if (baseUrlInput) baseUrlInput.placeholder = '留空直连内置好好看协议';
+            setText('sc-rh-f-app-token-label', '外部后端访问令牌（可选，AES-GCM 加密存储）');
+            const extra = (prov.extra && typeof prov.extra === 'object') ? prov.extra : {};
+            setVal('sc-rh-f-hhkan-limit', extra.default_limit != null ? extra.default_limit : 20);
+            setVal('sc-rh-f-hhkan-probe-max', extra.probe_max != null ? extra.probe_max : 5);
+            setVal('sc-rh-f-hhkan-timeout', extra.timeout_seconds != null ? extra.timeout_seconds : 30);
+            setVal('sc-rh-f-hhkan-cid', extra.offline_target_cid != null ? extra.offline_target_cid : '');
+            setChk('sc-rh-f-hhkan-dry-run', Boolean(extra.offline_dry_run));
+            setChk('sc-rh-f-hhkan-whole-season', Boolean(extra.allow_whole_season));
+        } else {
+            setText('sc-rh-f-base-url-label', '站点主地址 (base_url)');
+            if (baseUrlInput) baseUrlInput.placeholder = 'https://example.com/';
+            setText('sc-rh-f-app-token-label', 'App Token (x-app-user-token)');
+        }
 
         // NEVER backfill plaintext credentials; reset inputs and clear checkboxes
         ['sc-rh-f-cookie', 'sc-rh-f-password', 'sc-rh-f-api-id', 'sc-rh-f-api-key', 'sc-rh-f-app-token'].forEach(id => setVal(id, ''));
@@ -4877,25 +4912,41 @@
     async function saveRHProviderFromModal() {
         const key = (byId('sc-rh-f-key') && byId('sc-rh-f-key').value.trim()) || '';
         if (!key) return;
+        const isHHKan = key.toLowerCase() === 'hhkan';
+        const clampInt = (raw, def, minV, maxV) => {
+            const n = parseInt(String(raw != null ? raw : ''), 10);
+            if (!Number.isFinite(n)) return def;
+            return Math.max(minV, Math.min(maxV, n));
+        };
         const payload = {
             enabled: Boolean(byId('sc-rh-f-enabled') && byId('sc-rh-f-enabled').checked),
             base_url: (byId('sc-rh-f-base-url') && byId('sc-rh-f-base-url').value.trim()) || '',
-            mirror_urls: splitCSV(byId('sc-rh-f-mirrors') ? byId('sc-rh-f-mirrors').value : ''),
+            mirror_urls: isHHKan ? [] : splitCSV(byId('sc-rh-f-mirrors') ? byId('sc-rh-f-mirrors').value : ''),
             proxy_url: (byId('sc-rh-f-proxy-url') && byId('sc-rh-f-proxy-url').value.trim()) || '',
-            username: (byId('sc-rh-f-username') && byId('sc-rh-f-username').value.trim()) || '',
+            username: isHHKan ? '' : ((byId('sc-rh-f-username') && byId('sc-rh-f-username').value.trim()) || ''),
             priority: Number((byId('sc-rh-f-priority') && byId('sc-rh-f-priority').value) || 100),
-            max_credit: Number((byId('sc-rh-f-max-credit') && byId('sc-rh-f-max-credit').value) || 0),
-            cookie: (byId('sc-rh-f-cookie') && byId('sc-rh-f-cookie').value.trim()) || '',
-            clear_cookie: Boolean(byId('sc-rh-f-clear-cookie') && byId('sc-rh-f-clear-cookie').checked),
-            password: (byId('sc-rh-f-password') && byId('sc-rh-f-password').value.trim()) || '',
-            clear_password: Boolean(byId('sc-rh-f-clear-password') && byId('sc-rh-f-clear-password').checked),
-            api_id: (byId('sc-rh-f-api-id') && byId('sc-rh-f-api-id').value.trim()) || '',
-            clear_api_id: Boolean(byId('sc-rh-f-clear-api-id') && byId('sc-rh-f-clear-api-id').checked),
-            api_key: (byId('sc-rh-f-api-key') && byId('sc-rh-f-api-key').value.trim()) || '',
-            clear_api_key: Boolean(byId('sc-rh-f-clear-api-key') && byId('sc-rh-f-clear-api-key').checked),
+            max_credit: isHHKan ? 0 : Number((byId('sc-rh-f-max-credit') && byId('sc-rh-f-max-credit').value) || 0),
+            cookie: isHHKan ? '' : ((byId('sc-rh-f-cookie') && byId('sc-rh-f-cookie').value.trim()) || ''),
+            clear_cookie: isHHKan ? false : Boolean(byId('sc-rh-f-clear-cookie') && byId('sc-rh-f-clear-cookie').checked),
+            password: isHHKan ? '' : ((byId('sc-rh-f-password') && byId('sc-rh-f-password').value.trim()) || ''),
+            clear_password: isHHKan ? false : Boolean(byId('sc-rh-f-clear-password') && byId('sc-rh-f-clear-password').checked),
+            api_id: isHHKan ? '' : ((byId('sc-rh-f-api-id') && byId('sc-rh-f-api-id').value.trim()) || ''),
+            clear_api_id: isHHKan ? false : Boolean(byId('sc-rh-f-clear-api-id') && byId('sc-rh-f-clear-api-id').checked),
+            api_key: isHHKan ? '' : ((byId('sc-rh-f-api-key') && byId('sc-rh-f-api-key').value.trim()) || ''),
+            clear_api_key: isHHKan ? false : Boolean(byId('sc-rh-f-clear-api-key') && byId('sc-rh-f-clear-api-key').checked),
             app_token: (byId('sc-rh-f-app-token') && byId('sc-rh-f-app-token').value.trim()) || '',
             clear_app_token: Boolean(byId('sc-rh-f-clear-app-token') && byId('sc-rh-f-clear-app-token').checked),
         };
+        if (isHHKan) {
+            payload.extra = {
+                default_limit: clampInt(byId('sc-rh-f-hhkan-limit') ? byId('sc-rh-f-hhkan-limit').value : 20, 20, 1, 50),
+                probe_max: clampInt(byId('sc-rh-f-hhkan-probe-max') ? byId('sc-rh-f-hhkan-probe-max').value : 5, 5, 1, 50),
+                timeout_seconds: clampInt(byId('sc-rh-f-hhkan-timeout') ? byId('sc-rh-f-hhkan-timeout').value : 30, 30, 5, 120),
+                offline_target_cid: (byId('sc-rh-f-hhkan-cid') && byId('sc-rh-f-hhkan-cid').value.trim()) || '',
+                offline_dry_run: Boolean(byId('sc-rh-f-hhkan-dry-run') && byId('sc-rh-f-hhkan-dry-run').checked),
+                allow_whole_season: Boolean(byId('sc-rh-f-hhkan-whole-season') && byId('sc-rh-f-hhkan-whole-season').checked),
+            };
+        }
         try {
             await apiFetch('/providers/' + encodeURIComponent(key), { method: 'PUT', body: payload });
             delete state.rhVerifyResults[key];

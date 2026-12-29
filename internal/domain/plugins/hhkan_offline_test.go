@@ -42,17 +42,18 @@ func TestHHKanBuiltinAndGlobal115OfflineReuse(t *testing.T) {
 	}, "test"); err != nil {
 		t.Fatalf("SavePluginConfig cloud115: %v", err)
 	}
-	// Enable hhkan with legacy 127.0.0.1:8899 and empty offline_target_cid.
-	if _, err := svc.EnablePlugin(ctx, "hhkan"); err != nil {
-		t.Fatalf("EnablePlugin hhkan: %v", err)
-	}
-	if _, err := svc.SavePluginConfig(ctx, "hhkan", map[string]any{
-		"base_url":           "http://127.0.0.1:8899",
-		"offline_target_cid": "",
-		"offline_dry_run":    false,
-	}, "test"); err != nil {
-		t.Fatalf("SavePluginConfig hhkan: %v", err)
-	}
+	// Configure hhkan via injected resourcehub runtime provider with legacy 127.0.0.1:8899 and empty offline_target_cid.
+	svc.SetHHKanConfigProvider(func(context.Context) (HHKanRuntimeConfig, error) {
+		return HHKanRuntimeConfig{
+			Enabled:          true,
+			BaseURL:          "http://127.0.0.1:8899",
+			DefaultLimit:     20,
+			ProbeMax:         5,
+			TimeoutSeconds:   30,
+			OfflineTargetCID: "",
+			OfflineDryRun:    false,
+		}, nil
+	})
 
 	ok, err := svc.HHKanEnabled(ctx)
 	if err != nil || !ok {

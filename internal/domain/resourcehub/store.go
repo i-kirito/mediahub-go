@@ -39,6 +39,13 @@ type defaultProviderSeed struct {
 
 var defaultProviderSeeds = []defaultProviderSeed{
 	{
+		Key:         "hhkan",
+		DisplayName: "好好看 (HHKan)",
+		BaseURL:     "",
+		Mirrors:     []string{},
+		Priority:    50,
+	},
+	{
 		Key:         "mikan",
 		DisplayName: "蜜柑计划 (Mikan)",
 		BaseURL:     "https://mikanani.me/",
@@ -617,6 +624,9 @@ func toConfigView(cfg ProviderConfig, caps Capabilities) ProviderConfigView {
 	extra := cfg.Extra
 	if extra == nil {
 		extra = map[string]any{}
+	}
+	if cfg.ProviderKey == "hhkan" {
+		extra = parseHHKanExtra(extra).toMap()
 	}
 	return ProviderConfigView{
 		ProviderKey:       cfg.ProviderKey,

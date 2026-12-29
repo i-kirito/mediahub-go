@@ -19,13 +19,34 @@ const hhkanFixtureMagnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef
 func configureHHKanGapTest(t *testing.T, svc *Service, hhkan, cloud map[string]any) {
 	t.Helper()
 	ctx := context.Background()
-	for name, cfg := range map[string]map[string]any{"hhkan": hhkan, "cloud115": cloud} {
-		if _, err := svc.EnablePlugin(ctx, name); err != nil {
+	if _, err := svc.EnablePlugin(ctx, "cloud115"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SavePluginConfig(ctx, "cloud115", cloud, "test"); err != nil {
+		t.Fatal(err)
+	}
+	// Seed legacy plugin_state / plugin_configs directly for fallback-path tests (hhkan is no longer in builtinRegistry).
+	if err := svc.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if svc.store.writer != nil {
+		if _, err := svc.store.writer.ExecContext(ctx, `
+			INSERT OR REPLACE INTO plugin_state (plugin_id, enabled, config, retired, updated_at)
+			VALUES ('hhkan', 1, '{}', 0, '2026-01-01 00:00:00')
+		`); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := svc.SavePluginConfig(ctx, name, cfg, "test"); err != nil {
+	} else {
+		if _, err := svc.store.setPluginEnabled(ctx, "hhkan", true); err != nil {
 			t.Fatal(err)
 		}
+	}
+	merged := defaultPluginConfig("hhkan")
+	for k, v := range hhkan {
+		merged[k] = v
+	}
+	if _, err := svc.store.saveRawConfig(ctx, "hhkan", merged, "test"); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -153,7 +174,9 @@ func TestHHKanOfflineDryRunFailsClosed(t *testing.T) {
 				t.Fatalf("wrong panel receipt %+v err=%v", receipt, err)
 			}
 			if tc.corrupt {
-				if _, err := svc.SavePluginConfig(ctx, "hhkan", map[string]any{"offline_dry_run": false}, "test"); err != nil {
+				repaired := defaultPluginConfig("hhkan")
+				repaired["offline_dry_run"] = false
+				if _, err := svc.store.saveRawConfig(ctx, "hhkan", repaired, "test"); err != nil {
 					t.Fatalf("could not repair config: %v", err)
 				}
 				if hhkanOfflineDryRun(svc.hhkanConfig(ctx)) {
@@ -201,5 +224,56 @@ func TestHHKanGapSourceRequiresUsableCloud115(t *testing.T) {
 				t.Fatalf("source available=%v err=%v, want available=%v", source != nil, err, tc.wantSource)
 			}
 		})
+	}
+}
+
+func TestHHKanConfigProviderOverridesLegacyState(t *testing.T) {
+	ctx := context.Background()
+	svc := NewService(WithCloud115Client(&fakeOfflineCloud115{}))
+	t.Cleanup(svc.CloseAiying)
+
+	// Without provider and without legacy state, hhkan is disabled.
+	if ok, err := svc.HHKanEnabled(ctx); ok || err != ErrPluginDisabled {
+		t.Fatalf("expected ErrPluginDisabled without config, got (%v, %v)", ok, err)
+	}
+
+	// Inject resourcehub-backed runtime config.
+	var enabled atomic.Bool
+	enabled.Store(true)
+	var dryRun atomic.Bool
+	dryRun.Store(true)
+	svc.SetHHKanConfigProvider(func(context.Context) (HHKanRuntimeConfig, error) {
+		return HHKanRuntimeConfig{
+			Enabled:          enabled.Load(),
+			BaseURL:          "",
+			Token:            "tok-from-rh",
+			DefaultLimit:     15,
+			ProbeMax:         4,
+			TimeoutSeconds:   45,
+			OfflineTargetCID: "777",
+			OfflineDryRun:    dryRun.Load(),
+			AllowWholeSeason: true,
+		}, nil
+	})
+
+	if ok, err := svc.HHKanEnabled(ctx); err != nil || !ok {
+		t.Fatalf("expected hhkan enabled from provider, got (%v, %v)", ok, err)
+	}
+	if !svc.IsAutomaticSourceOfflineDryRun(ctx, resources.HHKan) {
+		t.Fatal("expected offline_dry_run=true from provider")
+	}
+	st := svc.HHKanStatus(ctx)
+	if st["enabled"] != true || st["mode"] != "builtin" || st["offline_target_cid"] != "777" || st["offline_dry_run"] != true {
+		t.Fatalf("unexpected HHKanStatus: %+v", st)
+	}
+
+	// Flip dryRun=false & enabled=false dynamically via provider.
+	dryRun.Store(false)
+	if svc.IsAutomaticSourceOfflineDryRun(ctx, resources.HHKan) {
+		t.Fatal("expected offline_dry_run=false after provider update")
+	}
+	enabled.Store(false)
+	if ok, err := svc.HHKanEnabled(ctx); ok || err != ErrPluginDisabled {
+		t.Fatalf("expected ErrPluginDisabled when provider disables hhkan, got (%v, %v)", ok, err)
 	}
 }

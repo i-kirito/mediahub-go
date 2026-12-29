@@ -265,14 +265,15 @@ func TestRegistryPlugins_RetiredBlocked_AndSchemaIdempotent(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
 		t.Fatalf("decode list: %v", err)
 	}
-	if listResp.Total != 9 || len(listResp.Plugins) != 9 {
-		t.Fatalf("expected 9 plugins, got total=%d len=%d", listResp.Total, len(listResp.Plugins))
+	if listResp.Total != 8 || len(listResp.Plugins) != 8 {
+		t.Fatalf("expected 8 plugins, got total=%d len=%d", listResp.Total, len(listResp.Plugins))
 	}
 
 	removedSet := map[string]bool{
 		"emby_restart":      true,
 		"smart_collections": true,
 		"re0_to_fcloudpan":  true,
+		"hhkan":             true,
 	}
 	enabledCount := 0
 	for i := range listResp.Plugins {

@@ -92,16 +92,22 @@ func TestHHKanGapOfflineSharedBatchThrottle(t *testing.T) {
 			svc := plugins.NewService(plugins.WithDryRun(false), plugins.WithThrottle(batch),
 				plugins.WithCloud115Client(web.NewCloud115PluginAdapter(gateway, false)))
 			t.Cleanup(svc.CloseAiying)
-			for id, config := range map[string]map[string]any{
-				"cloud115": {"dry_run": false}, "hhkan": {"offline_target_cid": "987", "offline_dry_run": false},
-			} {
-				if _, err := svc.EnablePlugin(ctx, id); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := svc.SavePluginConfig(ctx, id, config, "test"); err != nil {
-					t.Fatal(err)
-				}
+			if _, err := svc.EnablePlugin(ctx, "cloud115"); err != nil {
+				t.Fatal(err)
 			}
+			if _, err := svc.SavePluginConfig(ctx, "cloud115", map[string]any{"dry_run": false}, "test"); err != nil {
+				t.Fatal(err)
+			}
+			svc.SetHHKanConfigProvider(func(context.Context) (plugins.HHKanRuntimeConfig, error) {
+				return plugins.HHKanRuntimeConfig{
+					Enabled:          true,
+					DefaultLimit:     20,
+					ProbeMax:         5,
+					TimeoutSeconds:   30,
+					OfflineTargetCID: "987",
+					OfflineDryRun:    false,
+				}, nil
+			})
 			for i := 1; i <= tc.submits; i++ {
 				result, err := svc.TransferHHKanGap(ctx, fmt.Sprintf("magnet:?xt=urn:btih:%040x", i))
 				if tc.rateLimited {

@@ -171,6 +171,47 @@ func WithTemplatesDir(dir string) Option {
 	return func(s *Service) { s.templatesDir = strings.TrimSpace(dir) }
 }
 
+// HHKanRuntimeConfig supplies hhkan runtime configuration from resourcehub as the single source of truth.
+type HHKanRuntimeConfig struct {
+	Enabled          bool
+	BaseURL          string
+	Token            string
+	DefaultLimit     int
+	ProbeMax         int
+	TimeoutSeconds   int
+	OfflineTargetCID string
+	OfflineDryRun    bool
+	AllowWholeSeason bool
+}
+
+// HHKanConfigProvider returns hhkan's live configuration and enabled state.
+type HHKanConfigProvider func(ctx context.Context) (HHKanRuntimeConfig, error)
+
+// WithHHKanConfigProvider injects a resourcehub-backed hhkan config provider at construction time.
+func WithHHKanConfigProvider(fn HHKanConfigProvider) Option {
+	return func(s *Service) { s.hhkanConfigProvider = fn }
+}
+
+// SetHHKanConfigProvider wires or replaces the resourcehub-backed hhkan config provider at runtime.
+func (s *Service) SetHHKanConfigProvider(fn HHKanConfigProvider) {
+	if s == nil {
+		return
+	}
+	s.hhkanProviderMu.Lock()
+	s.hhkanConfigProvider = fn
+	s.hhkanProviderMu.Unlock()
+}
+
+func (s *Service) getHHKanConfigProvider() HHKanConfigProvider {
+	if s == nil {
+		return nil
+	}
+	s.hhkanProviderMu.RLock()
+	fn := s.hhkanConfigProvider
+	s.hhkanProviderMu.RUnlock()
+	return fn
+}
+
 // Service implements the 14-plugin registry, lifecycle management, and plugin domain operations.
 type Service struct {
 	dbReader *sql.DB
@@ -217,10 +258,12 @@ type Service struct {
 	registryOrder []string
 	registryMap   map[string]PluginDefinition
 
-	aiying      aiyingRuntime
-	hhkanNative *hhkan.NativeClient
-	configMu    sync.Mutex
-	compat      *compatStore
+	aiying              aiyingRuntime
+	hhkanNative         *hhkan.NativeClient
+	hhkanProviderMu     sync.RWMutex
+	hhkanConfigProvider HHKanConfigProvider
+	configMu            sync.Mutex
+	compat              *compatStore
 
 	hdhiveAutoMu      sync.Mutex
 	hdhiveAutoCancel  context.CancelFunc

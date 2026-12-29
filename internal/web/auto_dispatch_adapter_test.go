@@ -458,16 +458,17 @@ func TestSearchAndOfflineHHKanFollowEndToEnd(t *testing.T) {
 	}, "test"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pluginsSvc.EnablePlugin(ctx, "hhkan"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pluginsSvc.SavePluginConfig(ctx, "hhkan", map[string]any{
-		"base_url":           srv.URL,
-		"offline_target_cid": "cid-hhkan",
-		"offline_dry_run":    false,
-	}, "test"); err != nil {
-		t.Fatal(err)
-	}
+	pluginsSvc.SetHHKanConfigProvider(func(context.Context) (plugins.HHKanRuntimeConfig, error) {
+		return plugins.HHKanRuntimeConfig{
+			Enabled:          true,
+			BaseURL:          srv.URL,
+			DefaultLimit:     20,
+			ProbeMax:         5,
+			TimeoutSeconds:   30,
+			OfflineTargetCID: "cid-hhkan",
+			OfflineDryRun:    false,
+		}, nil
+	})
 
 	present22 := make([]int, 22)
 	heights22 := make(map[int]int, 22)
@@ -664,16 +665,17 @@ func TestSearchAndOfflineHHKanMagnetDetailRecheck(t *testing.T) {
 	if _, err := pluginsSvc.SavePluginConfig(ctx, "cloud115", map[string]any{"dry_run": false, "target_cid": "cid-root"}, "test"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pluginsSvc.EnablePlugin(ctx, "hhkan"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pluginsSvc.SavePluginConfig(ctx, "hhkan", map[string]any{
-		"base_url":           srv.URL,
-		"offline_target_cid": "cid-hhkan",
-		"offline_dry_run":    false,
-	}, "test"); err != nil {
-		t.Fatal(err)
-	}
+	pluginsSvc.SetHHKanConfigProvider(func(context.Context) (plugins.HHKanRuntimeConfig, error) {
+		return plugins.HHKanRuntimeConfig{
+			Enabled:          true,
+			BaseURL:          srv.URL,
+			DefaultLimit:     20,
+			ProbeMax:         5,
+			TimeoutSeconds:   30,
+			OfflineTargetCID: "cid-hhkan",
+			OfflineDryRun:    false,
+		}, nil
+	})
 
 	present22 := make([]int, 22)
 	heights22 := make(map[int]int, 22)

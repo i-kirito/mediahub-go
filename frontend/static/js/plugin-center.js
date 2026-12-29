@@ -432,169 +432,6 @@
     }
 
     // ==========================================
-    // 好好看资源搜索（hhkan）连通状态与试搜验证卡片
-    // ==========================================
-    function renderHHKanStatusCard(status) {
-        const s = status || {};
-        const enabled = Boolean(s.enabled);
-        const modeText = s.mode === 'sidecar' ? '外部自定义后端' : '内置协议直连';
-        const dryRun = Boolean(s.offline_dry_run);
-        return `
-        <div id="hhkan-status-card" class="plugin-bento-card space-y-3 mb-2">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="flex items-center gap-2">
-                    <div class="w-8 h-8 rounded-xl bg-gradient-to-br from-amber-500 to-orange-500 text-white flex items-center justify-center shrink-0">
-                        <i class="fa-solid fa-magnet text-[13px]"></i>
-                    </div>
-                    <div>
-                        <div class="text-[13px] font-black text-gray-800 dark:text-gray-100">好好看协议状态与试搜验证</div>
-                        <div class="text-[10px] text-gray-400">模式：${escapeHtml(modeText)} · ${enabled ? '已启用' : '未启用（试搜前请先开启插件）'} · ${dryRun ? '离线 Dry-Run' : '离线真实提交'}</div>
-                    </div>
-                </div>
-                <span class="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold border ${enabled ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/20' : 'bg-gray-100 text-gray-500 border-gray-200 dark:bg-white/5 dark:text-gray-400 dark:border-white/10'}">
-                    <i class="fa-solid ${enabled ? 'fa-circle-check' : 'fa-pause'}"></i>${enabled ? '已就绪' : '未启用'}
-                </span>
-            </div>
-            <div class="flex gap-2">
-                <input id="hhkan-test-query" type="text" placeholder="输入片名或剧名试搜，例如：沙丘、庆余年…" onkeydown="if(event.key==='Enter'){event.preventDefault();runHHKanTestSearch();}" class="flex-1 bg-white dark:bg-black/20 border border-gray-200 dark:border-white/10 rounded-xl px-3 py-2 text-[12px] text-gray-800 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-brand-500">
-                <button type="button" id="hhkan-test-btn" onclick="runHHKanTestSearch()" class="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-[12px] font-bold shrink-0 transition-colors">
-                    <i class="fa-solid fa-magnifying-glass mr-1"></i>试搜
-                </button>
-            </div>
-            <div id="hhkan-test-results" class="hidden space-y-2 max-h-60 overflow-y-auto mac-scrollbar text-[11px]" role="status" aria-live="polite"></div>
-        </div>`;
-    }
-
-    async function runHHKanTestSearch() {
-        const input = document.getElementById('hhkan-test-query');
-        const box = document.getElementById('hhkan-test-results');
-        const btn = document.getElementById('hhkan-test-btn');
-        const q = (input?.value || '').trim();
-        if (!q) {
-            showToast('warning', '请输入关键词', '请先输入要搜索的影视名称');
-            return;
-        }
-        const original = btn ? btn.innerHTML : '';
-        if (btn) {
-            btn.disabled = true;
-            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-1"></i>搜索中';
-        }
-        if (box) {
-            box.classList.remove('hidden');
-            box.innerHTML = '<div class="text-gray-400 py-2 text-center"><i class="fa-solid fa-spinner fa-spin mr-1"></i>正在检索好好看资源…</div>';
-        }
-        try {
-            const response = await fetch(`/api/plugins/hhkan/search?q=${encodeURIComponent(q)}&limit=8`, { cache: 'no-store' });
-            const data = await response.json();
-            if (!isApiSuccess(response, data)) {
-                throw new Error(apiErrorMessage(data, '搜索失败'));
-            }
-            const items = Array.isArray(data.items) ? data.items : (Array.isArray(data.results) ? data.results : []);
-            if (!items.length) {
-                box.innerHTML = `<div class="text-gray-400 py-3 text-center">${escapeHtml(data.message || '未找到匹配条目')}</div>`;
-                return;
-            }
-            box.innerHTML = items.map((item, idx) => {
-                const vodId = item.vodId || item.vod_id || item.id || '';
-                const title = item.title || item.name || '未命名';
-                const sub = [item.year, item.area, item.remarks].filter(Boolean).join(' · ');
-                return `<div class="rounded-xl border border-gray-200/80 dark:border-white/10 bg-white dark:bg-black/20 p-2.5 space-y-2">
-                    <div class="flex items-center justify-between gap-2">
-                        <div class="min-w-0">
-                            <div class="font-bold text-gray-800 dark:text-gray-100 truncate">${escapeHtml(title)}</div>
-                            ${sub ? `<div class="text-[10px] text-gray-400 truncate">${escapeHtml(sub)}</div>` : ''}
-                        </div>
-                        <button type="button" data-hhkan-vod="${escapeHtml(String(vodId))}" data-hhkan-idx="${idx}" onclick="probeHHKanBT(this)" class="shrink-0 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-500/10 text-amber-600 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-500/20 text-[10px] font-bold">
-                            <i class="fa-solid fa-magnet mr-1"></i>查磁力
-                        </button>
-                    </div>
-                    <div class="hidden space-y-1.5 border-t border-gray-100 dark:border-white/5 pt-2" data-hhkan-bt-box="${idx}"></div>
-                </div>`;
-            }).join('');
-        } catch (err) {
-            if (box) box.innerHTML = `<div class="text-rose-500 py-2 font-bold"><i class="fa-solid fa-circle-xmark mr-1"></i>${escapeHtml(err.message || '搜索失败')}</div>`;
-        } finally {
-            if (btn) {
-                btn.disabled = false;
-                btn.innerHTML = original;
-            }
-        }
-    }
-
-    async function probeHHKanBT(btn) {
-        const vodId = btn.dataset.hhkanVod || '';
-        const idx = btn.dataset.hhkanIdx || '0';
-        const btBox = document.querySelector(`[data-hhkan-bt-box="${idx}"]`);
-        if (!btBox) return;
-        const orig = btn.innerHTML;
-        btn.disabled = true;
-        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-1"></i>解析中';
-        btBox.classList.remove('hidden');
-        btBox.innerHTML = '<div class="text-gray-400 text-[10px]">正在读取磁力条目…</div>';
-        try {
-            const url = vodId
-                ? `/api/plugins/hhkan/bt?vodId=${encodeURIComponent(vodId)}`
-                : `/api/plugins/hhkan/bt?i=${encodeURIComponent(idx)}`;
-            const response = await fetch(url, { cache: 'no-store' });
-            const data = await response.json();
-            if (!isApiSuccess(response, data)) throw new Error(apiErrorMessage(data, '解析失败'));
-            const btItems = Array.isArray(data.bt_items) ? data.bt_items : [];
-            if (!btItems.length) {
-                btBox.innerHTML = `<div class="text-gray-400 text-[10px]">${escapeHtml(data.note || data.message || '该条目暂无可用磁力')}</div>`;
-                return;
-            }
-            btBox.innerHTML = btItems.slice(0, 6).map((bt, j) => {
-                const name = bt.name || bt.title || `磁力 #${j + 1}`;
-                const meta = [bt.size, bt.resolution].filter(Boolean).join(' · ');
-                const mid = bt.magnet_id || bt.magnetId || bt.id || '';
-                const magnet = bt.magnet || '';
-                return `<div class="flex items-center justify-between gap-2 rounded-lg bg-gray-50 dark:bg-white/[0.03] px-2.5 py-1.5">
-                    <div class="min-w-0 flex-1">
-                        <div class="text-[10px] font-bold text-gray-700 dark:text-gray-200 truncate" title="${escapeHtml(name)}">${escapeHtml(name)}</div>
-                        ${meta ? `<div class="text-[9px] text-gray-400">${escapeHtml(meta)}</div>` : ''}
-                    </div>
-                    <button type="button" data-magnet-id="${escapeHtml(String(mid))}" data-magnet="${escapeHtml(String(magnet))}" data-i="${escapeHtml(idx)}" data-j="${j}" onclick="pushHHKanOffline(this)" class="shrink-0 px-2 py-1 rounded-md bg-blue-50 dark:bg-blue-500/10 text-blue-600 dark:text-blue-300 hover:bg-blue-100 text-[10px] font-bold">
-                        <i class="fa-solid fa-cloud-arrow-down mr-1"></i>115 离线
-                    </button>
-                </div>`;
-            }).join('');
-        } catch (err) {
-            btBox.innerHTML = `<div class="text-rose-500 text-[10px]">${escapeHtml(err.message || '解析失败')}</div>`;
-        } finally {
-            btn.disabled = false;
-            btn.innerHTML = orig;
-        }
-    }
-
-    async function pushHHKanOffline(btn) {
-        const orig = btn.innerHTML;
-        btn.disabled = true;
-        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>';
-        try {
-            const payload = {};
-            if (btn.dataset.magnet) payload.magnet = btn.dataset.magnet;
-            else if (btn.dataset.magnetId) payload.magnetId = btn.dataset.magnetId;
-            else {
-                payload.i = Number(btn.dataset.i || 0);
-                payload.j = Number(btn.dataset.j || 0);
-            }
-            const response = await fetch('/api/plugins/hhkan/offline', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
-            });
-            const data = await response.json();
-            if (!isApiSuccess(response, data)) throw new Error(apiErrorMessage(data, '提交失败'));
-            showToast('success', data.dry_run ? '离线演练完成' : '已提交 115 离线', data.message || '操作已受理');
-            btn.innerHTML = '<i class="fa-solid fa-check mr-1"></i>已提交';
-        } catch (err) {
-            showToast('error', '离线失败', err.message || '请稍后重试');
-            btn.disabled = false;
-            btn.innerHTML = orig;
-        }
-    }
-
-    // ==========================================
     // 敏感字段清除切换（留空保留原值 + 显式清除密文）
     // ==========================================
     function toggleSecretClear(fieldKey, btn) {
@@ -654,7 +491,7 @@
         if (id === 'notify_template') {
             content.classList.add('plugin-modal-xl');
             body.style.maxHeight = '74vh';
-        } else if (id === 'cloud115' || id === 'hhkan') {
+        } else if (id === 'cloud115') {
             content.classList.add('plugin-modal-wide');
             body.style.maxHeight = '70vh';
         } else {
@@ -670,7 +507,6 @@
         try {
             const requests = [fetch(`/api/plugins/${encodeURIComponent(id)}/config`, { cache: 'no-store' })];
             if (id === 'cloud115') requests.push(fetch('/api/plugins/cloud115/status', { cache: 'no-store' }));
-            else if (id === 'hhkan') requests.push(fetch('/api/plugins/hhkan/status', { cache: 'no-store' }));
 
             const responses = await Promise.all(requests);
             const res = await responses[0].json();
@@ -699,7 +535,6 @@
 
             let html = '';
             if (id === 'cloud115') html += renderCloud115StatusBanner(extraStatus);
-            if (id === 'hhkan') html += renderHHKanStatusCard(extraStatus);
 
             const groupOrder = ['基础设置', '备用离线中转', '日报', '周报', '月报'];
             const sortedGroups = Object.keys(groups).sort((a, b) => {
@@ -1311,7 +1146,7 @@
                     }, 1500);
                 }
                 showToast('success', '保存成功', '插件配置已更新');
-                if (currentPluginId === 'cloud115' || currentPluginId === 'hhkan') {
+                if (currentPluginId === 'cloud115') {
                     await openPluginConfig(currentPluginId);
                 }
             } else {

@@ -224,11 +224,11 @@ func TestUserBackupIncrementModeCompatAndRetiredPluginsNoPanel(t *testing.T) {
 	}
 	_ = json.Unmarshal(listRec.Body.Bytes(), &list)
 	for _, p := range list.Data {
-		if p.ID == "emby_restart" || p.ID == "smart_collections" || p.ID == "re0_to_fcloudpan" {
+		if p.ID == "emby_restart" || p.ID == "smart_collections" || p.ID == "re0_to_fcloudpan" || p.ID == "hhkan" {
 			t.Fatalf("removed plugin %s must not appear in GET /api/plugins", p.ID)
 		}
 	}
-	for _, pid := range []string{"emby_restart", "smart_collections", "re0_to_fcloudpan"} {
+	for _, pid := range []string{"emby_restart", "smart_collections", "re0_to_fcloudpan", "hhkan"} {
 		if rec := doJSONReq(t, r, http.MethodPost, "/api/plugins/"+pid+"/config", map[string]any{"retired": false}); rec.Code != http.StatusNotFound {
 			t.Fatalf("expected 404 saving removed %s config, got %d", pid, rec.Code)
 		}
