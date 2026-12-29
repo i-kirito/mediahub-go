@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM golang:1.24-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS builder
 
 WORKDIR /src
 
@@ -13,13 +13,21 @@ ARG VERSION=2.1.22
 ARG CHANGELOG_B64=""
 ARG COMMIT=local
 ARG BUILD_TIME=unknown
-ARG TARGETOS=linux
-ARG TARGETARCH=amd64
+ARG TARGETOS
+ARG TARGETARCH
 
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+RUN set -eu; \
+    TARGET_OS="${TARGETOS:-linux}"; \
+    TARGET_ARCH="${TARGETARCH:-$(go env GOARCH)}"; \
+    CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" \
     go build -trimpath \
     -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.buildTime=${BUILD_TIME}" \
-    -o /out/mediahub ./cmd/mediahub
+    -o /out/mediahub ./cmd/mediahub; \
+    ELF_MACH="$(dd if=/out/mediahub bs=1 skip=18 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')"; \
+    case "${TARGET_ARCH}" in \
+      amd64) [ "${ELF_MACH}" = "3e00" ] || { echo "FATAL: expected amd64 ELF (3e00), got ${ELF_MACH}" >&2; exit 1; } ;; \
+      arm64) [ "${ELF_MACH}" = "b700" ] || { echo "FATAL: expected arm64 ELF (b700), got ${ELF_MACH}" >&2; exit 1; } ;; \
+    esac
 
 FROM alpine:3.21
 

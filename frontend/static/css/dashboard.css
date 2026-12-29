@@ -361,7 +361,7 @@ html.dark .dash-bento-refresh-btn:hover {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 7px;
-    height: 52px;
+    height: auto;
     min-height: 52px;
     box-sizing: border-box;
     flex-shrink: 0;
@@ -447,9 +447,9 @@ html.dark .dash-kpi-val.is-emerald { color: #34d399; }
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    height: 52px;
+    height: auto;
     min-height: 52px;
-    padding: 0 12px;
+    padding: 5px 12px;
     border-radius: 12px;
     box-sizing: border-box;
     background: linear-gradient(145deg, #f5f8fc, #f3f6fa);
@@ -882,18 +882,27 @@ html.dark .dash-dl-progress-track { background: rgba(255, 255, 255, 0.1); }
 .dash-dl-progress-fill.is-idle { background: rgba(148, 163, 184, 0.45); }
 
 /* --- Bento 容器响应式（宽度 + 高度自适应，零裁切） --- */
-@container dash-bento (max-width: 459px) {
-    .dash-dl-size-tag { display: none; }
-}
-@container dash-bento (max-width: 430px) {
+@container dash-bento (max-width: 470px) {
     .dash-dl-bar {
         height: auto;
         min-height: 52px;
-        padding: 7px 11px;
+        padding: 6px 11px;
         flex-wrap: wrap;
-        gap: 6px;
+        gap: 5px 8px;
     }
-    .dash-dl-chips { justify-content: flex-start; }
+    .dash-dl-chips {
+        justify-content: flex-start;
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        scrollbar-width: none;
+        gap: 4px;
+        max-width: 100%;
+    }
+    .dash-dl-chips::-webkit-scrollbar { display: none; }
+    .dash-status-chip { height: 20px; padding: 0 6.5px; font-size: 9.5px; }
+}
+@container dash-bento (max-width: 459px) {
+    .dash-dl-size-tag { display: none; }
 }
 @container dash-bento (max-width: 379px) {
     .dash-subs-grid { grid-template-columns: 1fr; }
@@ -922,34 +931,78 @@ html.dark .dash-dl-progress-track { background: rgba(255, 255, 255, 0.1); }
         justify-content: center;
     }
 }
-@container dash-bento (max-width: 340px) and (max-height: 220px) {
-    .dash-bento-list { display: none; }
-}
 
-/* 高度档位：2x4 (content-box ~270px) -> 6 订阅卡 / 4 下载任务 */
-/* 高度档位：2x3 (content-box ~190px <= 235px) -> 4 订阅卡 / 2 下载任务，46px 紧凑指标条 */
+/* 高度档位（仅桌面端 container-type: size 生效，移动端 inline-size 不受影响） */
+@container dash-bento (max-height: 288px) {
+    .dash-bento-list > .dash-dl-task-row:nth-child(n+4),
+    .dash-bento-list > .dash-bento-row:nth-child(n+4) { display: none; }
+}
+@container dash-bento (max-height: 268px) {
+    .dash-sub-poster { width: 26px; height: 38px; border-radius: 6px; }
+    .dash-sub-card { padding: 3px 8px 3px 5px; gap: 8px; }
+    .dash-sub-title { font-size: 12px; }
+    .dash-subs-grid { gap: 5px 7px; }
+}
+@container dash-bento (max-height: 248px) {
+    .dash-subs-grid > :nth-child(n+5) { display: none; }
+}
 @container dash-bento (max-height: 235px) {
     .dash-subs-kpis,
     .dash-dl-bar {
-        height: 46px;
+        height: auto;
         min-height: 46px;
     }
     .dash-kpi-val { font-size: 13.5px; }
     .dash-speed-val { font-size: 13px; }
     .dash-dl-divider { height: 22px; }
-    .dash-sub-poster { width: 26px; height: 38px; border-radius: 6px; }
-    .dash-sub-card { padding: 3px 8px 3px 5px; gap: 8px; }
-    .dash-sub-title { font-size: 12px; }
-    .dash-subs-grid { gap: 5px 7px; }
-    .dash-subs-grid > :nth-child(n+5) { display: none; }
+    .dash-sub-poster { width: 25px; height: 36px; }
     .dash-dl-task-row { padding: 6px 10px; gap: 6px; }
     .dash-bento-list > .dash-dl-task-row:nth-child(n+3),
     .dash-bento-list > .dash-bento-row:nth-child(n+3) { display: none; }
 }
-@container dash-bento (max-height: 170px) {
+@container dash-bento (max-height: 185px) {
     .dash-subs-grid > :nth-child(n+3) { display: none; }
+}
+@container dash-bento (max-height: 182px) {
     .dash-bento-list > .dash-dl-task-row:nth-child(n+2),
     .dash-bento-list > .dash-bento-row:nth-child(n+2) { display: none; }
+}
+
+/* 折叠下载栏（<= 470px）下的下载列表高度档位 */
+@container dash-bento (max-width: 470px) and (max-height: 310px) {
+    .dash-bento-list > .dash-dl-task-row:nth-child(n+4),
+    .dash-bento-list > .dash-bento-row:nth-child(n+4) { display: none; }
+}
+@container dash-bento (max-width: 470px) and (max-height: 268px) {
+    .dash-bento-list > .dash-dl-task-row:nth-child(n+3),
+    .dash-bento-list > .dash-bento-row:nth-child(n+3) { display: none; }
+}
+@container dash-bento (max-width: 470px) and (max-height: 245px) {
+    .dash-dl-bar { padding: 5px 10px; gap: 4px 8px; }
+}
+@container dash-bento (max-width: 470px) and (max-height: 205px) {
+    .dash-bento-list > .dash-dl-task-row:nth-child(n+2),
+    .dash-bento-list > .dash-bento-row:nth-child(n+2) { display: none; }
+}
+@container dash-bento (max-width: 470px) and (max-height: 162px) {
+    .dash-bento-list { display: none; }
+}
+
+/* 单列订阅（<= 379px）与 2x2 KPI（<= 340px）高度档位 */
+@container dash-bento (max-width: 379px) and (max-height: 360px) {
+    .dash-subs-grid > :nth-child(n+4) { display: none; }
+}
+@container dash-bento (max-width: 379px) and (max-height: 262px) {
+    .dash-subs-grid > :nth-child(n+3) { display: none; }
+}
+@container dash-bento (max-width: 379px) and (max-height: 198px) {
+    .dash-subs-grid > :nth-child(n+2) { display: none; }
+}
+@container dash-bento (max-width: 340px) and (max-height: 260px) {
+    .dash-subs-grid > :nth-child(n+2) { display: none; }
+}
+@container dash-bento (max-width: 340px) and (max-height: 195px) {
+    .dash-bento-list { display: none; }
 }
 @container dash-bento (max-height: 145px) {
     .dash-bento-list { display: none; }

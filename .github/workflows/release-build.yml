@@ -328,6 +328,10 @@ jobs:
           LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.buildTime=${BUILD_TIME}"
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="${LDFLAGS}" -o "${DIST_DIR}/mediahub-linux-amd64" ./cmd/mediahub
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="${LDFLAGS}" -o "${DIST_DIR}/mediahub-linux-arm64" ./cmd/mediahub
+          AMD64_MACH="$(dd if="${DIST_DIR}/mediahub-linux-amd64" bs=1 skip=18 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+          ARM64_MACH="$(dd if="${DIST_DIR}/mediahub-linux-arm64" bs=1 skip=18 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+          [ "${AMD64_MACH}" = "3e00" ] || { echo "FATAL: mediahub-linux-amd64 ELF machine=${AMD64_MACH}, expected 3e00" >&2; exit 1; }
+          [ "${ARM64_MACH}" = "b700" ] || { echo "FATAL: mediahub-linux-arm64 ELF machine=${ARM64_MACH}, expected b700" >&2; exit 1; }
           (cd "${DIST_DIR}" && sha256sum mediahub-linux-amd64 mediahub-linux-arm64 > SHA256SUMS.txt)
           cat "${DIST_DIR}/SHA256SUMS.txt"
 

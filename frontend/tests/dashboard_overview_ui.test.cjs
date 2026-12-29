@@ -190,3 +190,42 @@ test('fetchSubscriptionsOverview removes Dry-Run/RSS模拟 pill text and shows o
   assert.equal(elements['subs-pt-pill'].textContent, 'RSS 待开启');
   assert.equal(elements['subs-pt-pill'].className, 'dash-bento-pill is-neutral');
 });
+
+function extractContainerBlock(cssText, queryHeader) {
+  const start = cssText.indexOf(queryHeader);
+  assert.notEqual(start, -1, `missing container query block: ${queryHeader}`);
+  const openBrace = cssText.indexOf('{', start);
+  assert.notEqual(openBrace, -1, `missing opening brace for: ${queryHeader}`);
+  let depth = 0;
+  for (let i = openBrace; i < cssText.length; i++) {
+    if (cssText[i] === '{') depth++;
+    else if (cssText[i] === '}') {
+      depth--;
+      if (depth === 0) return cssText.slice(openBrace + 1, i);
+    }
+  }
+  assert.fail(`unclosed container query block: ${queryHeader}`);
+}
+
+test('dashboard.css bento responsive rules prevent bar overflow and narrow-card slicing', () => {
+  const css = fs.readFileSync(
+    path.join(__dirname, '../static/css/dashboard.css'),
+    'utf8'
+  );
+
+  // 1. Inside @container dash-bento (max-height: 235px), neither .dash-dl-bar nor .dash-subs-kpis uses rigid height: 46px.
+  const block235 = extractContainerBlock(css, '@container dash-bento (max-height: 235px)');
+  assert.match(block235, /\.dash-subs-kpis[\s\S]*\.dash-dl-bar\s*\{[^}]*height:\s*auto\s*;[^}]*min-height:\s*46px\s*;/);
+  assert.doesNotMatch(block235, /(?:^|[;\s{])height:\s*46px\b/);
+
+  // 2. Narrow 1-col subscriptions cap .dash-subs-grid > :nth-child(n+3) in compact height.
+  const narrowCompactMatch = css.match(
+    /@container dash-bento \(max-width:\s*379px\)\s+and\s+\(max-height:\s*\d+px\)\s*\{\s*\.dash-subs-grid\s*>\s*:nth-child\(n\+3\)\s*\{\s*display:\s*none;\s*\}\s*\}/
+  );
+  assert.ok(narrowCompactMatch, 'expected @container dash-bento (max-width: 379px) and (max-height: ...) capping .dash-subs-grid > :nth-child(n+3)');
+
+  // 3. @container dash-bento (max-width: 470px) sets flex-wrap: wrap and height: auto on .dash-dl-bar.
+  const block470 = extractContainerBlock(css, '@container dash-bento (max-width: 470px)');
+  assert.match(block470, /\.dash-dl-bar\s*\{[^}]*height:\s*auto\s*;/);
+  assert.match(block470, /\.dash-dl-bar\s*\{[^}]*flex-wrap:\s*wrap\s*;/);
+});
