@@ -31,7 +31,7 @@ RUN set -eu; \
 
 FROM alpine:3.21
 
-RUN apk add --no-cache ca-certificates tzdata \
+RUN apk add --no-cache ca-certificates tzdata font-wqy-zenhei font-dejavu \
     && addgroup -g 1000 mediahub \
     && adduser -D -u 1000 -G mediahub -h /app mediahub \
     && mkdir -p /app/config /app/data /app/templates /app/static \

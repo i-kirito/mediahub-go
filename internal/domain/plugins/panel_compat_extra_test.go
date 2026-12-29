@@ -33,9 +33,10 @@ func TestAuthenticPluginConfigSchemasAndHideConfig(t *testing.T) {
 		t.Fatalf("decode plugins: %v", err)
 	}
 	hideExpected := map[string]bool{
-		"aiying":      true,
-		"hdhive":      true,
-		"user_backup": true,
+		"aiying":       true,
+		"hdhive":       true,
+		"user_backup":  true,
+		"cover_studio": true,
 	}
 	for _, p := range listResp.Data {
 		if wantHide, ok := hideExpected[p.ID]; ok {
@@ -56,6 +57,7 @@ func TestAuthenticPluginConfigSchemasAndHideConfig(t *testing.T) {
 		"tg_channel_monitor": {"channels", "interval_minutes", "proxy", "enable_115", "enable_quark", "prefer_115", "auto_new_enabled", "enable_wash", "auto_ingest", "initial_limit"},
 		"user_backup":        {},
 		"view_report":        {"top_users_limit", "top_content_limit", "exclude_types", "exclude_libraries"},
+		"cover_studio":       {},
 	}
 
 	for pid, wantKeys := range expectedKeys {

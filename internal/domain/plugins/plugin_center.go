@@ -14,6 +14,8 @@ type pluginCenterMeta struct {
 	panel       bool
 	panelButton string
 	hideConfig  bool
+	scriptPath  string
+	stylePath   string
 }
 
 // pluginPanelStyles lists plugins that ship a CSS asset under
@@ -35,6 +37,7 @@ var pluginCenterCatalog = map[string]pluginCenterMeta{
 	"tg_channel_monitor": {icon: "fa-tower-broadcast", iconColor: "from-teal-500 to-blue-600", author: "MediaHub", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "面板"},
 	"user_backup":        {icon: "fa-database", iconColor: "from-blue-500 to-cyan-500", author: "EmbyPulse", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "用户备份", hideConfig: true},
 	"view_report":        {icon: "fa-chart-line", iconColor: "from-blue-500 to-purple-500", author: "EmbyPulse", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "观影报告"},
+	"cover_studio":       {icon: "fa-wand-magic-sparkles", iconColor: "from-violet-500 to-indigo-500", author: "MediaHub", permissions: []string{"后台接口", "管理面板", "媒体封面"}, panel: true, panelButton: "封面工坊", hideConfig: true, scriptPath: "/static/js/cover-studio.js", stylePath: "/static/css/cover-studio.css"},
 }
 
 // enrichPlugin fills the legacy plugin-center display and runtime fields while
@@ -67,14 +70,20 @@ func (s *Service) enrichPlugin(ctx context.Context, def PluginDefinition) Plugin
 		if buttonText == "" {
 			buttonText = "面板"
 		}
+		script := meta.scriptPath
+		if script == "" {
+			script = "/static/js/plugin-panels/" + def.ID + ".js"
+		}
 		panel := &PluginPanelMeta{
 			ButtonText:  buttonText,
 			ButtonIcon:  "fa-window-maximize",
 			ButtonColor: "text-brand-500",
 			HideConfig:  meta.hideConfig,
-			Script:      "/static/js/plugin-panels/" + def.ID + ".js",
+			Script:      script,
 		}
-		if pluginPanelStyles[def.ID] {
+		if meta.stylePath != "" {
+			panel.Style = meta.stylePath
+		} else if pluginPanelStyles[def.ID] {
 			panel.Style = "/static/css/plugin-panels/" + def.ID + ".css"
 		}
 		def.Panel = panel
@@ -331,7 +340,7 @@ func pluginConfigSchema(def PluginDefinition, values map[string]any) []map[strin
 			},
 		}
 
-	case "hdhive", "user_backup", aiyingID:
+	case "hdhive", "user_backup", aiyingID, "cover_studio":
 		return []map[string]any{}
 
 	case "notify_template":

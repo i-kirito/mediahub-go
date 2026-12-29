@@ -149,7 +149,8 @@ func (c BodyLimitConfig) TierLimitForRequest(req *http.Request) (string, int64) 
 	switch {
 	case p == "/api/plugins/user_backup/upload" || p == "/api/db/restore":
 		return "backup-upload", cfg.BackupUploadMaxBytes
-	case strings.Contains(p, "/avatar") || strings.Contains(p, "/upload") || strings.Contains(p, "/icon"):
+	case strings.Contains(p, "/avatar") || strings.Contains(p, "/upload") || strings.Contains(p, "/icon") ||
+		strings.HasPrefix(p, "/api/plugins/cover_studio/assets") || strings.HasPrefix(p, "/api/plugins/cover_studio/fonts"):
 		return "upload", cfg.UploadMaxBytes
 	case p == "/api/v1/webhook" || strings.HasPrefix(p, "/api/bot/"):
 		return "webhook", cfg.WebhookMaxBytes

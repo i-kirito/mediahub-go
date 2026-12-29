@@ -163,6 +163,52 @@ func builtinRegistry() []PluginDefinition {
 				"POST /api/plugins/view_report/send",
 			},
 		},
+		{
+			ID:          "cover_studio",
+			Name:        "封面工坊",
+			Version:     "1.0.0",
+			Description: "融合 FBZ 动态封面与 SubX 封面工坊，支持双引擎渲染、16 套精选主题、模板素材字体管理、定时刷新与旧封面一键恢复",
+			Stage:       "Stage 3",
+			Category:    "media",
+			Enabled:     true,
+			Retired:     false,
+			HasPanel:    true,
+			Routes: []string{
+				"GET /api/plugins/cover_studio/status",
+				"GET /api/plugins/cover_studio/catalog",
+				"GET /api/plugins/cover_studio/libraries",
+				"GET /api/plugins/cover_studio/projects",
+				"PUT /api/plugins/cover_studio/projects",
+				"DELETE /api/plugins/cover_studio/projects/{library_id}",
+				"GET /api/plugins/cover_studio/templates",
+				"POST /api/plugins/cover_studio/templates",
+				"PUT /api/plugins/cover_studio/templates/{id}",
+				"DELETE /api/plugins/cover_studio/templates/{id}",
+				"POST /api/plugins/cover_studio/templates/import",
+				"GET /api/plugins/cover_studio/templates/{id}/export",
+				"GET /api/plugins/cover_studio/assets",
+				"POST /api/plugins/cover_studio/assets",
+				"POST /api/plugins/cover_studio/assets/import-media",
+				"GET /api/plugins/cover_studio/assets/{id}",
+				"DELETE /api/plugins/cover_studio/assets/{id}",
+				"GET /api/plugins/cover_studio/fonts",
+				"POST /api/plugins/cover_studio/fonts",
+				"DELETE /api/plugins/cover_studio/fonts/{id}",
+				"POST /api/plugins/cover_studio/preview",
+				"POST /api/plugins/cover_studio/generate",
+				"GET /api/plugins/cover_studio/jobs",
+				"POST /api/plugins/cover_studio/jobs/{id}/cancel",
+				"GET /api/plugins/cover_studio/jobs/{id}/download",
+				"GET /api/plugins/cover_studio/schedules",
+				"POST /api/plugins/cover_studio/schedules",
+				"PUT /api/plugins/cover_studio/schedules/{id}",
+				"DELETE /api/plugins/cover_studio/schedules/{id}",
+				"GET /api/plugins/cover_studio/history",
+				"GET /api/plugins/cover_studio/history/{id}/image",
+				"GET /api/plugins/cover_studio/backups",
+				"POST /api/plugins/cover_studio/backups/{id}/restore",
+			},
+		},
 	}
 }
 
@@ -303,6 +349,11 @@ func defaultPluginConfig(pluginID string) map[string]any {
 			"top_content_limit": "10",
 			"exclude_types":     []any{"Audio", "MusicVideo"},
 			"exclude_libraries": []any{},
+		}
+	case "cover_studio":
+		return map[string]any{
+			"default_mode":       "fbz",
+			"default_resolution": "720p",
 		}
 	default:
 		return map[string]any{}

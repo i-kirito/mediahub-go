@@ -1,0 +1,423 @@
+<!-- 封面工坊（FBZ 动态封面 + SubX 封面工坊双引擎） -->
+<div id="cover-studio-modal" data-app-modal role="dialog" aria-modal="true" aria-labelledby="cs-modal-title"
+     class="cs-modal-backdrop hidden">
+    <div id="cover-studio-dialog" class="cs-modal-dialog">
+        <!-- 顶部导航栏 -->
+        <header class="cs-header">
+            <div class="cs-header-brand">
+                <div class="cs-brand-icon">
+                    <i class="fa-solid fa-wand-magic-sparkles"></i>
+                </div>
+                <div class="cs-brand-text">
+                    <div class="cs-brand-title-row">
+                        <h3 id="cs-modal-title" class="cs-title">封面工坊</h3>
+                        <span id="cs-status-pill" class="cs-pill cs-pill-info">就绪</span>
+                    </div>
+                    <p id="cs-subtitle-bar" class="cs-subtitle">FBZ 8 款动态构图 · SubX 8 布局 × 16 精选主题 · 纯 Go 零 CGO</p>
+                </div>
+            </div>
+            <div class="cs-header-actions">
+                <button type="button" id="cs-refresh-btn" class="cs-icon-btn" title="刷新状态与媒体库">
+                    <i class="fa-solid fa-rotate"></i>
+                </button>
+                <button type="button" id="cs-close-btn" class="cs-icon-btn cs-close-btn" aria-label="关闭封面工坊">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+        </header>
+
+        <!-- 顶部反馈通知条 -->
+        <div id="cs-notice-bar" class="cs-notice hidden" role="status" aria-live="polite" data-type="info">
+            <span id="cs-notice-text" class="cs-notice-text"></span>
+            <button type="button" id="cs-notice-close" class="cs-notice-close" aria-label="关闭提示">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+        </div>
+
+        <!-- 功能分区标签栏 -->
+        <nav class="cs-tabs-bar" aria-label="封面工坊功能区">
+            <div class="cs-tabs-track" id="cs-tabs">
+                <button type="button" data-cs-tab="studio" class="cs-tab is-active"><i class="fa-solid fa-sliders"></i><span>工坊设计</span></button>
+                <button type="button" data-cs-tab="templates" class="cs-tab"><i class="fa-solid fa-layer-group"></i><span>模板库</span></button>
+                <button type="button" data-cs-tab="assets" class="cs-tab"><i class="fa-solid fa-images"></i><span>素材库</span></button>
+                <button type="button" data-cs-tab="fonts" class="cs-tab"><i class="fa-solid fa-font"></i><span>字体管理</span></button>
+                <button type="button" data-cs-tab="schedules" class="cs-tab"><i class="fa-solid fa-clock"></i><span>定时任务</span></button>
+                <button type="button" data-cs-tab="history" class="cs-tab"><i class="fa-solid fa-clock-rotate-left"></i><span>任务与恢复</span></button>
+            </div>
+        </nav>
+
+        <!-- 主体滚动内容区 -->
+        <main id="cs-body" class="cs-body">
+            <!-- 1. 工坊设计 -->
+            <section data-cs-section="studio" class="cs-section">
+                <div class="cs-studio-grid">
+                    <!-- 左侧预览与操作区 -->
+                    <div class="cs-preview-column">
+                        <div class="cs-bento-card">
+                            <div class="cs-card-head">
+                                <div>
+                                    <h4 class="cs-card-title">实时服务端渲染预览</h4>
+                                    <p id="cs-preview-meta" class="cs-card-sub">支持静态 PNG/JPEG 与动态 GIF（自动控容 ≤ 8 MiB）</p>
+                                </div>
+                                <div class="cs-btn-group">
+                                    <button type="button" id="cs-render-btn" class="cs-btn cs-btn-secondary"><i class="fa-solid fa-eye"></i><span>刷新预览</span></button>
+                                    <button type="button" id="cs-download-btn" class="cs-btn cs-btn-secondary"><i class="fa-solid fa-download"></i><span>下载</span></button>
+                                </div>
+                            </div>
+
+                            <div class="cs-stage-frame">
+                                <div id="cs-preview-loading" class="cs-stage-loading hidden">
+                                    <i class="fa-solid fa-spinner fa-spin"></i>
+                                    <span>正在服务端渲染封面…</span>
+                                </div>
+                                <img id="cs-preview-img" class="cs-preview-img" alt="封面实时预览">
+                            </div>
+
+                            <!-- 媒体库与一键应用栏 -->
+                            <div class="cs-toolbar-row">
+                                <div class="cs-field cs-field-grow">
+                                    <label for="cs-library-select" class="cs-label">目标媒体库</label>
+                                    <select id="cs-library-select" class="cs-select"></select>
+                                </div>
+                                <div class="cs-action-bar">
+                                    <button type="button" id="cs-save-project-btn" class="cs-btn cs-btn-secondary"><i class="fa-solid fa-floppy-disk"></i><span>保存配置</span></button>
+                                    <button type="button" id="cs-apply-one-btn" class="cs-btn cs-btn-primary"><i class="fa-solid fa-cloud-arrow-up"></i><span>应用当前库</span></button>
+                                    <button type="button" id="cs-apply-all-btn" class="cs-btn cs-btn-accent"><i class="fa-solid fa-layer-group"></i><span>批量应用</span></button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- 模式切换 & 风格/主题选择 -->
+                        <div class="cs-bento-card">
+                            <div class="cs-mode-header">
+                                <div class="cs-segmented" role="tablist" aria-label="渲染引擎切换">
+                                    <button type="button" data-cs-mode="fbz" class="cs-seg-btn is-active"><i class="fa-solid fa-film"></i><span>FBZ 动态封面 (8款)</span></button>
+                                    <button type="button" data-cs-mode="subx" class="cs-seg-btn"><i class="fa-solid fa-palette"></i><span>SubX 封面工坊 (8布局×16主题)</span></button>
+                                </div>
+                                <div class="cs-mode-flags">
+                                    <label class="cs-switch-inline">
+                                        <input type="checkbox" id="cs-animated-toggle" class="cs-checkbox">
+                                        <span>动态 GIF</span>
+                                    </label>
+                                    <select id="cs-format-select" class="cs-select cs-select-sm" aria-label="输出格式">
+                                        <option value="png">PNG</option>
+                                        <option value="jpeg">JPEG</option>
+                                        <option value="gif">GIF 动图</option>
+                                    </select>
+                                    <select id="cs-res-select" class="cs-select cs-select-sm" aria-label="GIF 分辨率档位">
+                                        <option value="720p">720p</option>
+                                        <option value="540p">540p</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <!-- FBZ 8 款构图网格 -->
+                            <div id="cs-fbz-panel" class="cs-picker-block">
+                                <div id="cs-fbz-grid" class="cs-style-grid"></div>
+                            </div>
+
+                            <!-- SubX 8 布局 + 16 精选主题 -->
+                            <div id="cs-subx-panel" class="cs-picker-block hidden">
+                                <div class="cs-subblock-title">布局构图（8 款）</div>
+                                <div id="cs-layout-grid" class="cs-chip-grid"></div>
+                                <div class="cs-subblock-title cs-mt-3">精选主题预设（16 套）</div>
+                                <div id="cs-theme-grid" class="cs-theme-grid"></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 右侧细节微调区 -->
+                    <div class="cs-controls-column">
+                        <!-- 文案与角标 -->
+                        <div class="cs-bento-card">
+                            <h4 class="cs-card-title">标题 · 副标题 · 角标</h4>
+                            <div class="cs-form-grid">
+                                <div class="cs-field cs-span-2">
+                                    <label for="cs-title-text" class="cs-label">主标题</label>
+                                    <input id="cs-title-text" type="text" class="cs-input" placeholder="如：4K 精选电影">
+                                </div>
+                                <div class="cs-field">
+                                    <label for="cs-title-font" class="cs-label">标题字体预设</label>
+                                    <select id="cs-title-font" class="cs-select"></select>
+                                </div>
+                                <div class="cs-field">
+                                    <label for="cs-title-color" class="cs-label">标题颜色</label>
+                                    <input id="cs-title-color" type="color" class="cs-color-input" value="#ffffff">
+                                </div>
+                                <div class="cs-field">
+                                    <label for="cs-title-size" class="cs-label">主标题字号</label>
+                                    <input id="cs-title-size" type="number" min="36" max="260" class="cs-input" value="124">
+                                </div>
+                                <div class="cs-field">
+                                    <label for="cs-title-weight" class="cs-label">字重</label>
+                                    <select id="cs-title-weight" class="cs-select">
+                                        <option value="500">500 常规</option>
+                                        <option value="600">600 半粗</option>
+                                        <option value="700">700 粗体</option>
+                                        <option value="800" selected>800 特粗</option>
+                                        <option value="900">900 极粗</option>
+                                    </select>
+                                </div>
+                                <div class="cs-field">
+                                    <label for="cs-title-spacing" class="cs-label">字距</label>
+                                    <input id="cs-title-spacing" type="number" min="-4" max="30" step="0.5" class="cs-input" value="2">
+                                </div>
+                                <div class="cs-field">
+                                    <label for="cs-title-shadow" class="cs-label">阴影强度 (0-1)</label>
+                                    <input id="cs-title-shadow" type="number" min="0" max="1" step="0.05" class="cs-input" value="0.75">
+                                </div>
+                                <div class="cs-field cs-span-2">
+                                    <label for="cs-subtitle-text" class="cs-label">副标题</label>
+                                    <input id="cs-subtitle-text" type="text" class="cs-input" placeholder="CINEMA COLLECTION">
+                                </div>
+                                <div class="cs-field">
+                                    <label for="cs-subtitle-color" class="cs-label">副标题颜色</label>
+                                    <input id="cs-subtitle-color" type="color" class="cs-color-input" value="#cbd5e1">
+                                </div>
+                                <div class="cs-field">
+                                    <label for="cs-subtitle-size" class="cs-label">副标题字号</label>
+                                    <input id="cs-subtitle-size" type="number" min="18" max="120" class="cs-input" value="38">
+                                </div>
+                                <div class="cs-field">
+                                    <label for="cs-badge-text" class="cs-label">角标文案</label>
+                                    <input id="cs-badge-text" type="text" class="cs-input" placeholder="MEDIAHUB">
+                                </div>
+                                <div class="cs-field">
+                                    <label for="cs-badge-bg" class="cs-label">角标底色</label>
+                                    <input id="cs-badge-bg" type="color" class="cs-color-input" value="#6366f1">
+                                </div>
+                                <div class="cs-field cs-span-2">
+                                    <label class="cs-switch-inline">
+                                        <input type="checkbox" id="cs-badge-autocount" class="cs-checkbox" checked>
+                                        <span>自动统计并附加媒体库条目数（auto_count）</span>
+                                    </label>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- 背景与遮罩 -->
+                        <div class="cs-bento-card">
+                            <h4 class="cs-card-title">背景渐变 · 遮罩 · 暗角</h4>
+                            <div class="cs-form-grid">
+                                <div class="cs-field">
+                                    <label for="cs-bg-color1" class="cs-label">背景主色</label>
+                                    <input id="cs-bg-color1" type="color" class="cs-color-input" value="#0f172a">
+                                </div>
+                                <div class="cs-field">
+                                    <label for="cs-bg-color2" class="cs-label">背景副色</label>
+                                    <input id="cs-bg-color2" type="color" class="cs-color-input" value="#1e1b4b">
+                                </div>
+                                <div class="cs-field">
+                                    <label for="cs-bg-dir" class="cs-label">渐变方向</label>
+                                    <select id="cs-bg-dir" class="cs-select">
+                                        <option value="diagonal">斜向渐变</option>
+                                        <option value="horizontal">水平渐变</option>
+                                        <option value="vertical">垂直渐变</option>
+                                        <option value="radial">径向渐变</option>
+                                    </select>
+                                </div>
+                                <div class="cs-field">
+                                    <label for="cs-bg-asset" class="cs-label">自定义背景图</label>
+                                    <select id="cs-bg-asset" class="cs-select">
+                                        <option value="">纯渐变背景</option>
+                                    </select>
+                                </div>
+                                <div class="cs-field">
+                                    <label for="cs-bg-blur" class="cs-label">背景模糊 (0-60)</label>
+                                    <input id="cs-bg-blur" type="number" min="0" max="60" class="cs-input" value="12">
+                                </div>
+                                <div class="cs-field">
+                                    <label for="cs-bg-brightness" class="cs-label">亮度 (0.2-2.0)</label>
+                                    <input id="cs-bg-brightness" type="number" min="0.2" max="2.0" step="0.05" class="cs-input" value="1.0">
+                                </div>
+                                <div class="cs-field">
+                                    <label for="cs-overlay-color" class="cs-label">遮罩颜色</label>
+                                    <input id="cs-overlay-color" type="color" class="cs-color-input" value="#090b14">
+                                </div>
+                                <div class="cs-field">
+                                    <label for="cs-overlay-opacity" class="cs-label">遮罩不透明度</label>
+                                    <input id="cs-overlay-opacity" type="number" min="0" max="1" step="0.05" class="cs-input" value="0.62">
+                                </div>
+                                <div class="cs-field">
+                                    <label for="cs-overlay-dir" class="cs-label">遮罩方向</label>
+                                    <select id="cs-overlay-dir" class="cs-select">
+                                        <option value="left">左侧压暗</option>
+                                        <option value="right">右侧压暗</option>
+                                        <option value="bottom">底部压暗</option>
+                                        <option value="top">顶部压暗</option>
+                                        <option value="full">全幅遮罩</option>
+                                    </select>
+                                </div>
+                                <div class="cs-field">
+                                    <label for="cs-overlay-vignette" class="cs-label">暗角强度 (0-1)</label>
+                                    <input id="cs-overlay-vignette" type="number" min="0" max="1" step="0.05" class="cs-input" value="0.42">
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- 海报排版 & 动效参数 -->
+                        <div class="cs-bento-card">
+                            <h4 class="cs-card-title">海报网格与动效参数</h4>
+                            <div class="cs-form-grid">
+                                <div class="cs-field">
+                                    <label for="cs-poster-cols" class="cs-label">列数</label>
+                                    <input id="cs-poster-cols" type="number" min="1" max="6" class="cs-input" value="3">
+                                </div>
+                                <div class="cs-field">
+                                    <label for="cs-poster-rows" class="cs-label">行数</label>
+                                    <input id="cs-poster-rows" type="number" min="1" max="4" class="cs-input" value="2">
+                                </div>
+                                <div class="cs-field">
+                                    <label for="cs-poster-gap" class="cs-label">间隙 (px)</label>
+                                    <input id="cs-poster-gap" type="number" min="0" max="80" class="cs-input" value="22">
+                                </div>
+                                <div class="cs-field">
+                                    <label for="cs-poster-radius" class="cs-label">圆角 (px)</label>
+                                    <input id="cs-poster-radius" type="number" min="0" max="80" class="cs-input" value="20">
+                                </div>
+                                <div class="cs-field">
+                                    <label for="cs-poster-rotation" class="cs-label">旋转角度</label>
+                                    <input id="cs-poster-rotation" type="number" min="-45" max="45" class="cs-input" value="-10">
+                                </div>
+                                <div class="cs-field">
+                                    <label for="cs-poster-scale" class="cs-label">缩放比例</label>
+                                    <input id="cs-poster-scale" type="number" min="0.4" max="1.8" step="0.05" class="cs-input" value="1.0">
+                                </div>
+                                <div class="cs-field">
+                                    <label for="cs-frames-input" class="cs-label">GIF 帧数</label>
+                                    <input id="cs-frames-input" type="number" min="4" max="30" class="cs-input" value="16">
+                                </div>
+                                <div class="cs-field">
+                                    <label for="cs-fps-input" class="cs-label">GIF 帧率 (FPS)</label>
+                                    <input id="cs-fps-input" type="number" min="4" max="20" class="cs-input" value="10">
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 2. 模板库 -->
+            <section data-cs-section="templates" class="cs-section hidden">
+                <div class="cs-bento-card">
+                    <div class="cs-card-head">
+                        <div>
+                            <h4 class="cs-card-title">保存当前设计为模板 / JSON 导入导出</h4>
+                            <p class="cs-card-sub">支持跨实例迁移与版本校验，导入时自动清洗悬空素材引用。</p>
+                        </div>
+                        <div class="cs-btn-group">
+                            <input type="file" id="cs-template-import-input" accept="application/json,.json" class="hidden">
+                            <button type="button" id="cs-template-import-btn" class="cs-btn cs-btn-secondary"><i class="fa-solid fa-file-import"></i><span>导入 JSON</span></button>
+                        </div>
+                    </div>
+                    <form id="cs-template-form" class="cs-inline-form">
+                        <input id="cs-tpl-name" type="text" class="cs-input" placeholder="模板名称，例如：黑金 4K 影院模板" required>
+                        <input id="cs-tpl-desc" type="text" class="cs-input" placeholder="简短描述（可选）">
+                        <button type="submit" class="cs-btn cs-btn-primary"><i class="fa-solid fa-bookmark"></i><span>保存当前为模板</span></button>
+                    </form>
+                </div>
+                <div id="cs-templates-list" class="cs-cards-grid"></div>
+            </section>
+
+            <!-- 3. 素材库 -->
+            <section data-cs-section="assets" class="cs-section hidden">
+                <div class="cs-bento-card">
+                    <div class="cs-card-head">
+                        <div>
+                            <h4 class="cs-card-title">本地上传与媒体库海报拉取</h4>
+                            <p class="cs-card-sub">严格校验 PNG / JPEG / GIF / WebP 文件魔数与体积上限（≤ 10 MiB）。</p>
+                        </div>
+                        <div class="cs-btn-group">
+                            <select id="cs-asset-category" class="cs-select cs-select-sm">
+                                <option value="poster">海报素材</option>
+                                <option value="background">自定义背景</option>
+                            </select>
+                            <input type="file" id="cs-asset-upload-input" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden">
+                            <button type="button" id="cs-asset-upload-btn" class="cs-btn cs-btn-primary"><i class="fa-solid fa-upload"></i><span>上传素材</span></button>
+                            <button type="button" id="cs-asset-import-media-btn" class="cs-btn cs-btn-secondary"><i class="fa-solid fa-photo-film"></i><span>从当前库拉取海报</span></button>
+                        </div>
+                    </div>
+                </div>
+                <div id="cs-assets-grid" class="cs-media-grid"></div>
+            </section>
+
+            <!-- 4. 字体管理 -->
+            <section data-cs-section="fonts" class="cs-section hidden">
+                <div class="cs-bento-card">
+                    <div class="cs-card-head">
+                        <div>
+                            <h4 class="cs-card-title">中文渲染保障与自定义字体上传</h4>
+                            <p id="cs-font-summary" class="cs-card-sub">自动发现系统 CJK 字体，支持上传 TTF / OTF / TTC 字体文件。</p>
+                        </div>
+                        <div class="cs-btn-group">
+                            <input type="file" id="cs-font-upload-input" accept=".ttf,.otf,.ttc" class="hidden">
+                            <button type="button" id="cs-font-upload-btn" class="cs-btn cs-btn-primary"><i class="fa-solid fa-upload"></i><span>上传字体 (TTF/OTF)</span></button>
+                        </div>
+                    </div>
+                    <div class="cs-subblock-title">9 套内置排版字体预设</div>
+                    <div id="cs-font-presets-grid" class="cs-style-grid"></div>
+                </div>
+                <div class="cs-two-col">
+                    <div class="cs-bento-card">
+                        <h4 class="cs-card-title">已上传自定义字体</h4>
+                        <div id="cs-uploaded-fonts-list" class="cs-list-stack"></div>
+                    </div>
+                    <div class="cs-bento-card">
+                        <h4 class="cs-card-title">已发现系统字体</h4>
+                        <div id="cs-system-fonts-list" class="cs-list-stack"></div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 5. 定时任务 -->
+            <section data-cs-section="schedules" class="cs-section hidden">
+                <div class="cs-bento-card">
+                    <div class="cs-card-head">
+                        <div>
+                            <h4 class="cs-card-title">定时刷新封面（Asia/Shanghai 5 段 Cron）</h4>
+                            <p class="cs-card-sub">按计划自动重绘并回写媒体库封面，覆盖前自动备份旧封面。</p>
+                        </div>
+                    </div>
+                    <form id="cs-schedule-form" class="cs-inline-form">
+                        <input id="cs-sched-name" type="text" class="cs-input" placeholder="任务名称，例如：每日凌晨刷新全库封面" required>
+                        <input id="cs-sched-cron" type="text" class="cs-input cs-mono" placeholder="0 4 * * *" value="0 4 * * *" required>
+                        <label class="cs-switch-inline">
+                            <input type="checkbox" id="cs-sched-apply" class="cs-checkbox" checked>
+                            <span>自动写入媒体服务器</span>
+                        </label>
+                        <button type="submit" class="cs-btn cs-btn-primary"><i class="fa-solid fa-plus"></i><span>添加定时任务</span></button>
+                    </form>
+                    <div class="cs-cron-presets">
+                        <button type="button" data-cs-cron="0 4 * * *" class="cs-chip">每天 04:00</button>
+                        <button type="button" data-cs-cron="30 3 * * 1" class="cs-chip">每周一 03:30</button>
+                        <button type="button" data-cs-cron="0 */12 * * *" class="cs-chip">每 12 小时</button>
+                    </div>
+                </div>
+                <div id="cs-schedules-list" class="cs-list-stack"></div>
+            </section>
+
+            <!-- 6. 任务队列、历史与旧封面一键恢复 -->
+            <section data-cs-section="history" class="cs-section hidden">
+                <div class="cs-bento-card">
+                    <div class="cs-card-head">
+                        <h4 class="cs-card-title">异步生成队列</h4>
+                        <button type="button" id="cs-reload-history-btn" class="cs-btn cs-btn-secondary"><i class="fa-solid fa-rotate"></i><span>刷新</span></button>
+                    </div>
+                    <div id="cs-jobs-list" class="cs-list-stack"></div>
+                </div>
+
+                <div class="cs-two-col">
+                    <div class="cs-bento-card">
+                        <h4 class="cs-card-title">旧封面备份与一键恢复</h4>
+                        <p class="cs-card-sub">每次覆盖写入 FBZ/Emby 封面之前自动快照，支持随时无损还原。</p>
+                        <div id="cs-backups-list" class="cs-list-stack cs-mt-3"></div>
+                    </div>
+                    <div class="cs-bento-card">
+                        <h4 class="cs-card-title">最近渲染历史</h4>
+                        <div id="cs-history-grid" class="cs-media-grid cs-mt-3"></div>
+                    </div>
+                </div>
+            </section>
+        </main>
+    </div>
+</div>

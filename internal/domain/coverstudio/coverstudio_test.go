@@ -1,0 +1,1380 @@
+package coverstudio
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"hash/crc32"
+	"image"
+	"image/color"
+	"image/gif"
+	"image/jpeg"
+	"image/png"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"mediahub-go/internal/domain/auth"
+	"mediahub-go/internal/gateway/emby"
+	"mediahub-go/internal/platform/db"
+	"mediahub-go/migrations"
+)
+
+type fakeMediaGateway struct {
+	mu           sync.Mutex
+	configured   bool
+	isFBZ        bool
+	libraries    []MediaLibrary
+	covers       map[string][]byte
+	coverMIMEs   map[string]string
+	posterBytes  []byte
+	uploadCount  int
+	lastUploaded map[string][]byte
+	onUpload     func(ctx context.Context, libraryID string, data []byte, mimeType string) error
+}
+
+func newFakeGateway(isFBZ bool) *fakeMediaGateway {
+	return &fakeMediaGateway{
+		configured: true,
+		isFBZ:      isFBZ,
+		libraries: []MediaLibrary{
+			{ID: "lib-synth-movies", Name: "合成电影库", CollectionType: "movies", ItemCount: 128},
+			{ID: "lib-synth-tv", Name: "合成剧集库", CollectionType: "tvshows", ItemCount: 64},
+		},
+		covers:       make(map[string][]byte),
+		coverMIMEs:   make(map[string]string),
+		posterBytes:  makeSyntheticPNG(240, 360, color.RGBA{45, 90, 210, 255}),
+		lastUploaded: make(map[string][]byte),
+	}
+}
+
+func (f *fakeMediaGateway) Configured() bool { return f.configured }
+func (f *fakeMediaGateway) IsFBZ(context.Context) bool {
+	return f.isFBZ
+}
+func (f *fakeMediaGateway) ListLibraries(context.Context) ([]MediaLibrary, error) {
+	return append([]MediaLibrary(nil), f.libraries...), nil
+}
+func (f *fakeMediaGateway) GetLibraryItemCount(_ context.Context, libraryID string) (int, error) {
+	for _, l := range f.libraries {
+		if l.ID == libraryID {
+			return l.ItemCount, nil
+		}
+	}
+	return 0, nil
+}
+func (f *fakeMediaGateway) ListLibraryPosterRefs(_ context.Context, _ string, limit int) ([]MediaPosterRef, error) {
+	out := make([]MediaPosterRef, 0, limit)
+	for i := 0; i < min(limit, 4); i++ {
+		out = append(out, MediaPosterRef{
+			ItemID:    "item-synth-" + string(rune('a'+i)),
+			Name:      "合成海报",
+			ImagePath: "Primary",
+		})
+	}
+	return out, nil
+}
+func (f *fakeMediaGateway) FetchItemImage(context.Context, string, string, int) ([]byte, string, error) {
+	return f.posterBytes, "image/png", nil
+}
+func (f *fakeMediaGateway) FetchLibraryCover(_ context.Context, libraryID string) ([]byte, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if b, ok := f.covers[libraryID]; ok {
+		return append([]byte(nil), b...), f.coverMIMEs[libraryID], nil
+	}
+	return nil, "", nil
+}
+func (f *fakeMediaGateway) UploadLibraryCover(ctx context.Context, libraryID string, data []byte, mimeType string) (string, error) {
+	f.mu.Lock()
+	hook := f.onUpload
+	f.mu.Unlock()
+	if hook != nil {
+		if err := hook(ctx, libraryID, data, mimeType); err != nil {
+			return "", err
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.uploadCount++
+	f.covers[libraryID] = append([]byte(nil), data...)
+	f.coverMIMEs[libraryID] = mimeType
+	f.lastUploaded[libraryID] = append([]byte(nil), data...)
+	if f.isFBZ {
+		return "fbz", nil
+	}
+	return "emby", nil
+}
+
+func makeSyntheticPNG(w, h int, c color.RGBA) []byte {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			o := img.PixOffset(x, y)
+			img.Pix[o+0] = uint8((int(c.R) + x/3) % 256)
+			img.Pix[o+1] = uint8((int(c.G) + y/3) % 256)
+			img.Pix[o+2] = c.B
+			img.Pix[o+3] = 255
+		}
+	}
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, img)
+	return buf.Bytes()
+}
+
+func openTestService(t *testing.T, gw MediaGateway) (*Service, *db.Manager) {
+	t.Helper()
+	dir := t.TempDir()
+	mgr, err := db.Open(context.Background(), db.Options{
+		DataDir:             dir,
+		MediaHubDBPath:      dir + "/mediahub.db",
+		TelemetryDBPath:     dir + "/telemetry.db",
+		MediaHubMigrations:  migrations.MediaHubFS(),
+		TelemetryMigrations: migrations.TelemetryFS(),
+	})
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithDataDir(dir),
+		WithMediaGateway(gw),
+	)
+	if err := svc.EnsureSchema(context.Background()); err != nil {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+	return svc, mgr
+}
+
+func TestAll8FBZStylesStaticAndAnimatedGIFAndSizeCap(t *testing.T) {
+	fm := NewFontManager("")
+	poster := makeSyntheticPNG(200, 300, color.RGBA{60, 120, 220, 255})
+
+	// Verify all 8 styles + animated_1..animated_8 aliases.
+	for i, spec := range FBZStyles() {
+		alias := "animated_" + string(rune('1'+i))
+		resolved, ok := NormalizeFBZStyle(alias)
+		if !ok || resolved.ID != spec.ID {
+			t.Fatalf("alias %q resolved to %+v (ok=%v), want %s", alias, resolved, ok, spec.ID)
+		}
+
+		// 1. Static PNG
+		dPNG := DefaultDesign()
+		dPNG.Mode = "fbz"
+		dPNG.FBZStyle = alias
+		dPNG.Width = 640
+		dPNG.Height = 360
+		dPNG.Format = "png"
+		dPNG.Animated = false
+		dPNG.Title.Text = "合成" + spec.Name
+		resPNG, err := RenderFBZ(fm, RenderRequest{Design: dPNG, PosterBytes: [][]byte{poster}, ItemCount: 42})
+		if err != nil {
+			t.Fatalf("RenderFBZ PNG %s: %v", spec.ID, err)
+		}
+		if resPNG.MimeType != "image/png" {
+			t.Fatalf("unexpected mime %q", resPNG.MimeType)
+		}
+		if _, err := png.Decode(bytes.NewReader(resPNG.Data)); err != nil {
+			t.Fatalf("invalid PNG output for %s: %v", spec.ID, err)
+		}
+
+		// 2. Static JPEG
+		dJPG := dPNG
+		dJPG.Format = "jpeg"
+		resJPG, err := RenderFBZ(fm, RenderRequest{Design: dJPG, PosterBytes: [][]byte{poster}})
+		if err != nil {
+			t.Fatalf("RenderFBZ JPEG %s: %v", spec.ID, err)
+		}
+		if resJPG.MimeType != "image/jpeg" {
+			t.Fatalf("unexpected mime %q", resJPG.MimeType)
+		}
+		if _, err := jpeg.Decode(bytes.NewReader(resJPG.Data)); err != nil {
+			t.Fatalf("invalid JPEG output for %s: %v", spec.ID, err)
+		}
+
+		// 3. Animated GIF
+		dGIF := dPNG
+		dGIF.Format = "gif"
+		dGIF.Animated = true
+		dGIF.Resolution = "540p"
+		dGIF.Frames = 6
+		dGIF.FPS = 8
+		resGIF, err := RenderFBZ(fm, RenderRequest{Design: dGIF, PosterBytes: [][]byte{poster}})
+		if err != nil {
+			t.Fatalf("RenderFBZ GIF %s: %v", spec.ID, err)
+		}
+		if resGIF.MimeType != "image/gif" || len(resGIF.Data) > MaxCoverBytes {
+			t.Fatalf("GIF %s invalid mime=%q bytes=%d", spec.ID, resGIF.MimeType, len(resGIF.Data))
+		}
+		decodedGIF, err := gif.DecodeAll(bytes.NewReader(resGIF.Data))
+		if err != nil || len(decodedGIF.Image) < 2 {
+			t.Fatalf("GIF %s decode failed or too few frames: err=%v frames=%d", spec.ID, err, len(decodedGIF.Image))
+		}
+	}
+
+	// Verify graceful GIF downgrade under tight size cap.
+	var noisyFrames []*image.RGBA
+	for f := 0; f < 8; f++ {
+		img := image.NewRGBA(image.Rect(0, 0, 480, 270))
+		for y := 0; y < 270; y++ {
+			for x := 0; x < 480; x++ {
+				o := img.PixOffset(x, y)
+				v := int((x*37 + y*19 + f*53) % 256)
+				img.Pix[o+0] = uint8(v)
+				img.Pix[o+1] = uint8((v * 3) % 256)
+				img.Pix[o+2] = uint8((v * 7) % 256)
+				img.Pix[o+3] = 255
+			}
+		}
+		noisyFrames = append(noisyFrames, img)
+	}
+	smallCap := 160 * 1024 // 160 KiB forces multi-step downgrade
+	data, _, _, _, downgraded, err := EncodeGIFWithSizeCap(noisyFrames, 10, smallCap)
+	if err != nil {
+		t.Fatalf("EncodeGIFWithSizeCap: %v", err)
+	}
+	if !downgraded {
+		t.Fatalf("expected graceful downgrade under tight size cap, len=%d", len(data))
+	}
+	if _, err := gif.DecodeAll(bytes.NewReader(data)); err != nil {
+		t.Fatalf("downgraded GIF invalid: %v", err)
+	}
+}
+
+func TestAll8SubXLayoutsAnd16CuratedThemes(t *testing.T) {
+	fm := NewFontManager("")
+
+	layouts := SubXLayouts()
+	if len(layouts) != 8 {
+		t.Fatalf("expected 8 SubX layouts, got %d", len(layouts))
+	}
+	for _, l := range layouts {
+		d := DefaultDesign()
+		d.Mode = "subx"
+		d.Layout = l.ID
+		d.Width = 640
+		d.Height = 360
+		d.Title.Text = "封面测试 " + l.Name
+		res, err := RenderSubX(fm, RenderRequest{Design: d, ItemCount: 99})
+		if err != nil {
+			t.Fatalf("RenderSubX layout %s: %v", l.ID, err)
+		}
+		if _, err := png.Decode(bytes.NewReader(res.Data)); err != nil {
+			t.Fatalf("invalid PNG for SubX layout %s: %v", l.ID, err)
+		}
+	}
+
+	themes := CuratedThemes()
+	if len(themes) != 16 {
+		t.Fatalf("expected 16 curated themes, got %d", len(themes))
+	}
+	for _, th := range themes {
+		d := th.Design
+		d.Width = 480
+		d.Height = 270
+		d.Title.Text = th.Name
+		res, err := RenderSubX(fm, RenderRequest{Design: d, ItemCount: 24})
+		if err != nil {
+			t.Fatalf("RenderSubX theme %s: %v", th.ID, err)
+		}
+		if _, err := png.Decode(bytes.NewReader(res.Data)); err != nil {
+			t.Fatalf("invalid PNG for theme %s: %v", th.ID, err)
+		}
+	}
+}
+
+// buildMinimalCJKTestTTF deterministically synthesizes a minimal valid TrueType
+// (.ttf) font containing real vector outlines for the given BMP runes so CJK
+// rendering tests do not depend on host OS system fonts (e.g. GitHub Actions ubuntu-latest).
+func buildMinimalCJKTestTTF(runes []rune) []byte {
+	sorted := append([]rune(nil), runes...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+	// Deduplicate BMP runes.
+	uniq := make([]uint16, 0, len(sorted))
+	for _, r := range sorted {
+		if r <= 0 || r > 0xFFFF {
+			continue
+		}
+		u := uint16(r)
+		if len(uniq) == 0 || uniq[len(uniq)-1] != u {
+			uniq = append(uniq, u)
+		}
+	}
+	numGlyphs := len(uniq) + 1 // gid 0 = .notdef, gids 1..N = runes
+
+	// Build simple TrueType glyph outline with per-glyph geometric variation so
+	// different characters of identical length render distinct pixels even without
+	// host OS CJK fonts.
+	makeRectGlyph := func(gid int) []byte {
+		xMin := int16(80 + (gid%5)*25)
+		xMax := int16(860 - ((gid/2)%4)*30)
+		yMin := int16(90 + ((gid/3)%4)*25)
+		yMax := int16(820 - (gid%4)*30)
+		w := xMax - xMin
+		h := yMax - yMin
+
+		var g bytes.Buffer
+		_ = binary.Write(&g, binary.BigEndian, int16(1)) // numberOfContours
+		_ = binary.Write(&g, binary.BigEndian, xMin)
+		_ = binary.Write(&g, binary.BigEndian, yMin)
+		_ = binary.Write(&g, binary.BigEndian, xMax)
+		_ = binary.Write(&g, binary.BigEndian, yMax)
+		_ = binary.Write(&g, binary.BigEndian, uint16(3)) // endPtsOfContours[0] = 3 (4 points)
+		_ = binary.Write(&g, binary.BigEndian, uint16(0)) // instructionLength = 0
+		// Flags: bit 0 = on-curve (0x01); 16-bit signed deltas for X and Y.
+		g.Write([]byte{0x01, 0x01, 0x01, 0x01})
+		for _, dx := range []int16{xMin, 0, w, 0} {
+			_ = binary.Write(&g, binary.BigEndian, dx)
+		}
+		for _, dy := range []int16{yMin, h, 0, -h} {
+			_ = binary.Write(&g, binary.BigEndian, dy)
+		}
+		for g.Len()%4 != 0 {
+			g.WriteByte(0)
+		}
+		return g.Bytes()
+	}
+
+	// glyf + loca (indexToLocFormat = 1 -> 32-bit offsets)
+	var glyfBuf, locaBuf bytes.Buffer
+	for gid := 0; gid < numGlyphs; gid++ {
+		_ = binary.Write(&locaBuf, binary.BigEndian, uint32(glyfBuf.Len()))
+		glyfBuf.Write(makeRectGlyph(gid))
+	}
+	_ = binary.Write(&locaBuf, binary.BigEndian, uint32(glyfBuf.Len()))
+
+	// cmap (Format 4, platformID=3 encodingID=1 Unicode BMP)
+	segCount := len(uniq) + 1 // one segment per rune + 0xFFFF terminator
+	segCountX2 := uint16(segCount * 2)
+	searchRange := uint16(2)
+	entrySelector := uint16(0)
+	for searchRange*2 <= segCountX2 {
+		searchRange *= 2
+		entrySelector++
+	}
+	rangeShift := segCountX2 - searchRange
+
+	var fmt4 bytes.Buffer
+	fmt4Len := uint16(16 + segCount*8)
+	_ = binary.Write(&fmt4, binary.BigEndian, uint16(4)) // format
+	_ = binary.Write(&fmt4, binary.BigEndian, fmt4Len)   // length
+	_ = binary.Write(&fmt4, binary.BigEndian, uint16(0)) // language
+	_ = binary.Write(&fmt4, binary.BigEndian, segCountX2)
+	_ = binary.Write(&fmt4, binary.BigEndian, searchRange)
+	_ = binary.Write(&fmt4, binary.BigEndian, entrySelector)
+	_ = binary.Write(&fmt4, binary.BigEndian, rangeShift)
+	for _, u := range uniq {
+		_ = binary.Write(&fmt4, binary.BigEndian, u) // endCode
+	}
+	_ = binary.Write(&fmt4, binary.BigEndian, uint16(0xFFFF))
+	_ = binary.Write(&fmt4, binary.BigEndian, uint16(0)) // reservedPad
+	for _, u := range uniq {
+		_ = binary.Write(&fmt4, binary.BigEndian, u) // startCode
+	}
+	_ = binary.Write(&fmt4, binary.BigEndian, uint16(0xFFFF))
+	for i, u := range uniq {
+		gid := uint16(i + 1)
+		delta := int16(gid - u)
+		_ = binary.Write(&fmt4, binary.BigEndian, delta) // idDelta
+	}
+	_ = binary.Write(&fmt4, binary.BigEndian, int16(1)) // 0xFFFF + 1 == 0
+	for range segCount {
+		_ = binary.Write(&fmt4, binary.BigEndian, uint16(0)) // idRangeOffset
+	}
+
+	var cmapBuf bytes.Buffer
+	_ = binary.Write(&cmapBuf, binary.BigEndian, uint16(0))  // version
+	_ = binary.Write(&cmapBuf, binary.BigEndian, uint16(1))  // numTables
+	_ = binary.Write(&cmapBuf, binary.BigEndian, uint16(3))  // platformID (Windows)
+	_ = binary.Write(&cmapBuf, binary.BigEndian, uint16(1))  // encodingID (Unicode BMP)
+	_ = binary.Write(&cmapBuf, binary.BigEndian, uint32(12)) // subtable offset
+	cmapBuf.Write(fmt4.Bytes())
+
+	// head (54 bytes)
+	head := make([]byte, 54)
+	binary.BigEndian.PutUint32(head[0:4], 0x00010000)   // major.minor
+	binary.BigEndian.PutUint32(head[4:8], 0x00010000)   // fontRevision
+	binary.BigEndian.PutUint32(head[12:16], 0x5F0F3CF5) // magicNumber
+	binary.BigEndian.PutUint16(head[16:18], 0x000B)     // flags
+	binary.BigEndian.PutUint16(head[18:20], 1000)       // unitsPerEm
+	binary.BigEndian.PutUint16(head[36:38], 0)          // xMin
+	binary.BigEndian.PutUint16(head[38:40], 0)          // yMin
+	binary.BigEndian.PutUint16(head[40:42], 900)        // xMax
+	binary.BigEndian.PutUint16(head[42:44], 900)        // yMax
+	binary.BigEndian.PutUint16(head[46:48], 8)          // lowestRecPPEM
+	binary.BigEndian.PutUint16(head[48:50], 2)          // fontDirectionHint
+	binary.BigEndian.PutUint16(head[50:52], 1)          // indexToLocFormat (long 32-bit)
+
+	// hhea (36 bytes)
+	hhea := make([]byte, 36)
+	binary.BigEndian.PutUint32(hhea[0:4], 0x00010000)
+	binary.BigEndian.PutUint16(hhea[4:6], uint16(880))           // ascent
+	descent := int16(-120)
+	binary.BigEndian.PutUint16(hhea[6:8], uint16(descent)) // descent
+	binary.BigEndian.PutUint16(hhea[10:12], 1000)                // advanceWidthMax
+	binary.BigEndian.PutUint16(hhea[34:36], uint16(numGlyphs))   // numberOfHMetrics
+
+	// hmtx
+	var hmtxBuf bytes.Buffer
+	for range numGlyphs {
+		_ = binary.Write(&hmtxBuf, binary.BigEndian, uint16(1000)) // advanceWidth
+		_ = binary.Write(&hmtxBuf, binary.BigEndian, int16(120))   // lsb
+	}
+
+	// maxp (32 bytes, version 1.0)
+	maxp := make([]byte, 32)
+	binary.BigEndian.PutUint32(maxp[0:4], 0x00010000)
+	binary.BigEndian.PutUint16(maxp[4:6], uint16(numGlyphs))
+	binary.BigEndian.PutUint16(maxp[6:8], 4) // maxPoints
+	binary.BigEndian.PutUint16(maxp[8:10], 1) // maxContours
+
+	// name (minimal empty table)
+	name := make([]byte, 6)
+	binary.BigEndian.PutUint16(name[4:6], 6)
+
+	// post (version 3.0, 32 bytes)
+	post := make([]byte, 32)
+	binary.BigEndian.PutUint32(post[0:4], 0x00030000)
+
+	type sfntTable struct {
+		tag  string
+		data []byte
+	}
+	tables := []sfntTable{
+		{"cmap", cmapBuf.Bytes()},
+		{"glyf", glyfBuf.Bytes()},
+		{"head", head},
+		{"hhea", hhea},
+		{"hmtx", hmtxBuf.Bytes()},
+		{"loca", locaBuf.Bytes()},
+		{"maxp", maxp},
+		{"name", name},
+		{"post", post},
+	}
+	sort.Slice(tables, func(i, j int) bool { return tables[i].tag < tables[j].tag })
+
+	checksum := func(b []byte) uint32 {
+		var sum uint32
+		for i := 0; i < len(b); i += 4 {
+			var chunk [4]byte
+			copy(chunk[:], b[i:])
+			sum += binary.BigEndian.Uint32(chunk[:])
+		}
+		return sum
+	}
+
+	numTables := uint16(len(tables))
+	sr := uint16(16)
+	es := uint16(0)
+	for sr*2 <= numTables*16 {
+		sr *= 2
+		es++
+	}
+	rs := numTables*16 - sr
+
+	var out bytes.Buffer
+	_ = binary.Write(&out, binary.BigEndian, uint32(0x00010000)) // sfntVersion (TrueType)
+	_ = binary.Write(&out, binary.BigEndian, numTables)
+	_ = binary.Write(&out, binary.BigEndian, sr)
+	_ = binary.Write(&out, binary.BigEndian, es)
+	_ = binary.Write(&out, binary.BigEndian, rs)
+
+	offset := uint32(12 + len(tables)*16)
+	for _, tbl := range tables {
+		out.WriteString(tbl.tag)
+		_ = binary.Write(&out, binary.BigEndian, checksum(tbl.data))
+		_ = binary.Write(&out, binary.BigEndian, offset)
+		_ = binary.Write(&out, binary.BigEndian, uint32(len(tbl.data)))
+		paddedLen := uint32((len(tbl.data) + 3) &^ 3)
+		offset += paddedLen
+	}
+	for _, tbl := range tables {
+		out.Write(tbl.data)
+		for out.Len()%4 != 0 {
+			out.WriteByte(0)
+		}
+	}
+	return out.Bytes()
+}
+
+func countBrightCJKPixels(fm *FontManager, text string) int {
+	bg := color.RGBA{12, 16, 28, 255}
+	canvas := image.NewRGBA(image.Rect(0, 0, 520, 140))
+	for y := 0; y < 140; y++ {
+		for x := 0; x < 520; x++ {
+			canvas.SetRGBA(x, y, bg)
+		}
+	}
+	fm.DrawText(canvas, text, 260, 88, textDrawOptions{
+		FontKey: "auto",
+		Size:    44,
+		Color:   color.NRGBA{255, 255, 255, 255},
+		Weight:  700,
+		Align:   "center",
+	})
+	nonBg := 0
+	for y := 0; y < 140; y++ {
+		for x := 0; x < 520; x++ {
+			c := canvas.RGBAAt(x, y)
+			if c.R > 80 || c.G > 80 || c.B > 80 {
+				nonBg++
+			}
+		}
+	}
+	return nonBg
+}
+
+func TestCJKTextRendersNonBlankPixels(t *testing.T) {
+	// 1. Deterministic zero-system-CJK-font path (mirrors minimal Linux CI runners such as ubuntu-latest):
+	//    write a synthesized valid TrueType font with CJK outlines into a temporary custom fonts dir.
+	fontDir := filepath.Join(t.TempDir(), "fonts")
+	if err := os.MkdirAll(fontDir, 0o755); err != nil {
+		t.Fatalf("mkdir fontDir: %v", err)
+	}
+	ttfBytes := buildMinimalCJKTestTTF([]rune{'影', '剧', '中', '文', '封', '面', '工', '坊'})
+	format, hasCJK, _, err := ValidateFontBytes(ttfBytes)
+	if err != nil || format != "ttf" || !hasCJK {
+		t.Fatalf("synthesized CJK TTF validation failed: format=%q hasCJK=%v err=%v", format, hasCJK, err)
+	}
+	if err := os.WriteFile(filepath.Join(fontDir, "synthetic-cjk.ttf"), ttfBytes, 0o644); err != nil {
+		t.Fatalf("write synthetic-cjk.ttf: %v", err)
+	}
+
+	fmCustomOnly := newFontManagerWithoutSystemFonts(fontDir)
+	if !fmCustomOnly.HasCJKFont() {
+		t.Fatalf("expected FontManager to discover custom CJK font from %s without system fonts", fontDir)
+	}
+	if got := countBrightCJKPixels(fmCustomOnly, "封面工坊中文"); got < 400 {
+		t.Fatalf("expected custom CJK font to paint >400 bright pixels without system fonts, got %d", got)
+	}
+
+	// 2. Complete no-font resilience: when neither system nor custom CJK fonts exist,
+	//    DrawText, RenderFBZ, and RenderSubX must degrade gracefully without panicking or erroring.
+	fmEmpty := newFontManagerWithoutSystemFonts("")
+	_ = countBrightCJKPixels(fmEmpty, "封面工坊中文")
+	dFBZ := DefaultDesign()
+	dFBZ.Mode = "fbz"
+	dFBZ.Width = 320
+	dFBZ.Height = 180
+	dFBZ.Title.Text = "封面工坊"
+	if res, err := RenderFBZ(fmEmpty, RenderRequest{Design: dFBZ}); err != nil || len(res.Data) == 0 {
+		t.Fatalf("RenderFBZ with zero fonts failed: err=%v", err)
+	}
+	dSubX := DefaultDesign()
+	dSubX.Mode = "subx"
+	dSubX.Width = 320
+	dSubX.Height = 180
+	dSubX.Title.Text = "封面工坊"
+	if res, err := RenderSubX(fmEmpty, RenderRequest{Design: dSubX}); err != nil || len(res.Data) == 0 {
+		t.Fatalf("RenderSubX with zero fonts failed: err=%v", err)
+	}
+
+	// 3. When the host OS provides system CJK fonts (macOS / Alpine Docker image), also verify
+	//    system font discovery and CJK pixel rendering.
+	fmSystem := NewFontManager("")
+	if fmSystem.HasCJKFont() {
+		if got := countBrightCJKPixels(fmSystem, "封面工坊中文渲染验证"); got < 400 {
+			t.Fatalf("expected discovered system CJK font to paint >400 bright pixels, got %d", got)
+		}
+	}
+}
+
+func TestBackupBeforeOverwriteAndRestoreFlow(t *testing.T) {
+	gw := newFakeGateway(true)
+	oldCover := makeSyntheticPNG(120, 68, color.RGBA{220, 40, 40, 255})
+	gw.covers["lib-synth-movies"] = oldCover
+	gw.coverMIMEs["lib-synth-movies"] = "image/png"
+
+	svc, _ := openTestService(t, gw)
+	ctx := context.Background()
+
+	d := DefaultDesign()
+	d.Mode = "subx"
+	d.Width = 480
+	d.Height = 270
+	d.Title.Text = "新电影库封面"
+
+	job, err := svc.StartGenerateJob(ctx, GenerateRequest{
+		LibraryID:     "lib-synth-movies",
+		LibraryName:   "合成电影库",
+		Design:        &d,
+		ApplyToServer: true,
+	}, "single")
+	if err != nil {
+		t.Fatalf("StartGenerateJob: %v", err)
+	}
+
+	// Wait for async job completion.
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		cur, err := svc.GetJob(ctx, job.ID)
+		if err == nil && (cur.Status == "succeeded" || cur.Status == "failed") {
+			if cur.Status != "succeeded" {
+				t.Fatalf("job failed: %+v", cur)
+			}
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+
+	// Verify old cover was backed up before overwrite.
+	backups, err := svc.ListBackups(ctx)
+	if err != nil || len(backups) != 1 {
+		t.Fatalf("expected 1 backup, got %d err=%v", len(backups), err)
+	}
+	if bytes.Equal(gw.covers["lib-synth-movies"], oldCover) {
+		t.Fatalf("expected new cover to overwrite old cover")
+	}
+
+	// One-click restore writes old cover back to media server.
+	restored, target, err := svc.RestoreBackup(ctx, backups[0].ID)
+	if err != nil {
+		t.Fatalf("RestoreBackup: %v", err)
+	}
+	if target != "fbz" || restored.RestoredAt == "" {
+		t.Fatalf("unexpected restore result: target=%q backup=%+v", target, restored)
+	}
+	if !bytes.Equal(gw.covers["lib-synth-movies"], oldCover) {
+		t.Fatalf("restored cover bytes do not match original backup")
+	}
+}
+
+func TestTemplatesImportExportMagicBytesPathTraversalAndCron(t *testing.T) {
+	svc, _ := openTestService(t, newFakeGateway(true))
+	ctx := context.Background()
+	r := svc.Routes()
+
+	// 1. Template create, export, import, and invalid rejection.
+	tpl, err := svc.CreateTemplate(ctx, Template{
+		Name:        "测试模板",
+		Description: "合成测试",
+		Design:      DefaultDesign(),
+	})
+	if err != nil {
+		t.Fatalf("CreateTemplate: %v", err)
+	}
+	expRec := httptest.NewRecorder()
+	r.ServeHTTP(expRec, httptest.NewRequest(http.MethodGet, "/api/plugins/cover_studio/templates/"+tpl.ID+"/export", nil))
+	if expRec.Code != http.StatusOK {
+		t.Fatalf("export template status=%d body=%s", expRec.Code, expRec.Body.String())
+	}
+	impRec := httptest.NewRecorder()
+	r.ServeHTTP(impRec, httptest.NewRequest(http.MethodPost, "/api/plugins/cover_studio/templates/import", bytes.NewReader(expRec.Body.Bytes())))
+	if impRec.Code != http.StatusOK {
+		t.Fatalf("import template status=%d body=%s", impRec.Code, impRec.Body.String())
+	}
+	badImp := httptest.NewRecorder()
+	r.ServeHTTP(badImp, httptest.NewRequest(http.MethodPost, "/api/plugins/cover_studio/templates/import", strings.NewReader(`{"schema":"evil.schema","name":"bad"}`)))
+	if badImp.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on bad template schema, got %d", badImp.Code)
+	}
+
+	// 2. Magic-byte rejection for bogus asset and bogus font uploads.
+	uploadMultipart := func(path, field, filename string, content []byte) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		fw, _ := mw.CreateFormFile(field, filename)
+		_, _ = fw.Write(content)
+		_ = mw.Close()
+		req := httptest.NewRequest(http.MethodPost, path, &buf)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := uploadMultipart("/api/plugins/cover_studio/assets", "file", "evil.png", []byte("<script>alert(1)</script>")); rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 for spoofed image upload, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := uploadMultipart("/api/plugins/cover_studio/fonts", "file", "evil.ttf", []byte("not-a-font-file-payload")); rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 for spoofed font upload, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	validPNG := makeSyntheticPNG(64, 64, color.RGBA{10, 120, 200, 255})
+	if rec := uploadMultipart("/api/plugins/cover_studio/assets", "file", "../../escape.png", validPNG); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid PNG (sanitized name), got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Direct path traversal check in Store.SafePath.
+	for _, bad := range []string{"../secret.png", "../../etc/passwd", "sub/file.png", `a\b.png`, "not-a-uuid.png"} {
+		if _, err := svc.store.SafePath("assets", bad); err == nil {
+			t.Fatalf("expected path traversal rejection for %q", bad)
+		}
+	}
+
+	// 4. Cron validation (5-field Asia/Shanghai).
+	if _, err := svc.ValidateCron("0 4 * * *"); err != nil {
+		t.Fatalf("expected valid 5-field cron, got %v", err)
+	}
+	for _, badCron := range []string{"", "0 0 4 * * *", "99 99 * * *", "invalid cron"} {
+		if _, err := svc.ValidateCron(badCron); err == nil {
+			t.Fatalf("expected error for invalid cron %q", badCron)
+		}
+	}
+}
+
+func TestRBACAndCSRFProtection(t *testing.T) {
+	svc, mgr := openTestService(t, newFakeGateway(true))
+	ctx := context.Background()
+	localEnabled := true
+	authSvc, err := auth.NewService(ctx, auth.ServiceConfig{
+		DB:                 mgr.MediaHub,
+		JWTSecret:          "synthetic-cover-studio-jwt-secret-key-32b",
+		LocalAuthEnabled:   &localEnabled,
+		LocalAdminUsername: "admin",
+		LocalAdminPassword: "AdminPassword123!",
+	})
+	if err != nil {
+		t.Fatalf("auth.NewService: %v", err)
+	}
+
+	r := chi.NewRouter()
+	r.Group(func(admin chi.Router) {
+		admin.Use(authSvc.CSRFMiddleware())
+		admin.Use(authSvc.AuthMiddleware())
+		admin.Use(authSvc.RequireAdmin())
+		svc.MountRoutes(admin)
+	})
+
+	// 1. Unauthenticated request -> 401 fail-closed.
+	unauthRec := httptest.NewRecorder()
+	r.ServeHTTP(unauthRec, httptest.NewRequest(http.MethodGet, "/api/plugins/cover_studio/status", nil))
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated request, got %d", unauthRec.Code)
+	}
+
+	// 2. Authenticate as admin to get valid session cookie.
+	loginRes, err := authSvc.Login(ctx, auth.LoginRequest{
+		Username: "admin",
+		Password: "AdminPassword123!",
+	})
+	if err != nil || loginRes == nil || loginRes.Session == nil || loginRes.Session.ID == "" {
+		t.Fatalf("admin login failed: %v", err)
+	}
+	sessToken := loginRes.Session.ID
+
+	// 3. Authenticated admin GET -> 200.
+	okReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:10307/api/plugins/cover_studio/status", nil)
+	okReq.AddCookie(&http.Cookie{Name: auth.DefaultSessionCookieName, Value: sessToken})
+	okRec := httptest.NewRecorder()
+	r.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for authenticated admin GET, got %d body=%s", okRec.Code, okRec.Body.String())
+	}
+
+	// 4. Cross-origin CSRF write attempt -> 403 rejected.
+	csrfReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:10307/api/plugins/cover_studio/templates", strings.NewReader(`{"name":"csrf"}`))
+	csrfReq.Header.Set("Content-Type", "application/json")
+	csrfReq.Header.Set("Origin", "https://evil.example.com")
+	csrfReq.AddCookie(&http.Cookie{Name: auth.DefaultSessionCookieName, Value: sessToken})
+	csrfRec := httptest.NewRecorder()
+	r.ServeHTTP(csrfRec, csrfReq)
+	if csrfRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-origin CSRF POST, got %d body=%s", csrfRec.Code, csrfRec.Body.String())
+	}
+
+	// 5. Same-origin authenticated admin POST -> 200.
+	goodPost := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:10307/api/plugins/cover_studio/templates", strings.NewReader(`{"name":"ok-tpl","design":{"mode":"fbz","fbz_style":"fbz_imax"}}`))
+	goodPost.Header.Set("Content-Type", "application/json")
+	goodPost.Header.Set("Origin", "http://127.0.0.1:10307")
+	goodPost.AddCookie(&http.Cookie{Name: auth.DefaultSessionCookieName, Value: sessToken})
+	goodRec := httptest.NewRecorder()
+	r.ServeHTTP(goodRec, goodPost)
+	if goodRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for same-origin admin POST, got %d body=%s", goodRec.Code, goodRec.Body.String())
+	}
+	var env map[string]any
+	if err := json.Unmarshal(goodRec.Body.Bytes(), &env); err != nil || env["status"] != "success" {
+		t.Fatalf("unexpected response envelope: %s", goodRec.Body.String())
+	}
+
+	// Ensure scheduler starts and stops cleanly without leaks.
+	svc.StartScheduler(ctx)
+	svc.StopScheduler()
+	_ = os.ErrNotExist
+}
+
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) {
+	return 0, errors.New("simulated read error")
+}
+
+func makeMinimalPNGHeader(width, height uint32) []byte {
+	var buf bytes.Buffer
+	buf.Write([]byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A})
+	var ihdr bytes.Buffer
+	ihdr.WriteString("IHDR")
+	_ = binary.Write(&ihdr, binary.BigEndian, width)
+	_ = binary.Write(&ihdr, binary.BigEndian, height)
+	ihdr.Write([]byte{8, 2, 0, 0, 0}) // 8-bit RGB
+	_ = binary.Write(&buf, binary.BigEndian, uint32(13))
+	buf.Write(ihdr.Bytes())
+	_ = binary.Write(&buf, binary.BigEndian, crc32.ChecksumIEEE(ihdr.Bytes()))
+	return buf.Bytes()
+}
+
+func TestBatchGenerateUsesRealLibraryNamesForDefaultAndSharedTemplate(t *testing.T) {
+	gw := newFakeGateway(true)
+	svc, _ := openTestService(t, gw)
+	ctx := context.Background()
+
+	// Deterministically inject a synthesized CJK TrueType font without scanning host
+	// system fonts so same-length Chinese titles ("合成剧集库" vs "模板旧标题")
+	// never collapse to identical .notdef boxes on minimal Linux CI runners.
+	fontDir := filepath.Join(t.TempDir(), "fonts")
+	if err := os.MkdirAll(fontDir, 0o755); err != nil {
+		t.Fatalf("mkdir fontDir: %v", err)
+	}
+	cjkTTF := buildMinimalCJKTestTTF([]rune{
+		'影', '剧', '中', '文', '封', '面', '工', '坊',
+		'合', '成', '电', '库', '集', '精', '选', '模', '板', '旧', '标', '题',
+	})
+	if err := os.WriteFile(filepath.Join(fontDir, "batch-test-cjk.ttf"), cjkTTF, 0o644); err != nil {
+		t.Fatalf("write batch-test-cjk.ttf: %v", err)
+	}
+	svc.fonts = newFontManagerWithoutSystemFonts(fontDir)
+	if !svc.fonts.HasCJKFont() {
+		t.Fatalf("expected injected synthetic CJK font to be active without host fonts")
+	}
+
+	// 1. Batch generate without saved projects must use each library's real name, not "精选影库".
+	job, err := svc.StartGenerateJob(ctx, GenerateRequest{
+		LibraryIDs:    []string{"lib-synth-movies", "lib-synth-tv"},
+		ApplyToServer: true,
+	}, "batch")
+	if err != nil {
+		t.Fatalf("StartGenerateJob default: %v", err)
+	}
+	svc.jobsWG.Wait()
+	gotJob, err := svc.GetJob(ctx, job.ID)
+	if err != nil || gotJob.Status != "succeeded" {
+		t.Fatalf("expected succeeded default batch job, got %+v err=%v", gotJob, err)
+	}
+
+	wantMovieDesign := DefaultDesign()
+	wantMovieDesign.Title.Text = "合成电影库"
+	wantMovie, err := svc.RenderPreview(ctx, RenderRequest{
+		LibraryID:   "lib-synth-movies",
+		LibraryName: "合成电影库",
+		ItemCount:   128,
+		Design:      wantMovieDesign,
+	})
+	if err != nil {
+		t.Fatalf("RenderPreview movie: %v", err)
+	}
+	wrongDefaultDesign := DefaultDesign()
+	wrongMovie, err := svc.RenderPreview(ctx, RenderRequest{
+		LibraryID:   "lib-synth-movies",
+		LibraryName: "合成电影库",
+		ItemCount:   128,
+		Design:      wrongDefaultDesign,
+	})
+	if err != nil {
+		t.Fatalf("RenderPreview default title: %v", err)
+	}
+	if !bytes.Equal(gw.lastUploaded["lib-synth-movies"], wantMovie.Data) {
+		t.Fatalf("expected default batch job to render real library name for lib-synth-movies")
+	}
+	if bytes.Equal(gw.lastUploaded["lib-synth-movies"], wrongMovie.Data) {
+		t.Fatalf("default batch job must not keep hardcoded title '精选影库'")
+	}
+
+	// 2. Multi-library shared template must override template title with each library's real name.
+	tplDesign := DefaultDesign()
+	tplDesign.Mode = "subx"
+	tplDesign.Width = 480
+	tplDesign.Height = 270
+	tplDesign.Title.Text = "模板旧标题"
+	tpl, err := svc.CreateTemplate(ctx, Template{
+		Name:   "批量共享模板",
+		Design: tplDesign,
+	})
+	if err != nil {
+		t.Fatalf("CreateTemplate: %v", err)
+	}
+	tplJob, err := svc.StartGenerateJob(ctx, GenerateRequest{
+		LibraryIDs:    []string{"lib-synth-movies", "lib-synth-tv"},
+		TemplateID:    tpl.ID,
+		ApplyToServer: true,
+	}, "batch")
+	if err != nil {
+		t.Fatalf("StartGenerateJob template: %v", err)
+	}
+	svc.jobsWG.Wait()
+	gotTplJob, err := svc.GetJob(ctx, tplJob.ID)
+	if err != nil || gotTplJob.Status != "succeeded" {
+		t.Fatalf("expected succeeded template batch job, got %+v err=%v", gotTplJob, err)
+	}
+
+	wantTVDesign := tplDesign
+	wantTVDesign.Title.Text = "合成剧集库"
+	wantTV, err := svc.RenderPreview(ctx, RenderRequest{
+		LibraryID:   "lib-synth-tv",
+		LibraryName: "合成剧集库",
+		ItemCount:   64,
+		Design:      wantTVDesign,
+	})
+	if err != nil {
+		t.Fatalf("RenderPreview tv: %v", err)
+	}
+	staleTV, err := svc.RenderPreview(ctx, RenderRequest{
+		LibraryID:   "lib-synth-tv",
+		LibraryName: "合成剧集库",
+		ItemCount:   64,
+		Design:      tplDesign,
+	})
+	if err != nil {
+		t.Fatalf("RenderPreview stale template tv: %v", err)
+	}
+	if !bytes.Equal(gw.lastUploaded["lib-synth-tv"], wantTV.Data) {
+		t.Fatalf("expected shared template batch job to render real library name for lib-synth-tv")
+	}
+	if bytes.Equal(gw.lastUploaded["lib-synth-tv"], staleTV.Data) {
+		t.Fatalf("shared template batch job must not keep template hardcoded title")
+	}
+}
+
+func TestRestoreBackupTranscodesWebPToPNG(t *testing.T) {
+	// Minimal valid 1x1 VP8 WebP image.
+	webpBytes, err := base64.StdEncoding.DecodeString("UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAwA0JaQAA3AA/vuUAAA=")
+	if err != nil {
+		t.Fatalf("decode webp fixture: %v", err)
+	}
+	if got := emby.DetectImageMIME(webpBytes); got != "image/webp" {
+		t.Fatalf("fixture mime=%q, want image/webp", got)
+	}
+
+	gw := newFakeGateway(true)
+	gw.covers["lib-synth-movies"] = webpBytes
+	gw.coverMIMEs["lib-synth-movies"] = "image/webp"
+	svc, _ := openTestService(t, gw)
+	ctx := context.Background()
+
+	// Persist backup via normal overwrite flow.
+	d := DefaultDesign()
+	d.Mode = "subx"
+	d.Width = 320
+	d.Height = 180
+	if _, err := svc.StartGenerateJob(ctx, GenerateRequest{
+		LibraryID:     "lib-synth-movies",
+		LibraryName:   "合成电影库",
+		Design:        &d,
+		ApplyToServer: true,
+	}, "single"); err != nil {
+		t.Fatalf("StartGenerateJob: %v", err)
+	}
+	svc.jobsWG.Wait()
+
+	backups, err := svc.ListBackups(ctx)
+	if err != nil || len(backups) != 1 || backups[0].MimeType != "image/webp" {
+		t.Fatalf("expected 1 webp backup, got %+v err=%v", backups, err)
+	}
+
+	// Enforce NormalizeCoverMIME inside fake upload just like real emby.HTTPClient.
+	gw.onUpload = func(_ context.Context, _ string, _ []byte, mimeType string) error {
+		_, err := emby.NormalizeCoverMIME(mimeType)
+		return err
+	}
+
+	restored, target, err := svc.RestoreBackup(ctx, backups[0].ID)
+	if err != nil {
+		t.Fatalf("RestoreBackup(webp): %v", err)
+	}
+	if target != "fbz" || restored.RestoredAt == "" {
+		t.Fatalf("unexpected restore result: target=%q restored=%+v", target, restored)
+	}
+	if gw.coverMIMEs["lib-synth-movies"] != "image/png" {
+		t.Fatalf("expected transcoded mime image/png, got %q", gw.coverMIMEs["lib-synth-movies"])
+	}
+	if _, err := png.Decode(bytes.NewReader(gw.lastUploaded["lib-synth-movies"])); err != nil {
+		t.Fatalf("restored bytes are not valid PNG: %v", err)
+	}
+}
+
+func TestEmbyMediaGatewayNormalizesUUIDForAdminCounts(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/Library/VirtualFolders":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[{"Name":"4K 电影","ItemId":"0123456789abcdef0123456789abcdef","CollectionType":"movies"}]`))
+		case "/api/admin/libraries":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"libraries":[{"id":"01234567-89ab-cdef-0123-456789abcdef","name":"4K 电影","itemCount":321}]}`))
+		case "/Users":
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"TotalRecordCount":0,"Items":[]}`))
+		}
+	}))
+	defer srv.Close()
+
+	client := emby.NewClient(srv.URL, "synthetic-key", 5*time.Second)
+	gw := NewEmbyMediaGateway(client, func(context.Context) string { return "fbz" })
+	libs, err := gw.ListLibraries(context.Background())
+	if err != nil {
+		t.Fatalf("ListLibraries: %v", err)
+	}
+	if len(libs) != 1 || libs[0].ItemCount != 321 {
+		t.Fatalf("expected normalized adminCounts match (321), got %+v", libs)
+	}
+}
+
+func TestCancelJobPreservesCancelledStatusAndHonorsContext(t *testing.T) {
+	gw := newFakeGateway(true)
+	startedCh := make(chan struct{}, 1)
+	gw.onUpload = func(ctx context.Context, _ string, _ []byte, _ string) error {
+		select {
+		case startedCh <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+
+	svc, _ := openTestService(t, gw)
+	ctx := context.Background()
+
+	d := DefaultDesign()
+	d.Mode = "subx"
+	d.Width = 320
+	d.Height = 180
+	job, err := svc.StartGenerateJob(ctx, GenerateRequest{
+		LibraryID:     "lib-synth-movies",
+		LibraryName:   "合成电影库",
+		Design:        &d,
+		ApplyToServer: true,
+	}, "single")
+	if err != nil {
+		t.Fatalf("StartGenerateJob: %v", err)
+	}
+
+	select {
+	case <-startedCh:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for job upload to start")
+	}
+
+	cancelled, err := svc.CancelJob(ctx, job.ID)
+	if err != nil || cancelled.Status != "cancelled" {
+		t.Fatalf("CancelJob: job=%+v err=%v", cancelled, err)
+	}
+	svc.jobsWG.Wait()
+
+	finalJob, err := svc.GetJob(ctx, job.ID)
+	if err != nil {
+		t.Fatalf("GetJob: %v", err)
+	}
+	if finalJob.Status != "cancelled" || finalJob.FailedCount != 0 {
+		t.Fatalf("expected cancelled with 0 failures, got %+v", finalJob)
+	}
+
+	// Verify SaveJob SQL + in-memory fallback never overwrite cancelled status or non-empty finished_at.
+	origFinished := finalJob.FinishedAt
+	finalJob.Status = "succeeded"
+	finalJob.FinishedAt = "2099-01-01 00:00:00"
+	if _, err := svc.store.SaveJob(ctx, *finalJob); err != nil {
+		t.Fatalf("SaveJob SQL after cancel: %v", err)
+	}
+	reloaded, err := svc.GetJob(ctx, job.ID)
+	if err != nil || reloaded.Status != "cancelled" || reloaded.FinishedAt != origFinished {
+		t.Fatalf("SQL SaveJob overwrote cancelled job: %+v (want finished_at=%q)", reloaded, origFinished)
+	}
+
+	memStore := NewStore(nil, nil, "", nil)
+	_, _ = memStore.SaveJob(ctx, Job{ID: "mem-1", Status: "cancelled", FinishedAt: "2026-01-01 00:00:00"})
+	_, _ = memStore.SaveJob(ctx, Job{ID: "mem-1", Status: "running", FinishedAt: ""})
+	memGot, err := memStore.GetJob(ctx, "mem-1")
+	if err != nil || memGot.Status != "cancelled" || memGot.FinishedAt != "2026-01-01 00:00:00" {
+		t.Fatalf("memory SaveJob overwrote cancelled job: %+v", memGot)
+	}
+
+	// Verify RenderFBZContext & RenderSubXContext honor cancelled contexts.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := RenderFBZContext(canceledCtx, svc.fonts, RenderRequest{Design: DefaultDesign()}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("RenderFBZContext expected context.Canceled, got %v", err)
+	}
+	if _, err := RenderSubXContext(canceledCtx, svc.fonts, RenderRequest{Design: DefaultDesign()}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("RenderSubXContext expected context.Canceled, got %v", err)
+	}
+}
+
+func TestDecodeImageRejectsOversizedDimensionsBeforeDecode(t *testing.T) {
+	bomb := makeMinimalPNGHeader(50000, 50000)
+	if _, _, err := DecodeImage(bomb); !errors.Is(err, ErrPayloadTooLarge) {
+		t.Fatalf("expected ErrPayloadTooLarge for 50000x50000 PNG header, got %v", err)
+	}
+	pixelBomb := makeMinimalPNGHeader(8192, 8192)
+	if _, _, err := DecodeImage(pixelBomb); !errors.Is(err, ErrPayloadTooLarge) {
+		t.Fatalf("expected ErrPayloadTooLarge for 8192x8192 (>32M pixels) PNG header, got %v", err)
+	}
+}
+
+func TestExecuteScheduleDoesNotResurrectOrOverwriteConcurrentChanges(t *testing.T) {
+	svc, _ := openTestService(t, newFakeGateway(true))
+	ctx := context.Background()
+
+	// 1. Deleted schedule must not be resurrected by stale snapshot in executeSchedule.
+	scDel, err := svc.SaveSchedule(ctx, Schedule{
+		Name:     "即将删除任务",
+		CronExpr: "0 4 * * *",
+		Enabled:  true,
+	})
+	if err != nil {
+		t.Fatalf("SaveSchedule(del): %v", err)
+	}
+	if err := svc.DeleteSchedule(ctx, scDel.ID); err != nil {
+		t.Fatalf("DeleteSchedule: %v", err)
+	}
+	svc.executeSchedule(scDel)
+	svc.jobsWG.Wait()
+
+	list, err := svc.ListSchedules(ctx)
+	if err != nil {
+		t.Fatalf("ListSchedules: %v", err)
+	}
+	for _, it := range list {
+		if it.ID == scDel.ID {
+			t.Fatalf("deleted schedule %q was resurrected by executeSchedule", scDel.ID)
+		}
+	}
+
+	// 2. Concurrent update to name/cron/enabled must not be overwritten by stale snapshot.
+	scEdit, err := svc.SaveSchedule(ctx, Schedule{
+		Name:     "旧名称",
+		CronExpr: "0 4 * * *",
+		Enabled:  true,
+	})
+	if err != nil {
+		t.Fatalf("SaveSchedule(edit): %v", err)
+	}
+	updated := scEdit
+	updated.Name = "新名称"
+	updated.CronExpr = "30 5 * * *"
+	updated.Enabled = false
+	if _, err := svc.SaveSchedule(ctx, updated); err != nil {
+		t.Fatalf("SaveSchedule(update): %v", err)
+	}
+
+	svc.executeSchedule(scEdit)
+	svc.jobsWG.Wait()
+
+	list, err = svc.ListSchedules(ctx)
+	if err != nil {
+		t.Fatalf("ListSchedules after update: %v", err)
+	}
+	var found *Schedule
+	for i := range list {
+		if list[i].ID == scEdit.ID {
+			found = &list[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("updated schedule missing")
+	}
+	if found.Name != "新名称" || found.CronExpr != "30 5 * * *" || found.Enabled {
+		t.Fatalf("executeSchedule overwrote concurrent schedule config: %+v", found)
+	}
+	if found.LastRunAt == "" || !strings.HasPrefix(found.LastStatus, "triggered:") {
+		t.Fatalf("expected run status updated, got %+v", found)
+	}
+}
+
+func TestHeaderFilenameSanitizationAndUploadErrorCodes(t *testing.T) {
+	if got := sanitizeHeaderFilename("bad\";filename=evil\r\n.json", "fallback"); strings.ContainsAny(got, "\";\r\n") || got != "badfilenameevil.json" {
+		t.Fatalf("sanitizeHeaderFilename injection got %q", got)
+	}
+	if got := sanitizeHeaderFilename("../../../..", "fallback"); got != "fallback" {
+		t.Fatalf("sanitizeHeaderFilename dots got %q, want fallback", got)
+	}
+	if got := sanitizeHeaderFilename(strings.Repeat("a", 80), "fallback"); len(got) != 64 {
+		t.Fatalf("sanitizeHeaderFilename length=%d, want 64", len(got))
+	}
+
+	svc, _ := openTestService(t, newFakeGateway(true))
+	r := svc.Routes()
+
+	// handleImportTemplate: >512 KiB -> 413, read error -> 400.
+	oversizedTpl := httptest.NewRecorder()
+	r.ServeHTTP(oversizedTpl, httptest.NewRequest(http.MethodPost, "/api/plugins/cover_studio/templates/import", bytes.NewReader(bytes.Repeat([]byte("a"), (512<<10)+16))))
+	if oversizedTpl.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized template import status=%d, want 413", oversizedTpl.Code)
+	}
+	errReadTpl := httptest.NewRecorder()
+	r.ServeHTTP(errReadTpl, httptest.NewRequest(http.MethodPost, "/api/plugins/cover_studio/templates/import", failingReader{}))
+	if errReadTpl.Code != http.StatusBadRequest {
+		t.Fatalf("read-error template import status=%d, want 400", errReadTpl.Code)
+	}
+
+	// handleUploadAsset & handleUploadFont: non-multipart -> 400, oversized -> 413.
+	for _, endpoint := range []string{"/api/plugins/cover_studio/assets", "/api/plugins/cover_studio/fonts"} {
+		badReq := httptest.NewRequest(http.MethodPost, endpoint, strings.NewReader("not-multipart"))
+		badReq.Header.Set("Content-Type", "text/plain")
+		badRec := httptest.NewRecorder()
+		r.ServeHTTP(badRec, badReq)
+		if badRec.Code != http.StatusBadRequest {
+			t.Fatalf("%s non-multipart status=%d, want 400", endpoint, badRec.Code)
+		}
+	}
+
+	// Oversized multipart body on /assets -> 413.
+	var bigBuf bytes.Buffer
+	mw := multipart.NewWriter(&bigBuf)
+	fw, _ := mw.CreateFormFile("file", "huge.png")
+	_, _ = fw.Write(bytes.Repeat([]byte("x"), MaxAssetUploadBytes+(600<<10)))
+	_ = mw.Close()
+	bigReq := httptest.NewRequest(http.MethodPost, "/api/plugins/cover_studio/assets", &bigBuf)
+	bigReq.Header.Set("Content-Type", mw.FormDataContentType())
+	bigRec := httptest.NewRecorder()
+	r.ServeHTTP(bigRec, bigReq)
+	if bigRec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized asset upload status=%d, want 413", bigRec.Code)
+	}
+	_ = io.EOF
+}
+
+func TestFBZImaxRespectsCustomFontSelection(t *testing.T) {
+	fm := NewFontManager("")
+	poster := makeSyntheticPNG(200, 300, color.RGBA{50, 90, 180, 255})
+
+	base := DefaultDesign()
+	base.Mode = "fbz"
+	base.FBZStyle = "fbz_imax"
+	base.Width = 480
+	base.Height = 270
+	base.Title.Text = "IMAX FONT CHECK"
+	base.Title.Font = "auto"
+
+	resAuto, err := RenderFBZ(fm, RenderRequest{Design: base, PosterBytes: [][]byte{poster}})
+	if err != nil {
+		t.Fatalf("RenderFBZ(auto): %v", err)
+	}
+	heavyDesign := base
+	heavyDesign.Title.Font = "heavy"
+	resHeavy, err := RenderFBZ(fm, RenderRequest{Design: heavyDesign, PosterBytes: [][]byte{poster}})
+	if err != nil {
+		t.Fatalf("RenderFBZ(heavy): %v", err)
+	}
+	if !bytes.Equal(resAuto.Data, resHeavy.Data) {
+		t.Fatalf("expected fbz_imax 'auto' font to match default 'heavy' preset")
+	}
+
+	// Pick a distinct system font (e.g. serif or any font different from heavy's primary) and register as custom font.
+	heavyPrimary, _, _, _ := fm.resolveFontChain("heavy")
+	var altFont *loadedFont
+	fm.mu.RLock()
+	for _, lf := range fm.systemFonts {
+		if lf.Parsed != nil && lf.Parsed != heavyPrimary {
+			altFont = lf
+			break
+		}
+	}
+	fm.mu.RUnlock()
+	if altFont == nil {
+		t.Skip("host only has one system font; skipping distinct-font pixel diff check")
+	}
+	fm.RegisterUserFont(FontRecord{ID: "custom-alt-font", Name: "AltFont", Format: altFont.Record.Format}, altFont.Parsed)
+
+	customDesign := base
+	customDesign.Title.Font = "custom-alt-font"
+	resCustom, err := RenderFBZ(fm, RenderRequest{Design: customDesign, PosterBytes: [][]byte{poster}})
+	if err != nil {
+		t.Fatalf("RenderFBZ(custom): %v", err)
+	}
+	if bytes.Equal(resHeavy.Data, resCustom.Data) {
+		t.Fatalf("expected fbz_imax to respect non-auto font selection instead of hardcoding 'heavy'")
+	}
+}
+
+func TestUserFontDedupAndCleanupAfterDiscoverAndDelete(t *testing.T) {
+	fontDir := filepath.Join(t.TempDir(), "fonts")
+	if err := os.MkdirAll(fontDir, 0o755); err != nil {
+		t.Fatalf("mkdir fontDir: %v", err)
+	}
+	ttfBytes := buildMinimalCJKTestTTF([]rune{'影', '剧', '中', '文', '封', '面', '工', '坊'})
+	const fileName = "file-uuid-1234.ttf"
+	if err := os.WriteFile(filepath.Join(fontDir, fileName), ttfBytes, 0o644); err != nil {
+		t.Fatalf("write font: %v", err)
+	}
+
+	// 1. Discover pre-scans userDir under "user:<file_stem>".
+	fm := newFontManagerWithoutSystemFonts(fontDir)
+	if !fm.HasCJKFont() {
+		t.Fatalf("expected pre-scanned CJK font to be available")
+	}
+	fm.mu.RLock()
+	preCount := len(fm.userFonts)
+	_, hasPreScan := fm.userFonts["user:file-uuid-1234"]
+	fm.mu.RUnlock()
+	if preCount != 1 || !hasPreScan {
+		t.Fatalf("expected 1 pre-scanned user: entry, got count=%d hasPreScan=%v", preCount, hasPreScan)
+	}
+
+	// 2. EnsureSchema hydrates DB record via RegisterUserFont -> must replace "user:*" entry, not duplicate it.
+	_, hasCJK, parsed, err := ValidateFontBytes(ttfBytes)
+	if err != nil || !hasCJK || parsed == nil {
+		t.Fatalf("ValidateFontBytes: hasCJK=%v err=%v", hasCJK, err)
+	}
+	fm.RegisterUserFont(FontRecord{
+		ID:       "db-record-uuid-9999",
+		Name:     "CustomCJK.ttf",
+		Format:   "ttf",
+		HasCJK:   hasCJK,
+		Filename: fileName,
+	}, parsed)
+
+	fm.mu.RLock()
+	afterRegCount := len(fm.userFonts)
+	_, stillHasPreScan := fm.userFonts["user:file-uuid-1234"]
+	_, hasDBEntry := fm.userFonts["db-record-uuid-9999"]
+	fm.mu.RUnlock()
+	if afterRegCount != 1 || stillHasPreScan || !hasDBEntry {
+		t.Fatalf("expected deduped userFonts with only DB ID, got count=%d preScan=%v dbEntry=%v", afterRegCount, stillHasPreScan, hasDBEntry)
+	}
+
+	// 3. Re-running Discover must not re-add the duplicate "user:*" entry.
+	fm.Discover()
+	fm.mu.RLock()
+	afterRediscoverCount := len(fm.userFonts)
+	fm.mu.RUnlock()
+	if afterRediscoverCount != 1 {
+		t.Fatalf("expected Discover not to duplicate registered user font, got count=%d", afterRediscoverCount)
+	}
+
+	// 4. Removing by ID + filename clears both cache and fallback chain completely.
+	fm.RemoveUserFontByFilename("db-record-uuid-9999", fileName)
+	fm.mu.RLock()
+	afterDelCount := len(fm.userFonts)
+	cjkSansNil := fm.cjkSans == nil
+	cjkSerifNil := fm.cjkSerif == nil
+	fm.mu.RUnlock()
+	if afterDelCount != 0 || fm.HasCJKFont() || !cjkSansNil || !cjkSerifNil {
+		t.Fatalf("expected deleted user font fully purged: count=%d hasCJK=%v cjkSansNil=%v cjkSerifNil=%v",
+			afterDelCount, fm.HasCJKFont(), cjkSansNil, cjkSerifNil)
+	}
+
+	// 5. Even if Delete happens directly against a pre-scanned "user:*" entry, RemoveUserFontByFilename purges it.
+	fm2 := newFontManagerWithoutSystemFonts(fontDir)
+	if !fm2.HasCJKFont() {
+		t.Fatalf("expected fm2 pre-scanned CJK font")
+	}
+	fm2.RemoveUserFontByFilename("db-record-uuid-9999", fileName)
+	if fm2.HasCJKFont() {
+		t.Fatalf("expected RemoveUserFontByFilename to purge pre-scanned user: entry")
+	}
+}
