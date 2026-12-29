@@ -1,5 +1,13 @@
 # MediaHub 更新日志
 
+## v2.1.23 (2026-12-29)
+
+> 2.1.23 版本：修复多架构 Docker 镜像 `linux/arm64` 误嵌 `amd64` 二进制的构建问题并新增 ELF 架构校验；修复仪表盘 Bento 卡片在窄屏与浏览器缩放场景下的状态胶囊溢出与卡片底部裁切。
+
+### 修复
+- **Docker 多架构原生交叉编译与 ELF 校验**：`builder` 阶段改用 `FROM --platform=$BUILDPLATFORM golang:1.24-alpine` 原生交叉编译，移除 `ARG TARGETOS` / `ARG TARGETARCH` 硬编码默认值避免覆盖 BuildKit 自动平台参数，并在 `Dockerfile` 及 `release-build.yml` 静态二进制发布流程中新增 ELF `e_machine` 校验（`amd64=3e00` / `arm64=b700`），彻底杜绝 `linux/arm64` 镜像误嵌 `amd64` 二进制。
+- **仪表盘 Bento 缩放与窄屏排版**：解除 `@container dash-bento (max-height: 235px)` 对 `.dash-dl-bar` 与 `.dash-subs-kpis` 的固定 `height: 46px` 覆盖，统一改为 `height: auto; min-height: 46px`，并上调下载概览换行断点至 `470px`、优化状态胶囊紧凑横向滚动，避免缩放换行后胶囊溢出撞击任务行；补齐窄屏 1 列（`max-width: 379px`）及 2×2 KPI（`max-width: 340px`）组合下的按高行截断档位，消除订阅与下载卡片底部半截裁切，同时保持桌面端标准视口 `0px` 双栏等高。
+
 ## v2.1.22 (2026-12-29)
 
 > 2.1.22 版本：优化订阅中心海报墙响应式列数彻底消除底部留白，并升级 PT 搜索结果为 MoviePilot 风格 7 维多选筛选工具栏与综合筛选面板（PR #66，维持 60fps 零新增 `backdrop-filter`）。
