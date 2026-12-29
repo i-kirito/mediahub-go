@@ -1,5 +1,12 @@
 # MediaHub 更新日志
 
+## [2.1.37] - 2026-12-30
+
+> 2.1.37 版本：封面工坊（`cover_studio`）FBZ 模式默认输出并实时播放多帧循环动态 GIF 封面、增强全套动效渲染，并将封面工坊弹窗重构为左右均衡 sticky Apple Bento 双栏专业工坊（PR #98）。
+
+- **新增 · 封面工坊 FBZ 模式默认输出动态 GIF 与全套动效增强（PR #98）**：封面工坊（`cover_studio`）FBZ 模式默认输出并实时播放多帧循环动态 GIF（`animated=true` / `format=gif` / `LoopCount=0`），增强全部 8 款 FBZ 样式与动画 SubX 布局的连续像素动效，消除 `fbz_detail` 尾帧跑马灯右侧空白断层与 `fbz_prologue` 底部圆角裁切。
+- **重构 · 封面工坊弹窗升级为 sticky Apple Bento 双栏专业工坊（PR #98）**：封面工坊弹窗重构为左右均衡 sticky Apple Bento 双栏专业工坊：16:9 影院实时监看舞台（统一 flex 顶部控制条防窄宽重叠）、8 款带 CSS 实时微缩动效的样式卡片、4 分页专业检查器（动效与网格 / 标题与角标 / 背景与滤镜 / 海报与图层）、颜色色块胶囊+快捷调色板与滑块数值胶囊（对齐 `NormalizeDesign` 步长与范围），并清理 `cover-studio-v3` 静态资源版本号重复后缀。
+
 ## [2.1.36] - 2026-12-29
 
 > 2.1.36 版本：将订阅中心 Tab 4 PT 站点管理全面重构为 MoviePilot 风格 Apple Bento 高密度多列卡片墙，并新增站点图标安全缓存与 MoviePilot 同步增强（PR #97）。
