@@ -208,7 +208,7 @@ func TestSSRFAndCrossHostRedirectHeaderScrubbing(t *testing.T) {
 		t.Fatalf("expected valid public https URL, got %v", err)
 	}
 
-	// Production service rejects private base_url and proxy_url on UpdateProvider
+	// Production service rejects private base URLs and permits LAN proxy URLs
 	ctx := context.Background()
 	svcProd, _, _ := newTestEnv(t, []byte("k"), WithAllowPrivateNetworkForTest(false))
 	badBase := "http://127.0.0.1:9999/"
@@ -216,8 +216,8 @@ func TestSSRFAndCrossHostRedirectHeaderScrubbing(t *testing.T) {
 		t.Fatalf("expected ErrSSRFBlocked for loopback base_url, got %v", err)
 	}
 	badProxy := "http://10.0.0.2:7890"
-	if _, err := svcProd.UpdateProvider(ctx, "mikan", ProviderConfigUpdateRequest{ProxyURL: &badProxy}); !errors.Is(err, ErrSSRFBlocked) {
-		t.Fatalf("expected ErrSSRFBlocked for private proxy_url, got %v", err)
+	if _, err := svcProd.UpdateProvider(ctx, "mikan", ProviderConfigUpdateRequest{ProxyURL: &badProxy}); err != nil {
+		t.Fatalf("private proxy_url rejected: %v", err)
 	}
 
 	// 2. Cross-host redirect strips Cookie, Authorization, x-api-key, x-app-key, x-app-user-token, X-CSRFToken

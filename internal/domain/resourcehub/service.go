@@ -256,7 +256,7 @@ func (s *Service) UpdateProvider(ctx context.Context, key string, req ProviderCo
 		}
 	}
 	if req.ProxyURL != nil && strings.TrimSpace(*req.ProxyURL) != "" {
-		if _, err := ValidateExternalURL(*req.ProxyURL, s.allowPrivate); err != nil {
+		if _, err := ValidateProxyURL(*req.ProxyURL); err != nil {
 			return nil, fmt.Errorf("proxy_url 校验失败: %w", err)
 		}
 	}
