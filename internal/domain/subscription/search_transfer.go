@@ -199,7 +199,9 @@ func (s *Service) SearchContent(ctx context.Context, id int64, req SearchContent
 			searcher = s.unifiedPipeline.Search
 		}
 		if searcher == nil {
-			_ = s.store.RecordSearchOutcome(ctx, sub.ID, 0, "未配置可用搜索源")
+			if !req.skipRecordOutcome {
+				_ = s.store.RecordSearchOutcome(ctx, sub.ID, 0, "未配置可用搜索源")
+			}
 			resp.ProviderReasons["router"] = "no_searcher_configured"
 			return resp, nil
 		}
@@ -263,7 +265,7 @@ func (s *Service) SearchContent(ctx context.Context, id int64, req SearchContent
 		resp.MatchedCount = matchedCount
 		resp.Candidates = candidates
 
-		if req.inspection == nil {
+		if req.inspection == nil && !req.skipRecordOutcome {
 			lastErr := ""
 			if matchedCount == 0 && s.unifiedPipeline != nil {
 				lastErr = searchAttemptSummary(resp)

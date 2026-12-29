@@ -158,8 +158,12 @@ func TestScheduledContentCheckKeepsApprovedRequestsRunningWithSwitchOff(t *testi
 	aired, present = []int{1, 2, 3}, []int{1, 2}
 	svc.runScheduledContentCheck(ctx, cfg)
 	if len(queries) != 2 || queries[1].TMDBID != 303 || !slices.Equal(queries[1].Episodes, []int{3}) ||
-		slices.ContainsFunc(inspected, func(id int64) bool { return id != 303 }) {
-		t.Fatalf("switch-off tick failed request retry or touched other subscriptions: %+v, %v", queries, inspected)
+		slices.ContainsFunc(queries, func(q resources.Query) bool { return q.TMDBID != 303 }) {
+		t.Fatalf("switch-off tick failed request retry or searched other subscriptions: %+v, %v", queries, inspected)
+	}
+	// Library reconciliation runs independently of auto_config.enabled so non-request full-season cards still settle.
+	if !slices.Contains(inspected, 301) || !slices.Contains(inspected, 302) {
+		t.Fatalf("switch-off tick should still reconcile non-request subscriptions against library: %v", inspected)
 	}
 	now = now.Add(time.Duration(cfg.CooldownMinutes) * time.Minute)
 	cfg.Enabled = true

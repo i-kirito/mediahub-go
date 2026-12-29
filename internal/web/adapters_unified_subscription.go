@@ -1109,3 +1109,85 @@ func NewSubscriptionSeasonInventory(tv *TMDBSeasonCounterAdapter, embyClient *em
 		return out, nil
 	}
 }
+
+func normalizeSubscriptionVideoHeight(width, height int) int {
+	switch {
+	case width >= 3500 || height >= 1600:
+		return 2160
+	case width >= 1700 || height >= 800:
+		return 1080
+	case width >= 1100 || height >= 550:
+		return 720
+	case width > 0 || height > 0:
+		return 480
+	default:
+		return 0
+	}
+}
+
+// NewSubscriptionMovieQuality inspects Emby/FBZ movie video streams and paths to
+// report known resolution heights for wash-upgrade anti-downgrade decisions.
+func NewSubscriptionMovieQuality(embyClient *emby.HTTPClient) func(context.Context, int64) (subscription.LibraryQuality, error) {
+	return func(ctx context.Context, tmdbID int64) (subscription.LibraryQuality, error) {
+		if embyClient == nil || !embyClient.Configured() {
+			return subscription.LibraryQuality{}, emby.ErrNotConfigured
+		}
+		if tmdbID <= 0 {
+			return subscription.LibraryQuality{}, nil
+		}
+		wantID := strconv.FormatInt(tmdbID, 10)
+		queryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		items, err := embyClient.QueryItems(queryCtx, emby.ItemQueryOptions{
+			IncludeTypes:        []string{"Movie"},
+			Recursive:           true,
+			AnyProviderIdEquals: "tmdb." + wantID,
+			Limit:               20,
+			Fields:              "ProviderIds,Path,MediaSources,MediaStreams",
+		})
+		if err != nil {
+			return subscription.LibraryQuality{}, err
+		}
+		var out subscription.LibraryQuality
+		checkStreams := func(streams []emby.MediaStream) int {
+			best := 0
+			for _, st := range streams {
+				if !strings.EqualFold(st.Type, "Video") {
+					continue
+				}
+				if h := normalizeSubscriptionVideoHeight(st.Width, st.Height); h > best {
+					best = h
+				}
+			}
+			return best
+		}
+		for _, mv := range items {
+			if strings.EqualFold(mv.LocationType, "Virtual") || extractEmbyTMDBID(mv.ProviderIDs) != wantID {
+				continue
+			}
+			out.Exists = true
+			best := checkStreams(mv.MediaStreams)
+			for _, src := range mv.MediaSources {
+				srcH := checkStreams(src.MediaStreams)
+				if srcH == 0 {
+					srcH = resources.ParseResolutionHeight(src.Path + " " + src.Name)
+				}
+				if srcH > best {
+					best = srcH
+				}
+			}
+			if best == 0 {
+				best = resources.ParseResolutionHeight(mv.Path + " " + mv.Name)
+			}
+			if best > 0 {
+				if out.MinHeight == 0 || best < out.MinHeight {
+					out.MinHeight = best
+				}
+				if best > out.MaxHeight {
+					out.MaxHeight = best
+				}
+			}
+		}
+		return out, nil
+	}
+}

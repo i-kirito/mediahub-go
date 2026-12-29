@@ -28,6 +28,9 @@ func (s *Service) MountRoutes(r chi.Router) {
 		sc.Get("/auto-runner/config", s.handleAutoRunnerConfig)
 		sc.Put("/auto-runner/config", s.handleAutoRunnerConfig)
 		sc.Post("/auto-runner/run", s.handleAutoRunnerRun)
+		sc.Get("/wash/config", s.handleGetWashConfig)
+		sc.Put("/wash/config", s.handleUpdateWashConfig)
+		sc.Post("/wash/run", s.handleRunWash)
 
 		// Rule templates & sandbox compiler
 		sc.Get("/rule-templates", s.handleListRuleTemplates)
@@ -600,6 +603,9 @@ func writeSubError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrAutoRunInProgress):
 		code = http.StatusConflict
 		errKey = "auto_run_in_progress"
+	case errors.Is(err, ErrWashRunInProgress):
+		code = http.StatusConflict
+		errKey = "wash_run_in_progress"
 	case errors.Is(err, ErrFBZNotConfigured):
 		code = http.StatusBadRequest
 		errKey = "fbz_not_configured"

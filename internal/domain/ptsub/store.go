@@ -616,6 +616,12 @@ func (st *Store) MarkRSSSeen(ctx context.Context, siteID int64, itemKey, title s
 
 // IsDuplicatePush checks whether an equivalent torrent or subscription episode has already been pushed (dry_run=0, status='pushed').
 func (st *Store) IsDuplicatePush(ctx context.Context, subID *int64, infoHash, guid string, season, episode int) (bool, string, error) {
+	return st.IsDuplicatePushWithOptions(ctx, subID, infoHash, guid, season, episode, false)
+}
+
+// IsDuplicatePushWithOptions checks whether an equivalent torrent or subscription episode has already been pushed (dry_run=0, status='pushed').
+// When allowUpgrade is true, info_hash and torrent_guid deduplication still apply, while the (subscription_id, season, episode) check is bypassed to permit wash upgrades.
+func (st *Store) IsDuplicatePushWithOptions(ctx context.Context, subID *int64, infoHash, guid string, season, episode int, allowUpgrade bool) (bool, string, error) {
 	if err := st.ensureSchemaIfNeeded(ctx); err != nil {
 		return false, "", err
 	}
@@ -649,7 +655,7 @@ func (st *Store) IsDuplicatePush(ctx context.Context, subID *int64, infoHash, gu
 			return false, "", err
 		}
 	}
-	if subID != nil && *subID > 0 {
+	if !allowUpgrade && subID != nil && *subID > 0 {
 		var id int64
 		err := st.reader.QueryRowContext(ctx, `
 			SELECT id FROM pt_dispatch_history

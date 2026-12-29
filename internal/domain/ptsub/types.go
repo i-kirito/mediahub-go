@@ -653,6 +653,7 @@ type PushRequest struct {
 	SavePath       string `json:"save_path,omitempty"`
 	Category       string `json:"category,omitempty"`
 	DryRun         *bool  `json:"dry_run,omitempty"`
+	AllowUpgrade   bool   `json:"allow_upgrade,omitempty"`
 }
 
 // PushResult describes the outcome of a push operation.

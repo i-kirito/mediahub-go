@@ -100,6 +100,85 @@
             </section>
         </div>
 
+        <!-- Compact Collapsible Wash Strategy Bento Card -->
+        <div id="sc-wash-card" class="apple-card sc-card sc-wash-card">
+            <div class="sc-wash-head">
+                <div class="sc-card-title-wrap">
+                    <span class="sc-card-icon sc-card-icon--violet"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i></span>
+                    <div class="min-w-0">
+                        <div class="sc-card-title-row">
+                            <h3 class="sc-card-title">洗版策略设置</h3>
+                            <div class="sc-wash-summary-pills">
+                                <span id="sc-wash-summary-source" class="sc-chip sc-chip-wash">网盘优先</span>
+                                <span id="sc-wash-summary-quality" class="sc-chip sc-chip-neutral">4K (2160p)</span>
+                                <span id="sc-wash-summary-auto" class="sc-chip sc-chip-neutral">手动触发</span>
+                            </div>
+                        </div>
+                        <p class="sc-card-sub">满集剧集与已入库影片自动进入待洗版队列，按配置来源防降级升级画质</p>
+                    </div>
+                </div>
+                <button type="button" id="sc-wash-toggle-btn" class="ra-head-btn ra-btn-sm sc-wash-toggle-btn" aria-expanded="false" aria-controls="sc-wash-body">
+                    <i class="fa-solid fa-sliders text-xs" aria-hidden="true"></i>
+                    <span>洗版设置</span>
+                    <i class="fa-solid fa-chevron-down sc-wash-toggle-chevron" aria-hidden="true"></i>
+                </button>
+            </div>
+
+            <div id="sc-wash-body" class="sc-wash-body hidden">
+                <div class="sc-wash-row">
+                    <div class="sc-wash-field-block">
+                        <span class="sc-field-label">洗版来源与优先顺序</span>
+                        <div class="sc-sub-seg sc-wash-seg" role="radiogroup" aria-label="洗版来源">
+                            <button type="button" class="sc-wash-seg-btn" data-sc-wash-source="cloud" role="radio" aria-checked="false">仅网盘 (115)</button>
+                            <button type="button" class="sc-wash-seg-btn" data-sc-wash-source="pt" role="radio" aria-checked="false">仅 PT</button>
+                            <button type="button" class="sc-wash-seg-btn is-active" data-sc-wash-source="cloud_first" role="radio" aria-checked="true">网盘优先</button>
+                            <button type="button" class="sc-wash-seg-btn" data-sc-wash-source="pt_first" role="radio" aria-checked="false">PT 优先</button>
+                        </div>
+                    </div>
+                    <div class="sc-wash-field-block">
+                        <label class="sc-field-label" for="sc-wash-target-quality">目标画质</label>
+                        <select id="sc-wash-target-quality" class="ra-select" aria-label="洗版目标画质">
+                            <option value="4k" selected>4K (2160p)</option>
+                            <option value="4k_remux">4K 原盘/REMUX</option>
+                            <option value="1080p_remux">1080p+ 高码率</option>
+                            <option value="any_higher">任意更高画质</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="sc-wash-controls-row">
+                    <label class="sc-wash-switch" for="sc-wash-enabled">
+                        <span class="sc-wash-switch-copy">
+                            <span class="sc-card-title">自动洗版定时巡检</span>
+                            <span class="sc-card-sub">开启后按巡检间隔自动处理待洗版队列</span>
+                        </span>
+                        <input id="sc-wash-enabled" type="checkbox" role="switch">
+                    </label>
+                    <label class="sc-wash-num-field" for="sc-wash-interval">
+                        <span class="sc-field-label">巡检间隔（分钟）</span>
+                        <input id="sc-wash-interval" type="number" min="15" max="10080" class="sc-input sc-input--sm" value="180">
+                    </label>
+                    <label class="sc-wash-num-field" for="sc-wash-max-per-run">
+                        <span class="sc-field-label">单轮上限</span>
+                        <input id="sc-wash-max-per-run" type="number" min="1" max="100" class="sc-input sc-input--sm" value="10">
+                    </label>
+                    <div class="sc-wash-actions">
+                        <button type="button" id="sc-wash-save-btn" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
+                            <i class="fa-solid fa-floppy-disk text-xs" aria-hidden="true"></i><span>保存设置</span>
+                        </button>
+                        <button type="button" id="sc-wash-dryrun-btn" class="ra-head-btn ra-btn-sm">
+                            <i class="fa-solid fa-flask text-xs" aria-hidden="true"></i><span>预演试跑</span>
+                        </button>
+                        <button type="button" id="sc-wash-run-btn" class="ra-act-btn ra-act-btn--violet">
+                            <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i><span>立即洗版</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div id="sc-wash-result-banner" class="sc-wash-result-banner hidden" role="status" aria-live="polite"></div>
+            </div>
+        </div>
+
         <!-- Sticky Filter Toolbar -->
         <div class="ra-toolbar sc-toolbar">
             <div class="sc-toolbar-main">

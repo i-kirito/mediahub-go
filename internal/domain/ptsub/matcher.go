@@ -77,6 +77,12 @@ func MatchCandidateToSubscriptions(
 	return best, lastReject
 }
 
+// CandidateMatchesSubscriptionMeta reports whether cand aligns with sub's title/original_title,
+// year (±1), media type, and season metadata.
+func CandidateMatchesSubscriptionMeta(cand TorrentCandidate, sub subscription.ContentSubscription) bool {
+	return candidateMatchesSubscriptionMeta(cand, sub)
+}
+
 func candidateMatchesSubscriptionMeta(cand TorrentCandidate, sub subscription.ContentSubscription) bool {
 	haystackRaw := strings.TrimSpace(cand.Title + " " + cand.Subtitle)
 	if haystackRaw == "" {

@@ -29,7 +29,9 @@ type SeasonInventory struct {
 type AutoRunnerHandlers struct {
 	WithRunSlot     func(context.Context, func(context.Context)) error
 	MovieInLibrary  func(context.Context, int64) (bool, error)
+	MovieQuality    func(context.Context, int64) (LibraryQuality, error)
 	SeasonInventory func(context.Context, int64, int) (SeasonInventory, error)
+	WashPTSearch    func(context.Context, ContentSubscription, int, int, *SeasonInventory, string, bool) (WashChannelOutcome, error)
 	SyncRequests    func(context.Context) error
 	RequestComplete func(context.Context, string) error
 	RequestTransfer func(context.Context, ContentSubscription, TransferOutcome) error
@@ -74,17 +76,27 @@ func (s *Service) StartContentAutoScheduler(ctx context.Context, handlers AutoRu
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
 		var last time.Time
+		var lastWash time.Time
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				now := s.nowFn()
 				cfg, err := s.GetAutoRunnerConfig(ctx)
-				if err != nil || s.nowFn().Sub(last) < time.Duration(cfg.IntervalMinutes)*time.Minute {
-					continue
+				if err == nil && now.Sub(last) >= time.Duration(cfg.IntervalMinutes)*time.Minute {
+					last = now
+					s.withAutoRunSlot(ctx, func(runCtx context.Context) { s.runScheduledContentCheck(runCtx, cfg) })
 				}
-				last = s.nowFn()
-				s.withAutoRunSlot(ctx, func(runCtx context.Context) { s.runScheduledContentCheck(runCtx, cfg) })
+				washCfg, wErr := s.GetWashConfig(ctx)
+				if wErr == nil && washCfg.Enabled && now.Sub(lastWash) >= time.Duration(washCfg.IntervalMinutes)*time.Minute {
+					lastWash = now
+					s.withAutoRunSlot(ctx, func(runCtx context.Context) {
+						if _, runErr := s.RunWash(runCtx, WashRunRequest{automatic: true}); runErr != nil && runCtx.Err() == nil && s.logger != nil {
+							s.logger.Warn("自动洗版巡检失败", "error", runErr)
+						}
+					})
+				}
 			case <-s.libraryWake:
 				s.withAutoRunSlot(ctx, func(runCtx context.Context) { s.reconcileOnWake(runCtx, false) })
 			case <-s.requestWake:
@@ -134,7 +146,7 @@ func (s *Service) runScheduledContentCheck(ctx context.Context, cfg AutoRunnerCo
 			s.logger.Warn("求片订阅同步失败", "error", err)
 		}
 	}
-	s.reconcileOnWake(ctx, !cfg.Enabled)
+	s.reconcileOnWake(ctx, false)
 	s.runOnWake(ctx, !cfg.Enabled)
 }
 
@@ -216,14 +228,17 @@ func (s *Service) inspectSubscription(ctx context.Context, sub ContentSubscripti
 			result.missing = append(result.missing, ep)
 		}
 	}
-	if len(targets) == 0 && inv.Ended && inv.Total >= start {
-		for ep := start; ep <= inv.Total; ep++ {
-			targets = append(targets, ep)
+	if len(targets) > 0 {
+		result.complete = !slices.ContainsFunc(targets, func(ep int) bool {
+			return !slices.Contains(result.episodes, ep)
+		})
+	} else {
+		seasonTotal := inv.Total
+		if seasonTotal <= 0 {
+			seasonTotal = sub.TotalEpisodes
 		}
+		result.complete = isTVEpisodesComplete(sub.StartEpisode, seasonTotal, result.episodes)
 	}
-	result.complete = len(targets) > 0 && !slices.ContainsFunc(targets, func(ep int) bool {
-		return !slices.Contains(result.episodes, ep)
-	})
 	if len(result.episodes) == 0 {
 		result.episodes = []int{}
 	}

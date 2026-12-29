@@ -652,6 +652,8 @@ html.dark .sc-card-icon--amber { background: rgba(245, 158, 11, 0.2); color: #fc
 html.dark .sc-card-icon--rose { background: rgba(244, 63, 94, 0.2); color: #fda4af; }
 .sc-card-icon--teal { background: rgba(20, 184, 166, 0.13); color: #0f766e; }
 html.dark .sc-card-icon--teal { background: rgba(20, 184, 166, 0.2); color: #5eead4; }
+.sc-card-icon--violet { background: rgba(139, 92, 246, 0.13); color: #7c3aed; }
+html.dark .sc-card-icon--violet { background: rgba(139, 92, 246, 0.22); color: #c4b5fd; }
 .sc-card-icon--slate { background: var(--ra-subtle); color: var(--ra-text-2); border: 1px solid var(--ra-border); }
 
 .sc-card-title {
@@ -5932,5 +5934,380 @@ html.dark .pt-mp-stat-v--down {
     }
     .pt-mp-sort-wrap {
         width: 100%;
+    }
+}
+
+/* ==========================================================================
+   Wash Strategy Bento Card & Wash-Pending Quick Actions (Zero backdrop-filter)
+   ========================================================================== */
+.sc-card.sc-wash-card {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 13px 16px;
+    background: linear-gradient(155deg, rgba(139, 92, 246, 0.055) 0%, var(--ra-card) 60%);
+    border-color: rgba(139, 92, 246, 0.18);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+}
+
+html.dark .sc-card.sc-wash-card {
+    background: linear-gradient(155deg, rgba(139, 92, 246, 0.13) 0%, var(--ra-card) 64%);
+    border-color: rgba(167, 139, 250, 0.24);
+}
+
+.sc-card.sc-wash-card.is-highlighted {
+    border-color: rgba(139, 92, 246, 0.52);
+    box-shadow: 0 0 0 2px rgba(139, 92, 246, 0.16), var(--ra-shadow);
+}
+
+html.dark .sc-card.sc-wash-card.is-highlighted {
+    border-color: rgba(167, 139, 250, 0.56);
+    box-shadow: 0 0 0 2px rgba(167, 139, 250, 0.22), var(--ra-shadow);
+}
+
+.sc-wash-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 14px;
+    min-width: 0;
+}
+
+.sc-wash-summary-pills {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.sc-wash-toggle-btn {
+    flex-shrink: 0;
+}
+
+.sc-wash-toggle-chevron {
+    font-size: 10px;
+    transition: transform 0.16s ease;
+}
+
+.sc-wash-toggle-btn[aria-expanded="true"] .sc-wash-toggle-chevron {
+    transform: rotate(180deg);
+}
+
+.sc-wash-body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--ra-divider);
+    min-width: 0;
+}
+
+.sc-wash-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    align-items: end;
+    min-width: 0;
+}
+
+@media (min-width: 768px) {
+    .sc-wash-row {
+        grid-template-columns: minmax(0, 1.55fr) minmax(200px, 1fr);
+    }
+}
+
+.sc-wash-field-block {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+}
+
+.sc-wash-field-block > .ra-select {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+}
+
+.sc-wash-seg {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    box-sizing: border-box;
+}
+
+@media (min-width: 560px) {
+    .sc-wash-seg {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+}
+
+.sc-wash-seg-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 32px;
+    padding: 0 8px;
+    border-radius: 8px;
+    border: none;
+    background: transparent;
+    color: var(--ra-text-3);
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+    transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.sc-wash-seg-btn:hover {
+    color: var(--ra-text-1);
+}
+
+.sc-wash-seg-btn.is-active {
+    background-color: var(--ra-card);
+    color: #7c3aed;
+    box-shadow: 0 2px 6px -2px rgba(124, 58, 237, 0.24), 0 0 0 1px rgba(139, 92, 246, 0.24);
+}
+
+html.dark .sc-wash-seg-btn.is-active {
+    background-color: #2f3344;
+    color: #c4b5fd;
+    box-shadow: 0 2px 8px -2px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(167, 139, 250, 0.36);
+}
+
+.sc-wash-controls-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+    align-items: end;
+    min-width: 0;
+}
+
+@media (min-width: 768px) {
+    .sc-wash-controls-row {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .sc-wash-controls-row .sc-wash-switch,
+    .sc-wash-controls-row .sc-wash-actions {
+        grid-column: 1 / -1;
+    }
+}
+
+@media (min-width: 1180px) {
+    .sc-wash-controls-row {
+        grid-template-columns: minmax(220px, 1.4fr) minmax(110px, 0.65fr) minmax(96px, 0.55fr) minmax(0, auto);
+    }
+
+    .sc-wash-controls-row .sc-wash-switch,
+    .sc-wash-controls-row .sc-wash-actions {
+        grid-column: auto;
+    }
+}
+
+.sc-wash-switch {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 12px;
+    border-radius: 12px;
+    background-color: var(--ra-subtle);
+    border: 1px solid var(--ra-border);
+    cursor: pointer;
+    user-select: none;
+    min-width: 0;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.sc-wash-switch:hover {
+    border-color: var(--ra-border-strong);
+}
+
+.sc-wash-switch:has(input:checked) {
+    background-color: rgba(139, 92, 246, 0.08);
+    border-color: rgba(139, 92, 246, 0.34);
+}
+
+html.dark .sc-wash-switch:has(input:checked) {
+    background-color: rgba(139, 92, 246, 0.16);
+    border-color: rgba(167, 139, 250, 0.38);
+}
+
+.sc-wash-switch-copy {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1 1 auto;
+}
+
+.sc-wash-switch input[type="checkbox"] {
+    position: relative;
+    appearance: none;
+    -webkit-appearance: none;
+    width: 38px;
+    height: 22px;
+    border-radius: 9999px;
+    background-color: rgba(148, 163, 184, 0.36);
+    border: 1px solid rgba(100, 116, 139, 0.22);
+    cursor: pointer;
+    flex-shrink: 0;
+    margin: 0;
+    transition: background-color 0.18s ease, border-color 0.18s ease;
+}
+
+html.dark .sc-wash-switch input[type="checkbox"] {
+    background-color: rgba(148, 163, 184, 0.24);
+    border-color: rgba(255, 255, 255, 0.12);
+}
+
+.sc-wash-switch input[type="checkbox"]::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 9999px;
+    background-color: #ffffff;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.28);
+    transition: transform 0.18s cubic-bezier(0.2, 0, 0, 1);
+}
+
+.sc-wash-switch input[type="checkbox"]:checked {
+    background-color: #7c3aed;
+    border-color: #6d28d9;
+}
+
+html.dark .sc-wash-switch input[type="checkbox"]:checked {
+    background-color: #8b5cf6;
+    border-color: #a78bfa;
+}
+
+.sc-wash-switch input[type="checkbox"]:checked::after {
+    transform: translateX(16px);
+}
+
+.sc-wash-switch input[type="checkbox"]:focus-visible {
+    outline: 2px solid #7c3aed;
+    outline-offset: 2px;
+}
+
+.sc-wash-num-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.sc-wash-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    min-width: 0;
+}
+
+.sc-wash-result-banner {
+    padding: 9px 12px;
+    border-radius: 12px;
+    background-color: var(--ra-subtle);
+    border: 1px solid var(--ra-border);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ra-text-2);
+    line-height: 1.45;
+    word-break: break-word;
+}
+
+/* Wash-Pending Card Quick Action Footer */
+.sc-poster-wash-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px;
+    padding: 7px 7px 8px;
+    background-color: var(--ra-card);
+    border-top: 1px solid var(--ra-border);
+    min-width: 0;
+}
+
+.sc-poster-wash-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    height: 27px;
+    padding: 0 6px;
+    border-radius: 8px;
+    border: 1px solid var(--ra-border);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+    transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.sc-poster-wash-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+.sc-poster-wash-btn--primary {
+    background-color: rgba(124, 58, 237, 0.11);
+    border-color: rgba(124, 58, 237, 0.28);
+    color: #6d28d9;
+}
+
+.sc-poster-wash-btn--primary:hover:not(:disabled) {
+    background-color: rgba(124, 58, 237, 0.18);
+    border-color: rgba(124, 58, 237, 0.45);
+}
+
+html.dark .sc-poster-wash-btn--primary {
+    background-color: rgba(139, 92, 246, 0.2);
+    border-color: rgba(167, 139, 250, 0.34);
+    color: #ddd6fe;
+}
+
+html.dark .sc-poster-wash-btn--primary:hover:not(:disabled) {
+    background-color: rgba(139, 92, 246, 0.3);
+    border-color: rgba(167, 139, 250, 0.52);
+}
+
+.sc-poster-wash-btn--done {
+    background-color: var(--ra-subtle);
+    border-color: var(--ra-border);
+    color: var(--ra-text-2);
+}
+
+.sc-poster-wash-btn--done:hover:not(:disabled) {
+    background-color: rgba(16, 185, 129, 0.12);
+    border-color: rgba(16, 185, 129, 0.34);
+    color: #047857;
+}
+
+html.dark .sc-poster-wash-btn--done:hover:not(:disabled) {
+    background-color: rgba(16, 185, 129, 0.2);
+    border-color: rgba(52, 211, 153, 0.38);
+    color: #6ee7b7;
+}
+
+@media (max-width: 640px) {
+    .sc-card.sc-wash-card {
+        padding: 12px 13px;
+    }
+    .sc-wash-actions {
+        justify-content: flex-start;
     }
 }

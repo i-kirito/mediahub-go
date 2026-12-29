@@ -3,6 +3,7 @@ package subscription
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -80,6 +81,16 @@ func (st *Store) ensureAutomationSchema(ctx context.Context) error {
 			name TEXT PRIMARY KEY,
 			applied_at TEXT NOT NULL DEFAULT ''
 		)`,
+		`CREATE TABLE IF NOT EXISTS subscription_wash_config (
+			id INTEGER PRIMARY KEY CHECK (id = 1),
+			enabled INTEGER NOT NULL DEFAULT 0,
+			source TEXT NOT NULL DEFAULT 'cloud_first',
+			target_quality TEXT NOT NULL DEFAULT '4k',
+			interval_minutes INTEGER NOT NULL DEFAULT 180,
+			max_per_run INTEGER NOT NULL DEFAULT 10,
+			updated_at TEXT NOT NULL DEFAULT ''
+		)`,
+		`INSERT OR IGNORE INTO subscription_wash_config (id) VALUES (1)`,
 	} {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return err
@@ -87,6 +98,9 @@ func (st *Store) ensureAutomationSchema(ctx context.Context) error {
 	}
 
 	if err := st.migrateCompletedToWashPendingTx(ctx, tx); err != nil {
+		return err
+	}
+	if err := st.migrateCompleteTVActiveToWashPendingTx(ctx, tx); err != nil {
 		return err
 	}
 
@@ -206,6 +220,57 @@ func (st *Store) migrateCompletedToWashPendingTx(ctx context.Context, tx *sql.Tx
 		INSERT INTO subscription_migrations (name, applied_at) VALUES (?, ?)
 	`, migrationCompletedToWashPending, now); err != nil {
 		return fmt.Errorf("record subscription migration %s: %w", migrationCompletedToWashPending, err)
+	}
+	return nil
+}
+
+// migrateCompleteTVActiveToWashPendingTx idempotently converges any active TV
+// subscription whose downloaded episodes already cover start_episode..total_episodes
+// into wash_pending without touching paused, completed, or undetermined-total rows.
+func (st *Store) migrateCompleteTVActiveToWashPendingTx(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, start_episode, total_episodes, downloaded_episodes_json
+		FROM content_subscriptions
+		WHERE media_type = 'tv' AND status = ? AND total_episodes > 0
+	`, StatusActive)
+	if err != nil {
+		return fmt.Errorf("scan active tv subscriptions for wash_pending migration: %w", err)
+	}
+	var toMigrate []int64
+	for rows.Next() {
+		var id int64
+		var startEp, totalEp int
+		var dlJSON string
+		if scanErr := rows.Scan(&id, &startEp, &totalEp, &dlJSON); scanErr != nil {
+			rows.Close()
+			return scanErr
+		}
+		var downloaded []int
+		if strings.TrimSpace(dlJSON) != "" {
+			_ = json.Unmarshal([]byte(dlJSON), &downloaded)
+		}
+		if isTVEpisodesComplete(startEp, totalEp, downloaded) {
+			toMigrate = append(toMigrate, id)
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(toMigrate) == 0 {
+		return nil
+	}
+	now := st.nowText()
+	for _, id := range toMigrate {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE content_subscriptions
+			SET status = ?, enabled = 0, next_check_at = '', last_error = '', updated_at = ?
+			WHERE id = ? AND status = ?
+		`, StatusWashPending, now, id, StatusActive); err != nil {
+			return fmt.Errorf("migrate complete active tv subscription %d to wash_pending: %w", id, err)
+		}
 	}
 	return nil
 }
