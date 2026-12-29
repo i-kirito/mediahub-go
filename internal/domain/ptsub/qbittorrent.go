@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,12 @@ import (
 	"strings"
 	"time"
 )
+
+// ErrTorrentAlreadyInClient is returned when qBittorrent rejects an add request with HTTP 409 Conflict
+// and a follow-up /api/v2/torrents/info lookup confirms the torrent is already present in the client.
+var ErrTorrentAlreadyInClient = errors.New("torrent already exists in qBittorrent")
+
+const qbTorrentsInfoMaxBytes = 64 * 1024
 
 // DownloadClientProvider exposes existing download_clients with decrypted passwords.
 type DownloadClientProvider interface {
@@ -80,7 +87,7 @@ func (p *QBPusher) login(ctx context.Context, hc *http.Client, baseURL, username
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 	if err := validateQBResponse("登录认证", resp, body, false); err != nil {
-		return err
+		return redactError(err, password)
 	}
 	return nil
 }
@@ -107,19 +114,26 @@ func (p *QBPusher) AddMagnet(ctx context.Context, client DownloadClientInfo, mag
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/v2/torrents/add", strings.NewReader(form.Encode()))
 	if err != nil {
-		return redactError(err, client.Password)
+		return redactError(err, client.Password, magnetURL)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Referer", baseURL)
 
 	resp, err := hc.Do(req)
 	if err != nil {
-		return redactError(fmt.Errorf("qBittorrent 推送磁链失败: %w", err), client.Password)
+		return redactError(fmt.Errorf("qBittorrent 推送磁链失败: %w", err), client.Password, magnetURL)
 	}
-	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-	if err := validateQBResponse("推送磁链任务", resp, body, true); err != nil {
-		return err
+	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusConflict {
+		if hashes := extractMagnetInfoHashes(magnetURL); len(hashes) > 0 {
+			if matchedHash, ok := p.hasTorrentInClient(ctx, hc, baseURL, hashes...); ok {
+				return fmt.Errorf("%w (info_hash=%s)", ErrTorrentAlreadyInClient, matchedHash)
+			}
+		}
+	}
+	if err := validateQBAddResponse("推送磁链任务", resp, body); err != nil {
+		return redactError(err, client.Password, magnetURL)
 	}
 	return nil
 }
@@ -169,12 +183,240 @@ func (p *QBPusher) AddTorrentFile(ctx context.Context, client DownloadClientInfo
 	if err != nil {
 		return redactError(fmt.Errorf("qBittorrent 上传种子失败: %w", err), client.Password)
 	}
-	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-	if err := validateQBResponse("上传种子文件", resp, body, true); err != nil {
-		return err
+	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusConflict {
+		if infoHash := strings.ToLower(strings.TrimSpace(ExtractTorrentInfoHash(torrentBytes))); isValidHexHash(infoHash) {
+			if matchedHash, ok := p.hasTorrentInClient(ctx, hc, baseURL, infoHash); ok {
+				return fmt.Errorf("%w (info_hash=%s)", ErrTorrentAlreadyInClient, matchedHash)
+			}
+		}
+	}
+	if err := validateQBAddResponse("上传种子文件", resp, body); err != nil {
+		return redactError(err, client.Password)
 	}
 	return nil
+}
+
+type qbAddJSONResponse struct {
+	AddedTorrentIDs []string `json:"added_torrent_ids"`
+	SuccessCount    *int     `json:"success_count"`
+	PendingCount    *int     `json:"pending_count"`
+	FailureCount    *int     `json:"failure_count"`
+}
+
+func validateQBAddResponse(action string, resp *http.Response, body []byte) error {
+	ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
+	trimmed := strings.TrimSpace(string(body))
+	lowerBody := strings.ToLower(trimmed)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("qBittorrent %s失败 (HTTP %d: %s)", action, resp.StatusCode, trimmed)
+	}
+	if strings.Contains(ct, "text/html") || strings.HasPrefix(lowerBody, "<!doctype") || strings.HasPrefix(lowerBody, "<html") {
+		return fmt.Errorf("qBittorrent %s返回了 HTML 页面（可能被反向代理或认证页拦截，HTTP %d）", action, resp.StatusCode)
+	}
+	if strings.EqualFold(trimmed, "Ok.") {
+		return nil
+	}
+	if resp.StatusCode == http.StatusNoContent && trimmed == "" {
+		return nil
+	}
+	if trimmed == "" {
+		return nil
+	}
+	if strings.HasPrefix(trimmed, "{") || strings.Contains(ct, "application/json") {
+		var payload qbAddJSONResponse
+		if err := json.Unmarshal([]byte(trimmed), &payload); err != nil {
+			return fmt.Errorf("qBittorrent %s返回异常响应 (HTTP %d: %s)", action, resp.StatusCode, trimmed)
+		}
+		addedNonEmpty := 0
+		for _, id := range payload.AddedTorrentIDs {
+			if strings.TrimSpace(id) != "" {
+				addedNonEmpty++
+			}
+		}
+		hasKnownField := addedNonEmpty > 0 || payload.SuccessCount != nil || payload.PendingCount != nil || payload.FailureCount != nil
+		if !hasKnownField {
+			return fmt.Errorf("qBittorrent %s返回异常响应 (HTTP %d: %s)", action, resp.StatusCode, trimmed)
+		}
+		successCount := 0
+		if payload.SuccessCount != nil {
+			successCount = *payload.SuccessCount
+		}
+		pendingCount := 0
+		if payload.PendingCount != nil {
+			pendingCount = *payload.PendingCount
+		}
+		failureCount := 0
+		if payload.FailureCount != nil {
+			failureCount = *payload.FailureCount
+		}
+		if payload.FailureCount != nil && failureCount > 0 {
+			return fmt.Errorf("qBittorrent %s失败 (HTTP %d, success=%d, pending=%d, failure=%d)", action, resp.StatusCode, successCount, pendingCount, failureCount)
+		}
+		if (payload.FailureCount == nil || failureCount == 0) &&
+			((payload.SuccessCount != nil && successCount > 0) ||
+				(payload.PendingCount != nil && pendingCount > 0) ||
+				addedNonEmpty > 0) {
+			return nil
+		}
+		return fmt.Errorf("qBittorrent %s未添加任何种子 (HTTP %d, success=%d, pending=%d, failure=%d)", action, resp.StatusCode, successCount, pendingCount, failureCount)
+	}
+	return fmt.Errorf("qBittorrent %s返回异常响应 (HTTP %d: %s)", action, resp.StatusCode, trimmed)
+}
+
+type qbTorrentInfoItem struct {
+	Hash       string `json:"hash"`
+	InfoHashV1 string `json:"infohash_v1"`
+	InfoHashV2 string `json:"infohash_v2"`
+}
+
+func (p *QBPusher) hasTorrentInClient(ctx context.Context, hc *http.Client, baseURL string, infoHashes ...string) (string, bool) {
+	candidates := make([]string, 0, len(infoHashes))
+	seenCand := make(map[string]struct{}, len(infoHashes))
+	queryIDs := make([]string, 0, len(infoHashes))
+	seenQueryID := make(map[string]struct{}, len(infoHashes))
+
+	for _, raw := range infoHashes {
+		h := strings.ToLower(strings.TrimSpace(raw))
+		if !isValidHexHash(h) {
+			continue
+		}
+		if _, exists := seenCand[h]; !exists {
+			seenCand[h] = struct{}{}
+			candidates = append(candidates, h)
+		}
+		qid := h
+		if len(qid) == 64 {
+			qid = qid[:40]
+		}
+		if _, exists := seenQueryID[qid]; !exists {
+			seenQueryID[qid] = struct{}{}
+			queryIDs = append(queryIDs, qid)
+		}
+	}
+	if len(candidates) == 0 || len(queryIDs) == 0 {
+		return "", false
+	}
+
+	reqURL := baseURL + "/api/v2/torrents/info?hashes=" + url.QueryEscape(strings.Join(queryIDs, "|"))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return "", false
+	}
+	req.Header.Set("Referer", baseURL)
+
+	resp, err := hc.Do(req)
+	if err != nil {
+		return "", false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", false
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, qbTorrentsInfoMaxBytes))
+	if err != nil {
+		return "", false
+	}
+	trimmed := strings.TrimSpace(string(body))
+	if trimmed == "" || !strings.HasPrefix(trimmed, "[") {
+		return "", false
+	}
+	var items []qbTorrentInfoItem
+	if err := json.Unmarshal([]byte(trimmed), &items); err != nil || len(items) == 0 {
+		return "", false
+	}
+	for _, it := range items {
+		itemHash := strings.TrimSpace(it.Hash)
+		itemV1 := strings.TrimSpace(it.InfoHashV1)
+		itemV2 := strings.TrimSpace(it.InfoHashV2)
+		for _, cand := range candidates {
+			switch len(cand) {
+			case 64:
+				if strings.EqualFold(itemV2, cand) {
+					return cand, true
+				}
+			case 40:
+				if strings.EqualFold(itemHash, cand) || strings.EqualFold(itemV1, cand) {
+					return cand, true
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+func isValidHexHash(h string) bool {
+	if len(h) != 40 && len(h) != 64 {
+		return false
+	}
+	for i := 0; i < len(h); i++ {
+		c := h[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func extractMagnetInfoHashes(magnetURL string) []string {
+	trimmed := strings.TrimSpace(magnetURL)
+	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n") {
+		return nil
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || !strings.EqualFold(u.Scheme, "magnet") {
+		return nil
+	}
+	var v1Hash, v2Hash string
+	for k, vals := range u.Query() {
+		if !strings.EqualFold(k, "xt") {
+			continue
+		}
+		for _, xt := range vals {
+			rawXT := strings.TrimSpace(xt)
+			lowerXT := strings.ToLower(rawXT)
+			switch {
+			case strings.HasPrefix(lowerXT, "urn:btih:"):
+				if v1Hash != "" {
+					continue
+				}
+				val := strings.TrimSpace(rawXT[len("urn:btih:"):])
+				if len(val) == 40 && isValidHexHash(val) {
+					v1Hash = strings.ToLower(val)
+				} else if len(val) == 32 {
+					decoded := strings.ToLower(CanonicalizeInfoHash(val))
+					if len(decoded) == 40 && isValidHexHash(decoded) {
+						v1Hash = decoded
+					}
+				}
+			case strings.HasPrefix(lowerXT, "urn:btmh:1220"):
+				if v2Hash != "" {
+					continue
+				}
+				val := strings.TrimSpace(rawXT[len("urn:btmh:1220"):])
+				if len(val) == 64 && isValidHexHash(val) {
+					v2Hash = strings.ToLower(val)
+				}
+			}
+		}
+	}
+	hashes := make([]string, 0, 2)
+	if v1Hash != "" {
+		hashes = append(hashes, v1Hash)
+	}
+	if v2Hash != "" && v2Hash != v1Hash {
+		hashes = append(hashes, v2Hash)
+	}
+	return hashes
+}
+
+func extractMagnetInfoHash(magnetURL string) string {
+	hashes := extractMagnetInfoHashes(magnetURL)
+	if len(hashes) == 0 {
+		return ""
+	}
+	return hashes[0]
 }
 
 func validateQBResponse(action string, resp *http.Response, body []byte, allowEmpty bool) error {
