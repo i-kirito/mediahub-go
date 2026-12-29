@@ -20,7 +20,7 @@ import (
 
 func TestFBZGapsPaginationCacheMarksAndFailure(t *testing.T) {
 	const base = "/api/admin/missing-episodes"
-	var summaryCalls, pageCalls atomic.Int32
+	var summaryCalls, pageCalls, scanCalls atomic.Int32
 	var unsupported, loop atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Emby-Token") != "fixture-key" {
@@ -30,26 +30,33 @@ func TestFBZGapsPaginationCacheMarksAndFailure(t *testing.T) {
 			http.Error(w, "fixture-key", http.StatusNotFound)
 			return
 		}
-		switch r.URL.Path {
-		case base + "/summary":
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == base+"/scan":
+			scanCalls.Add(1)
+			w.WriteHeader(http.StatusAccepted)
+			fmt.Fprint(w, `{"status":"started"}`)
+		case r.Method == http.MethodGet && r.URL.Path == base+"/summary":
 			summaryCalls.Add(1)
 			fmt.Fprint(w, `{"totalMissing":2,"totalUnaired":1,"totalIgnored":1,"affectedSeriesCount":1,"libraries":[{"id":"L1","name":"TV"}]}`)
-		case base:
+		case r.Method == http.MethodGet && r.URL.Path == base:
 			pageCalls.Add(1)
 			if r.URL.Query().Get("limit") != "200" {
 				t.Error("incorrect limit")
 			}
+			if r.URL.Query().Get("status") != "missing" {
+				t.Errorf("expected status=missing, got %q", r.URL.Query().Get("status"))
+			}
 			switch r.URL.Query().Get("cursor") {
 			case "":
 				fmt.Fprint(w, `{"items":[
-					{"seriesId":"S1","seriesTitle":"Severance","seriesPosterTag":"rev1","seasonNumber":2,"episodeNumber":3,"status":"missing","airDate":"2025-01-29","libraryId":"L1","tmdbId":42},
+					{"seriesId":"S1","seriesTitle":"DemoShowA","seriesPosterTag":"rev1","seasonNumber":2,"episodeNumber":3,"episodeName":"Pilot Three","status":"missing","airDate":"2025-01-29","libraryId":"L1","tmdbId":42},
 					{"seriesId":"S1","seasonNumber":2,"episodeNumber":4,"status":"unaired"},
 					{"seriesId":"S2","seasonNumber":1,"episodeNumber":1,"status":"ignored"}
 				],"nextCursor":"v/+=1"}`)
 			case "v/+=1":
 				fmt.Fprint(w, `{"items":[
-					{"seriesId":"S1","seriesTitle":"Severance","seasonNumber":2,"episodeNumber":3,"status":"missing"},
-					{"seriesId":"S1","seriesTitle":"Severance","seasonNumber":2,"episodeNumber":5,"status":"missing","libraryId":"L1"}
+					{"seriesId":"S1","seriesTitle":"DemoShowA","seasonNumber":2,"episodeNumber":3,"status":"missing"},
+					{"seriesId":"S1","seriesTitle":"DemoShowA","seasonNumber":2,"episodeNumber":5,"episodeTitle":"Legacy Five","status":"missing","libraryId":"L1"}
 				]`)
 				if loop.Load() {
 					fmt.Fprint(w, `,"nextCursor":"v/+=1"}`)
@@ -60,7 +67,7 @@ func TestFBZGapsPaginationCacheMarksAndFailure(t *testing.T) {
 				t.Error("cursor escaped incorrectly")
 			}
 		default:
-			t.Errorf("unexpected path %s", r.URL.Path)
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(404)
 		}
 	}))
@@ -78,7 +85,12 @@ func TestFBZGapsPaginationCacheMarksAndFailure(t *testing.T) {
 		router.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(payload)))
 		return rec
 	}
-	if rec := request("GET", "/api/gaps/config", ""); !strings.Contains(rec.Body.String(), `"gap_data_source":"self_scan"`) {
+	// Configured FBZ client without explicit self_scan defaults to fbz_native.
+	if rec := request("GET", "/api/gaps/config", ""); !strings.Contains(rec.Body.String(), `"gap_data_source":"fbz_native"`) || !strings.Contains(rec.Body.String(), `"fbz_native_available":true`) {
+		t.Fatal(rec.Body.String())
+	}
+	// Explicit switch to self_scan is respected.
+	if rec := request("POST", "/api/gaps/config", `{"gap_data_source":"self_scan"}`); rec.Code != 200 {
 		t.Fatal(rec.Body.String())
 	}
 	if rec := request("GET", "/api/gaps/auto-fill", ""); rec.Code != 200 {
@@ -153,14 +165,15 @@ func TestFBZGapsPaginationCacheMarksAndFailure(t *testing.T) {
 	rec := request("GET", "/api/gaps/scan/progress", "")
 	var out struct {
 		Data struct {
-			Results []struct {
+			GapDataSource string `json:"gap_data_source"`
+			Results       []struct {
 				SeriesName  string `json:"series_name"`
 				LibraryName string `json:"library_name"`
 				Poster      string `json:"poster"`
 				AutoFill    bool   `json:"auto_fill"`
 				Gaps        []struct {
 					Episode, Status int
-					Date            string
+					Title, Date     string
 				}
 			}
 		}
@@ -168,21 +181,30 @@ func TestFBZGapsPaginationCacheMarksAndFailure(t *testing.T) {
 	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &out) != nil || len(out.Data.Results) != 1 {
 		t.Fatal(rec.Body.String())
 	}
-	if out.Data.Results[0].Poster != "/api/gaps/poster/S1?name=Severance&tag=rev1" {
+	if out.Data.GapDataSource != "fbz_native" {
+		t.Fatalf("gap_data_source = %q want fbz_native", out.Data.GapDataSource)
+	}
+	if out.Data.Results[0].Poster != "/api/gaps/poster/S1?name=DemoShowA&tag=rev1" {
 		t.Fatal(out.Data.Results[0].Poster)
 	}
 
 	series := out.Data.Results[0]
-	if series.SeriesName != "Severance" || series.LibraryName != "TV" || !series.AutoFill || len(series.Gaps) != 2 ||
-		series.Gaps[0].Episode != 3 || series.Gaps[0].Status != 1 || series.Gaps[0].Date != "2025-01-29" || series.Gaps[1].Episode != 5 {
+	if series.SeriesName != "DemoShowA" || series.LibraryName != "TV" || !series.AutoFill || len(series.Gaps) != 2 ||
+		series.Gaps[0].Episode != 3 || series.Gaps[0].Status != 1 || series.Gaps[0].Date != "2025-01-29" ||
+		series.Gaps[0].Title != "Pilot Three" || series.Gaps[1].Episode != 5 || series.Gaps[1].Title != "Legacy Five" {
 		t.Fatal(rec.Body.String())
 	}
 	request("GET", "/api/gaps/scan/progress", "")
 	if summaryCalls.Load() != 1 || pageCalls.Load() != 2 {
 		t.Fatal("snapshot cache was bypassed")
 	}
-	if rec = request("POST", "/api/gaps/scan/start", ""); rec.Code != 200 || summaryCalls.Load() != 2 || pageCalls.Load() != 4 {
-		t.Fatal(rec.Body.String())
+	// Explicit scan triggers POST /api/admin/missing-episodes/scan + clears cache + re-fetches.
+	if rec = request("POST", "/api/gaps/scan/start", ""); rec.Code != 200 || scanCalls.Load() != 1 || summaryCalls.Load() != 2 || pageCalls.Load() != 4 {
+		t.Fatalf("scan/start code=%d scans=%d summaries=%d pages=%d body=%s", rec.Code, scanCalls.Load(), summaryCalls.Load(), pageCalls.Load(), rec.Body.String())
+	}
+	// refresh_only clears cache and re-fetches without triggering upstream /scan.
+	if rec = request("POST", "/api/gaps/scan/start", `{"refresh_only":true}`); rec.Code != 200 || scanCalls.Load() != 1 || summaryCalls.Load() != 3 || pageCalls.Load() != 6 {
+		t.Fatalf("refresh_only code=%d scans=%d summaries=%d pages=%d body=%s", rec.Code, scanCalls.Load(), summaryCalls.Load(), pageCalls.Load(), rec.Body.String())
 	}
 	loop.Store(true)
 	if rec = request("GET", "/api/gaps/scan/progress?refresh=1", ""); rec.Code != 502 || !strings.Contains(rec.Body.String(), "游标") {
@@ -497,5 +519,453 @@ func TestResolveGapSeriesMetadataRespectsActiveModeAndFiltersIgnored(t *testing.
 	}
 	if _, err := svc.ResolveGapSeriesMetadata(ctx, "S-ACTIVE", 0); err == nil || errors.Is(err, ErrNotFound) {
 		t.Fatalf("self_scan must fail-closed with DB error when gap_autofill_state query fails, got %v", err)
+	}
+}
+
+func TestFBZNativeDefaultFallbackContractExcludedUUIDsAndSeasonIgnore(t *testing.T) {
+	const (
+		libTVA   = "11111111-2222-3333-4444-555555555555"
+		libTVB   = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+		libMovie = "99999999-8888-7777-6666-555555555555"
+		legacyHex = "abcdef0123456789abcdef0123456789"
+	)
+	var scanCalls atomic.Int32
+	fbzSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/admin/missing-episodes/scan":
+			scanCalls.Add(1)
+			fmt.Fprint(w, `{"ok":true}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/admin/missing-episodes/summary":
+			fmt.Fprintf(w, `{
+				"totalMissing": 4,
+				"totalUnaired": 2,
+				"totalIgnored": 1,
+				"totalGrace": 3,
+				"totalPending": 1,
+				"totalMissingSeason": 1,
+				"affectedSeriesCount": 3,
+				"libraries": [
+					{
+						"libraryId": %q,
+						"libraryName": "Synthetic Drama Library",
+						"libraryType": "tvshows",
+						"missingCount": 3,
+						"unairedCount": 1,
+						"ignoredCount": 0,
+						"graceCount": 2,
+						"pendingCount": 1,
+						"missingSeasonCount": 0,
+						"affectedSeriesCount": 2,
+						"totalSeriesCount": 42,
+						"lastDetectedAt": "2026-12-29T08:00:00Z"
+					},
+					{
+						"libraryId": %q,
+						"libraryName": "Synthetic Anime Library",
+						"libraryType": "tvshows",
+						"missingCount": 1,
+						"unairedCount": 1,
+						"ignoredCount": 1,
+						"graceCount": 1,
+						"pendingCount": 0,
+						"missingSeasonCount": 1,
+						"affectedSeriesCount": 1,
+						"totalSeriesCount": 18,
+						"lastDetectedAt": "2026-12-29T08:00:00Z"
+					},
+					{
+						"libraryId": %q,
+						"libraryName": "Synthetic Movie Library",
+						"libraryType": "movies",
+						"missingCount": 0,
+						"totalSeriesCount": 0
+					}
+				]
+			}`, libTVA, libTVB, libMovie)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/admin/missing-episodes":
+			if r.URL.Query().Get("status") != "missing" {
+				t.Errorf("expected status=missing query, got %q", r.URL.Query().Get("status"))
+			}
+			fmt.Fprintf(w, `{
+				"items": [
+					{
+						"id": "ep-101",
+						"seriesId": "ser-alpha",
+						"seriesTitle": "Alpha Chronicle",
+						"seriesPosterTag": "tag-a",
+						"seasonNumber": 1,
+						"episodeNumber": 2,
+						"episodeName": "Episode Two",
+						"airDate": "2026-01-10",
+						"libraryId": %q,
+						"libraryName": "Synthetic Drama Library",
+						"tmdbId": "50123",
+						"status": "missing",
+						"detectedAt": "2026-12-29T08:00:00Z",
+						"ignoredAt": "",
+						"detectionMode": "tmdb"
+					},
+					{
+						"id": "ep-102",
+						"seriesId": "ser-alpha",
+						"seriesTitle": "Alpha Chronicle",
+						"seriesPosterTag": "tag-a",
+						"seasonNumber": 2,
+						"episodeNumber": 1,
+						"episodeName": "Season Two Opener",
+						"airDate": "2026-06-10",
+						"libraryId": %q,
+						"libraryName": "Synthetic Drama Library",
+						"tmdbId": "50123",
+						"status": "missing",
+						"detectedAt": "2026-12-29T08:00:00Z",
+						"detectionMode": "tmdb"
+					},
+					{
+						"id": "ep-103",
+						"seriesId": "ser-alpha",
+						"seriesTitle": "Alpha Chronicle",
+						"seriesPosterTag": "tag-a",
+						"seasonNumber": 2,
+						"episodeNumber": 2,
+						"episodeName": "Season Two Second",
+						"airDate": "2026-06-17",
+						"libraryId": %q,
+						"libraryName": "Synthetic Drama Library",
+						"tmdbId": 50123,
+						"status": "missing"
+					},
+					{
+						"id": "ep-201",
+						"seriesId": "ser-beta",
+						"seriesTitle": "Beta Quest",
+						"seasonNumber": 1,
+						"episodeNumber": 4,
+						"episodeName": "Episode Four",
+						"airDate": "2026-02-14",
+						"libraryId": %q,
+						"libraryName": "Synthetic Anime Library",
+						"tmdbId": 60456,
+						"status": "missing"
+					}
+				],
+				"nextCursor": ""
+			}`, libTVA, libTVA, libTVA, libTVB)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer fbzSrv.Close()
+
+	ctx := context.Background()
+	mgr := openTestDB(t)
+
+	// 1. Default mode matrix: FBZ server defaults to fbz_native; Emby server defaults to self_scan;
+	// unconfigured/nil FBZ client gracefully falls back to self_scan even if gap_config asks for fbz_native.
+	embyStyledSvc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithFBZMissingClient(emby.NewClient(fbzSrv.URL+"/emby", "test-key", 0)),
+		WithMediaServerStyle("emby"),
+	)
+	if embyStyledSvc.nativeGaps(ctx) {
+		t.Fatal("emby media server style must default to self_scan when gap_config is unset")
+	}
+	noClientSvc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithMediaServerStyle("fbz"),
+	)
+	if noClientSvc.nativeGaps(ctx) {
+		t.Fatal("missing FBZMissingClient must gracefully fall back to self_scan")
+	}
+
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithFBZMissingClient(emby.NewClient(fbzSrv.URL+"/emby", "test-key", 0)),
+		WithMediaServerStyle("fbz"),
+	)
+	if err := svc.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !svc.nativeGaps(ctx) {
+		t.Fatal("FBZ server with configured FBZMissingClient must default to fbz_native")
+	}
+
+	router := svc.Routes()
+	doReq := func(method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
+		return rec
+	}
+
+	// 2. /api/gaps/libraries lists real FBZ TV libraries (excluding empty movie library) with series_count.
+	libsRec := doReq(http.MethodGet, "/api/gaps/libraries", "")
+	if libsRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/gaps/libraries = %d: %s", libsRec.Code, libsRec.Body.String())
+	}
+	var libsResp struct {
+		Data []struct {
+			ID          string `json:"id"`
+			Name        string `json:"name"`
+			SeriesCount int    `json:"series_count"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(libsRec.Body.Bytes(), &libsResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(libsResp.Data) != 2 || libsResp.Data[0].ID != libTVA || libsResp.Data[0].SeriesCount != 42 || libsResp.Data[1].ID != libTVB {
+		t.Fatalf("unexpected FBZ libraries list: %+v", libsResp.Data)
+	}
+
+	// 3. Full live summary & string/int tmdbId parsing + CachedGapSummary alignment.
+	progRec := doReq(http.MethodGet, "/api/gaps/scan/progress", "")
+	if progRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/gaps/scan/progress = %d: %s", progRec.Code, progRec.Body.String())
+	}
+	var progResp struct {
+		Data struct {
+			GapDataSource string `json:"gap_data_source"`
+			Summary       struct {
+				SeriesCount  int                    `json:"series_count"`
+				GapCount     int                    `json:"gap_count"`
+				LibraryCount int                    `json:"library_count"`
+				FBZNative    emby.FBZMissingSummary `json:"fbz_native"`
+			} `json:"summary"`
+			Results []struct {
+				SeriesID string `json:"series_id"`
+				TMDBID   string `json:"tmdb_id"`
+				Gaps     []struct {
+					Season  int    `json:"season"`
+					Episode int    `json:"episode"`
+					Title   string `json:"title"`
+				} `json:"gaps"`
+			} `json:"results"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(progRec.Body.Bytes(), &progResp); err != nil {
+		t.Fatal(err)
+	}
+	if progResp.Data.GapDataSource != fbzNative ||
+		progResp.Data.Summary.SeriesCount != 2 ||
+		progResp.Data.Summary.GapCount != 4 ||
+		progResp.Data.Summary.FBZNative.TotalGrace != 3 ||
+		progResp.Data.Summary.FBZNative.TotalPending != 1 ||
+		progResp.Data.Summary.FBZNative.TotalMissingSeason != 1 {
+		t.Fatalf("unexpected FBZ progress payload: %+v", progResp.Data)
+	}
+	if progResp.Data.Results[0].TMDBID != "50123" || progResp.Data.Results[1].TMDBID != "60456" {
+		t.Fatalf("expected string & int tmdbId parsed accurately, got %+v", progResp.Data.Results)
+	}
+
+	// 4. excluded_libraries with legacy hex ID + numeric ID + FBZ UUID:
+	// legacy hex/numeric IDs are ignored (never harm libTVA); UUID libTVB is accurately filtered out.
+	cfgBody := fmt.Sprintf(`{"excluded_libraries":[%q,"42",%q]}`, legacyHex, strings.ToUpper(libTVB))
+	if rec := doReq(http.MethodPost, "/api/gaps/config", cfgBody); rec.Code != http.StatusOK {
+		t.Fatalf("save excluded_libraries = %d: %s", rec.Code, rec.Body.String())
+	}
+	sumAfterExcl, err := svc.CachedGapSummary(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sumAfterExcl.SeriesCount != 1 || sumAfterExcl.MissingEpisodes != 3 {
+		t.Fatalf("CachedGapSummary with excluded UUID want 1 series / 3 eps, got %+v", sumAfterExcl)
+	}
+
+	// 5. Single-episode ignore & whole-season ignore + unignore in fbz_native mode (no lost state).
+	// Ignore single episode ser-alpha S01E02:
+	if rec := doReq(http.MethodPost, "/api/gaps/ignore", `{"series_id":"ser-alpha","series_name":"Alpha Chronicle","season_number":1,"episode_number":2}`); rec.Code != http.StatusOK {
+		t.Fatalf("ignore single episode = %d: %s", rec.Code, rec.Body.String())
+	}
+	// Ignore whole season ser-alpha S02 (episode_number: 0):
+	if rec := doReq(http.MethodPost, "/api/gaps/ignore", `{"series_id":"ser-alpha","series_name":"Alpha Chronicle","season_number":2,"episode_number":0}`); rec.Code != http.StatusOK {
+		t.Fatalf("ignore whole season = %d: %s", rec.Code, rec.Body.String())
+	}
+	// Both S01E02 and S02E01/E02 should now be filtered out in fbzGaps & CachedGapSummary!
+	sumAllIgnored, err := svc.CachedGapSummary(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sumAllIgnored.SeriesCount != 0 || sumAllIgnored.MissingEpisodes != 0 {
+		t.Fatalf("expected 0 open gaps after single-ep + whole-season ignore, got %+v", sumAllIgnored)
+	}
+	// List ignores should include both S01E02 and S02 整季.
+	igRec := doReq(http.MethodGet, "/api/gaps/ignores", "")
+	if igRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/gaps/ignores = %d: %s", igRec.Code, igRec.Body.String())
+	}
+	var igResp struct {
+		Data []struct {
+			ID     int64  `json:"id"`
+			Target string `json:"target"`
+			Type   string `json:"type"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(igRec.Body.Bytes(), &igResp); err != nil {
+		t.Fatal(err)
+	}
+	var epIgnoreID, seasonIgnoreID int64
+	for _, it := range igResp.Data {
+		switch it.Target {
+		case "S01E02":
+			epIgnoreID = it.ID
+		case "S02 整季":
+			seasonIgnoreID = it.ID
+		}
+	}
+	if epIgnoreID == 0 || seasonIgnoreID == 0 {
+		t.Fatalf("expected both S01E02 and S02 整季 in ignores list, got %+v", igResp.Data)
+	}
+	// Unignore whole season S02 -> S02E01 & S02E02 immediately return, while S01E02 stays ignored!
+	if rec := doReq(http.MethodPost, "/api/gaps/unignore", fmt.Sprintf(`{"id":%d,"type":"record"}`, seasonIgnoreID)); rec.Code != http.StatusOK {
+		t.Fatalf("unignore season = %d: %s", rec.Code, rec.Body.String())
+	}
+	sumSeasonRestored, err := svc.CachedGapSummary(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sumSeasonRestored.SeriesCount != 1 || sumSeasonRestored.MissingEpisodes != 2 {
+		t.Fatalf("expected 1 series / 2 eps after restoring S02 while S01E02 stays ignored, got %+v", sumSeasonRestored)
+	}
+	// Batch unignore via legacy `ids` payload restores S01E02 -> all 3 episodes of ser-alpha return.
+	if rec := doReq(http.MethodPost, "/api/gaps/unignore/batch", fmt.Sprintf(`{"ids":[%d]}`, epIgnoreID)); rec.Code != http.StatusOK {
+		t.Fatalf("batch unignore by ids = %d: %s", rec.Code, rec.Body.String())
+	}
+	sumAllRestored, err := svc.CachedGapSummary(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sumAllRestored.SeriesCount != 1 || sumAllRestored.MissingEpisodes != 3 {
+		t.Fatalf("expected 1 series / 3 eps after restoring S01E02, got %+v", sumAllRestored)
+	}
+
+	// 6. Explicit scan triggers upstream POST /api/admin/missing-episodes/scan.
+	if rec := doReq(http.MethodPost, "/api/gaps/scan/start", `{}`); rec.Code != http.StatusOK || scanCalls.Load() != 1 {
+		t.Fatalf("explicit FBZ scan failed: code=%d scanCalls=%d body=%s", rec.Code, scanCalls.Load(), rec.Body.String())
+	}
+
+	// 7. Switching explicitly to self_scan switches CachedGapSummary to local SQLite gap_records.
+	if rec := doReq(http.MethodPost, "/api/gaps/config", `{"gap_data_source":"self_scan"}`); rec.Code != http.StatusOK {
+		t.Fatalf("switch to self_scan = %d: %s", rec.Code, rec.Body.String())
+	}
+	if svc.nativeGaps(ctx) {
+		t.Fatal("explicit gap_data_source=self_scan must disable nativeGaps")
+	}
+	sumSelf, err := svc.CachedGapSummary(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sumSelf.SeriesCount != 0 || sumSelf.MissingEpisodes != 0 {
+		t.Fatalf("self_scan CachedGapSummary on empty local gap_records want 0/0, got %+v", sumSelf)
+	}
+}
+
+func TestGapIgnoreBatchAndDeleteAvoidCrossTableDeletionAndDoubleCount(t *testing.T) {
+	ctx := context.Background()
+	mgr := openTestDB(t)
+	svc := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer))
+	if err := svc.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ensureGapsCompatSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed colliding numeric IDs across gap_records.id and gap_perfect_series.series_id,
+	// plus a gap_records row whose series_id numerically matches another row's id.
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `
+		INSERT INTO gap_records (id, series_id, series_name, season_number, episode_number, status, created_at) VALUES
+			(42, 'S-REC-42', 'Show 42', 1, 2, 1, '2026-12-29T00:00:00Z'),
+			(123, 'S-REC-123', 'Show 123', 2, 1, 1, '2026-12-29T00:00:00Z'),
+			(200, 'S-WHOLE', 'Whole Show', -1, -1, 1, '2026-12-29T00:00:00Z'),
+			(999, '200', 'Numeric Series 200', 1, 5, 1, '2026-12-29T00:00:00Z');
+		INSERT INTO gap_perfect_series (series_id, tmdb_id, series_name, marked_at) VALUES
+			('42', '4200', 'Perfect Series 42', '2026-12-29T00:00:00Z'),
+			('123', '12300', 'Perfect Series 123', '2026-12-29T00:00:00Z');
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	router := svc.Routes()
+	doReq := func(path, payload string) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, strings.NewReader(payload)))
+		return rec
+	}
+	countRecord := func(id int64) int {
+		var n int
+		if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM gap_records WHERE id = ? AND status = 1`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	countPerfect := func(seriesID string) int {
+		var n int
+		if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM gap_perfect_series WHERE series_id = ?`, seriesID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	// 1. POST /api/gaps/unignore/batch with both items and ids MUST process only items:
+	// affected == len(items), and colliding gap_perfect_series('42', '123') & gap_records(123) remain intact.
+	rec := doReq("/api/gaps/unignore/batch", `{"items":[{"id":42,"type":"record"}],"ids":[42,"123"]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unignore/batch = %d: %s", rec.Code, rec.Body.String())
+	}
+	var batchResp struct {
+		Status   string `json:"status"`
+		Affected int    `json:"affected"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &batchResp); err != nil {
+		t.Fatal(err)
+	}
+	if batchResp.Affected != 1 {
+		t.Fatalf("unignore/batch affected = %d want 1 (body=%s)", batchResp.Affected, rec.Body.String())
+	}
+	if countRecord(42) != 0 || countRecord(123) != 1 || countPerfect("42") != 1 || countPerfect("123") != 1 {
+		t.Fatalf("unignore/batch cross-table corruption: rec42=%d rec123=%d perf42=%d perf123=%d",
+			countRecord(42), countRecord(123), countPerfect("42"), countPerfect("123"))
+	}
+
+	// 2. POST /api/gaps/ignore/delete for type=perfect deletes only gap_perfect_series('123'), leaving gap_records(123) intact.
+	if rec := doReq("/api/gaps/ignore/delete", `{"id":"123","type":"perfect","target":"已完结/无缺集"}`); rec.Code != http.StatusOK {
+		t.Fatalf("ignore/delete perfect = %d: %s", rec.Code, rec.Body.String())
+	}
+	if countPerfect("123") != 0 || countRecord(123) != 1 {
+		t.Fatalf("ignore/delete perfect corrupted gap_records: perf123=%d rec123=%d", countPerfect("123"), countRecord(123))
+	}
+
+	// 3. POST /api/gaps/ignore/delete for type=record target=全剧集 deletes id=200 without also deleting series_id='200' (id=999).
+	if rec := doReq("/api/gaps/ignore/delete", `{"id":200,"type":"record","target":"全剧集"}`); rec.Code != http.StatusOK {
+		t.Fatalf("ignore/delete record = %d: %s", rec.Code, rec.Body.String())
+	}
+	if countRecord(200) != 0 || countRecord(999) != 1 {
+		t.Fatalf("ignore/delete record target=全剧集 corrupted numeric series_id='200': rec200=%d rec999=%d", countRecord(200), countRecord(999))
+	}
+
+	// 4. POST /api/gaps/ignore/batch_delete with both items (perfect + record) and ids MUST process only items without double-counting or cross-table deletion.
+	rec = doReq("/api/gaps/ignore/batch_delete", `{"items":[{"id":"42","type":"perfect","target":"已完结/无缺集"},{"id":123,"type":"record","target":"S02E01"}],"ids":["42",123,999]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ignore/batch_delete = %d: %s", rec.Code, rec.Body.String())
+	}
+	batchResp.Affected = 0
+	if err := json.Unmarshal(rec.Body.Bytes(), &batchResp); err != nil {
+		t.Fatal(err)
+	}
+	if batchResp.Affected != 2 {
+		t.Fatalf("ignore/batch_delete affected = %d want 2 (body=%s)", batchResp.Affected, rec.Body.String())
+	}
+	if countPerfect("42") != 0 || countRecord(123) != 0 || countRecord(999) != 1 {
+		t.Fatalf("ignore/batch_delete mismatch: perf42=%d rec123=%d rec999=%d", countPerfect("42"), countRecord(123), countRecord(999))
+	}
+
+	// 5. deleteIgnoredRecordByID must tolerate nil dbReader without panicking.
+	writerOnlySvc := NewService(WithDB(nil, mgr.MediaHub.Writer))
+	if !writerOnlySvc.deleteIgnoredRecordByID(ctx, 999) {
+		t.Fatal("deleteIgnoredRecordByID with nil dbReader should report true when row is deleted")
+	}
+	if countRecord(999) != 0 {
+		t.Fatalf("expected record 999 deleted by writerOnlySvc, count=%d", countRecord(999))
 	}
 }

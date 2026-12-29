@@ -111,15 +111,17 @@ func (s *Service) handleGapScanMeta(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := map[string]any{
-		"is_scanning":   s.gapScanActive.Load(),
-		"scan_id":       meta.ScanID,
-		"status":        meta.Status,
-		"created_at":    meta.StartedAt,
-		"updated_at":    meta.UpdatedAt,
-		"progress":      100,
-		"processed":     meta.ScannedSeries,
-		"total":         meta.TotalSeries,
-		"results_count": meta.GapSeries,
+		"is_scanning":          s.gapScanActive.Load(),
+		"scan_id":              meta.ScanID,
+		"status":               meta.Status,
+		"created_at":           meta.StartedAt,
+		"updated_at":           meta.UpdatedAt,
+		"progress":             100,
+		"processed":            meta.ScannedSeries,
+		"total":                meta.TotalSeries,
+		"results_count":        meta.GapSeries,
+		"gap_data_source":      s.effectiveGapDataSource(r.Context()),
+		"fbz_native_available": s.fbzClientAvailable(),
 		"summary": map[string]any{
 			"series_count":   meta.GapSeries,
 			"gap_count":      meta.TotalMissing,

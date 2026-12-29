@@ -219,6 +219,7 @@ type GapScanRequest struct {
 	LibraryIDs      []string `json:"library_ids,omitempty"`
 	IncludeSpecials bool     `json:"include_specials,omitempty"`
 	IncludeUnaired  bool     `json:"include_unaired,omitempty"`
+	RefreshOnly     bool     `json:"refresh_only,omitempty"`
 }
 
 // GapScanResult summarizes the completed gap scan.

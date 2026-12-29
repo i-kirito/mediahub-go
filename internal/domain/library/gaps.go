@@ -147,6 +147,12 @@ func (s *Service) GetGapScanMeta(ctx context.Context) (GapScanMeta, error) {
 // ScanGaps compares Emby TV series episodes against TMDB metadata and persists missing episodes.
 func (s *Service) ScanGaps(ctx context.Context, req GapScanRequest) (GapScanResult, error) {
 	if s.nativeGaps(ctx) {
+		if !req.RefreshOnly {
+			if err := s.triggerFBZMissingScan(ctx); err != nil {
+				return GapScanResult{}, err
+			}
+		}
+		s.invalidateFBZCache()
 		rows, _, stamp, err := s.fbzGaps(ctx, true)
 		if err != nil {
 			return GapScanResult{}, err

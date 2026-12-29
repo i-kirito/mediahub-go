@@ -4,7 +4,7 @@
     const API_BASE = '/api/subscription-center';
     const VIEW_MODE_STORAGE_KEY = 'mh_subs_view_mode_v1';
     const ACTIVE_TAB_STORAGE_KEY = 'mh_subs_active_tab_v1';
-    const VALID_TABS = new Set(['contents', 'templates', 'popular', 'pt', 'providers', 'gaps']);
+    const VALID_TABS = new Set(['contents', 'templates', 'popular', 'pt', 'providers']);
     const DEFAULT_CONTENT_STATUS = 'active';
     const DEFAULT_CONTENT_SORT = 'updated_desc';
     const VALID_CONTENT_STATUSES = new Set(['active', 'paused', 'wash_pending', 'completed']);
@@ -132,13 +132,6 @@
         rhActiveSnapshot: null,
         openModalStack: [],
         contentsLoaded: false,
-        gapsLoaded: false,
-        gapsPage: 1,
-        gapsPageSize: 24,
-        gapsAllItems: [],
-        gapsIgnoredItems: [],
-        gapsConfig: null,
-        gapsAutoConfig: null,
     };
 
     const MODAL_IDS = [
@@ -407,11 +400,8 @@
 
     function getNavAccess() {
         const isAdmin = global.__EP_NAV_IS_ADMIN === undefined ? true : Boolean(global.__EP_NAV_IS_ADMIN);
-        const perms = Array.isArray(global.__EP_NAV_PERMISSIONS) ? global.__EP_NAV_PERMISSIONS : [];
-        const hasPerm = key => isAdmin || perms.includes('all') || perms.includes(key) || perms.some(p => String(p).indexOf(key + ':') === 0);
         const hasSubscriptions = isAdmin;
-        const hasGaps = hasSubscriptions || hasPerm('gaps');
-        return { isAdmin, hasSubscriptions, hasGaps };
+        return { isAdmin, hasSubscriptions };
     }
 
     function applyNavPermissionsUI() {
@@ -423,9 +413,7 @@
         global.document.querySelectorAll('[data-sc-tab]').forEach(btn => {
             const tab = btn.getAttribute('data-sc-tab');
             if (adminTabs.has(tab)) btn.classList.add('hidden');
-            if (tab === 'gaps' && !access.hasGaps) btn.classList.add('hidden');
         });
-        global.document.querySelectorAll('[data-sc-jump-tab="providers"]').forEach(btn => btn.classList.add('hidden'));
         const contentsPanel = byId('sc-panel-contents');
         if (contentsPanel) contentsPanel.classList.add('hidden');
     }
@@ -433,8 +421,8 @@
     function switchTab(tab) {
         const access = getNavAccess();
         const resolvedTab = tab === 'mp-import' ? 'templates' : tab;
-        if (!access.hasSubscriptions) {
-            if (resolvedTab !== 'gaps' || !access.hasGaps) return;
+        if (!access.hasSubscriptions || !VALID_TABS.has(resolvedTab)) {
+            return;
         }
         state.activeTab = resolvedTab;
         try {
@@ -442,7 +430,7 @@
                 global.sessionStorage.setItem(ACTIVE_TAB_STORAGE_KEY, resolvedTab);
             }
         } catch (_) {}
-        const panels = ['contents', 'templates', 'popular', 'pt', 'providers', 'gaps'];
+        const panels = ['contents', 'templates', 'popular', 'pt', 'providers'];
         panels.forEach(name => {
             const p = byId('sc-panel-' + name);
             if (p) p.classList.toggle('hidden', name !== resolvedTab);
@@ -478,9 +466,6 @@
             } else {
                 loadPTSubscriptionOptions();
             }
-        }
-        if (resolvedTab === 'gaps' && !state.gapsLoaded) {
-            loadGapsTab();
         }
     }
 
@@ -1627,28 +1612,6 @@
             const tabBtn = ev.target.closest ? ev.target.closest('[data-sc-tab]') : null;
             if (tabBtn) { switchTab(tabBtn.getAttribute('data-sc-tab')); return; }
 
-            const jumpTabBtn = ev.target.closest ? ev.target.closest('[data-sc-jump-tab]') : null;
-            if (jumpTabBtn) { switchTab(jumpTabBtn.getAttribute('data-sc-jump-tab')); return; }
-
-            const gapActBtn = ev.target.closest ? ev.target.closest('[data-sc-gap-action]') : null;
-            if (gapActBtn) {
-                const action = gapActBtn.getAttribute('data-sc-gap-action');
-                const seriesID = gapActBtn.getAttribute('data-sc-gap-series') || '';
-                const season = Number(gapActBtn.getAttribute('data-sc-gap-season') || 0);
-                const tmdbID = Number(gapActBtn.getAttribute('data-sc-gap-tmdb') || 0);
-                const title = gapActBtn.getAttribute('data-sc-gap-title') || '';
-                if (action === 'fill') fillSingleGapSeries(seriesID, season);
-                else if (action === 'promote') promoteGapSeries(seriesID, season, tmdbID, title);
-                else if (action === 'ignore') ignoreGapSeries(seriesID, title);
-                else if (action === 'unignore') {
-                    const igID = gapActBtn.getAttribute('data-sc-gap-ignore-id') || '';
-                    const igTarget = gapActBtn.getAttribute('data-sc-gap-ignore-target') || '';
-                    const igType = gapActBtn.getAttribute('data-sc-gap-ignore-type') || 'record';
-                    unignoreGapItem(igID, igTarget, title, igType, seriesID);
-                }
-                return;
-            }
-
             const viewBtn = ev.target.closest ? ev.target.closest('[data-sc-view]') : null;
             if (viewBtn) { setViewMode(viewBtn.getAttribute('data-sc-view')); return; }
 
@@ -2081,37 +2044,9 @@
                 }
                 return;
             }
-            if (t.id === 'sc-gaps-filter-status') {
-                state.gapsPage = 1;
-                if (t.value === 'ignored' && state.gapsIgnoredItems.length === 0) {
-                    loadGapsIgnored();
-                } else {
-                    renderGapsTable();
-                }
-                return;
-            }
-            if (t.id === 'sc-gaps-autofill-enabled') {
-                toggleGapAutoFillEnabled(Boolean(t.checked));
-                return;
-            }
         });
 
-        const gapsSearchInput = byId('sc-gaps-filter-q');
-        if (gapsSearchInput && typeof gapsSearchInput.addEventListener === 'function') {
-            let gapsTimer = null;
-            gapsSearchInput.addEventListener('input', () => {
-                clearTimeout(gapsTimer);
-                gapsTimer = setTimeout(() => { state.gapsPage = 1; renderGapsTable(); }, 200);
-            });
-        }
-
         const onClick = (id, fn) => { const el = byId(id); if (el) el.addEventListener('click', fn); };
-        onClick('sc-btn-gaps-refresh', () => loadGapsTab({ force: true, toast: true }));
-        onClick('sc-btn-gaps-scan', triggerGapScan);
-        onClick('sc-btn-gaps-run', triggerGapAutoFillRun);
-        onClick('sc-btn-gaps-save-policy', saveGapPolicy);
-        onClick('sc-gaps-page-prev', () => { if (state.gapsPage > 1) { state.gapsPage--; renderGapsTable(); } });
-        onClick('sc-gaps-page-next', () => { state.gapsPage++; renderGapsTable(); });
         onClick('sc-btn-refresh-contents', refreshContentsFromButton);
         onClick('sc-btn-add-content', () => openContentModal(null));
         onClick('sc-btn-save-content', saveContentFromModal);
@@ -5385,568 +5320,6 @@
     }
 
 
-    // ==================== Phase 2: Gaps Tab (Lazy-Loaded) & Requests Ticket Management ====================
-
-    async function rawFetch(url, options) {
-        const opts = Object.assign({ method: 'GET', headers: {} }, options || {});
-        if (opts.body && typeof opts.body === 'object') {
-            opts.headers['Content-Type'] = 'application/json';
-            opts.body = JSON.stringify(opts.body);
-        }
-        const res = await fetch(url, opts);
-        let data;
-        try {
-            data = await res.json();
-        } catch (_) {
-            throw new Error('响应不是有效的 JSON (' + res.status + ')');
-        }
-        if (!data || typeof data !== 'object' || Array.isArray(data)) {
-            throw new Error('响应数据格式无效 (' + res.status + ')');
-        }
-        if (!res.ok || data.status === 'error') {
-            throw new Error(data.message || data.error || ('请求失败 (' + res.status + ')'));
-        }
-        return data;
-    }
-
-    function formatGapEpisodeRanges(eps) {
-        const nums = [...new Set((Array.isArray(eps) ? eps : []).map(n => Number(n)).filter(n => Number.isFinite(n) && n > 0))].sort((a, b) => a - b);
-        if (!nums.length) return '暂无缺集';
-        const parts = [];
-        let start = nums[0];
-        let prev = nums[0];
-        const fmt = n => 'E' + String(n).padStart(2, '0');
-        for (let i = 1; i < nums.length; i++) {
-            if (nums[i] === prev + 1) {
-                prev = nums[i];
-            } else {
-                parts.push(start === prev ? fmt(start) : (fmt(start) + '-' + fmt(prev)));
-                start = nums[i];
-                prev = nums[i];
-            }
-        }
-        parts.push(start === prev ? fmt(start) : (fmt(start) + '-' + fmt(prev)));
-        return parts.join(', ');
-    }
-
-    function formatCooldownUntil(ts) {
-        const unix = Number(ts) || 0;
-        if (unix <= 0) return '就绪';
-        const d = new Date(unix * 1000);
-        if (Number.isNaN(d.getTime())) return '冷却中';
-        const pad = n => String(n).padStart(2, '0');
-        return pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
-    }
-
-    function gapStatusMeta(status) {
-        switch (String(status || '').toLowerCase()) {
-            case 'waiting_library':
-                return { label: '等待入库', cls: 'sc-chip-success' };
-            case 'no_resource':
-                return { label: '无资源冷却', cls: 'sc-chip-amber' };
-            case 'blocked':
-            case 'manual_required':
-                return { label: '需人工核对', cls: 'sc-chip-danger' };
-            case 'ignored':
-                return { label: '已忽略', cls: 'sc-chip-neutral' };
-            default:
-                return { label: '缺集中', cls: 'sc-chip-primary' };
-        }
-    }
-
-    function buildGapSeasonRows(scanResults, autoFillJobs) {
-        const jobMap = new Map();
-        (Array.isArray(autoFillJobs) ? autoFillJobs : []).forEach(job => {
-            const key = String(job.series_id || '') + ':' + String(Number(job.season_number) || 0);
-            jobMap.set(key, job);
-        });
-        const rows = [];
-        const seen = new Set();
-        (Array.isArray(scanResults) ? scanResults : []).forEach(series => {
-            const sid = String(series.series_id || '').trim();
-            const sName = String(series.series_name || '未命名剧集');
-            const tmdbID = Number(series.tmdb_id) || 0;
-            const libName = String(series.library_name || '');
-            const bySeason = new Map();
-            (Array.isArray(series.gaps) ? series.gaps : []).forEach(g => {
-                const sn = Number(g.season) || 0;
-                const ep = Number(g.episode) || 0;
-                if (sn < 0 || ep <= 0 || Number(g.status) !== 0) return;
-                if (!bySeason.has(sn)) bySeason.set(sn, []);
-                bySeason.get(sn).push(ep);
-            });
-            [...bySeason.entries()].sort((a, b) => a[0] - b[0]).forEach(([sn, eps]) => {
-                const key = sid + ':' + sn;
-                seen.add(key);
-                const job = jobMap.get(key) || {};
-                const rawStatus = String(job.status || 'missing');
-                const normStatus = rawStatus === 'waiting' ? 'missing' : rawStatus;
-                rows.push({
-                    series_id: sid,
-                    series_name: sName,
-                    tmdb_id: tmdbID || (Number(job.tmdb_id) || 0),
-                    library_name: libName || String(job.library_name || ''),
-                    season: sn,
-                    episodes: eps,
-                    status: normStatus,
-                    provider: String(job.provider || ''),
-                    cooldown_until: Number(job.cooldown_until) || 0,
-                    last_message: String(job.last_message || ''),
-                });
-            });
-        });
-        (Array.isArray(autoFillJobs) ? autoFillJobs : []).forEach(job => {
-            const sid = String(job.series_id || '').trim();
-            const sn = Number(job.season_number) || 0;
-            const key = sid + ':' + sn;
-            if (!sid || seen.has(key)) return;
-            const rawStatus = String(job.status || 'missing');
-            rows.push({
-                series_id: sid,
-                series_name: String(job.series_name || '未命名剧集'),
-                tmdb_id: Number(job.tmdb_id) || 0,
-                library_name: String(job.library_name || ''),
-                season: sn,
-                episodes: Array.isArray(job.episodes) ? job.episodes : [],
-                status: rawStatus === 'waiting' ? 'missing' : rawStatus,
-                provider: String(job.provider || ''),
-                cooldown_until: Number(job.cooldown_until) || 0,
-                last_message: String(job.last_message || ''),
-            });
-        });
-        return rows;
-    }
-
-    async function loadGapsTab(opts) {
-        const tbody = byId('sc-gaps-tbody');
-        if (tbody && !state.gapsLoaded) {
-            tbody.innerHTML = '<tr><td colspan="4" class="text-center py-8 sc-muted">正在懒加载库内缺集数据...</td></tr>';
-        }
-        try {
-            const [progSettled, afSettled, statusSettled, cfgSettled] = await Promise.allSettled([
-                rawFetch('/api/gaps/scan/progress'),
-                rawFetch('/api/gaps/auto-fill'),
-                rawFetch('/api/gaps/auto-fill/status'),
-                rawFetch('/api/gaps/config'),
-            ]);
-            if (progSettled.status !== 'fulfilled') {
-                throw progSettled.reason || new Error('加载缺集进度失败');
-            }
-            const progRes = progSettled.value;
-            const afOK = afSettled.status === 'fulfilled';
-            const statusOK = statusSettled.status === 'fulfilled';
-            const cfgOK = cfgSettled.status === 'fulfilled';
-
-            const progData = (progRes && progRes.data) || {};
-            const afData = afOK && afSettled.value && afSettled.value.data && typeof afSettled.value.data === 'object' ? afSettled.value.data : null;
-            const statusData = statusOK && statusSettled.value && statusSettled.value.data && typeof statusSettled.value.data === 'object' ? statusSettled.value.data : null;
-            const gapCfg = cfgOK && cfgSettled.value && cfgSettled.value.data && typeof cfgSettled.value.data === 'object' ? cfgSettled.value.data : {};
-            const autoCfg = statusData && statusData.config && typeof statusData.config === 'object' ? statusData.config : null;
-            const afEnabledValid = Boolean(afData && typeof afData.enabled === 'boolean');
-            const cfgEnabledValid = Boolean(autoCfg && typeof autoCfg.enabled === 'boolean');
-            const switchSynced = afEnabledValid && cfgEnabledValid;
-
-            state.gapsLoaded = true;
-            if (cfgOK) state.gapsConfig = gapCfg;
-            if (statusOK && autoCfg) state.gapsAutoConfig = autoCfg;
-            state.gapsSwitchStateUnknown = !switchSynced;
-            state.gapsAllItems = buildGapSeasonRows(progData.results || [], afData && Array.isArray(afData.jobs) ? afData.jobs : []);
-
-            const uniqueSeries = new Set(state.gapsAllItems.map(it => it.series_id)).size;
-            const totalEpisodes = state.gapsAllItems.reduce((sum, it) => sum + (Array.isArray(it.episodes) ? it.episodes.length : 0), 0);
-            const waitingCount = state.gapsAllItems.filter(it => it.status === 'waiting_library').length;
-            const noResCount = state.gapsAllItems.filter(it => it.status === 'no_resource').length;
-
-            const setText = (id, v) => { const el = byId(id); if (el) el.textContent = String(v); };
-            setText('sc-gaps-kpi-series', uniqueSeries);
-            setText('sc-gaps-kpi-episodes', totalEpisodes);
-            setText('sc-gaps-kpi-waiting', waitingCount);
-            setText('sc-gaps-kpi-nores', noResCount);
-
-            const tabBadge = byId('sc-gaps-tab-badge');
-            if (tabBadge) {
-                if (uniqueSeries > 0) {
-                    tabBadge.textContent = String(uniqueSeries);
-                    tabBadge.classList.remove('hidden');
-                } else {
-                    tabBadge.classList.add('hidden');
-                }
-            }
-
-            const afSwitch = byId('sc-gaps-autofill-enabled');
-            if (afSwitch && switchSynced) {
-                afSwitch.checked = Boolean(autoCfg.enabled && afData.enabled);
-                afSwitch.indeterminate = false;
-            }
-            if (cfgOK) {
-                const autoScanEl = byId('sc-gaps-cfg-auto-scan');
-                if (autoScanEl) autoScanEl.checked = Boolean(gapCfg.auto_scan_enabled);
-                const scanHrsEl = byId('sc-gaps-cfg-scan-hours');
-                if (scanHrsEl && gapCfg.cache_interval_hours != null) scanHrsEl.value = String(gapCfg.cache_interval_hours);
-                const targetCidEl = byId('sc-gaps-cfg-target-cid');
-                if (targetCidEl) targetCidEl.value = String(gapCfg.cloud115_target_cid || '');
-            }
-            if (statusOK && autoCfg) {
-                const intervalEl = byId('sc-gaps-cfg-interval');
-                if (intervalEl && autoCfg.interval_minutes != null) intervalEl.value = String(autoCfg.interval_minutes);
-                const maxSeriesEl = byId('sc-gaps-cfg-max-series');
-                if (maxSeriesEl && autoCfg.max_series_per_run != null) maxSeriesEl.value = String(autoCfg.max_series_per_run);
-            }
-
-            renderGapsTable();
-            if (opts && opts.toast) {
-                if (!switchSynced) {
-                    notify('warning', '自动补集开关状态刷新失败（当前状态未知）', '共 ' + uniqueSeries + ' 部剧集存在缺集，请稍后重试刷新');
-                } else {
-                    notify('success', '缺集列表已刷新', '共 ' + uniqueSeries + ' 部剧集存在缺集');
-                }
-            }
-            return { ok: true, switchSynced, cfgOK };
-        } catch (err) {
-            state.gapsSwitchStateUnknown = true;
-            if (tbody) tbody.innerHTML = '<tr><td colspan="4" class="text-center py-8 sc-muted">' + escapeHTML(err.message || '加载缺集失败') + '</td></tr>';
-            notify('error', '加载库内缺集失败', err.message);
-            return { ok: false, switchSynced: false, cfgOK: false };
-        }
-    }
-
-    async function loadGapsIgnored() {
-        try {
-            const res = await rawFetch('/api/gaps/ignores');
-            state.gapsIgnoredItems = Array.isArray(res.data) ? res.data : (Array.isArray(res.items) ? res.items : []);
-            renderGapsTable();
-        } catch (err) {
-            notify('error', '加载忽略列表失败', err.message);
-        }
-    }
-
-    function syncGapsPager(page, totalPages, countText, infoText) {
-        if (byId('sc-gaps-count-pill')) byId('sc-gaps-count-pill').textContent = countText;
-        if (byId('sc-gaps-page-info')) byId('sc-gaps-page-info').textContent = infoText;
-        if (byId('sc-gaps-page-prev')) byId('sc-gaps-page-prev').disabled = page <= 1;
-        if (byId('sc-gaps-page-next')) byId('sc-gaps-page-next').disabled = page >= totalPages;
-    }
-
-    function renderGapsTable() {
-        const tbody = byId('sc-gaps-tbody');
-        if (!tbody) return;
-        const kw = String((byId('sc-gaps-filter-q') && byId('sc-gaps-filter-q').value) || '').trim().toLowerCase();
-        const statusFilter = String((byId('sc-gaps-filter-status') && byId('sc-gaps-filter-status').value) || 'all');
-
-        if (statusFilter === 'ignored') {
-            let ignored = state.gapsIgnoredItems.slice();
-            if (kw) {
-                ignored = ignored.filter(it => String(it.series_name || '').toLowerCase().includes(kw) || String(it.series_id || '').toLowerCase().includes(kw));
-            }
-            const total = ignored.length;
-            const totalPages = Math.max(1, Math.ceil(total / state.gapsPageSize));
-            if (state.gapsPage > totalPages) state.gapsPage = totalPages;
-            const start = (state.gapsPage - 1) * state.gapsPageSize;
-            const slice = ignored.slice(start, start + state.gapsPageSize);
-            syncGapsPager(
-                state.gapsPage,
-                totalPages,
-                '已忽略 ' + total + ' 条',
-                '第 ' + state.gapsPage + ' / ' + totalPages + ' 页 · 共 ' + total + ' 条'
-            );
-            if (!slice.length) {
-                tbody.innerHTML = '<tr><td colspan="4" class="text-center py-8 sc-muted">暂无已忽略的缺集记录</td></tr>';
-                return;
-            }
-            tbody.innerHTML = slice.map(it => (
-                '<tr>'
-                + '<td><div class="font-bold text-xs">' + escapeHTML(it.series_name || '未命名剧集') + '</div>'
-                + '<div class="text-xs sc-muted font-mono">' + escapeHTML(it.series_id || '') + '</div></td>'
-                + '<td><span class="sc-ep-preview">' + escapeHTML(it.target || '整剧忽略') + '</span></td>'
-                + '<td><span class="sc-chip sc-chip-neutral">已忽略</span></td>'
-                + '<td class="text-right"><div class="sc-gaps-row-actions">'
-                + '<button type="button" class="ra-act-btn ra-act-btn--emerald" data-sc-gap-action="unignore" data-sc-gap-ignore-id="' + escapeHTML(it.id || it.series_id || '') + '" data-sc-gap-ignore-target="' + escapeHTML(it.target || 'series') + '" data-sc-gap-ignore-type="' + escapeHTML(it.type || 'record') + '" data-sc-gap-series="' + escapeHTML(it.series_id || '') + '" data-sc-gap-title="' + escapeHTML(it.series_name || '') + '">恢复</button>'
-                + '</div></td>'
-                + '</tr>'
-            )).join('');
-            return;
-        }
-
-        let filtered = state.gapsAllItems.slice();
-        if (statusFilter && statusFilter !== 'all') {
-            filtered = filtered.filter(it => it.status === statusFilter);
-        }
-        if (kw) {
-            filtered = filtered.filter(it => (
-                String(it.series_name || '').toLowerCase().includes(kw)
-                || String(it.library_name || '').toLowerCase().includes(kw)
-                || String(it.tmdb_id || '').includes(kw)
-                || String(it.series_id || '').toLowerCase().includes(kw)
-            ));
-        }
-
-        const total = filtered.length;
-        const totalPages = Math.max(1, Math.ceil(total / state.gapsPageSize));
-        if (state.gapsPage > totalPages) state.gapsPage = totalPages;
-        const start = (state.gapsPage - 1) * state.gapsPageSize;
-        const slice = filtered.slice(start, start + state.gapsPageSize);
-
-        syncGapsPager(
-            state.gapsPage,
-            totalPages,
-            '共 ' + total + ' 条',
-            '第 ' + state.gapsPage + ' / ' + totalPages + ' 页 · 共 ' + total + ' 条（每页 ' + state.gapsPageSize + ' 条）'
-        );
-
-        if (!slice.length) {
-            tbody.innerHTML = '<tr><td colspan="4" class="text-center py-8 sc-muted">当前筛选条件下暂无缺集剧集</td></tr>';
-            return;
-        }
-
-        const canPromote = getNavAccess().isAdmin;
-        tbody.innerHTML = slice.map(it => {
-            const st = gapStatusMeta(it.status);
-            const seasonNum = Number.isFinite(Number(it.season)) ? Number(it.season) : 1;
-            const seasonTag = 'S' + String(seasonNum).padStart(2, '0');
-            const isSpecialSeason = seasonNum <= 0;
-            const epText = formatGapEpisodeRanges(it.episodes);
-            const epCount = Array.isArray(it.episodes) ? it.episodes.length : 0;
-            const provName = it.provider ? (RESOURCE_SOURCE_LABELS[it.provider] || it.provider) : '';
-            const cooldownText = it.cooldown_until > 0 ? ('冷却至 ' + formatCooldownUntil(it.cooldown_until)) : '';
-            const metaLine = [it.library_name, it.tmdb_id > 0 ? ('TMDB ' + it.tmdb_id) : ''].filter(Boolean).join(' · ');
-            return '<tr>'
-                + '<td><div class="font-bold text-xs">' + escapeHTML(it.series_name) + ' <span class="sc-chip sc-chip-primary ml-1.5">' + escapeHTML(seasonTag) + '</span></div>'
-                + (metaLine ? '<div class="text-xs sc-muted mt-1">' + escapeHTML(metaLine) + '</div>' : '') + '</td>'
-                + '<td><div class="sc-ep-preview">' + escapeHTML(epText) + '</div>'
-                + '<div class="text-xs sc-muted mt-1">共缺 ' + escapeHTML(epCount) + ' 集</div></td>'
-                + '<td><div class="flex flex-wrap items-center gap-2"><span class="sc-chip ' + st.cls + '">' + escapeHTML(st.label) + '</span>'
-                + (provName ? '<span class="sc-chip sc-chip-neutral">' + escapeHTML(provName) + '</span>' : '')
-                + '</div>'
-                + (cooldownText || it.last_message ? '<div class="text-xs sc-muted mt-1">' + escapeHTML([cooldownText, it.last_message].filter(Boolean).join(' · ')) + '</div>' : '')
-                + '</td>'
-                + '<td class="text-right"><div class="sc-gaps-row-actions">'
-                + '<button type="button" class="ra-act-btn ra-act-btn--solid-blue" data-sc-gap-action="fill" data-sc-gap-series="' + escapeHTML(it.series_id) + '" data-sc-gap-season="' + escapeHTML(seasonNum) + '" data-sc-gap-title="' + escapeHTML(it.series_name) + '">补集</button>'
-                + (canPromote ? (isSpecialSeason
-                    ? '<button type="button" class="ra-act-btn ra-act-btn--violet" data-sc-gap-action="promote" disabled title="特别篇 (S00) 不支持升格为剧集订阅" data-sc-gap-series="' + escapeHTML(it.series_id) + '" data-sc-gap-season="' + escapeHTML(seasonNum) + '" data-sc-gap-tmdb="' + escapeHTML(it.tmdb_id || 0) + '" data-sc-gap-title="' + escapeHTML(it.series_name) + '">不支持升格</button>'
-                    : '<button type="button" class="ra-act-btn ra-act-btn--violet" data-sc-gap-action="promote" data-sc-gap-series="' + escapeHTML(it.series_id) + '" data-sc-gap-season="' + escapeHTML(seasonNum) + '" data-sc-gap-tmdb="' + escapeHTML(it.tmdb_id || 0) + '" data-sc-gap-title="' + escapeHTML(it.series_name) + '">升格订阅</button>') : '')
-                + '<button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-gap-action="ignore" data-sc-gap-series="' + escapeHTML(it.series_id) + '" data-sc-gap-title="' + escapeHTML(it.series_name) + '">忽略</button>'
-                + '</div></td>'
-                + '</tr>';
-        }).join('');
-    }
-
-    async function triggerGapScan() {
-        try {
-            const res = await rawFetch('/api/gaps/scan/start', { method: 'POST', body: {} });
-            notify('success', '缺集扫描已触发', res.message || '正在更新库内缺集清单');
-            await loadGapsTab({ force: true });
-        } catch (err) {
-            notify('error', '触发缺集扫描失败', err.message);
-        }
-    }
-
-    async function triggerGapAutoFillRun() {
-        try {
-            await rawFetch('/api/gaps/auto-fill/run', { method: 'POST', body: { dry_run: false } });
-            notify('success', '已启动一轮缺集补齐', '统一 13 源流水线将在后台巡检并防重转存');
-        } catch (err) {
-            notify('error', '触发补集失败', err.message);
-        }
-    }
-
-    async function fillSingleGapSeries(seriesID, season) {
-        if (!seriesID) return;
-        try {
-            await rawFetch('/api/gaps/auto-fill/run', {
-                method: 'POST',
-                body: { dry_run: false, series_id: seriesID, season: Number(season) || 0 },
-            });
-            notify('success', '已发起单剧补集', '正在通过统一资源源流水线检索缺失集数');
-        } catch (err) {
-            notify('error', '单剧补集启动失败', err.message);
-        }
-    }
-
-    async function promoteGapSeries(seriesID, season, tmdbID, title) {
-        if (!seriesID) return;
-        const seasonNum = Number.isFinite(Number(season)) ? Number(season) : 1;
-        if (!Number.isInteger(seasonNum) || seasonNum <= 0) {
-            notify('warning', '特别篇不支持升格', 'S00 特别篇不支持升格为剧集追更订阅，请选择正季（S01 及以上）');
-            return;
-        }
-        try {
-            const res = await apiFetch('/gaps/' + encodeURIComponent(seriesID) + '/promote', {
-                method: 'POST',
-                body: {
-                    season: seasonNum,
-                },
-            });
-            notify('success', '已升格为高优订阅', res.message || ('「' + (title || seriesID) + '」已加入主海报墙'));
-            if (getNavAccess().hasSubscriptions) loadContents();
-        } catch (err) {
-            notify('error', '升格订阅失败', err.message);
-        }
-    }
-
-    async function ignoreGapSeries(seriesID, seriesName) {
-        if (!seriesID) return;
-        const ok = await confirmAction({
-            type: 'warning',
-            title: '忽略缺集剧集',
-            message: '确认忽略「' + (seriesName || seriesID) + '」的缺集记录吗？（后续可在已忽略筛选中恢复）',
-            confirmText: '确认忽略',
-        });
-        if (!ok) return;
-        try {
-            await rawFetch('/api/gaps/ignore/series', {
-                method: 'POST',
-                body: { series_id: seriesID, series_name: seriesName || '' },
-            });
-            notify('success', '已忽略该剧集', seriesName || seriesID);
-            state.gapsIgnoredItems = [];
-            await loadGapsTab({ force: true });
-        } catch (err) {
-            notify('error', '忽略剧集失败', err.message);
-        }
-    }
-
-    async function unignoreGapItem(id, target, title, type, seriesID) {
-        const ok = await confirmAction({
-            type: 'warning',
-            title: '恢复缺集监控',
-            message: '确认恢复「' + (title || id) + '」的缺集监控吗？',
-            confirmText: '确认恢复',
-        });
-        if (!ok) return;
-        const normType = String(type || 'record').toLowerCase();
-        try {
-            await rawFetch('/api/gaps/unignore', {
-                method: 'POST',
-                body: { id: id, type: normType === 'perfect' ? 'perfect' : (normType || 'record') },
-            });
-            notify('success', '已恢复缺集监控', title || '');
-            await Promise.all([loadGapsIgnored(), loadGapsTab({ force: true })]);
-        } catch (err) {
-            notify('error', '恢复失败', err.message);
-        }
-    }
-
-    async function toggleGapAutoFillEnabled(enabled) {
-        const flag = Boolean(enabled);
-        const nextCfg = Object.assign({}, state.gapsAutoConfig || {}, { enabled: flag });
-        const [cfgRes, toggleRes] = await Promise.allSettled([
-            rawFetch('/api/gaps/auto-fill/config', { method: 'POST', body: nextCfg }),
-            rawFetch('/api/gaps/auto-fill/toggle-all', { method: 'POST', body: { enabled: flag } }),
-        ]);
-        const cfgOK = cfgRes.status === 'fulfilled';
-        const toggleOK = toggleRes.status === 'fulfilled';
-        if (cfgOK && toggleOK) {
-            state.gapsAutoConfig = (cfgRes.value && cfgRes.value.data) || nextCfg;
-            state.gapsSwitchStateUnknown = false;
-            notify('success', flag ? '自动补集已开启' : '自动补集已暂停', '');
-            return;
-        }
-        const errMsgs = [];
-        if (!cfgOK) errMsgs.push((cfgRes.reason && cfgRes.reason.message) || '补集配置写入失败');
-        if (!toggleOK) errMsgs.push((toggleRes.reason && toggleRes.reason.message) || '全量补集开关同步失败');
-        const reloadRes = await loadGapsTab({ force: true });
-        if (reloadRes && reloadRes.switchSynced) {
-            if (cfgOK || toggleOK) {
-                notify('warning', '自动补集状态部分同步失败，已按后端状态刷新', errMsgs.join('；'));
-            } else {
-                notify('error', '切换自动补集失败', errMsgs.join('；'));
-            }
-        } else {
-            notify('warning', '自动补集开关刷新失败，当前状态未知', errMsgs.join('；'));
-        }
-    }
-
-    async function saveGapPolicy() {
-        const targetCID = String((byId('sc-gaps-cfg-target-cid') && byId('sc-gaps-cfg-target-cid').value) || '').trim();
-        if (targetCID !== '' && !/^[1-9]\d*$/.test(targetCID)) {
-            notify('warning', '115 目标目录 CID 格式无效', '请填写正整数 CID 或留空复用默认目录');
-            return;
-        }
-        const parseClampedInt = (raw, fallback, min, max) => {
-            const str = String(raw == null ? '' : raw).trim();
-            const n = str === '' ? NaN : Number(str);
-            const base = Number.isFinite(n) ? Math.trunc(n) : fallback;
-            return Math.min(max, Math.max(min, base));
-        };
-        const autoScan = Boolean(byId('sc-gaps-cfg-auto-scan') && byId('sc-gaps-cfg-auto-scan').checked);
-        const scanHours = parseClampedInt(byId('sc-gaps-cfg-scan-hours') && byId('sc-gaps-cfg-scan-hours').value, 12, 1, 168);
-        const intervalMin = parseClampedInt(byId('sc-gaps-cfg-interval') && byId('sc-gaps-cfg-interval').value, 30, 10, 1440);
-        const maxSeries = parseClampedInt(byId('sc-gaps-cfg-max-series') && byId('sc-gaps-cfg-max-series').value, 10, 1, 50);
-        const preserveSwitchState = Boolean(state.gapsSwitchStateUnknown);
-        const gapCfgBody = {
-            auto_scan_enabled: autoScan,
-            cache_interval_hours: scanHours,
-            cloud115_target_cid: targetCID,
-        };
-
-        if (preserveSwitchState) {
-            const nextAutoCfg = Object.assign({}, state.gapsAutoConfig || {}, {
-                interval_minutes: intervalMin,
-                max_series_per_run: maxSeries,
-            });
-            delete nextAutoCfg.enabled;
-            const [afRes, gapCfgRes] = await Promise.allSettled([
-                rawFetch('/api/gaps/auto-fill/config', { method: 'POST', body: nextAutoCfg }),
-                rawFetch('/api/gaps/config', { method: 'POST', body: gapCfgBody }),
-            ]);
-            const okCount = [afRes, gapCfgRes].filter(r => r.status === 'fulfilled').length;
-            if (okCount === 2) {
-                state.gapsAutoConfig = (afRes.value && afRes.value.data) || nextAutoCfg;
-                notify('warning', '补集策略已保存（未修改未知状态的自动补集开关）', '请刷新缺集列表确认自动补集总开关状态');
-                return;
-            }
-            const errMsgs = [];
-            if (afRes.status === 'rejected') errMsgs.push((afRes.reason && afRes.reason.message) || '补集策略写入失败');
-            if (gapCfgRes.status === 'rejected') errMsgs.push((gapCfgRes.reason && gapCfgRes.reason.message) || '扫描与目录配置写入失败');
-            const reloadRes = await loadGapsTab({ force: true });
-            if (reloadRes && reloadRes.switchSynced) {
-                if (okCount > 0) {
-                    notify('warning', '补集策略部分保存失败，已按后端状态刷新', errMsgs.join('；'));
-                } else {
-                    notify('error', '保存补集策略失败', errMsgs.join('；'));
-                }
-            } else {
-                notify('warning', '补集策略保存失败且状态刷新失败，当前状态未知', errMsgs.join('；'));
-            }
-            return;
-        }
-
-        const enabled = Boolean(byId('sc-gaps-autofill-enabled') && byId('sc-gaps-autofill-enabled').checked);
-        const nextAutoCfg = Object.assign({}, state.gapsAutoConfig || {}, {
-            enabled: enabled,
-            interval_minutes: intervalMin,
-            max_series_per_run: maxSeries,
-        });
-        const [afRes, toggleRes, gapCfgRes] = await Promise.allSettled([
-            rawFetch('/api/gaps/auto-fill/config', { method: 'POST', body: nextAutoCfg }),
-            rawFetch('/api/gaps/auto-fill/toggle-all', { method: 'POST', body: { enabled: enabled } }),
-            rawFetch('/api/gaps/config', {
-                method: 'POST',
-                body: gapCfgBody,
-            }),
-        ]);
-        const okCount = [afRes, toggleRes, gapCfgRes].filter(r => r.status === 'fulfilled').length;
-        if (okCount === 3) {
-            state.gapsAutoConfig = (afRes.value && afRes.value.data) || nextAutoCfg;
-            notify('success', '补集策略已保存', '检索源与优先级继续由【资源源总控】统一驱动');
-            return;
-        }
-        const errMsgs = [];
-        if (afRes.status === 'rejected') errMsgs.push((afRes.reason && afRes.reason.message) || '补集策略写入失败');
-        if (toggleRes.status === 'rejected') errMsgs.push((toggleRes.reason && toggleRes.reason.message) || '补集总开关同步失败');
-        if (gapCfgRes.status === 'rejected') errMsgs.push((gapCfgRes.reason && gapCfgRes.reason.message) || '扫描与目录配置写入失败');
-        const reloadRes = await loadGapsTab({ force: true });
-        if (reloadRes && reloadRes.switchSynced) {
-            if (okCount > 0) {
-                notify('warning', '补集策略部分保存失败，已按后端状态刷新', errMsgs.join('；'));
-            } else {
-                notify('error', '保存补集策略失败', errMsgs.join('；'));
-            }
-        } else {
-            notify('warning', '补集策略保存失败且状态刷新失败，当前状态未知', errMsgs.join('；'));
-        }
-    }
-
     async function init() {
         bindEvents();
         setViewMode(state.viewMode, false);
@@ -5962,22 +5335,16 @@
         if (sortEl) sortEl.value = initialContentFilters.sort;
         syncKPIActiveState();
 
+        if (!access.hasSubscriptions) {
+            return;
+        }
         let initialTab = '';
-        let initialSearch = '';
         try {
             if (searchStr) {
                 const params = new URLSearchParams(searchStr);
                 initialTab = String(params.get('tab') || '').trim().toLowerCase();
-                initialSearch = String(params.get('search') || '').trim();
             }
         } catch (_) {}
-        if (!access.hasSubscriptions) {
-            if (access.hasGaps) {
-                if (initialSearch && byId('sc-gaps-filter-q')) byId('sc-gaps-filter-q').value = initialSearch;
-                switchTab('gaps');
-            }
-            return;
-        }
         let savedTab = '';
         if (!initialTab && !initialContentFilters.hasExplicitContentFilter) {
             try {
@@ -5987,12 +5354,6 @@
             } catch (_) {}
         }
         const targetTab = initialTab || savedTab;
-        if (targetTab === 'gaps') {
-            if (initialSearch && byId('sc-gaps-filter-q')) byId('sc-gaps-filter-q').value = initialSearch;
-            switchTab('gaps');
-            await Promise.all([loadTemplates(), loadAutoRunner()]);
-            return;
-        }
         if (targetTab && (VALID_TABS.has(targetTab) || targetTab === 'mp-import') && targetTab !== 'contents') {
             switchTab(targetTab);
         }
@@ -6110,18 +5471,6 @@
         loadRHSnapshots,
         viewRHSnapshotDetail,
         formatBytesHuman,
-        formatGapEpisodeRanges,
-        loadGapsTab,
-        loadGapsIgnored,
-        renderGapsTable,
-        triggerGapScan,
-        triggerGapAutoFillRun,
-        fillSingleGapSeries,
-        promoteGapSeries,
-        ignoreGapSeries,
-        unignoreGapItem,
-        toggleGapAutoFillEnabled,
-        saveGapPolicy,
         init,
     };
 

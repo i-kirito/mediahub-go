@@ -182,7 +182,12 @@ func (s *Service) CachedGapSummary(ctx context.Context) (GapOverviewSummary, err
 	if s == nil || s.dbReader == nil {
 		return GapOverviewSummary{}, nil
 	}
+	type gapSeasonKey struct {
+		series string
+		season int
+	}
 	blockedSeries := make(map[string]bool)
+	blockedSeasons := make(map[gapSeasonKey]bool)
 	blockedEpisodes := make(map[gapEpisodeKey]bool)
 	if rows, err := s.dbReader.QueryContext(ctx, `SELECT series_id, season_number, episode_number FROM gap_records WHERE status IN (1, 2) AND series_id IS NOT NULL`); err == nil {
 		for rows.Next() {
@@ -191,6 +196,8 @@ func (s *Service) CachedGapSummary(ctx context.Context) (GapOverviewSummary, err
 			if rows.Scan(&sid, &sn, &ep) == nil && sid != "" {
 				if sn < 0 || ep < 0 {
 					blockedSeries[sid] = true
+				} else if ep == 0 {
+					blockedSeasons[gapSeasonKey{sid, sn}] = true
 				} else {
 					blockedEpisodes[gapEpisodeKey{sid, sn, ep}] = true
 				}
@@ -222,13 +229,14 @@ func (s *Service) CachedGapSummary(ctx context.Context) (GapOverviewSummary, err
 		s.fbzCache.mu.Lock()
 		cached := slices.Clone(s.fbzCache.rows)
 		s.fbzCache.mu.Unlock()
+		cached = s.filterFBZExcludedLibraries(ctx, cached)
 		seriesSet := make(map[string]struct{})
 		episodes := 0
 		for _, rec := range cached {
 			if rec.Status != 0 || rec.SeasonNumber < 0 || rec.EpisodeNumber <= 0 || rec.SeriesID == "" {
 				continue
 			}
-			if blockedSeries[rec.SeriesID] || blockedEpisodes[episodeKey(rec)] {
+			if blockedSeries[rec.SeriesID] || blockedSeasons[gapSeasonKey{rec.SeriesID, rec.SeasonNumber}] || blockedEpisodes[episodeKey(rec)] {
 				continue
 			}
 			seriesSet[rec.SeriesID] = struct{}{}
@@ -245,7 +253,7 @@ func (s *Service) CachedGapSummary(ctx context.Context) (GapOverviewSummary, err
 		  AND NOT EXISTS (
 			SELECT 1 FROM gap_records b
 			WHERE b.series_id = g.series_id AND b.status IN (1, 2)
-			  AND (b.season_number < 0 OR b.episode_number < 0)
+			  AND (b.season_number < 0 OR b.episode_number < 0 OR (b.season_number = g.season_number AND b.episode_number = 0))
 		  )
 		  AND NOT EXISTS (
 			SELECT 1 FROM gap_perfect_series p
@@ -265,7 +273,7 @@ func (s *Service) CachedGapSummary(ctx context.Context) (GapOverviewSummary, err
 			  AND NOT EXISTS (
 				SELECT 1 FROM gap_records b
 				WHERE b.series_id = g.series_id AND b.status IN (1, 2)
-				  AND (b.season_number < 0 OR b.episode_number < 0)
+				  AND (b.season_number < 0 OR b.episode_number < 0 OR (b.season_number = g.season_number AND b.episode_number = 0))
 			  )
 			  AND NOT EXISTS (
 				SELECT 1 FROM gap_perfect_series p
@@ -298,7 +306,7 @@ func (s *Service) CachedGapSummary(ctx context.Context) (GapOverviewSummary, err
 				if int(st) != 0 || int(sn) < 0 || int(ep) <= 0 {
 					continue
 				}
-				if blockedEpisodes[gapEpisodeKey{sid, int(sn), int(ep)}] {
+				if blockedSeasons[gapSeasonKey{sid, int(sn)}] || blockedEpisodes[gapEpisodeKey{sid, int(sn), int(ep)}] {
 					continue
 				}
 				count++
@@ -478,7 +486,7 @@ func (s *Service) writeGapAutoFillStates(ctx context.Context, tx *sql.Tx, states
 			var blocked bool
 			err := tx.QueryRowContext(ctx, `SELECT EXISTS (
     SELECT 1 FROM gap_records WHERE series_id=? AND status IN (1,2)
-     AND ((season_number=? AND episode_number=?) OR season_number<0 OR episode_number<0)
+     AND ((season_number=? AND (episode_number=? OR episode_number=0)) OR season_number<0 OR episode_number<0)
     UNION ALL SELECT 1 FROM gap_perfect_series WHERE series_id=?
    )`, k.series, k.season, k.episode, k.series).Scan(&blocked)
 			if err != nil {

@@ -33,32 +33,50 @@ func (id *FBZID) UnmarshalJSON(raw []byte) error {
 }
 
 type FBZMissingLibrary struct {
-	ID          FBZID  `json:"id"`
-	LibraryID   FBZID  `json:"libraryId"`
-	Name        string `json:"name"`
-	LibraryName string `json:"libraryName"`
+	ID                  FBZID  `json:"id,omitempty"`
+	LibraryID           FBZID  `json:"libraryId,omitempty"`
+	Name                string `json:"name,omitempty"`
+	LibraryName         string `json:"libraryName,omitempty"`
+	LibraryType         string `json:"libraryType,omitempty"`
+	MissingCount        int    `json:"missingCount,omitempty"`
+	UnairedCount        int    `json:"unairedCount,omitempty"`
+	IgnoredCount        int    `json:"ignoredCount,omitempty"`
+	GraceCount          int    `json:"graceCount,omitempty"`
+	PendingCount        int    `json:"pendingCount,omitempty"`
+	MissingSeasonCount  int    `json:"missingSeasonCount,omitempty"`
+	AffectedSeriesCount int    `json:"affectedSeriesCount,omitempty"`
+	TotalSeriesCount    int    `json:"totalSeriesCount,omitempty"`
+	LastDetectedAt      string `json:"lastDetectedAt,omitempty"`
 }
 
 type FBZMissingSummary struct {
 	TotalMissing        int                 `json:"totalMissing"`
 	TotalUnaired        int                 `json:"totalUnaired"`
 	TotalIgnored        int                 `json:"totalIgnored"`
+	TotalGrace          int                 `json:"totalGrace,omitempty"`
+	TotalPending        int                 `json:"totalPending,omitempty"`
+	TotalMissingSeason  int                 `json:"totalMissingSeason,omitempty"`
 	AffectedSeriesCount int                 `json:"affectedSeriesCount"`
 	Libraries           []FBZMissingLibrary `json:"libraries"`
 }
 
 type FBZMissingEpisode struct {
+	ID              FBZID  `json:"id,omitempty"`
 	SeriesID        FBZID  `json:"seriesId"`
 	SeriesPosterTag string `json:"seriesPosterTag"`
 	SeriesTitle     string `json:"seriesTitle"`
 	Season          int    `json:"seasonNumber"`
 	Episode         int    `json:"episodeNumber"`
-	Title           string `json:"episodeTitle"`
+	EpisodeName     string `json:"episodeName,omitempty"`
+	Title           string `json:"episodeTitle,omitempty"`
 	AirDate         string `json:"airDate"`
 	Status          string `json:"status"`
 	TMDBID          FBZID  `json:"tmdbId"`
 	LibraryID       FBZID  `json:"libraryId"`
 	LibraryName     string `json:"libraryName"`
+	DetectedAt      string `json:"detectedAt,omitempty"`
+	IgnoredAt       string `json:"ignoredAt,omitempty"`
+	DetectionMode   string `json:"detectionMode,omitempty"`
 }
 
 type FBZMissingPage struct {
@@ -86,7 +104,10 @@ func (c *HTTPClient) FBZMissingSummary(ctx context.Context) (FBZMissingSummary, 
 
 func (c *HTTPClient) FBZMissingPage(ctx context.Context, cursor string) (FBZMissingPage, error) {
 	var page FBZMissingPage
-	query := url.Values{"limit": {"200"}}
+	query := url.Values{
+		"status": {"missing"},
+		"limit":  {"200"},
+	}
 	if cursor != "" {
 		query.Set("cursor", cursor)
 	}
@@ -101,6 +122,16 @@ func (c *HTTPClient) FBZMissingPage(ctx context.Context, cursor string) (FBZMiss
 		page.Items = page.Episodes
 	}
 	return page, nil
+}
+
+// FBZTriggerMissingScan explicitly triggers an upstream FBZ native missing-episode scan.
+func (c *HTTPClient) FBZTriggerMissingScan(ctx context.Context) error {
+	if !c.Configured() {
+		return errors.New("请配置 EMBY_HOST 和 EMBY_API_KEY 后使用 FBZ 原生缺集")
+	}
+	root := c.fbzNoRedirect(strings.TrimSuffix(c.baseURL, "/emby"))
+	_, err := root.doRaw(ctx, http.MethodPost, "/api/admin/missing-episodes/scan", nil, map[string]any{}, true)
+	return err
 }
 
 func (c *HTTPClient) fbzMissingRequest(ctx context.Context, suffix string, query url.Values) ([]byte, error) {

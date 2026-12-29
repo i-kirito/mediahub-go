@@ -158,7 +158,7 @@ func TestCompatSystemSearchEndpoints(t *testing.T) {
 		t.Fatalf("expected media match for Inception, got empty")
 	}
 
-	// Global search resolves 工单大厅 to standalone /requests_admin and 缺集 to /subscriptions?tab=gaps
+	// Global search resolves 工单大厅 to standalone /requests_admin and 缺集 to standalone /gaps
 	rr = doReq(t, h, http.MethodGet, "/api/global-search?q=工单大厅", nil)
 	m = assertStatusSuccess(t, rr, "global-search-requests-admin")
 	reqPages := m["data"].(map[string]any)["pages"].([]any)
@@ -182,12 +182,15 @@ func TestCompatSystemSearchEndpoints(t *testing.T) {
 	foundGapPage := false
 	for _, item := range gapPages {
 		pm := item.(map[string]any)
-		if pm["path"] == "/subscriptions?tab=gaps" {
+		if pm["path"] == "/gaps" {
 			foundGapPage = true
+		}
+		if pm["path"] == "/subscriptions?tab=gaps" {
+			t.Fatalf("global search must not return retired /subscriptions?tab=gaps path: %v", pm)
 		}
 	}
 	if !foundGapPage {
-		t.Fatalf("expected global search for 缺集 to include /subscriptions?tab=gaps, got %v", gapPages)
+		t.Fatalf("expected global search for 缺集 to include /gaps, got %v", gapPages)
 	}
 
 	// GET /api/library/search
