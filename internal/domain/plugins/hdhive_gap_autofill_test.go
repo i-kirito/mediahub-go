@@ -229,3 +229,111 @@ func TestHDHiveInsufficientPointsCooldownAllowsFreeAndClearsOnCheckin(t *testing
 		t.Fatalf("paid unlock after checkin failed: res=%v err=%v calls=%d", res, err, hive.unlockCalls.Load())
 	}
 }
+
+func TestP1_1_TransferHDHiveSubscriptionMaxCreditZeroAndAlreadyUnlocked(t *testing.T) {
+	ctx := context.Background()
+	mgr := openTestDB(t)
+	hive := &pointsLimitedHDHive{failPaid: false}
+	drive := &fakeCloud115{}
+	s := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithHDHiveClient(hive),
+		WithCloud115Client(drive),
+	)
+	if err := s.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for id, cfg := range map[string]map[string]any{
+		"cloud115": {"dry_run": false, "target_cid": "123"},
+		"hdhive":   {"dry_run": false, "unlock_points_limit": 0, "unlock_rate_count": 20},
+	} {
+		if _, err := s.SavePluginConfig(ctx, id, cfg, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. max_credit == 0 allows known 0-point free items (auto & manual).
+	res, err := s.TransferHDHiveSubscription(ctx, map[string]any{
+		"slug": "free-auto", "title": "Free Auto", "unlock_points": 0, "unlock_points_known": true,
+	}, "123", 0, true)
+	if err != nil || res["transferred"] != true || hive.unlockCalls.Load() != 1 {
+		t.Fatalf("max_credit=0 should allow known 0-point free item in auto mode: res=%v err=%v calls=%d", res, err, hive.unlockCalls.Load())
+	}
+	res, err = s.TransferHDHiveSubscription(ctx, map[string]any{
+		"slug": "free-manual", "title": "Free Manual", "unlock_points": 0, "unlock_points_known": true,
+	}, "123", 0, false)
+	if err != nil || res["transferred"] != true || hive.unlockCalls.Load() != 2 {
+		t.Fatalf("max_credit=0 should allow known 0-point free item in manual mode: res=%v err=%v calls=%d", res, err, hive.unlockCalls.Load())
+	}
+
+	// 2. max_credit == 0 rejects points >= 1, unknown points, and negative max_credit with PointsExceeded.
+	for _, tc := range []struct {
+		name      string
+		row       map[string]any
+		maxCredit int
+		automatic bool
+	}{
+		{
+			name:      "paid_1_auto",
+			row:       map[string]any{"slug": "paid-1", "title": "Paid 1", "unlock_points": 1, "unlock_points_known": true},
+			maxCredit: 0,
+			automatic: true,
+		},
+		{
+			name:      "paid_1_manual_locked",
+			row:       map[string]any{"slug": "paid-1-m", "title": "Paid 1 M", "unlock_points": 1, "unlock_points_known": true, "is_unlocked": false},
+			maxCredit: 0,
+			automatic: false,
+		},
+		{
+			name:      "unknown_points_flag",
+			row:       map[string]any{"slug": "unk-flag", "title": "Unknown", "unlock_points": 0, "unlock_points_known": false},
+			maxCredit: 0,
+			automatic: true,
+		},
+		{
+			name:      "missing_points",
+			row:       map[string]any{"slug": "unk-missing", "title": "Missing"},
+			maxCredit: 0,
+			automatic: true,
+		},
+		{
+			name:      "negative_max_credit",
+			row:       map[string]any{"slug": "neg-cap", "title": "Neg Cap", "unlock_points": 0, "unlock_points_known": true},
+			maxCredit: -1,
+			automatic: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := hive.unlockCalls.Load()
+			if _, err := s.TransferHDHiveSubscription(ctx, tc.row, "123", tc.maxCredit, tc.automatic); !errors.Is(err, resources.PointsExceeded) {
+				t.Fatalf("expected PointsExceeded, got %v", err)
+			}
+			if hive.unlockCalls.Load() != before {
+				t.Fatalf("rejected candidate must not call Unlock: before=%d after=%d", before, hive.unlockCalls.Load())
+			}
+		})
+	}
+
+	// 3. Auto transfer with max_credit == 0 must STILL reject is_unlocked=true without direct link if points > 0.
+	before := hive.unlockCalls.Load()
+	if _, err := s.TransferHDHiveSubscription(ctx, map[string]any{
+		"slug": "already-unlocked", "title": "Already Unlocked", "unlock_points": 5, "unlock_points_known": true, "is_unlocked": true,
+	}, "123", 0, true); !errors.Is(err, resources.PointsExceeded) || hive.unlockCalls.Load() != before {
+		t.Fatalf("auto transfer with max_credit=0 must not unlock paid is_unlocked item: err=%v calls=%d/%d", err, hive.unlockCalls.Load(), before)
+	}
+
+	// 4. Manual/non-auto transfer handles is_unlocked=true without deducting credits even under max_credit=0 & unlock_points_limit=0.
+	res, err = s.TransferHDHiveSubscription(ctx, map[string]any{
+		"slug": "already-unlocked", "title": "Already Unlocked", "unlock_points": 5, "unlock_points_known": true, "is_unlocked": true,
+	}, "123", 0, false)
+	if err != nil || res["transferred"] != true || hive.unlockCalls.Load() != before+1 {
+		t.Fatalf("manual transfer of already-unlocked item failed: res=%v err=%v calls=%d", res, err, hive.unlockCalls.Load())
+	}
+	var spentPoints int
+	if err := mgr.MediaHub.Reader.QueryRowContext(ctx,
+		`SELECT points_cost FROM hdhive_unlock_history WHERE slug = 'already-unlocked' AND status = 'unlocked' ORDER BY id DESC LIMIT 1`,
+	).Scan(&spentPoints); err != nil || spentPoints != 0 {
+		t.Fatalf("expected 0 credits deducted for already-unlocked item, got points=%d err=%v", spentPoints, err)
+	}
+}

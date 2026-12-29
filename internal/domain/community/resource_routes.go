@@ -49,7 +49,7 @@ func (s *Service) MarkRequestWaitingLibrary(ctx context.Context, tmdbID int64, s
 	return s.markRequestWaitingLibrary(ctx, tmdbID, season, true)
 }
 
-func (s *Service) markRequestWaitingLibrary(ctx context.Context, tmdbID int64, season int, includeManual bool) error {
+func (s *Service) markRequestWaitingLibrary(ctx context.Context, tmdbID int64, season int, includeUnapproved bool) error {
 	if s == nil || s.store == nil || tmdbID <= 0 {
 		return nil
 	}
@@ -61,7 +61,7 @@ func (s *Service) markRequestWaitingLibrary(ctx context.Context, tmdbID int64, s
 		s.store.memMu.Lock()
 		defer s.store.memMu.Unlock()
 		for _, rec := range s.store.memRequests {
-			if rec.TMDBID == tmdbID && rec.Season == season && (rec.Status == RequestStatusPending || rec.Status == RequestStatusApproved || includeManual && rec.Status == 4) {
+			if rec.TMDBID == tmdbID && rec.Season == season && (rec.Status == RequestStatusApproved || includeUnapproved && (rec.Status == RequestStatusPending || rec.Status == 4)) {
 				rec.Status = 7
 				rec.StatusLabel = RequestStatusLabel(7)
 				rec.UpdatedAt = nowStr
@@ -71,8 +71,8 @@ func (s *Service) markRequestWaitingLibrary(ctx context.Context, tmdbID int64, s
 	}
 	s.store.writeMu.Lock()
 	res, err := s.store.writer.ExecContext(ctx,
-		`UPDATE media_requests SET status = 7, updated_at = ? WHERE tmdb_id = ? AND season = ? AND (status IN (0, 1) OR (? AND status = 4))`,
-		nowStr, tmdbID, season, includeManual,
+		`UPDATE media_requests SET status = 7, updated_at = ? WHERE tmdb_id = ? AND season = ? AND (status = 1 OR (? AND status IN (0, 4)))`,
+		nowStr, tmdbID, season, includeUnapproved,
 	)
 	s.store.writeMu.Unlock()
 	if err != nil {

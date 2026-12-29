@@ -101,14 +101,14 @@ func (s *Service) checkGapUnlockRate(ctx context.Context) error {
 
 // TransferHDHiveGap transfers only a worker-vetted candidate and requires an explicit 115 receipt.
 func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (map[string]any, error) {
-	return s.transferHDHiveGap(ctx, row, "", nil)
+	return s.transferHDHiveGap(ctx, row, "", nil, true)
 }
 
-func (s *Service) TransferHDHiveSubscription(ctx context.Context, row map[string]any, targetCID string, maxCredit int) (map[string]any, error) {
-	return s.transferHDHiveGap(ctx, row, targetCID, &maxCredit)
+func (s *Service) TransferHDHiveSubscription(ctx context.Context, row map[string]any, targetCID string, maxCredit int, automatic bool) (map[string]any, error) {
+	return s.transferHDHiveGap(ctx, row, targetCID, &maxCredit, automatic)
 }
 
-func (s *Service) transferHDHiveGap(ctx context.Context, row map[string]any, targetCID string, maxCredit *int) (map[string]any, error) {
+func (s *Service) transferHDHiveGap(ctx context.Context, row map[string]any, targetCID string, maxCredit *int, automatic bool) (map[string]any, error) {
 	s.gapUnlockMu.Lock()
 	defer s.gapUnlockMu.Unlock()
 	if s.HDHiveGapDryRun(ctx) {
@@ -150,9 +150,10 @@ func (s *Service) transferHDHiveGap(ctx context.Context, row map[string]any, tar
 		}
 	}
 	share := symediaHDHive115Share(row)
-	if share == nil && maxCredit != nil {
+	alreadyUnlocked := !automatic && row["is_unlocked"] == true
+	if share == nil && maxCredit != nil && !alreadyUnlocked {
 		points, known := symediaHDHiveUnlockCost(row)
-		if *maxCredit == 0 || !known || points < 0 || points > *maxCredit {
+		if *maxCredit < 0 || !known || points < 0 || points > *maxCredit {
 			return nil, resources.PointsExceeded
 		}
 	}
@@ -175,12 +176,14 @@ func (s *Service) transferHDHiveGap(ctx context.Context, row map[string]any, tar
 			return res, ingErr
 		}
 	} else if share == nil {
-		points, known := symediaHDHiveUnlockCost(row)
-		if !s.gapUnlockPointsAllowed(ctx, known, points) {
-			return nil, resources.PointsExceeded
-		}
-		if s.hdhivePaidUnlockBlocked() && !(known && points == 0) {
-			return nil, resources.ErrHDHiveInsufficientPoints
+		if !alreadyUnlocked {
+			points, known := symediaHDHiveUnlockCost(row)
+			if !s.gapUnlockPointsAllowed(ctx, known, points) {
+				return nil, resources.PointsExceeded
+			}
+			if s.hdhivePaidUnlockBlocked() && !(known && points == 0) {
+				return nil, resources.ErrHDHiveInsufficientPoints
+			}
 		}
 		if err = s.checkGapUnlockRate(ctx); err != nil {
 			return nil, err

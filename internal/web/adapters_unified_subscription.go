@@ -334,12 +334,18 @@ func (p unifiedSubscriptionAdapter) target(ctx context.Context, sub subscription
 	if path := strings.TrimSpace(sub.SaveDirOverride); path != "" {
 		return p.plugins.ResolveCloud115PathCID(ctx, path)
 	}
+	isTV := strings.EqualFold(strings.TrimSpace(sub.MediaType), "tv")
 	var gapCID, requestCID string
-	gapErr := p.db.QueryRowContext(ctx, "SELECT value FROM gap_config WHERE key = 'cloud115_target_cid'").Scan(&gapCID)
-	requestErr := p.db.QueryRowContext(ctx, "SELECT COALESCE(json_extract(config, '$.target_cid'), '') FROM request_auto_settings WHERE id = 1").Scan(&requestCID)
-	for _, err := range []error{gapErr, requestErr} {
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return "", "", err
+	if p.db != nil {
+		var gapErr error
+		if isTV {
+			gapErr = p.db.QueryRowContext(ctx, "SELECT value FROM gap_config WHERE key = 'cloud115_target_cid'").Scan(&gapCID)
+		}
+		requestErr := p.db.QueryRowContext(ctx, "SELECT COALESCE(json_extract(config, '$.target_cid'), '') FROM request_auto_settings WHERE id = 1").Scan(&requestCID)
+		for _, err := range []error{gapErr, requestErr} {
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return "", "", err
+			}
 		}
 	}
 	gapCID, requestCID = strings.TrimSpace(gapCID), strings.TrimSpace(requestCID)
@@ -350,25 +356,43 @@ func (p unifiedSubscriptionAdapter) target(ctx context.Context, sub subscription
 		requestCID = ""
 	}
 	cid := firstNonEmptyStr(gapCID, requestCID)
+	fromGapCID := gapCID != ""
 	if sub.SourceTag == "request" {
 		cid = firstNonEmptyStr(requestCID, gapCID)
+		fromGapCID = requestCID == "" && gapCID != ""
 	}
+	var path string
 	if cid != "" && cid != "0" {
 		if _, err := strconv.ParseUint(cid, 10, 64); err != nil {
 			return "", "", errors.New("配置的 115 转存目录 CID 无效")
 		}
-		return cid, "115 CID " + cid, nil
+		path = "115 CID " + cid
+	} else {
+		var err error
+		cid, path, err = p.plugins.Cloud115CallbackTarget(ctx, offline)
+		if err != nil || cid == "" || cid == "0" {
+			cid, path, err = p.plugins.Cloud115CallbackTarget(ctx, false)
+		}
+		if err != nil || cid == "" || cid == "0" {
+			return "", "", errors.New("未配置有效的 115 转存目录")
+		}
+		path = firstNonEmptyStr(path, "115 CID "+cid)
 	}
-	cid, path, err := p.plugins.Cloud115CallbackTarget(ctx, offline)
-	if err != nil || cid == "" || cid == "0" {
-		cid, path, err = p.plugins.Cloud115CallbackTarget(ctx, false)
+	if !fromGapCID {
+		if categoryCID, name := p.plugins.ResolveCloud115CategoryCID(ctx, cid, sub.MediaType); name != "" {
+			cid = categoryCID
+			path = path + " / " + name
+		}
 	}
-	if err != nil || cid == "" || cid == "0" {
-		return "", "", errors.New("未配置有效的 115 转存目录")
-	}
-	path = firstNonEmptyStr(path, "115 CID "+cid)
-	if categoryCID, name := p.plugins.ResolveCloud115CategoryCID(ctx, cid, sub.MediaType); name != "" {
-		return categoryCID, path + " / " + name, nil
+	if sub.TMDBID > 0 && strings.TrimSpace(sub.Title) != "" {
+		year := ""
+		if sub.Year > 0 {
+			year = strconv.Itoa(sub.Year)
+		}
+		if tmdbCID, folder := p.plugins.ResolveCloud115TMDBFolderCID(ctx, cid, sub.Title, year, sub.TMDBID); folder != "" {
+			cid = tmdbCID
+			path = path + " / " + folder
+		}
 	}
 	return cid, path, nil
 }
@@ -407,14 +431,24 @@ func (p unifiedSubscriptionAdapter) send(ctx context.Context, req subscription.T
 		return p.plugins.TransferCloud115Link(ctx, shareReq)
 	}
 	if c.Provider == resources.HDHive {
-		row := make(map[string]any, len(c.ProviderData)+8)
+		row := make(map[string]any, len(c.ProviderData)+9)
 		for k, v := range c.ProviderData {
 			row[k] = v
 		}
+		year := ""
+		if sub.Year > 0 {
+			year = strconv.Itoa(sub.Year)
+		}
 		row["slug"], row["title"], row["media_title"] = c.Slug, c.Title, sub.Title
-		row["media_type"], row["tmdb_id"], row["year"] = sub.MediaType, sub.TMDBID, strconv.Itoa(sub.Year)
+		row["media_type"], row["tmdb_id"], row["year"] = sub.MediaType, sub.TMDBID, year
 		row["target_season"], row["target_episodes"] = sub.Season, c.Episodes
-		return p.plugins.TransferHDHiveSubscription(ctx, row, cid, src.MaxCredit)
+		if c.IsUnlocked {
+			row["is_unlocked"] = true
+		}
+		if _, hasPoints := row["unlock_points"]; !hasPoints && c.UnlockPoints > 0 {
+			row["unlock_points"] = c.UnlockPoints
+		}
+		return p.plugins.TransferHDHiveSubscription(ctx, row, cid, src.MaxCredit, req.Automatic)
 	}
 	return nil, resources.ErrTransferNotStarted
 }

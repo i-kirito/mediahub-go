@@ -667,6 +667,10 @@ func (s *Service) AIAssist(ctx context.Context, req AIAssistRequest) (*AIAssistR
 }
 
 func (s *Service) UpdateRequestStatus(ctx context.Context, rawID string, input UpdateRequestStatusInput) (*MediaRequest, error) {
+	return s.updateRequestStatus(ctx, rawID, input, true)
+}
+
+func (s *Service) updateRequestStatus(ctx context.Context, rawID string, input UpdateRequestStatusInput, syncSubscription bool) (*MediaRequest, error) {
 	status, ok := parseRequestStatus(input.Status)
 	if !ok {
 		return nil, fmt.Errorf("%w: invalid request status", ErrInvalidArgument)
@@ -675,7 +679,7 @@ func (s *Service) UpdateRequestStatus(ctx context.Context, rawID string, input U
 	if err != nil {
 		return nil, err
 	}
-	if status == RequestStatusApproved || status == RequestStatusRejected || status == 4 {
+	if syncSubscription && (status == RequestStatusPending || status == RequestStatusApproved || status == RequestStatusCompleted || status == RequestStatusRejected || status == 4) {
 		if err := s.bridgePortalApproval(ctx, *updated); err != nil {
 			return updated, err
 		}

@@ -32,7 +32,7 @@ func (s *Service) bridgeFBZApproval(ctx context.Context, st fbzRequestState) err
 		return nil
 	}
 	ref := "fbz:" + st.FBZRequestID
-	if st.FBZStatus == "rejected" || st.FBZStatus == "cancelled" || fbzSubscriptionIsolated(st) {
+	if st.FBZStatus == "pending" || st.FBZStatus == "rejected" || st.FBZStatus == "cancelled" || fbzSubscriptionIsolated(st) {
 		return s.subscriptionRequests.CancelRequestSubscription(ctx, ref)
 	}
 	if st.FBZStatus != "approved" && st.FBZStatus != "processing" || st.AdminIntent == "rejected" {
@@ -85,7 +85,7 @@ func (s *Service) bridgePortalApproval(ctx context.Context, req MediaRequest) er
 	if s.subscriptionRequests == nil || !s.store.hasSQL() || req.ID <= 0 {
 		return nil
 	}
-	if req.Status == 4 {
+	if req.Status == 4 || req.Status == RequestStatusPending || req.Status == RequestStatusCompleted {
 		return s.cancelManualSubscriptionLinks(ctx, req)
 	}
 	var native bool
@@ -188,12 +188,20 @@ func (s *Service) BridgeExistingSubscriptionRequests(ctx context.Context) error 
 	return nil
 }
 
-// Remove links persisted before the manual-isolation rules were applied.
+// Remove links persisted before the manual-isolation rules were applied or
+// whose backing portal/FBZ request was deleted, reset, or cancelled.
 func (s *Service) cancelIsolatedSubscriptionLinks(ctx context.Context) error {
-	rows, err := s.store.reader.QueryContext(ctx, `SELECT DISTINCT external_ref FROM subscription_request_links
-		WHERE external_ref IN (SELECT 'portal:' || rowid FROM media_requests WHERE status = 4)
-		   OR external_ref IN (SELECT 'fbz:' || fbz_request_id FROM fbz_request_sync_state
-			WHERE local_status = 'manual_required' OR NOT `+fbzAutomaticTicket+`) `)
+	rows, err := s.store.reader.QueryContext(ctx, `SELECT DISTINCT l.external_ref FROM subscription_request_links l
+		WHERE l.external_ref IN (SELECT 'portal:' || rowid FROM media_requests WHERE status = 4)
+		   OR l.external_ref IN (SELECT 'fbz:' || fbz_request_id FROM fbz_request_sync_state
+			WHERE local_status = 'manual_required' OR NOT `+fbzAutomaticTicket+`)
+		   OR (l.fulfilled = 0 AND l.external_ref LIKE 'portal:%' AND NOT EXISTS (
+			SELECT 1 FROM media_requests m WHERE 'portal:' || m.rowid = l.external_ref AND m.status IN (1, 7, 8)
+		   ))
+		   OR (l.fulfilled = 0 AND l.external_ref LIKE 'fbz:%' AND (
+			NOT EXISTS (SELECT 1 FROM fbz_request_sync_state f WHERE 'fbz:' || f.fbz_request_id = l.external_ref)
+			OR EXISTS (SELECT 1 FROM fbz_request_sync_state f WHERE 'fbz:' || f.fbz_request_id = l.external_ref AND f.fbz_status IN ('pending', 'rejected', 'cancelled'))
+		   ))`)
 	if err != nil {
 		return err
 	}
@@ -268,7 +276,7 @@ func (s *Service) FulfillSubscriptionRequest(ctx context.Context, ref string) er
 		return err
 	}
 	if status != RequestStatusCompleted {
-		if _, err := s.UpdateRequestStatus(ctx, idRaw, UpdateRequestStatusInput{Status: RequestStatusCompleted, AssigneeName: "订阅中心入库核销"}); err != nil {
+		if _, err := s.updateRequestStatus(ctx, idRaw, UpdateRequestStatusInput{Status: RequestStatusCompleted, AssigneeName: "订阅中心入库核销"}, false); err != nil {
 			return err
 		}
 	}

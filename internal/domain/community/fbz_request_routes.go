@@ -284,6 +284,11 @@ func (s *Service) adminUpdateRequestStatus(ctx context.Context, rawID string, in
 				if err := s.convergeFBZTerminalState(ctx, st, liveReq); err != nil {
 					return nil, fmt.Errorf("%w: %v", errFBZMirror, err)
 				}
+				if s.subscriptionRequests != nil && (liveReq.Status == "rejected" || liveReq.Status == "cancelled" || status == RequestStatusCompleted) {
+					if err := s.subscriptionRequests.CancelRequestSubscription(ctx, "fbz:"+st.FBZRequestID); err != nil {
+						return nil, err
+					}
+				}
 				run.Synced++
 				continue
 			}
@@ -357,7 +362,11 @@ func (s *Service) adminUpdateRequestStatus(ctx context.Context, rawID string, in
 		if err := s.saveFBZResult(ctx, st); err != nil {
 			return nil, fmt.Errorf("%w: %v", errFBZMirror, err)
 		}
-		if err := s.bridgeFBZApproval(ctx, *st); err != nil {
+		if status == RequestStatusCompleted && s.subscriptionRequests != nil {
+			if err := s.subscriptionRequests.CancelRequestSubscription(ctx, "fbz:"+st.FBZRequestID); err != nil {
+				return nil, err
+			}
+		} else if err := s.bridgeFBZApproval(ctx, *st); err != nil {
 			return nil, err
 		}
 		run.Synced++
