@@ -6,6 +6,7 @@ package web
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -170,6 +171,10 @@ func (a *TMDBSeasonCounterAdapter) SeasonEpisodeCounts(ctx context.Context, tmdb
 // TVSeasonProgress fetches TMDB series status + season episode air-date metadata
 // for ongoing-series follow tracking.
 func (a *TMDBSeasonCounterAdapter) TVSeasonProgress(ctx context.Context, tmdbID int64, season int) (*community.TVSeasonProgress, error) {
+	return a.tvSeasonProgress(ctx, tmdbID, season, false)
+}
+
+func (a *TMDBSeasonCounterAdapter) tvSeasonProgress(ctx context.Context, tmdbID int64, season int, strict bool) (*community.TVSeasonProgress, error) {
 	if a == nil || a.client == nil || !a.client.Configured() || tmdbID <= 0 {
 		return nil, nil
 	}
@@ -196,6 +201,14 @@ func (a *TMDBSeasonCounterAdapter) TVSeasonProgress(ctx context.Context, tmdbID 
 		IsEnded:       isEnded,
 	}
 	sd, sErr := a.client.GetTVSeason(ctx, int(tmdbID), season)
+	if strict {
+		if sErr != nil {
+			return nil, fmt.Errorf("查询 TMDB 季集详情：%w", sErr)
+		}
+		if sd == nil || len(sd.Episodes) == 0 {
+			return nil, fmt.Errorf("TMDB 未返回第 %d 季的集数详情", season)
+		}
+	}
 	if sErr == nil && sd != nil && len(sd.Episodes) > 0 {
 		if len(sd.Episodes) > out.TotalEpisodes {
 			out.TotalEpisodes = len(sd.Episodes)

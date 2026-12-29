@@ -528,7 +528,7 @@ func gapAirDate(raw string) time.Time {
 func gapManualMark(marks []GapTransferMark, row GapRecord) bool {
 	for _, m := range marks {
 		switch m.Status {
-		case "marked", "transferred", "submitted", "waiting", "aiying_pending", "autofill_tg_pending":
+		case "marked", "transferred", "submitted", "waiting", "aiying_pending", "autofill_tg_pending", "subscription_pending", "subscription_waiting":
 		default:
 			continue
 		}

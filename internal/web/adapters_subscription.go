@@ -15,6 +15,7 @@ import (
 	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/domain/subscription"
 	"mediahub-go/internal/gateway/cloud115"
+	"mediahub-go/internal/gateway/emby"
 	"mediahub-go/internal/gateway/tmdb"
 )
 
@@ -26,6 +27,14 @@ type SubscriptionLibraryAdapter struct {
 // NewSubscriptionLibraryAdapter creates an Emby/FBZ in-library checker for Subscription Center.
 func NewSubscriptionLibraryAdapter(emby *EmbyCommunityAdapter) *SubscriptionLibraryAdapter {
 	return &SubscriptionLibraryAdapter{emby: emby}
+}
+
+func (a *SubscriptionLibraryAdapter) MovieInLibrary(ctx context.Context, tmdbID int64) (bool, error) {
+	if a == nil || a.emby == nil || a.emby.client == nil || !a.emby.client.Configured() {
+		return false, emby.ErrNotConfigured
+	}
+	exists, _, err := a.IsInLibrary(ctx, "movie", tmdbID, 0)
+	return exists, err
 }
 
 func (a *SubscriptionLibraryAdapter) IsInLibrary(ctx context.Context, mediaType string, tmdbID int64, season int) (bool, string, error) {
@@ -327,6 +336,34 @@ func (l *ResourceHubCloud115Lister) ListTargetFiles(ctx context.Context, targetC
 			PickCode: e.PickCode,
 			IsDir:    e.IsDir,
 		})
+	}
+	return out, nil
+}
+
+func (l *ResourceHubCloud115Lister) ListOfflineTasks(ctx context.Context) ([]resourcehub.OfflineTaskEntry, error) {
+	if l == nil {
+		return nil, nil
+	}
+	client, ok := l.client.(interface {
+		ListOfflineTasks(context.Context, int) ([]cloud115.OfflineTask, error)
+	})
+	if !ok || !l.client.Configured() {
+		return nil, nil
+	}
+	var out []resourcehub.OfflineTaskEntry
+	for page := 1; page <= 3; page++ {
+		items, err := client.ListOfflineTasks(ctx, page)
+		if err != nil {
+			return nil, err
+		}
+		if len(items) == 0 {
+			break
+		}
+		for _, row := range items {
+			out = append(out, resourcehub.OfflineTaskEntry{
+				InfoHash: row.InfoHash, Name: row.Name, URL: row.URL, Status: row.Status, Percent: row.PercentDone, FileID: row.FileID,
+			})
+		}
 	}
 	return out, nil
 }

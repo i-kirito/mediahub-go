@@ -314,15 +314,22 @@ func (s *Service) transferAiyingResource(ctx context.Context, slug string, dryRu
 	}
 
 	key := aiyingTransferKey(candidate)
+	unifiedKey := ""
+	if candidate.Kind == "ed2k" {
+		unifiedKey = resources.HHKanOfflineKey(candidate.URL)
+	} else if code := resources.TG115ShareCode(candidate.URL); code != "" {
+		digest := sha256.Sum256([]byte("115\x00" + code))
+		unifiedKey = "aiying:" + hex.EncodeToString(digest[:])
+	}
 	marks, err := s.ListTransferMarks(ctx)
 	if err != nil {
 		return nil, errors.New("无法检查转存标记")
 	}
 	for _, m := range marks {
-		if m.ResourceKey != key {
+		if m.ResourceKey != key && (unifiedKey == "" || m.ResourceKey != unifiedKey) {
 			continue
 		}
-		if m.Status == "aiying_pending" {
+		if m.Status == "aiying_pending" || m.Status == "subscription_pending" {
 			return nil, errors.New("上一次提交结果待核验，请先检查 115 与转存标记")
 		}
 		return map[string]any{"status": "success", "provider": "aiying", "already_transferred": true, "message": "资源已提交过 115"}, nil

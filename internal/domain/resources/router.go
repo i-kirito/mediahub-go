@@ -24,6 +24,7 @@ type Query struct {
 	Title           string   `json:"title"`
 	MediaType       string   `json:"media_type"`
 	TMDBID          int      `json:"tmdb_id"`
+	Year            int      `json:"year,omitempty"`
 	SeriesID        string   `json:"series_id"`
 	Season          int      `json:"season"`
 	Episodes        []int    `json:"episodes"`

@@ -925,7 +925,6 @@ func run() error {
 		pluginsSvc.HDHiveGapDryRun, notifySvc.SendFBZRequestSyncNotice)
 	communitySvc.AttachOngoingFollow(web.NewTMDBSeasonCounterAdapter(tmdbClient), embyClient)
 	communitySvc.AttachTransferMismatchPatrol(moviepilotClient, notifySvc.SendTransferNotice)
-	notifySvc.AttachFBZRequestLibraryAdded(communitySvc.FBZRequestLibraryAdded)
 	notifySvc.AttachFBZRequestEvent(communitySvc.FBZRequestWebhookEvent)
 	notifySvc.AttachRefinerWebhookSignalHook(func(hCtx context.Context, sig notify.RefinerWebhookSignal) {
 		librarySvc.HandleRefinerWebhookEvent(hCtx, library.RefinerWebhookEvent{
@@ -939,8 +938,6 @@ func run() error {
 			IsWash:      sig.IsWash,
 		})
 	})
-	communitySvc.StartFBZRequestSync(ctx)
-	defer communitySvc.StopFBZRequestSync()
 	communitySvc.AttachAutoDispatcher(web.BuildAutoDispatchDeps(
 		dbMgr.MediaHub.Reader,
 		pluginsSvc,
@@ -949,8 +946,6 @@ func run() error {
 		notifySvc.SendTransferNoticeWithButtons,
 		notifySvc.SendTransferNotice,
 	))
-	communitySvc.StartAutoDispatcher(ctx)
-	defer communitySvc.StopAutoDispatcher()
 
 	// 洗版转存目标目录复用 cloud115 插件的 target_cid，并接入 4 源搜片 + 115 原生分类/TMDB 锚点转存。
 	refinerAdapter.SetTargetCIDProvider(func() string {
@@ -1014,12 +1009,6 @@ func run() error {
 		subscription.WithTMDBResolver(web.NewSubscriptionTMDBAdapter(tmdbClient)),
 		subscription.WithDefaultChartProviders(cfg.TMDBAPIKey, cfg.ProxyURL),
 		subscription.WithMoviePilotClient(moviepilotClient),
-		subscription.WithResourceSearcher(web.NewSubscriptionResourceSearcher(resourceRouter)),
-		subscription.WithResourceTransferer(web.NewSubscriptionResourceTransferer(
-			pluginsSvc,
-			librarySvc,
-			web.NewHHKanMagnetByIDResolver(pluginsSvc),
-		)),
 		subscription.WithLogger(logger),
 	)
 	if err := subscriptionSvc.EnsureSchema(ctx); err != nil {
@@ -1047,19 +1036,13 @@ func run() error {
 
 	// Initialize SubX Phase 1B Resource Providers Hub (8 clean-room resource sites, 115 batch checker, snapshots, verifiers).
 	resourceHubSecretKey := authSvc.DeriveKey("resourcehub-provider-credentials")
-	rhTransferer := web.NewSubscriptionResourceTransferer(
-		pluginsSvc,
-		librarySvc,
-		web.NewHHKanMagnetByIDResolver(pluginsSvc),
-	)
 	rhCloudLister := web.NewResourceHubCloud115Lister(cloud115Client)
 	resourceHubSvc := resourcehub.NewService(
 		resourcehub.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer, resourceHubSecretKey),
 		resourcehub.WithSubscriptionService(subscriptionSvc),
-		resourcehub.WithResourceTransferer(rhTransferer),
 		resourcehub.WithTransferVerifiers(
 			resourcehub.NewShareTransferVerifier(rhCloudLister, 3, 1500*time.Millisecond),
-			resourcehub.NewOfflineTransferVerifier(rhCloudLister, nil, 3, 1500*time.Millisecond),
+			resourcehub.NewOfflineTransferVerifier(rhCloudLister, rhCloudLister, 3, 1500*time.Millisecond),
 		),
 		resourcehub.WithProxyURL(cfg.ProxyURL),
 		resourcehub.WithLogger(logger.Logger),
@@ -1067,6 +1050,31 @@ func run() error {
 	if err := resourceHubSvc.EnsureSchema(ctx); err != nil {
 		return fmt.Errorf("ensure resourcehub schema: %w", err)
 	}
+	unifiedPipeline := web.NewUnifiedResourcePipeline(
+		resourceRouter, resourceHubSvc, pluginsSvc, librarySvc, dbMgr.MediaHub.Reader,
+	)
+	subscriptionSvc.AttachUnifiedResourcePipeline(unifiedPipeline)
+	resourceHubSvc.AttachUnifiedTransferer(unifiedPipeline.Transfer)
+	communitySvc.AttachSubscriptionRequests(subscriptionSvc)
+	if err := communitySvc.BridgeExistingSubscriptionRequests(ctx); err != nil {
+		return fmt.Errorf("bridge approved subscriptions: %w", err)
+	}
+	notifySvc.AttachFBZRequestLibraryAdded(func(mediaType string, tmdbID int64, title string) {
+		communitySvc.FBZRequestLibraryAdded(mediaType, tmdbID, title)
+		subscriptionSvc.NotifyLibraryAdded()
+	})
+	communitySvc.StartFBZRequestSync(ctx)
+	defer communitySvc.StopFBZRequestSync()
+	communitySvc.StartAutoDispatcher(ctx)
+	defer communitySvc.StopAutoDispatcher()
+	subscriptionSvc.StartContentAutoScheduler(ctx, subscription.AutoRunnerHandlers{
+		MovieInLibrary:  web.NewSubscriptionLibraryAdapter(embyCommunityChecker).MovieInLibrary,
+		SeasonInventory: web.NewSubscriptionSeasonInventory(web.NewTMDBSeasonCounterAdapter(tmdbClient), embyClient),
+		SyncRequests:    communitySvc.BridgeExistingSubscriptionRequests,
+		RequestComplete: communitySvc.FulfillSubscriptionRequest,
+		RequestTransfer: communitySvc.MarkSubscriptionRequestTransferred,
+	})
+	defer subscriptionSvc.StopContentAutoScheduler()
 
 	// 6. Schedule daily telemetry.db TTL cleanup + PRAGMA incremental_vacuum (03:30 daily).
 	scheduler := cron.New()

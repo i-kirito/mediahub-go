@@ -8,7 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"mediahub-go/internal/domain/library"
 	"mediahub-go/internal/domain/plugins"
+	"mediahub-go/internal/domain/resourcehub"
+	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/domain/subscription"
 	"mediahub-go/internal/platform/db"
 	"mediahub-go/migrations"
@@ -56,7 +59,7 @@ func (s *stubSubCloud115Client) UploadFile(_ context.Context, targetCID, _ strin
 
 func (s *stubSubCloud115Client) CreateOfflineTask(_ context.Context, _ string, targetCID string) (map[string]any, error) {
 	s.transferCIDs = append(s.transferCIDs, targetCID)
-	return map[string]any{"status": "success", "submitted": true, "target_cid": targetCID}, nil
+	return map[string]any{"ok": true, "status": "success", "submitted": true, "target_cid": targetCID}, nil
 }
 
 func (s *stubSubCloud115Client) ListOfflineTasks(_ context.Context, _ int) ([]map[string]any, error) {
@@ -291,5 +294,306 @@ func TestP1_2_SubscriptionResourceTransfererTGQuarkRouting(t *testing.T) {
 	}
 	if len(stub115.transferLinks) != 0 {
 		t.Fatalf("115 TransferShare must not be called directly for Quark URLs, got %v", stub115.transferLinks)
+	}
+}
+
+type stubUnifiedHDHiveClient struct {
+	unlocks int
+}
+
+func (h *stubUnifiedHDHiveClient) Configured() bool { return true }
+func (h *stubUnifiedHDHiveClient) Search(_ context.Context, _ plugins.HDHiveSearchRequest) ([]plugins.HDHiveSearchItem, error) {
+	return nil, nil
+}
+func (h *stubUnifiedHDHiveClient) Checkin(_ context.Context, _, _ string) (*plugins.HDHiveCheckinOutcome, error) {
+	return &plugins.HDHiveCheckinOutcome{Success: true}, nil
+}
+func (h *stubUnifiedHDHiveClient) Unlock(_ context.Context, req plugins.HDHiveUnlockRequest) (*plugins.HDHiveUnlockOutcome, error) {
+	h.unlocks++
+	return &plugins.HDHiveUnlockOutcome{Success: true, ShareURL: "https://115.com/s/hd" + req.Slug, PointsCost: 0}, nil
+}
+
+// P1-2 regression: unified 115 target directory resolution keeps movies isolated from TV gap_config,
+// resolves /电影 & /剧集 category + {Title} ({Year}) {tmdbid=X} anchor without double-nesting,
+// and preserves save_dir_override as-is.
+func TestP1_2_UnifiedSubscriptionTargetPathResolution(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	mgr, err := db.Open(ctx, db.Options{
+		MediaHubDBPath:      filepath.Join(dir, "mediahub.db"),
+		TelemetryDBPath:     filepath.Join(dir, "telemetry.db"),
+		MediaHubMigrations:  migrations.MediaHubFS(),
+		TelemetryMigrations: migrations.TelemetryFS(),
+	})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS request_auto_settings (
+		id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, config TEXT NOT NULL DEFAULT '{}', updated_at TEXT NOT NULL DEFAULT ''
+	)`); err != nil {
+		t.Fatalf("create request_auto_settings: %v", err)
+	}
+
+	stub115 := &stubSubCloud115Client{
+		folders: map[string][]plugins.Cloud115Folder{
+			"0":      {{CID: "100", Name: "115转存"}},
+			"100":    {{CID: "101", Name: "电影"}, {CID: "102", Name: "剧集"}},
+			"300":    {{CID: "301", Name: "电影"}, {CID: "302", Name: "剧集"}},
+			"200":    {}, // TV-only gap_config folder (already points to TV folder, no nested /剧集)
+			"998877": {},
+		},
+	}
+	stubHive := &stubUnifiedHDHiveClient{}
+	secretKey := []byte("0123456789abcdef0123456789abcdef")
+
+	pluginsSvc := plugins.NewService(
+		plugins.WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		plugins.WithSecretKey(secretKey),
+		plugins.WithCloud115Client(stub115),
+		plugins.WithHDHiveClient(stubHive),
+		plugins.WithDryRun(false),
+	)
+	if err := pluginsSvc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("plugins EnsureSchema: %v", err)
+	}
+	enabled := true
+	for _, id := range []string{"cloud115", "hdhive"} {
+		if _, err := pluginsSvc.TogglePlugin(ctx, id, &enabled); err != nil {
+			t.Fatalf("enable %s: %v", id, err)
+		}
+	}
+	if _, err := pluginsSvc.SavePluginConfig(ctx, "cloud115", map[string]any{
+		"target_cid":   "100",
+		"dry_run":      false,
+		"auto_offline": true,
+	}, "test"); err != nil {
+		t.Fatalf("save cloud115 config: %v", err)
+	}
+	if _, err := pluginsSvc.SavePluginConfig(ctx, "hdhive", map[string]any{
+		"dry_run":             false,
+		"unlock_points_limit": 0,
+		"unlock_rate_count":   20,
+	}, "test"); err != nil {
+		t.Fatalf("save hdhive config: %v", err)
+	}
+
+	hubSvc := resourcehub.NewService(resourcehub.WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, secretKey))
+	if err := hubSvc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("resourcehub EnsureSchema: %v", err)
+	}
+	librarySvc := library.NewService(library.WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer))
+	if err := librarySvc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("library EnsureSchema: %v", err)
+	}
+	librarySvc.StartGapAutoFillWorker(ctx)
+	t.Cleanup(librarySvc.StopGapAutoFillWorker)
+
+	// Configure TV-only gap_config.cloud115_target_cid = 200.
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx,
+		`INSERT INTO gap_config(key, value) VALUES ('cloud115_target_cid', '200') ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+	); err != nil {
+		t.Fatalf("seed gap_config: %v", err)
+	}
+
+	adapter := unifiedSubscriptionAdapter{
+		hub:     hubSvc,
+		plugins: pluginsSvc,
+		library: librarySvc,
+		db:      mgr.MediaHub.Reader,
+	}
+
+	// 1. Movie subscription MUST NOT inherit TV-only gap_config.cloud115_target_cid (200);
+	//    it falls back to default root 100 -> /电影 (101) -> TMDB anchor folder.
+	movieCID, moviePath, err := adapter.target(ctx, subscription.ContentSubscription{
+		Title:     "三傻大闹宝莱坞",
+		MediaType: "movie",
+		TMDBID:    20453,
+		Year:      2009,
+	}, false)
+	if err != nil {
+		t.Fatalf("movie target failed: %v", err)
+	}
+	wantMovieAnchor := "三傻大闹宝莱坞 (2009) {tmdbid=20453}"
+	if !strings.HasSuffix(movieCID, "-"+wantMovieAnchor) || !strings.Contains(moviePath, "电影 / "+wantMovieAnchor) {
+		t.Fatalf("expected movie routed to 101/%s, got cid=%q path=%q created=%v", wantMovieAnchor, movieCID, moviePath, stub115.created)
+	}
+	if !strings.HasPrefix(stub115.created[0], "101/"+wantMovieAnchor+"->") {
+		t.Fatalf("movie anchor created under wrong parent: %v", stub115.created)
+	}
+	for _, entry := range stub115.created {
+		if strings.HasPrefix(entry, "200/") {
+			t.Fatalf("movie must never touch TV gap_config CID 200: created=%v", stub115.created)
+		}
+	}
+
+	// 2. TV subscription with gap_config.cloud115_target_cid=200 uses 200 directly without double-nesting /剧集,
+	//    and creates TMDB anchor folder directly under 200.
+	createdBefore := len(stub115.created)
+	tvGapCID, tvGapPath, err := adapter.target(ctx, subscription.ContentSubscription{
+		Title:     "绝命毒师",
+		MediaType: "tv",
+		TMDBID:    1396,
+		Year:      2008,
+		Season:    1,
+	}, false)
+	if err != nil {
+		t.Fatalf("tv gap target failed: %v", err)
+	}
+	wantTVAnchor := "绝命毒师 (2008) {tmdbid=1396}"
+	if !strings.HasSuffix(tvGapCID, "-"+wantTVAnchor) || strings.Contains(tvGapPath, "剧集") {
+		t.Fatalf("expected TV gap target under 200 without extra /剧集, got cid=%q path=%q", tvGapCID, tvGapPath)
+	}
+	if got := stub115.created[createdBefore:]; len(got) != 1 || !strings.HasPrefix(got[0], "200/"+wantTVAnchor+"->") {
+		t.Fatalf("expected single anchor under 200 without /剧集 double-nesting, got %v", got)
+	}
+
+	// 3. Base root from request_auto_settings.target_cid=300 resolves /电影 & /剧集 + TMDB anchor.
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx,
+		`INSERT INTO request_auto_settings(id, enabled, config, updated_at) VALUES (1, 1, '{"target_cid":"300"}', '2026-12-29T00:00:00Z')`,
+	); err != nil {
+		t.Fatalf("seed request_auto_settings: %v", err)
+	}
+	reqMovieCID, reqMoviePath, err := adapter.target(ctx, subscription.ContentSubscription{
+		Title:     "沙丘2",
+		MediaType: "movie",
+		TMDBID:    693134,
+		Year:      2024,
+		SourceTag: "request",
+	}, false)
+	if err != nil {
+		t.Fatalf("request movie target failed: %v", err)
+	}
+	if !strings.Contains(reqMoviePath, "电影 / 沙丘2 (2024) {tmdbid=693134}") {
+		t.Fatalf("expected request base root 300 -> /电影 -> TMDB anchor, got cid=%q path=%q", reqMovieCID, reqMoviePath)
+	}
+	reqTVCID, reqTVPath, err := adapter.target(ctx, subscription.ContentSubscription{
+		Title:     "黑镜",
+		MediaType: "tv",
+		TMDBID:    42009,
+		Year:      2011,
+		Season:    1,
+		SourceTag: "request",
+	}, false)
+	if err != nil {
+		t.Fatalf("request tv target failed: %v", err)
+	}
+	if !strings.Contains(reqTVPath, "剧集 / 黑镜 (2011) {tmdbid=42009}") {
+		t.Fatalf("expected request tv base root 300 -> /剧集 -> TMDB anchor, got cid=%q path=%q", reqTVCID, reqTVPath)
+	}
+
+	// 4. End-to-end transfer across 115 share, offline magnet, and HDHive unlock resolves TMDB anchor ONCE without double-nesting.
+	pipeline := NewUnifiedResourcePipeline(nil, hubSvc, pluginsSvc, librarySvc, mgr.MediaHub.Reader)
+	createdBefore = len(stub115.created)
+	hdOut, err := pipeline.Transfer(ctx, subscription.TransferRequest{
+		Subscription: subscription.ContentSubscription{
+			Title:     "盗梦空间",
+			MediaType: "movie",
+			TMDBID:    27205,
+			Year:      2010,
+			SourceTag: "request",
+		},
+		Candidate: subscription.SearchCandidate{
+			Provider: resources.HDHive,
+			Slug:     "inception-free",
+			Title:    "Inception.2010.2160p",
+			ProviderData: map[string]any{
+				"unlock_points":       0,
+				"unlock_points_known": true,
+			},
+		},
+		Automatic:       true,
+		ProviderConsole: true,
+	})
+	if err != nil || !hdOut.Success {
+		t.Fatalf("HDHive transfer failed: out=%+v err=%v", hdOut, err)
+	}
+	wantInception := "盗梦空间 (2010) {tmdbid=27205}"
+	if got := stub115.created[createdBefore:]; len(got) != 1 || !strings.HasPrefix(got[0], "301/"+wantInception+"->") {
+		t.Fatalf("HDHive transfer must create TMDB anchor exactly once under 301 (no double-nesting), got %v", got)
+	}
+	if stub115.transferCIDs[len(stub115.transferCIDs)-1] != hdOut.TargetCID || !strings.HasSuffix(hdOut.TargetCID, "-"+wantInception) {
+		t.Fatalf("HDHive transfer target mismatch: out=%q actual=%v", hdOut.TargetCID, stub115.transferCIDs)
+	}
+
+	// Offline transfer also reuses the single resolved TMDB anchor without double-nesting.
+	createdBefore = len(stub115.created)
+	offOut, err := pipeline.Transfer(ctx, subscription.TransferRequest{
+		Subscription: subscription.ContentSubscription{
+			Title:     "星际穿越",
+			MediaType: "movie",
+			TMDBID:    157336,
+			Year:      2014,
+			SourceTag: "request",
+		},
+		Candidate: subscription.SearchCandidate{
+			Provider: resources.HHKan,
+			Slug:     "hhkan:interstellar",
+			Title:    "Interstellar.2014.2160p",
+			Magnet:   "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+		},
+		ProviderConsole: true,
+	})
+	if err != nil || !offOut.Success {
+		t.Fatalf("offline transfer failed: out=%+v err=%v", offOut, err)
+	}
+	wantInterstellar := "星际穿越 (2014) {tmdbid=157336}"
+	if got := stub115.created[createdBefore:]; len(got) != 1 || !strings.HasPrefix(got[0], "301/"+wantInterstellar+"->") {
+		t.Fatalf("offline transfer must create TMDB anchor once under 301, got %v", got)
+	}
+
+	// 5. SaveDirOverride != "" (numeric CID & custom path) is preserved as-is without extra category/TMDB nesting.
+	createdBefore = len(stub115.created)
+	ovOut, err := pipeline.Transfer(ctx, subscription.TransferRequest{
+		Subscription: subscription.ContentSubscription{
+			Title:           "星际穿越",
+			MediaType:       "movie",
+			TMDBID:          157336,
+			Year:            2014,
+			SaveDirOverride: "998877",
+		},
+		Candidate: subscription.SearchCandidate{
+			Provider: resources.TGMonitor,
+			Slug:     "tg:ov1",
+			Title:    "Interstellar.2014.2160p",
+			ShareURL: "https://115.com/s/sw3ov123456",
+		},
+		ProviderConsole: true,
+	})
+	if err != nil || !ovOut.Success || ovOut.TargetCID != "998877" {
+		t.Fatalf("numeric SaveDirOverride failed: out=%+v err=%v", ovOut, err)
+	}
+	if len(stub115.created) != createdBefore {
+		t.Fatalf("numeric SaveDirOverride must not create category/TMDB folders, created=%v", stub115.created[createdBefore:])
+	}
+
+	createdBefore = len(stub115.created)
+	pathOut, err := pipeline.Transfer(ctx, subscription.TransferRequest{
+		Subscription: subscription.ContentSubscription{
+			Title:           "盗梦空间",
+			MediaType:       "movie",
+			TMDBID:          27205,
+			Year:            2010,
+			SaveDirOverride: "/自定义收藏/科幻",
+		},
+		Candidate: subscription.SearchCandidate{
+			Provider: resources.HDHive,
+			Slug:     "inception-override",
+			Title:    "Inception.2010.2160p",
+			ProviderData: map[string]any{
+				"unlock_points":       0,
+				"unlock_points_known": true,
+			},
+		},
+		ProviderConsole: true,
+	})
+	if err != nil || !pathOut.Success || !strings.HasSuffix(pathOut.TargetCID, "-科幻") {
+		t.Fatalf("custom path SaveDirOverride failed: out=%+v err=%v", pathOut, err)
+	}
+	for _, entry := range stub115.created[createdBefore:] {
+		if strings.Contains(entry, "电影") || strings.Contains(entry, "tmdbid=") {
+			t.Fatalf("SaveDirOverride must not append category or TMDB folder, created=%v", stub115.created[createdBefore:])
+		}
 	}
 }

@@ -111,6 +111,9 @@ func TestSubscriptionCenterAuthAndPortalIsolation(t *testing.T) {
 		{http.MethodGet, "/api/subscription-center/contents/backup/export"},
 		{http.MethodPost, "/api/subscription-center/contents/backup/import"},
 		{http.MethodPost, "/api/subscription-center/contents/1/search"},
+		{http.MethodGet, "/api/subscription-center/auto-runner/config"},
+		{http.MethodPut, "/api/subscription-center/auto-runner/config"},
+		{http.MethodPost, "/api/subscription-center/auto-runner/run"},
 		{http.MethodGet, "/api/subscription-center/rule-templates"},
 		{http.MethodPost, "/api/subscription-center/rule-templates"},
 		{http.MethodPut, "/api/subscription-center/rule-templates/1"},
@@ -141,6 +144,8 @@ func TestSubscriptionCenterAuthAndPortalIsolation(t *testing.T) {
 		{http.MethodGet, "/api/subscription-center/pt/history"},
 		// Phase 1B Resource Providers endpoints
 		{http.MethodGet, "/api/subscription-center/providers"},
+		{http.MethodGet, "/api/subscription-center/sources"},
+		{http.MethodPut, "/api/subscription-center/sources"},
 		{http.MethodPut, "/api/subscription-center/providers/mikan"},
 		{http.MethodPost, "/api/subscription-center/providers/mikan/ping"},
 		{http.MethodPost, "/api/subscription-center/providers/mikan/checkin"},

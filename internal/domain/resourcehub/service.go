@@ -23,22 +23,30 @@ type Option func(*Service)
 // whitelisted external link expansion, Phase 1A rule gating & scoring, selection snapshots,
 // and 115 transfer delegation + verification.
 type Service struct {
-	store          *store
-	subSvc         *subscription.Service
-	transferer     subscription.ResourceTransferFunc
-	shareVerifier  *ShareTransferVerifier
-	offlineVerify  *OfflineTransferVerifier
-	checker115     *LinkChecker115
-	expander       *LinkExpander
-	logger         *slog.Logger
-	globalProxyURL string
-	allowPrivate   bool
-	baseHTTPClient *http.Client
-	powMinDuration time.Duration
-	nowFn          func() time.Time
+	store           *store
+	subSvc          *subscription.Service
+	transferer      subscription.ResourceTransferFunc
+	unifiedTransfer bool
+	shareVerifier   *ShareTransferVerifier
+	offlineVerify   *OfflineTransferVerifier
+	checker115      *LinkChecker115
+	expander        *LinkExpander
+	logger          *slog.Logger
+	globalProxyURL  string
+	allowPrivate    bool
+	baseHTTPClient  *http.Client
+	powMinDuration  time.Duration
+	nowFn           func() time.Time
 
 	mu        sync.RWMutex
 	providers map[string]Provider
+}
+
+// AttachUnifiedTransferer shares transfer deduplication with the content
+// subscriptions while keeping the provider console's existing HTTP contract.
+func (s *Service) AttachUnifiedTransferer(fn subscription.ResourceTransferFunc) {
+	s.transferer = fn
+	s.unifiedTransfer = true
 }
 
 // WithDB injects SQLite reader/writer handles and the AES-256-GCM secret key material.
@@ -256,7 +264,7 @@ func (s *Service) UpdateProvider(ctx context.Context, key string, req ProviderCo
 		}
 	}
 	if req.ProxyURL != nil && strings.TrimSpace(*req.ProxyURL) != "" {
-		if _, err := ValidateExternalURL(*req.ProxyURL, s.allowPrivate); err != nil {
+		if _, err := ValidateProxyURL(*req.ProxyURL); err != nil {
 			return nil, fmt.Errorf("proxy_url 校验失败: %w", err)
 		}
 	}
@@ -565,11 +573,12 @@ func (s *Service) Search(ctx context.Context, q SearchQuery) (*AggregatedSearchR
 		var toCheck []string
 		urlToIdxs := map[string][]int{}
 		for i, c := range allCands {
-			if c.LinkType == "115" && strings.TrimSpace(c.ShareURL) != "" {
-				if _, seen := urlToIdxs[c.ShareURL]; !seen {
-					toCheck = append(toCheck, c.ShareURL)
+			if share := firstNonEmpty(c.ShareURL, c.URL); c.LinkType == "115" && share != "" {
+				target := ShareURLFor115Check(share, c.Passcode)
+				if _, seen := urlToIdxs[target]; !seen {
+					toCheck = append(toCheck, target)
 				}
-				urlToIdxs[c.ShareURL] = append(urlToIdxs[c.ShareURL], i)
+				urlToIdxs[target] = append(urlToIdxs[target], i)
 			}
 		}
 		if len(toCheck) > 0 {
@@ -677,20 +686,26 @@ func (s *Service) TransferCandidate(ctx context.Context, req ProviderTransferReq
 		subCand.Provider = "tg_monitor"
 		subCand.PanType = "115"
 		subCand.ShareURL = targetLink
+		subCand.Magnet = ""
 		if subCand.Passcode == "" {
 			_, subCand.Passcode = parse115CodeFromURL(targetLink)
 		}
 	} else {
 		subCand.Provider = "hhkan"
 		subCand.Magnet = targetLink
+		subCand.ShareURL = ""
+	}
+	if s.unifiedTransfer {
+		subCand.Provider = firstNonEmpty(c.Provider, subCand.Provider)
 	}
 
 	targetPath := subscription.EffectiveSaveDirForMediaType(sub.MediaType, sub.SaveDirOverride)
 	outcome, err := s.transferer(ctx, subscription.TransferRequest{
-		Subscription: sub,
-		Candidate:    subCand,
-		TargetPath:   targetPath,
-		DryRun:       req.DryRun,
+		Subscription:    sub,
+		Candidate:       subCand,
+		TargetPath:      targetPath,
+		DryRun:          req.DryRun,
+		ProviderConsole: s.unifiedTransfer,
 	})
 	if err != nil {
 		return &ProviderTransferResult{
@@ -706,7 +721,7 @@ func (s *Service) TransferCandidate(ctx context.Context, req ProviderTransferReq
 	res := &ProviderTransferResult{
 		Triggered:  true,
 		Success:    true,
-		DryRun:     req.DryRun,
+		DryRun:     req.DryRun || outcome.DryRun,
 		Provider:   firstNonEmpty(c.Provider, outcome.Provider),
 		Candidate:  firstNonEmpty(c.Title, outcome.Candidate),
 		TargetPath: firstNonEmpty(outcome.TargetPath, targetPath),
@@ -714,7 +729,7 @@ func (s *Service) TransferCandidate(ctx context.Context, req ProviderTransferReq
 		Message:    outcome.Message,
 		Details:    outcome.Details,
 	}
-	if !req.DryRun && res.Success && strings.TrimSpace(res.TargetCID) != "" {
+	if !res.DryRun && res.Success && strings.TrimSpace(res.TargetCID) != "" {
 		if lt == "115" && s.shareVerifier != nil {
 			var expectedNames []string
 			for _, n := range []string{c.Filename, c.Title} {

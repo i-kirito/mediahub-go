@@ -11,6 +11,7 @@ import (
 	"net/http/cookiejar"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -39,7 +40,7 @@ func isBlockedAddr(addr netip.Addr) bool {
 		return true
 	}
 	addr = addr.Unmap()
-	if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
+	if addr.IsLoopback() || addr.IsPrivate() || isMetadataAddr(addr) || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
 		return true
 	}
 	// Block RFC 6598 CGNAT (100.64.0.0/10) and IPv4 benchmark/reserved ranges.
@@ -60,7 +61,7 @@ func isBlockedHostname(host string) bool {
 	if h == "" {
 		return true
 	}
-	if h == "localhost" || strings.HasSuffix(h, ".localhost") || strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".internal") {
+	if h == "metadata" || h == "instance-data" || h == "localhost" || strings.HasSuffix(h, ".localhost") || strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".internal") {
 		return true
 	}
 	if addr, err := netip.ParseAddr(h); err == nil {
@@ -92,6 +93,135 @@ func ValidateExternalURL(raw string, allowPrivate bool) (*url.URL, error) {
 		return nil, fmt.Errorf("%w: 禁止访问内网或回环主机 (%s)", ErrSSRFBlocked, host)
 	}
 	return u, nil
+}
+
+// ValidateProxyURL allows operator-configured LAN proxies, with a separate
+// policy from the external destinations reached through them.
+func ValidateProxyURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return nil, fmt.Errorf("%w: 代理 URL 格式无效", ErrInvalidArgument)
+	}
+	switch u.Scheme {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return nil, fmt.Errorf("%w: 不支持的代理协议", ErrSSRFBlocked)
+	}
+	host := normalizeHost(u.Hostname())
+	ip, _ := netip.ParseAddr(host)
+	if !validProxyHost(host) || strings.HasPrefix(u.Host, "[") && !ip.Is6() || strings.HasSuffix(u.Host, ":") ||
+		(u.Path != "" && u.Path != "/") || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
+		return nil, fmt.Errorf("%w: 代理 URL 需要有效的主机和端口", ErrInvalidArgument)
+	}
+	if rawPort := u.Port(); rawPort != "" {
+		if port, err := strconv.ParseUint(rawPort, 10, 16); err != nil || port == 0 {
+			return nil, fmt.Errorf("%w: 代理端口无效", ErrInvalidArgument)
+		}
+	}
+	if host == "metadata" || host == "metadata.google.internal" || host == "instance-data" ||
+		host == "instance-data.ec2.internal" || isMetadataAddr(ip) {
+		return nil, fmt.Errorf("%w: 禁止使用云元数据代理", ErrSSRFBlocked)
+	}
+	return u, nil
+}
+
+func validProxyHost(host string) bool {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return !ip.IsUnspecified() && !ip.IsMulticast()
+	}
+	if len(host) == 0 || len(host) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, r := range label {
+			if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isMetadataAddr(ip netip.Addr) bool {
+	ip = ip.Unmap().WithZone("")
+	return ip.IsLinkLocalUnicast() ||
+		ip == netip.MustParseAddr("fd00:ec2::254") ||
+		ip == netip.MustParseAddr("100.100.100.200") ||
+		ip == netip.MustParseAddr("168.63.129.16")
+}
+
+func proxyDialContext(proxyURL *url.URL) func(context.Context, string, string) (net.Conn, error) {
+	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	host := proxyURL.Hostname()
+	port := proxyURL.Port()
+	if port == "" {
+		port = effectivePort(proxyURL)
+		if proxyURL.Scheme == "socks5" || proxyURL.Scheme == "socks5h" {
+			port = "1080"
+		}
+	}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr != net.JoinHostPort(host, port) {
+			return nil, fmt.Errorf("%w: 代理连接目标不匹配", ErrSSRFBlocked)
+		}
+		ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		if err != nil {
+			return nil, err
+		}
+		for _, ip := range ips {
+			if ip.IsUnspecified() || ip.IsMulticast() || isMetadataAddr(ip) {
+				return nil, fmt.Errorf("%w: 代理主机解析至受限地址", ErrSSRFBlocked)
+			}
+		}
+		err = errors.New("代理主机没有可用地址")
+		for _, ip := range ips {
+			var conn net.Conn
+			conn, err = dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			if err == nil {
+				return conn, nil
+			}
+		}
+		return nil, err
+	}
+}
+
+type validatedTransport struct {
+	http.RoundTripper
+	allowPrivate bool
+	proxied      bool
+}
+
+func (t validatedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL == nil {
+		return nil, fmt.Errorf("%w: 请求目标为空", ErrSSRFBlocked)
+	}
+	if _, err := ValidateExternalURL(req.URL.String(), t.allowPrivate); err != nil {
+		return nil, err
+	}
+	if t.proxied && !t.allowPrivate {
+		host := req.URL.Hostname()
+		if _, err := netip.ParseAddr(host); err != nil {
+			ips, err := net.DefaultResolver.LookupNetIP(req.Context(), "ip", host)
+			if err != nil || len(ips) == 0 {
+				return nil, fmt.Errorf("%w: 无法核验代理请求目标的 DNS", ErrSSRFBlocked)
+			}
+			for _, ip := range ips {
+				if isBlockedAddr(ip) {
+					return nil, fmt.Errorf("%w: 代理请求目标解析至受限 IP", ErrSSRFBlocked)
+				}
+			}
+		}
+	}
+	return t.RoundTripper.RoundTrip(req)
+}
+
+func (t validatedTransport) CloseIdleConnections() {
+	if closer, ok := t.RoundTripper.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
 }
 
 func normalizeHost(host string) string {
@@ -207,13 +337,13 @@ func safeDialContext(allowPrivate bool) func(ctx context.Context, network, addr 
 }
 
 type httpClientOptions struct {
-	Timeout         time.Duration
-	ProxyURL        string
-	AllowedURLs     []*url.URL
-	AllowPrivate    bool
-	UseCookieJar    bool
-	NoRedirect      bool
-	BaseHTTPClient  *http.Client
+	Timeout        time.Duration
+	ProxyURL       string
+	AllowedURLs    []*url.URL
+	AllowPrivate   bool
+	UseCookieJar   bool
+	NoRedirect     bool
+	BaseHTTPClient *http.Client
 }
 
 func buildSafeHTTPClient(opts httpClientOptions) (*http.Client, error) {
@@ -224,7 +354,7 @@ func buildSafeHTTPClient(opts httpClientOptions) (*http.Client, error) {
 
 	var proxyURL *url.URL
 	if rawProxy := strings.TrimSpace(opts.ProxyURL); rawProxy != "" {
-		u, err := ValidateExternalURL(rawProxy, opts.AllowPrivate)
+		u, err := ValidateProxyURL(rawProxy)
 		if err != nil {
 			return nil, fmt.Errorf("代理地址校验失败: %w", err)
 		}
@@ -234,31 +364,25 @@ func buildSafeHTTPClient(opts httpClientOptions) (*http.Client, error) {
 	var hc http.Client
 	if opts.BaseHTTPClient != nil {
 		hc = *opts.BaseHTTPClient
-		if opts.BaseHTTPClient.Transport != nil {
-			if tr, ok := opts.BaseHTTPClient.Transport.(*http.Transport); ok {
-				cloned := tr.Clone()
-				if proxyURL != nil {
-					cloned.Proxy = http.ProxyURL(proxyURL)
-				}
-				if !opts.AllowPrivate {
-					cloned.DialContext = safeDialContext(false)
-				}
-				hc.Transport = cloned
-			}
-		}
-	} else {
-		tr := http.DefaultTransport.(*http.Transport).Clone()
-		tr.DialContext = safeDialContext(opts.AllowPrivate)
-		if proxyURL != nil {
-			tr.Proxy = http.ProxyURL(proxyURL)
-		} else {
-			tr.Proxy = nil
-		}
-		hc = http.Client{
-			Timeout:   timeout,
-			Transport: tr,
-		}
 	}
+	if hc.Transport == nil {
+		hc.Transport = http.DefaultTransport
+	}
+	if tr, ok := hc.Transport.(*http.Transport); ok {
+		cloned := tr.Clone()
+		cloned.Proxy = nil
+		cloned.DialContext = safeDialContext(opts.AllowPrivate)
+		if proxyURL != nil {
+			cloned.Proxy = http.ProxyURL(proxyURL)
+			cloned.DialContext = proxyDialContext(proxyURL)
+		}
+		cloned.DialTLSContext = nil
+		cloned.DialTLS = nil
+		hc.Transport = cloned
+	} else if proxyURL != nil {
+		return nil, fmt.Errorf("%w: 当前 HTTP transport 不支持配置代理", ErrInvalidArgument)
+	}
+	hc.Transport = validatedTransport{RoundTripper: hc.Transport, allowPrivate: opts.AllowPrivate, proxied: proxyURL != nil}
 
 	if hc.Timeout <= 0 {
 		hc.Timeout = timeout

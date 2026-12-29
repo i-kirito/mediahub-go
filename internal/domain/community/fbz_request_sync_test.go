@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -17,6 +18,7 @@ import (
 	"mediahub-go/internal/domain/auth"
 	"mediahub-go/internal/domain/notify"
 	"mediahub-go/internal/domain/resources"
+	"mediahub-go/internal/domain/subscription"
 	"mediahub-go/internal/gateway/emby"
 	"mediahub-go/internal/platform/db"
 	"mediahub-go/migrations"
@@ -136,6 +138,158 @@ func runFBZFixture(t *testing.T, s *Service, dry bool) fbzSyncRun {
 func fbzMovie(id, status string, tmdb int64) emby.FBZRequest {
 	return emby.FBZRequest{ID: id, MediaType: "movie", TMDBID: tmdb, Status: status, Title: "Fixture",
 		Year: 2026, RequesterUsername: "<tester>", PosterURL: "https://image.tmdb.org/t/p/w200/fixture.png"}
+}
+
+func TestFBZApprovalBridgesOnceAndSuppressesLegacyTransfer(t *testing.T) {
+	ctx := context.Background()
+	svc, fixture, _ := newFBZSyncFixture(t)
+	subscriptions := subscription.NewService(subscription.WithDB(svc.store.reader, svc.store.writer))
+	if err := subscriptions.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	svc.AttachSubscriptionRequests(subscriptions)
+	fixture.requests = []emby.FBZRequest{fbzMovie("synthetic-native", "approved", 8642)}
+	svc.AttachResourceRouter(&resources.MultiSourceRouter{
+		Aiying: func(context.Context, resources.Query) ([]map[string]any, error) {
+			t.Fatal("legacy FBZ search ran for a bridged approval")
+			return nil, nil
+		},
+		HDHive: func(context.Context, resources.Query) ([]map[string]any, error) {
+			t.Fatal("legacy FBZ search ran for a bridged approval")
+			return nil, nil
+		},
+	}, nil)
+	for range 2 {
+		runFBZFixture(t, svc, false)
+	}
+	rows, err := subscriptions.ListContents(ctx, subscription.ContentFilter{SourceTag: "request"})
+	if err != nil || rows.Total != 1 || rows.Items[0].ExternalRef != "fbz:synthetic-native" {
+		t.Fatalf("unexpected subscription bridge result: %+v, %v", rows, err)
+	}
+	sub := rows.Items[0]
+	if err := svc.MarkSubscriptionRequestTransferred(ctx, sub, subscription.TransferOutcome{Provider: "sidhub", TargetCID: "43"}); err != nil {
+		t.Fatal(err)
+	}
+	if st := fbzState(t, svc, "synthetic-native"); st.FBZStatus != "processing" || st.LocalStatus != "waiting_library" {
+		t.Fatalf("FBZ processing was not mirrored: %+v", st)
+	}
+	if err := svc.FulfillSubscriptionRequest(ctx, sub.ExternalRef); err != nil {
+		t.Fatal(err)
+	}
+	req, err := svc.store.getRequestByTarget(ctx, 8642, 0, "")
+	if err != nil || req.Status != RequestStatusCompleted || fixture.requests[0].Status != "fulfilled" {
+		t.Fatalf("FBZ completion was not mirrored to the hall ticket: %+v, %v, %+v", req, err, fixture.requests)
+	}
+}
+
+func TestSubscriptionBridgeIsolatesManualAndConflictingRequests(t *testing.T) {
+	ctx := context.Background()
+	s, f, _ := newFBZSyncFixture(t)
+	subscriptions := subscription.NewService(subscription.WithDB(s.store.reader, s.store.writer))
+	if err := subscriptions.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.AttachSubscriptionRequests(subscriptions)
+	exec := func(query string) {
+		t.Helper()
+		if _, err := s.store.writer.ExecContext(ctx, query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO media_requests(tmdb_id, title, media_type, status) VALUES
+		(81, 'Source conflict', 'movie', 4), (82, 'Manual portal', 'movie', 4),
+		(84, 'Approved portal', 'movie', 1)`)
+	f.requests = []emby.FBZRequest{fbzMovie("conflict", "approved", 81), fbzMovie("approved-native", "approved", 83)}
+	runFBZFixture(t, s, false)
+	if st := fbzState(t, s, "conflict"); st.MediaHubRequestID != 0 || st.LocalStatus != "manual_required" {
+		t.Fatalf("missing persisted FBZ source conflict: %+v", st)
+	}
+	if !reflect.DeepEqual(f.calls, []string{"list"}) {
+		t.Fatalf("legacy FBZ dispatch inspected a managed or isolated request: %v", f.calls)
+	}
+	if err := s.BridgeExistingSubscriptionRequests(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, first := range []int64{81, 82} {
+		if s.subscriptionOwnsRequest(ctx, first, "movie", 0) {
+			t.Fatalf("isolated request %d was bridged", first)
+		}
+	}
+	list, err := subscriptions.ListContents(ctx, subscription.ContentFilter{SourceTag: "request"})
+	if err != nil || list.Total != 2 {
+		t.Fatalf("invalid startup cards: %+v, %v", list, err)
+	}
+	for _, item := range list.Items {
+		id := fmt.Sprintf("%d:0", item.TMDBID)
+		if _, err := s.adminUpdateRequestStatus(ctx, id, UpdateRequestStatusInput{Status: 4}); err != nil {
+			t.Fatal(err)
+		}
+		if s.subscriptionOwnsRequest(ctx, item.TMDBID, "movie", 0) {
+			t.Fatalf("manual action retained ownership for %s", id)
+		}
+		if err := s.MarkSubscriptionRequestTransferred(ctx, item, subscription.TransferOutcome{Provider: "sidhub"}); err != nil {
+			t.Fatal(err)
+		}
+		req, err := s.store.getRequestByTarget(ctx, item.TMDBID, 0, "")
+		if err != nil || req.Status != 4 {
+			t.Fatalf("late transfer changed manual status: %+v, %v", req, err)
+		}
+		if _, queued, err := s.enqueueAutoDispatchRequest(ctx, *req, "fixture", "", false); err != nil || queued {
+			t.Fatalf("manual request was enqueued: %v, %v", queued, err)
+		}
+	}
+	// Emulate a stale link written by the previous version before startup.
+	if err := subscriptions.BridgeRequestSubscriptions(ctx, []subscription.RequestSubscription{
+		{ExternalRef: "fbz:conflict", Title: "Conflict", MediaType: "movie", TMDBID: 81},
+		{ExternalRef: "fbz:approved-native", Title: "Manual native", MediaType: "movie", TMDBID: 83},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BridgeExistingSubscriptionRequests(ctx); err != nil {
+		t.Fatal(err)
+	}
+	runFBZFixture(t, s, false)
+	for id := int64(81); id <= 84; id++ {
+		if s.subscriptionOwnsRequest(ctx, id, "movie", 0) {
+			t.Fatalf("isolated request %d retained or recovered a link", id)
+		}
+	}
+}
+
+func TestPortalRequestBridgeNormalizesMediaIdentity(t *testing.T) {
+	ctx := context.Background()
+	s, _, _ := newFBZSyncFixture(t)
+	subscriptions := subscription.NewService(subscription.WithDB(s.store.reader, s.store.writer))
+	if err := subscriptions.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.AttachSubscriptionRequests(subscriptions)
+	for i, tc := range []struct {
+		raw    string
+		season int
+		want   string
+	}{
+		{"TV", 1, "tv"}, {"Movie", 0, "movie"}, {"series", 1, "tv"},
+		{"", 0, "movie"}, {"", 1, "tv"}, {" show ", 0, "tv"}, {"Episode", 1, "tv"},
+	} {
+		id := int64(850 + i)
+		if _, err := s.store.writer.ExecContext(ctx, "INSERT INTO media_requests(tmdb_id, title, media_type, season) VALUES (?, 'Fixture', ?, ?)", id, tc.raw, tc.season); err != nil {
+			t.Fatal(err)
+		}
+		key := fmt.Sprintf("%d:%d", id, tc.season)
+		if _, err := s.UpdateRequestStatus(ctx, key, UpdateRequestStatusInput{Status: RequestStatusApproved}); err != nil {
+			t.Fatal(err)
+		}
+		if !s.subscriptionOwnsRequest(ctx, id, tc.raw, tc.season) || !s.subscriptionOwnsRequest(ctx, id, tc.want, tc.season) {
+			t.Fatalf("raw or canonical identity lost ownership for %q season %d", tc.raw, tc.season)
+		}
+		if _, err := s.UpdateRequestStatus(ctx, key, UpdateRequestStatusInput{Status: RequestStatusRejected}); err != nil {
+			t.Fatal(err)
+		}
+		if s.subscriptionOwnsRequest(ctx, id, tc.raw, tc.season) || s.subscriptionOwnsRequest(ctx, id, tc.want, tc.season) {
+			t.Fatalf("cancelled identity retained ownership for %q season %d", tc.raw, tc.season)
+		}
+	}
 }
 
 func waitForFBZArrivals(t *testing.T, s *Service) {
@@ -1398,4 +1552,230 @@ func TestFBZRequestSyncHandsOffOrCoolsDownWhenPrimaryProviderUnavailable(t *test
 			t.Fatalf("expected 20m retry cooldown (%s), got state=%+v", wantDeadline, st)
 		}
 	})
+}
+
+func TestP1_3_RequestResetDeleteCompleteRollbackAndOrphanCleanup(t *testing.T) {
+	ctx := context.Background()
+	s, f, _ := newFBZSyncFixture(t)
+	subscriptions := subscription.NewService(subscription.WithDB(s.store.reader, s.store.writer))
+	if err := subscriptions.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.AttachSubscriptionRequests(subscriptions)
+
+	// Helper to assert subscription is unlinked & paused.
+	assertUnlinked := func(t *testing.T, tmdbID int64, mediaType string, season int, ref string) {
+		t.Helper()
+		if s.subscriptionOwnsRequest(ctx, tmdbID, mediaType, season) {
+			t.Fatalf("expected request %d (%s S%d) unlinked from subscription center", tmdbID, mediaType, season)
+		}
+		var linkCount int
+		if err := s.store.reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM subscription_request_links WHERE external_ref = ?`, ref).Scan(&linkCount); err != nil || linkCount != 0 {
+			t.Fatalf("expected 0 links for %s, got %d err=%v", ref, linkCount, err)
+		}
+		var status string
+		var enabled int
+		if err := s.store.reader.QueryRowContext(ctx, `SELECT status, enabled FROM content_subscriptions WHERE tmdb_id = ? AND media_type = ? AND season = ?`, tmdbID, mediaType, season).Scan(&status, &enabled); err != nil {
+			t.Fatalf("query content_subscriptions for %d: %v", tmdbID, err)
+		}
+		if status != "paused" || enabled != 0 {
+			t.Fatalf("expected paused/disabled subscription for %d, got status=%q enabled=%d", tmdbID, status, enabled)
+		}
+	}
+
+	// 1. Resetting portal request to status=0 (pending) unlinks/cancels subscription management
+	//    and markRequestWaitingLibrary(..., false) never rewrites status=0 to status=7.
+	reqReset, _, err := s.SubmitRequest(ctx, SubmitRequestInput{TMDBID: 9101, MediaType: "movie", Title: "Reset Portal"}, "u1", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateRequestStatus(ctx, "9101:0", UpdateRequestStatusInput{Status: RequestStatusApproved}); err != nil {
+		t.Fatal(err)
+	}
+	if !s.subscriptionOwnsRequest(ctx, 9101, "movie", 0) {
+		t.Fatal("expected approved portal request to be owned by subscription center")
+	}
+	if _, err := s.adminUpdateRequestStatus(ctx, "9101:0", UpdateRequestStatusInput{Status: RequestStatusPending}); err != nil {
+		t.Fatal(err)
+	}
+	assertUnlinked(t, 9101, "movie", 0, fmt.Sprintf("portal:%d", reqReset.ID))
+	// Defense-in-depth: markRequestWaitingLibrary(..., false) must NEVER rewrite status=0 -> 7.
+	if err := s.markRequestWaitingLibrary(ctx, 9101, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	gotReset, err := s.store.getRequestByTarget(ctx, 9101, 0, "")
+	if err != nil || gotReset.Status != RequestStatusPending {
+		t.Fatalf("markRequestWaitingLibrary rewrote status=0 request: %+v err=%v", gotReset, err)
+	}
+
+	// 2. Deleting request via deleteRequestCompat (both tmdb:season and numeric id) unlinks/cancels subscription management.
+	reqDelA, _, err := s.SubmitRequest(ctx, SubmitRequestInput{TMDBID: 9102, MediaType: "movie", Title: "Delete By Key"}, "u1", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateRequestStatus(ctx, "9102:0", UpdateRequestStatusInput{Status: RequestStatusApproved}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.deleteRequestCompat(ctx, "9102:0"); err != nil {
+		t.Fatal(err)
+	}
+	assertUnlinked(t, 9102, "movie", 0, fmt.Sprintf("portal:%d", reqDelA.ID))
+
+	reqDelB, _, err := s.SubmitRequest(ctx, SubmitRequestInput{TMDBID: 9103, MediaType: "movie", Title: "Delete By ID"}, "u1", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateRequestStatus(ctx, strconv.FormatInt(reqDelB.ID, 10), UpdateRequestStatusInput{Status: RequestStatusApproved}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.deleteRequestCompat(ctx, strconv.FormatInt(reqDelB.ID, 10)); err != nil {
+		t.Fatal(err)
+	}
+	assertUnlinked(t, 9103, "movie", 0, fmt.Sprintf("portal:%d", reqDelB.ID))
+
+	// 3. Admin manually setting status=2 (completed) on portal request unlinks/cancels subscription management,
+	//    while FulfillSubscriptionRequest keeps the subscription_request_links row intact for fulfillment bookkeeping.
+	reqManualDone, _, err := s.SubmitRequest(ctx, SubmitRequestInput{TMDBID: 9104, MediaType: "movie", Title: "Manual Complete Portal"}, "u1", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateRequestStatus(ctx, "9104:0", UpdateRequestStatusInput{Status: RequestStatusApproved}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.adminUpdateRequestStatus(ctx, "9104:0", UpdateRequestStatusInput{Status: RequestStatusCompleted}); err != nil {
+		t.Fatal(err)
+	}
+	assertUnlinked(t, 9104, "movie", 0, fmt.Sprintf("portal:%d", reqManualDone.ID))
+
+	reqFulfill, _, err := s.SubmitRequest(ctx, SubmitRequestInput{TMDBID: 9105, MediaType: "movie", Title: "Library Fulfilled Portal"}, "u1", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateRequestStatus(ctx, "9105:0", UpdateRequestStatusInput{Status: RequestStatusApproved}); err != nil {
+		t.Fatal(err)
+	}
+	fulfillRef := fmt.Sprintf("portal:%d", reqFulfill.ID)
+	if err := s.FulfillSubscriptionRequest(ctx, fulfillRef); err != nil {
+		t.Fatal(err)
+	}
+	var keptLinks int
+	if err := s.store.reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM subscription_request_links WHERE external_ref = ?`, fulfillRef).Scan(&keptLinks); err != nil || keptLinks != 1 {
+		t.Fatalf("FulfillSubscriptionRequest must preserve link for reportCompletedRequests, got %d err=%v", keptLinks, err)
+	}
+	if _, err := s.store.writer.ExecContext(ctx, `UPDATE content_subscriptions SET status = 'completed', enabled = 0 WHERE tmdb_id = 9105 AND media_type = 'movie' AND season = 0`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.store.writer.ExecContext(ctx, `UPDATE subscription_request_links SET fulfilled = 1 WHERE external_ref = ?`, fulfillRef); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. FBZ rollback to pending & admin manual completion of FBZ request unlink/cancel subscription management.
+	f.requests = []emby.FBZRequest{
+		fbzMovie("fbz-rollback", "approved", 9106),
+		fbzMovie("fbz-manual-done", "approved", 9107),
+	}
+	runFBZFixture(t, s, false)
+	if !s.subscriptionOwnsRequest(ctx, 9106, "movie", 0) || !s.subscriptionOwnsRequest(ctx, 9107, "movie", 0) {
+		t.Fatal("expected approved FBZ requests to be bridged")
+	}
+	// Roll back fbz-rollback to pending on FBZ side and sync.
+	f.requests[0].Status = "pending"
+	runFBZFixture(t, s, false)
+	assertUnlinked(t, 9106, "movie", 0, "fbz:fbz-rollback")
+
+	// Admin manually completes fbz-manual-done.
+	if _, err := s.adminUpdateRequestStatus(ctx, "9107:0", UpdateRequestStatusInput{Status: RequestStatusCompleted}); err != nil {
+		t.Fatal(err)
+	}
+	assertUnlinked(t, 9107, "movie", 0, "fbz:fbz-manual-done")
+
+	// 5. cancelIsolatedSubscriptionLinks cleans orphan portal:* and fbz:* links and non-(1,7,8)/pending/rejected/cancelled rows,
+	//    while preserving active (status=1) and fulfilled=1 links.
+	reqActive, _, err := s.SubmitRequest(ctx, SubmitRequestInput{TMDBID: 9108, MediaType: "movie", Title: "Still Active"}, "u1", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateRequestStatus(ctx, "9108:0", UpdateRequestStatusInput{Status: RequestStatusApproved}); err != nil {
+		t.Fatal(err)
+	}
+	reqStalePending, _, err := s.SubmitRequest(ctx, SubmitRequestInput{TMDBID: 9109, MediaType: "movie", Title: "Stale Pending"}, "u1", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Seed stale/orphan unfulfilled links directly (simulating pre-fix persisted state).
+	if err := subscriptions.BridgeRequestSubscriptions(ctx, []subscription.RequestSubscription{
+		{ExternalRef: "portal:999999", Title: "Orphan Portal", MediaType: "movie", TMDBID: 9110},
+		{ExternalRef: fmt.Sprintf("portal:%d", reqStalePending.ID), Title: "Stale Pending", MediaType: "movie", TMDBID: 9109},
+		{ExternalRef: "fbz:orphan-missing", Title: "Orphan FBZ", MediaType: "movie", TMDBID: 9111},
+		{ExternalRef: "fbz:fbz-rollback", Title: "Pending FBZ", MediaType: "movie", TMDBID: 9106},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.cancelIsolatedSubscriptionLinks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		tmdb int64
+		ref  string
+	}{
+		{9110, "portal:999999"},
+		{9109, fmt.Sprintf("portal:%d", reqStalePending.ID)},
+		{9111, "fbz:orphan-missing"},
+		{9106, "fbz:fbz-rollback"},
+	} {
+		assertUnlinked(t, tc.tmdb, "movie", 0, tc.ref)
+	}
+	// Active portal:reqActive and fulfilled=1 portal:reqFulfill remain untouched.
+	if !s.subscriptionOwnsRequest(ctx, 9108, "movie", 0) {
+		t.Fatalf("active portal request %d must remain owned", reqActive.ID)
+	}
+	if err := s.store.reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM subscription_request_links WHERE external_ref = ? AND fulfilled = 1`, fulfillRef).Scan(&keptLinks); err != nil || keptLinks != 1 {
+		t.Fatalf("fulfilled=1 link must not be removed by cleanup, got %d err=%v", keptLinks, err)
+	}
+
+	// 6. Auto-scheduler must NOT search or transfer unlinked requests, while still processing the active linked request.
+	var searchedTMDBs []int
+	var transferredTMDBs []int64
+	activeDone := make(chan struct{}, 1)
+	subscriptions.AttachUnifiedResourcePipeline(subscription.UnifiedResourcePipeline{
+		Search: func(_ context.Context, q resources.Query) resources.Result {
+			searchedTMDBs = append(searchedTMDBs, q.TMDBID)
+			return resources.Result{
+				AttemptedProviders: []string{"tg_monitor"},
+				Items: []map[string]any{{
+					"provider":         "tg_monitor",
+					"slug":             fmt.Sprintf("tg:%d", q.TMDBID),
+					"title":            q.Title + " 1080p",
+					"share_url":        fmt.Sprintf("https://115.com/s/sw%d", q.TMDBID),
+					"check_115_status": "valid",
+				}},
+			}
+		},
+		Transfer: func(_ context.Context, req subscription.TransferRequest) (*subscription.TransferOutcome, error) {
+			transferredTMDBs = append(transferredTMDBs, req.Subscription.TMDBID)
+			select {
+			case activeDone <- struct{}{}:
+			default:
+			}
+			return &subscription.TransferOutcome{Triggered: true, Success: true, Provider: "tg_monitor", Candidate: req.Candidate.Title, TargetCID: "42"}, nil
+		},
+	})
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	subscriptions.StartContentAutoScheduler(runCtx, subscription.AutoRunnerHandlers{
+		MovieInLibrary: func(context.Context, int64) (bool, error) { return false, nil },
+	})
+	defer subscriptions.StopContentAutoScheduler()
+	subscriptions.WakeRequestSubscriptions()
+
+	select {
+	case <-activeDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("auto-scheduler did not transfer active linked request 9108")
+	}
+	subscriptions.StopContentAutoScheduler()
+
+	if len(transferredTMDBs) != 1 || transferredTMDBs[0] != 9108 {
+		t.Fatalf("auto-scheduler must transfer ONLY active linked request 9108, got transferred=%v searched=%v", transferredTMDBs, searchedTMDBs)
+	}
 }

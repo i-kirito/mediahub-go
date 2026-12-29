@@ -397,6 +397,13 @@ func (s *Service) enqueueAutoDispatchRequest(ctx context.Context, req MediaReque
 	if req.Status == RequestStatusCompleted || req.Status == RequestStatusRejected || req.Status == 7 {
 		return nil, false, nil
 	}
+	if s.subscriptionRequests != nil && req.Status == 4 {
+		return nil, false, nil
+	}
+	if s.subscriptionOwnsRequest(ctx, req.TMDBID, req.MediaType, req.Season) {
+		s.subscriptionRequests.WakeRequestSubscriptions()
+		return nil, false, nil
+	}
 
 	s.autoDisp.enqueueMu.Lock()
 	defer s.autoDisp.enqueueMu.Unlock()
@@ -573,6 +580,30 @@ func (s *Service) processAutoDispatchJob(ctx context.Context, job *AutoRequestJo
 		job.Status = "cancelled"
 		job.Details["current_stage"] = "工单已拒绝，取消自动接单"
 		s.updateAutoJobFull(ctx, job)
+		return
+	}
+	if s.subscriptionRequests != nil && req.Status == 4 {
+		job.Status = "manual_required"
+		job.Details["current_stage"] = "工单已转人工，停止自动接单"
+		s.updateAutoJobFull(ctx, job)
+		return
+	}
+	if s.subscriptionRequests != nil && req.Status == RequestStatusPending && !s.dryRun && !boolFromAny(job.Details["dry_run"]) {
+		updated, err := s.adminUpdateRequestStatus(ctx, strconv.FormatInt(req.ID, 10), UpdateRequestStatusInput{Status: RequestStatusApproved})
+		if err == nil && updated != nil {
+			req = updated
+		} else {
+			job.Status = "manual_required"
+			job.ErrorMessage = "求片审批或订阅桥接暂未完成"
+			s.updateAutoJobFull(ctx, job)
+			return
+		}
+	}
+	if s.subscriptionOwnsRequest(ctx, req.TMDBID, req.MediaType, req.Season) {
+		job.Status = "subscription_managed"
+		job.Details["current_stage"] = "已交由订阅中心巡检"
+		s.updateAutoJobFull(ctx, job)
+		s.subscriptionRequests.WakeRequestSubscriptions()
 		return
 	}
 	if req.Status == 7 {
@@ -1029,7 +1060,11 @@ func (s *Service) mirrorFBZAutoDispatch(ctx context.Context, tmdbID int64, seaso
 	}
 	defer end()
 
-	states, err := s.readFBZRequests(opCtx, "WHERE tmdb_id=? AND ticket_season=? AND "+fbzOwnedTicket, tmdbID, season)
+	ticketFilter := fbzOwnedTicket
+	if s.subscriptionRequests != nil {
+		ticketFilter = fbzAutomaticTicket + " AND local_status != 'manual_required'"
+	}
+	states, err := s.readFBZRequests(opCtx, "WHERE tmdb_id=? AND ticket_season=? AND "+ticketFilter, tmdbID, season)
 	if err != nil || len(states) == 0 {
 		return
 	}

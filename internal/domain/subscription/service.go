@@ -28,6 +28,7 @@ type Service struct {
 	mpHTTPClient       *http.Client
 	resourceSearcher   ResourceSearchFunc
 	resourceTransferer ResourceTransferFunc
+	unifiedPipeline    *UnifiedResourcePipeline
 	chartProviders     []ChartProvider
 	logger             *logx.Logger
 	nowFn              func() time.Time
@@ -39,6 +40,17 @@ type Service struct {
 
 	searchCacheMu sync.Mutex
 	searchCache   map[int64]searchCacheEntry
+
+	autoHandlers      AutoRunnerHandlers
+	autoRunning       atomic.Bool
+	autoRetryRequests atomic.Bool
+	autoCancel        context.CancelFunc
+	autoDone          chan struct{}
+	libraryWake       chan struct{}
+	requestWake       chan struct{}
+	autoManualWake    chan struct{}
+	reconcileMu       sync.Mutex
+	requestReportMu   sync.Mutex
 }
 
 // Option configures a Service.
@@ -117,7 +129,10 @@ func WithNowFunc(fn func() time.Time) Option {
 // NewService constructs a Subscription Center Service.
 func NewService(opts ...Option) *Service {
 	svc := &Service{
-		nowFn: func() time.Time { return time.Now().UTC() },
+		nowFn:          func() time.Time { return time.Now().UTC() },
+		libraryWake:    make(chan struct{}, 1),
+		requestWake:    make(chan struct{}, 1),
+		autoManualWake: make(chan struct{}, 1),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -205,7 +220,7 @@ func (s *Service) TestRuleSandbox(ctx context.Context, req RuleTestRequest) (*Co
 }
 
 func (s *Service) CompileEffectiveRuleForSubscription(ctx context.Context, sub ContentSubscription) (*CompiledRule, error) {
-	var baseCfg RuleConfig
+	baseCfg := RuleConfig{MustExclude: append([]string(nil), DefaultExcludeKeywords...)}
 	var baseInc, baseExc string
 
 	if sub.RuleTemplateID != nil && *sub.RuleTemplateID > 0 {
@@ -524,7 +539,7 @@ func (s *Service) ImportBackup(ctx context.Context, req BackupImportRequest) (*B
 		}
 
 		srcTag := strings.ToLower(strings.TrimSpace(raw.SourceTag))
-		if srcTag != "manual" && srcTag != "popular" && srcTag != "mp_import" {
+		if !validContentSource(srcTag) {
 			srcTag = "manual"
 		}
 		status := strings.ToLower(strings.TrimSpace(raw.Status))
@@ -670,8 +685,8 @@ func (s *Service) validateContentUpsert(ctx context.Context, req ContentUpsertRe
 	if srcTag == "" {
 		srcTag = "manual"
 	}
-	if srcTag != "manual" && srcTag != "popular" && srcTag != "mp_import" {
-		return ContentSubscription{}, fmt.Errorf("%w: source_tag 仅支持 manual / popular / mp_import", ErrInvalidArgument)
+	if !validContentSource(srcTag) {
+		return ContentSubscription{}, fmt.Errorf("%w: source_tag 仅支持 manual / popular / mp_import / request / gap_autofill", ErrInvalidArgument)
 	}
 
 	enabled := true

@@ -1,0 +1,308 @@
+package subscription
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"mediahub-go/internal/domain/resources"
+	"mediahub-go/internal/gateway/emby"
+	"mediahub-go/internal/gateway/tmdb"
+)
+
+func TestSubscriptionSourceMigrationPreservesRowsIndexesSequence(t *testing.T) {
+	ctx := context.Background()
+	svc, _, mgr := newTestService(t)
+	writer := mgr.MediaHub.Writer
+	var currentDDL string
+	if err := writer.QueryRowContext(ctx, "SELECT sql FROM sqlite_schema WHERE name = 'content_subscriptions'").Scan(&currentDDL); err != nil {
+		t.Fatal(err)
+	}
+	legacy := strings.Replace(currentDDL, "('manual', 'popular', 'mp_import', 'request', 'gap_autofill')", "('manual', 'popular', 'mp_import')", 1)
+	for _, column := range []string{"external_ref", "next_check_at", "last_provider", "requester_name"} {
+		legacy = strings.Replace(legacy, column+" TEXT NOT NULL DEFAULT '',", "", 1)
+	}
+	for _, stmt := range []string{
+		"DROP TABLE subscription_request_links", "DROP TABLE content_subscriptions", legacy,
+		"CREATE INDEX fixture_subscription_title ON content_subscriptions (title)",
+		`INSERT INTO content_subscriptions (id, title, media_type, tmdb_id, season, source_tag, status, rule_template_id,
+			downloaded_episodes_json, last_error) VALUES (17,'Fixture','tv',2199,2,'mp_import','paused',1,'[1,4]','retained')`,
+		"UPDATE sqlite_sequence SET seq = 43 WHERE name = 'content_subscriptions'",
+	} {
+		if _, err := writer.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := svc.EnsureSchema(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row, err := svc.GetContent(ctx, 17)
+	if err != nil || row.SourceTag != "mp_import" || row.Status != "paused" || row.LastError != "retained" ||
+		row.ExternalRef != "" || row.RuleTemplateID == nil || *row.RuleTemplateID != 1 || !slices.Equal(row.DownloadedEpisodes, []int{1, 4}) {
+		t.Fatalf("legacy row changed: %+v, %v", row, err)
+	}
+	var index string
+	err = writer.QueryRowContext(ctx, "SELECT tbl_name FROM sqlite_schema WHERE name = 'fixture_subscription_title'").Scan(&index)
+	if err != nil || index != "content_subscriptions" {
+		t.Fatalf("custom index was lost: %q, %v", index, err)
+	}
+	added, err := svc.CreateContent(ctx, ContentUpsertRequest{Title: "New fixture", MediaType: "tv", TMDBID: 2452, Season: 1, SourceTag: "gap_autofill"})
+	if err != nil || added.ID != 44 {
+		t.Fatalf("unexpected post-migration ID: %+v, %v", added, err)
+	}
+}
+
+func TestNewRequestReactivatesCardWithoutReapplyingUnchangedApproval(t *testing.T) {
+	for _, previous := range []string{"cancelled", "paused", "completed"} {
+		t.Run(previous, func(t *testing.T) {
+			ctx := context.Background()
+			svc, _, mgr := newTestService(t)
+			request := RequestSubscription{ExternalRef: "portal:old", Title: "Fixture", MediaType: "movie", TMDBID: 800}
+			bridge := func() {
+				t.Helper()
+				if err := svc.BridgeRequestSubscriptions(ctx, []RequestSubscription{request}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			bridge()
+			ids, err := svc.activeContentIDs(ctx, true, true, 0)
+			if err != nil || len(ids) != 1 {
+				t.Fatalf("first approval: ids=%v err=%v", ids, err)
+			}
+			id := ids[0]
+			if previous == "cancelled" {
+				if err := svc.CancelRequestSubscription(ctx, request.ExternalRef); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if _, err := mgr.MediaHub.Writer.ExecContext(ctx, "UPDATE content_subscriptions SET enabled = 0, status = ? WHERE id = ?", previous, id); err != nil {
+					t.Fatal(err)
+				}
+				bridge() // Periodic sync of the same unchanged approval.
+				row, err := svc.GetContent(ctx, id)
+				if err != nil || row.Enabled || row.Status != previous {
+					t.Fatalf("unchanged approval reset the card: %+v, %v", row, err)
+				}
+			}
+			request.ExternalRef = "portal:new"
+			bridge()
+			row, err := svc.GetContent(ctx, id)
+			if err != nil || !row.Enabled || row.Status != "active" || row.ExternalRef == "" {
+				t.Fatalf("new approval did not reactivate existing card: %+v, %v", row, err)
+			}
+			if previous == "cancelled" && row.ExternalRef != request.ExternalRef {
+				t.Fatalf("cancelled external ref retained: %+v", row)
+			}
+			ids, err = svc.activeContentIDs(ctx, true, true, 0)
+			if err != nil || !slices.Equal(ids, []int64{id}) {
+				t.Fatalf("reactivated card is ineligible: %v, %v", ids, err)
+			}
+			var fulfilled []string
+			svc.autoHandlers = AutoRunnerHandlers{
+				MovieInLibrary: func(context.Context, int64) (bool, error) { return true, nil },
+				RequestComplete: func(_ context.Context, ref string) error {
+					fulfilled = append(fulfilled, ref)
+					return nil
+				},
+			}
+			if err := svc.ReconcileSubscriptionsWithLibrary(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if row, err = svc.GetContent(ctx, id); err != nil || row.Status != "completed" || !slices.Contains(fulfilled, request.ExternalRef) {
+				t.Fatalf("reactivated card did not reconcile: %+v, %v, %v", row, fulfilled, err)
+			}
+		})
+	}
+}
+
+func TestScheduledContentCheckKeepsApprovedRequestsRunningWithSwitchOff(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 2, 3, 12, 0, 0, 0, time.UTC)
+	svc, _, _ := newTestService(t, WithNowFunc(func() time.Time { return now }))
+	for id, source := range []string{"manual", "popular"} {
+		if _, err := svc.CreateContent(ctx, ContentUpsertRequest{Title: source, MediaType: "tv", TMDBID: FlexInt(301 + id), Season: 1, SourceTag: source}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := svc.BridgeRequestSubscriptions(ctx, []RequestSubscription{{ExternalRef: "fbz:weekly", Title: "Weekly", MediaType: "tv", TMDBID: 303, Season: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	var inspected []int64
+	var queries []resources.Query
+	var aired = []int{1, 2}
+	var present = []int{1}
+	svc.autoHandlers.SeasonInventory = func(_ context.Context, id int64, _ int) (SeasonInventory, error) {
+		inspected = append(inspected, id)
+		return SeasonInventory{Present: present, Aired: aired, Total: 4}, nil
+	}
+	svc.AttachUnifiedResourcePipeline(UnifiedResourcePipeline{Search: func(_ context.Context, q resources.Query) resources.Result {
+		queries = append(queries, q)
+		return resources.Result{}
+	}})
+	cfg, err := svc.GetAutoRunnerConfig(ctx)
+	if err != nil || cfg.Enabled {
+		t.Fatalf("expected switch off by default: %+v, %v", cfg, err)
+	}
+	svc.runScheduledContentCheck(ctx, cfg)
+	now = now.Add(time.Duration(cfg.IntervalMinutes) * time.Minute)
+	svc.runScheduledContentCheck(ctx, cfg)
+	if len(queries) != 1 || !slices.Equal(queries[0].Episodes, []int{2}) {
+		t.Fatalf("cooldown not respected: %+v", queries)
+	}
+	now = now.Add(time.Duration(cfg.CooldownMinutes) * time.Minute)
+	aired, present = []int{1, 2, 3}, []int{1, 2}
+	svc.runScheduledContentCheck(ctx, cfg)
+	if len(queries) != 2 || queries[1].TMDBID != 303 || !slices.Equal(queries[1].Episodes, []int{3}) ||
+		slices.ContainsFunc(inspected, func(id int64) bool { return id != 303 }) {
+		t.Fatalf("switch-off tick failed request retry or touched other subscriptions: %+v, %v", queries, inspected)
+	}
+	now = now.Add(time.Duration(cfg.CooldownMinutes) * time.Minute)
+	cfg.Enabled = true
+	if _, err := svc.UpdateAutoRunnerConfig(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	queries = nil
+	svc.runScheduledContentCheck(ctx, cfg)
+	if len(queries) != 3 || queries[0].TMDBID != 303 || queries[1].TMDBID != 301 || queries[2].TMDBID != 302 {
+		t.Fatalf("switch-on tick did not check all sources with requests first: %+v", queries)
+	}
+}
+
+func TestContentRunnerRecordsInventoryFailureWithoutSearching(t *testing.T) {
+	for _, tc := range []struct {
+		name, mediaType string
+		err             error
+	}{
+		{"movie Emby unavailable", "movie", emby.ErrNotConfigured},
+		{"TV Emby unavailable", "tv", emby.ErrNotConfigured},
+		{"TMDB unavailable", "tv", tmdb.ErrNotConfigured},
+		{"TMDB rate limit", "tv", errors.New("TMDB HTTP 429")},
+		{"TMDB season network error", "tv", context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			svc, _, _ := newTestService(t)
+			sub, err := svc.CreateContent(ctx, ContentUpsertRequest{Title: "Fixture", MediaType: tc.mediaType, TMDBID: 999, Season: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			svc.autoHandlers.MovieInLibrary = func(context.Context, int64) (bool, error) { return false, tc.err }
+			svc.autoHandlers.SeasonInventory = func(context.Context, int64, int) (SeasonInventory, error) { return SeasonInventory{}, tc.err }
+			svc.AttachUnifiedResourcePipeline(UnifiedResourcePipeline{
+				Search: func(context.Context, resources.Query) resources.Result {
+					t.Fatal("inventory failure started a search")
+					return resources.Result{}
+				},
+				Transfer: func(context.Context, TransferRequest) (*TransferOutcome, error) {
+					t.Fatal("inventory failure started a transfer")
+					return nil, nil
+				},
+			})
+			if _, err := svc.runContentAuto(ctx, false); !errors.Is(err, tc.err) {
+				t.Fatalf("expected inventory error, got %v", err)
+			}
+			row, err := svc.GetContent(ctx, sub.ID)
+			if err != nil || !strings.Contains(row.LastError, tc.err.Error()) || row.Status != "active" || row.NextCheckAt == "" {
+				t.Fatalf("inventory failure not recorded: %+v, %v", row, err)
+			}
+		})
+	}
+}
+
+func TestRequestSubscriptionRunnerPrioritizesAiredTargetsAndFulfillment(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 1, 5, 18, 0, 0, 0, time.UTC)
+	svc, _, _ := newTestService(t, WithNowFunc(func() time.Time { return now }))
+	manual, err := svc.CreateContent(ctx, ContentUpsertRequest{Title: "Manual season", MediaType: "tv", TMDBID: 111, Season: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := RequestSubscription{ExternalRef: "fbz:synthetic", Title: "Request season", MediaType: "tv", TMDBID: 222, Season: 1, Episodes: []int{2, 3}}
+	for range 2 {
+		if err := svc.BridgeRequestSubscriptions(ctx, []RequestSubscription{request}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := svc.ListContents(ctx, ContentFilter{SourceTag: "request"})
+	if err != nil || result.Total != 1 || result.Items[0].RuleTemplateID == nil {
+		t.Fatalf("bridge created an invalid card: %+v, %v", result, err)
+	}
+	id := result.Items[0].ID
+	inventory := []int{1}
+	var queryIDs []int
+	var submitted, fulfilled int
+	svc.autoHandlers = AutoRunnerHandlers{
+		SeasonInventory: func(_ context.Context, _ int64, _ int) (SeasonInventory, error) {
+			return SeasonInventory{Present: slices.Clone(inventory), Heights: map[int]int{1: 2160}, Total: 6, Aired: []int{1, 2}}, nil
+		},
+		RequestComplete: func(_ context.Context, externalRef string) error {
+			if externalRef != request.ExternalRef {
+				t.Fatalf("wrong fulfillment reference: %q", externalRef)
+			}
+			fulfilled++
+			return nil
+		},
+	}
+	svc.AttachUnifiedResourcePipeline(UnifiedResourcePipeline{
+		Search: func(_ context.Context, q resources.Query) resources.Result {
+			queryIDs = append(queryIDs, q.TMDBID)
+			if q.TMDBID == 222 && (!q.Automatic || !slices.Equal(q.Episodes, []int{2})) {
+				t.Fatalf("unexpected search targets: %+v", q)
+			}
+			return resources.Result{AttemptedProviders: []string{"aiying", "sidhub"}, Items: []map[string]any{
+				{"provider": "aiying", "slug": "bad", "title": "Request S01E01-E02 1080p"},
+				{"provider": "sidhub", "slug": "dead", "title": "Request S01E02 2160p", "check_115_status": "invalid"},
+				{"provider": "sidhub", "slug": "live", "title": "Request S01E02 2160p", "check_115_status": "valid"},
+			}}
+		},
+		Transfer: func(_ context.Context, req TransferRequest) (*TransferOutcome, error) {
+			if req.Candidate.Slug != "live" || !slices.Equal(req.Candidate.Episodes, []int{2}) {
+				t.Fatalf("selected unsafe candidate: %+v", req.Candidate)
+			}
+			submitted++
+			return &TransferOutcome{Success: true, Provider: "sidhub"}, nil
+		},
+	})
+	if _, err := svc.UpdateAutoRunnerConfig(ctx, AutoRunnerConfig{IntervalMinutes: 30, MaxPerRun: 1, CooldownMinutes: 120}); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := svc.runContentAuto(ctx, false); err != nil || count != 1 || !slices.Equal(queryIDs, []int{222}) {
+		t.Fatalf("request should run first: %d, %v, %v", count, err, queryIDs)
+	}
+	sub, err := svc.GetContent(ctx, id)
+	if err != nil || submitted != 1 || sub.LastProvider != "sidhub" || sub.NextCheckAt == "" ||
+		sub.Status != "active" || sub.TotalEpisodes != 6 || !slices.Equal(sub.DownloadedEpisodes, []int{1}) {
+		t.Fatalf("unexpected waiting state: %+v, %v", sub, err)
+	}
+	if count, err := svc.runContentAuto(ctx, true); count != 0 || err != nil {
+		t.Fatalf("request cooldown ignored: %d, %v", count, err)
+	}
+	inventory = []int{1, 2, 3}
+	for range 2 {
+		if err := svc.ReconcileSubscriptionsWithLibrary(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if sub, err = svc.GetContent(ctx, id); err != nil || sub.Status != "completed" || fulfilled != 1 {
+		t.Fatalf("targeted episodes did not fulfill exactly once: %+v, %d, %v", sub, fulfilled, err)
+	}
+	if sub, err = svc.GetContent(ctx, manual.ID); err != nil || sub.Status != "active" {
+		t.Fatalf("ongoing whole-season subscription completed early: %+v, %v", sub, err)
+	}
+	request.ExternalRef, request.Episodes = "fbz:later", []int{5}
+	if err := svc.BridgeRequestSubscriptions(ctx, []RequestSubscription{request}); err != nil {
+		t.Fatal(err)
+	}
+	svc.autoHandlers.RequestComplete = func(context.Context, string) error { return errors.New("completed before requested episode arrived") }
+	if err := svc.ReconcileSubscriptionsWithLibrary(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if sub, err = svc.GetContent(ctx, id); err != nil || sub.Status != "active" {
+		t.Fatalf("a new request for an unaired episode should reuse and reopen the card: %+v, %v", sub, err)
+	}
+}

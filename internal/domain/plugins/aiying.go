@@ -401,6 +401,17 @@ func (s *Service) IsCloud115DryRun(ctx context.Context) bool {
 	return s.dryRun || s.configBool(ctx, "cloud115", "dry_run", true)
 }
 
+func (s *Service) IsAutomaticSourceOfflineDryRun(ctx context.Context, provider string) bool {
+	switch provider {
+	case resources.HHKan:
+		return hhkanOfflineDryRun(s.hhkanConfig(ctx))
+	case resources.Aiying:
+		return s.configBool(ctx, "cloud115", "offline_dry_run", true)
+	default:
+		return false
+	}
+}
+
 func (s *Service) TransferAiying(ctx context.Context, c resources.TransferCandidate) (map[string]any, error) {
 	if c.Kind != "ed2k" && c.Kind != "115" {
 		return nil, resources.ErrTransferNotStarted

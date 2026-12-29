@@ -116,6 +116,17 @@ func parse115CodeFromURL(raw string) (string, string) {
 	return code, recv
 }
 
+func ShareURLFor115Check(raw, passcode string) string {
+	normalized, code, embedded, ok := Normalize115ShareURL(raw)
+	if !ok {
+		return raw
+	}
+	if passcode = strings.TrimSpace(passcode); passcode != "" && passcode != embedded {
+		return "https://115.com/s/" + code + "?password=" + url.QueryEscape(passcode)
+	}
+	return normalized
+}
+
 func (c *LinkChecker115) getCached(key string) (Check115Result, bool) {
 	now := c.nowFn()
 	c.mu.Lock()

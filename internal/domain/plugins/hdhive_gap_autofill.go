@@ -101,6 +101,14 @@ func (s *Service) checkGapUnlockRate(ctx context.Context) error {
 
 // TransferHDHiveGap transfers only a worker-vetted candidate and requires an explicit 115 receipt.
 func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (map[string]any, error) {
+	return s.transferHDHiveGap(ctx, row, "", nil, true)
+}
+
+func (s *Service) TransferHDHiveSubscription(ctx context.Context, row map[string]any, targetCID string, maxCredit int, automatic bool) (map[string]any, error) {
+	return s.transferHDHiveGap(ctx, row, targetCID, &maxCredit, automatic)
+}
+
+func (s *Service) transferHDHiveGap(ctx context.Context, row map[string]any, targetCID string, maxCredit *int, automatic bool) (map[string]any, error) {
 	s.gapUnlockMu.Lock()
 	defer s.gapUnlockMu.Unlock()
 	if s.HDHiveGapDryRun(ctx) {
@@ -115,7 +123,11 @@ func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (ma
 	if searchedSource, _ := row["hdhive_account_source"].(string); searchedSource != "" && searchedSource != source {
 		return nil, resources.ErrTransferNotStarted
 	}
-	cid, _, err := s.cloud115Target(ctx, false)
+	cid := strings.TrimSpace(targetCID)
+	var err error
+	if cid == "" {
+		cid, _, err = s.cloud115Target(ctx, false)
+	}
 	if err != nil || cid == "" || cid == "0" {
 		return nil, resources.ErrTransferNotStarted
 	}
@@ -138,6 +150,13 @@ func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (ma
 		}
 	}
 	share := symediaHDHive115Share(row)
+	alreadyUnlocked := !automatic && row["is_unlocked"] == true
+	if share == nil && maxCredit != nil && !alreadyUnlocked {
+		points, known := symediaHDHiveUnlockCost(row)
+		if *maxCredit < 0 || !known || points < 0 || points > *maxCredit {
+			return nil, resources.PointsExceeded
+		}
+	}
 	var passcode string
 	if share != nil && strings.TrimSpace(share.Query().Get("password")) == "" {
 		code, _ := row["access_code"].(string)
@@ -157,12 +176,14 @@ func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (ma
 			return res, ingErr
 		}
 	} else if share == nil {
-		points, known := symediaHDHiveUnlockCost(row)
-		if !s.gapUnlockPointsAllowed(ctx, known, points) {
-			return nil, resources.PointsExceeded
-		}
-		if s.hdhivePaidUnlockBlocked() && !(known && points == 0) {
-			return nil, resources.ErrHDHiveInsufficientPoints
+		if !alreadyUnlocked {
+			points, known := symediaHDHiveUnlockCost(row)
+			if !s.gapUnlockPointsAllowed(ctx, known, points) {
+				return nil, resources.PointsExceeded
+			}
+			if s.hdhivePaidUnlockBlocked() && !(known && points == 0) {
+				return nil, resources.ErrHDHiveInsufficientPoints
+			}
 		}
 		if err = s.checkGapUnlockRate(ctx); err != nil {
 			return nil, err
@@ -171,7 +192,10 @@ func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (ma
 	if s.cloud115 == nil || !s.cloud115.Configured() {
 		return nil, resources.ErrTransferNotStarted
 	}
-	cid, categoryLeaf := s.ResolveCloud115CategoryCID(ctx, cid, mediaType)
+	categoryLeaf := ""
+	if targetCID == "" {
+		cid, categoryLeaf = s.ResolveCloud115CategoryCID(ctx, cid, mediaType)
+	}
 	if source != "symedia" && share == nil {
 		if _, err = s.store.addHDHiveUnlock(ctx, HDHiveUnlockRecord{Slug: slug, Title: title, Status: gapUnlockAttempt}); err != nil {
 			return nil, resources.ErrTransferNotStarted
@@ -192,7 +216,7 @@ func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (ma
 	if share == nil {
 		return nil, resources.Failed
 	}
-	if tmdbID, _ := hdhiveNumber(row["tmdb_id"]); tmdbID > 0 {
+	if tmdbID, _ := hdhiveNumber(row["tmdb_id"]); tmdbID > 0 && targetCID == "" {
 		anchorTitle, _ := row["media_title"].(string)
 		if strings.TrimSpace(anchorTitle) == "" {
 			anchorTitle = title

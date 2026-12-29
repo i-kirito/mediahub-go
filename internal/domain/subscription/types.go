@@ -28,6 +28,7 @@ var (
 	ErrInvalidArgument      = errors.New("subscription: invalid argument")
 	ErrInvalidRule          = errors.New("subscription: invalid rule")
 	ErrPopularRunInProgress = errors.New("subscription: popular run already in progress")
+	ErrAutoRunInProgress    = errors.New("115 巡检正在运行")
 )
 
 // FlexInt parses either JSON numbers or numeric strings (e.g. "2024" or 2024) into an int.
@@ -124,17 +125,21 @@ type ContentSubscription struct {
 	RuleConfig         RuleConfig `json:"rule_config"`
 	SaveDirOverride    string     `json:"save_dir_override"`
 	EffectiveSaveDir   string     `json:"effective_save_dir,omitempty"`
-	SourceTag          string     `json:"source_tag"` // manual | popular | mp_import
+	SourceTag          string     `json:"source_tag"`
+	ExternalRef        string     `json:"external_ref,omitempty"`
+	NextCheckAt        string     `json:"next_check_at,omitempty"`
+	LastProvider       string     `json:"last_provider,omitempty"`
+	RequesterName      string     `json:"requester_name,omitempty"`
 	Enabled            bool       `json:"enabled"`
 	enabledSet         bool
-	Status             string     `json:"status"` // active | paused | completed
-	LastCheckedAt      string     `json:"last_checked_at"`
-	LastMatchedAt      string     `json:"last_matched_at"`
-	LastError          string     `json:"last_error"`
-	MatchCount         int        `json:"match_count"`
-	FailCount          int        `json:"fail_count"`
-	CreatedAt          string     `json:"created_at"`
-	UpdatedAt          string     `json:"updated_at"`
+	Status             string `json:"status"` // active | paused | completed
+	LastCheckedAt      string `json:"last_checked_at"`
+	LastMatchedAt      string `json:"last_matched_at"`
+	LastError          string `json:"last_error"`
+	MatchCount         int    `json:"match_count"`
+	FailCount          int    `json:"fail_count"`
+	CreatedAt          string `json:"created_at"`
+	UpdatedAt          string `json:"updated_at"`
 }
 
 // UnmarshalJSON tracks whether "enabled" was explicitly supplied in JSON payloads
@@ -321,6 +326,7 @@ type SearchContentRequest struct {
 	Providers     []string `json:"providers,omitempty"`
 	Limit         int      `json:"limit,omitempty"`
 	CandidateSlug string   `json:"candidate_slug,omitempty"`
+	inspection    *libraryInspection
 }
 
 // SearchCandidate represents a single scored search candidate returned for a subscription.
@@ -339,6 +345,12 @@ type SearchCandidate struct {
 	Passcode         string         `json:"passcode,omitempty"`
 	Magnet           string         `json:"magnet,omitempty"`
 	MagnetID         string         `json:"magnet_id,omitempty"`
+	Check115Status   string         `json:"check_115_status,omitempty"`
+	Check115Message  string         `json:"check_115_message,omitempty"`
+	Locked           bool           `json:"locked,omitempty"`
+	UnlockMeta       map[string]any `json:"-"`
+	ProviderData     map[string]any `json:"-"`
+	Episodes         []int          `json:"-"`
 	ShareSize        string         `json:"share_size,omitempty"`
 	SizeGB           float64        `json:"size_gb,omitempty"`
 	IsUnlocked       bool           `json:"is_unlocked"`
@@ -352,16 +364,16 @@ type SearchCandidate struct {
 
 // TransferOutcome records the result of an explicit 115 transfer/offline submission.
 type TransferOutcome struct {
-	Triggered   bool           `json:"triggered"`
-	Success     bool           `json:"success"`
-	DryRun      bool           `json:"dry_run"`
-	Provider    string         `json:"provider,omitempty"`
-	Candidate   string         `json:"candidate,omitempty"`
-	TargetPath  string         `json:"target_path,omitempty"`
-	TargetCID   string         `json:"target_cid,omitempty"`
-	Message     string         `json:"message,omitempty"`
-	Error       string         `json:"error,omitempty"`
-	Details     map[string]any `json:"details,omitempty"`
+	Triggered  bool           `json:"triggered"`
+	Success    bool           `json:"success"`
+	DryRun     bool           `json:"dry_run"`
+	Provider   string         `json:"provider,omitempty"`
+	Candidate  string         `json:"candidate,omitempty"`
+	TargetPath string         `json:"target_path,omitempty"`
+	TargetCID  string         `json:"target_cid,omitempty"`
+	Message    string         `json:"message,omitempty"`
+	Error      string         `json:"error,omitempty"`
+	Details    map[string]any `json:"details,omitempty"`
 }
 
 // SearchContentResponse returns scored candidates and optional transfer outcome.

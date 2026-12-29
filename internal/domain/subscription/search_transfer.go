@@ -2,7 +2,9 @@ package subscription
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -26,14 +28,26 @@ type ResourceSearchFunc func(ctx context.Context, q resources.Query) resources.R
 
 // TransferRequest carries a chosen search candidate to existing 115 transfer/offline capabilities.
 type TransferRequest struct {
-	Subscription ContentSubscription
-	Candidate    SearchCandidate
-	TargetPath   string
-	DryRun       bool
+	Subscription    ContentSubscription
+	Candidate       SearchCandidate
+	TargetPath      string
+	DryRun          bool
+	Automatic       bool
+	ProviderConsole bool
 }
 
 // ResourceTransferFunc invokes MediaHub's existing 115 transfer/offline pipeline.
 type ResourceTransferFunc func(ctx context.Context, req TransferRequest) (*TransferOutcome, error)
+
+type UnifiedResourcePipeline struct {
+	Search   ResourceSearchFunc
+	Transfer ResourceTransferFunc
+}
+
+// AttachUnifiedResourcePipeline is called at startup before serving or scheduling searches.
+func (s *Service) AttachUnifiedResourcePipeline(p UnifiedResourcePipeline) {
+	s.unifiedPipeline = &p
+}
 
 func (s *Service) getCachedSearch(subID int64) (*SearchContentResponse, bool) {
 	now := s.nowFn()
@@ -120,7 +134,7 @@ func cloneSearchResponse(in SearchContentResponse) SearchContentResponse {
 // SearchContent executes a multi-source search for subscription id, evaluates & scores
 // every candidate with the compiled rule, and ONLY triggers 115 transfer when auto_transfer is explicitly true.
 // When auto_transfer=true with a non-empty candidate_slug, it reuses the recent search cache
-// (TTL 15m, max 128 subscriptions) to avoid redundant 4-source re-searches and match_count inflation.
+// (TTL 15m, max 128 subscriptions) to avoid redundant searches and match_count inflation.
 func (s *Service) SearchContent(ctx context.Context, id int64, req SearchContentRequest) (*SearchContentResponse, error) {
 	sub, err := s.store.GetContent(ctx, id)
 	if err != nil {
@@ -135,7 +149,7 @@ func (s *Service) SearchContent(ctx context.Context, id int64, req SearchContent
 
 	// Fast path: manual transfer of a previously searched candidate hits in-memory cache
 	// without re-querying providers or double-counting RecordSearchOutcome.
-	if req.AutoTransfer && wantSlug != "" {
+	if req.inspection == nil && req.AutoTransfer && wantSlug != "" {
 		if cached, ok := s.getCachedSearch(sub.ID); ok {
 			for i := range cached.Candidates {
 				if strings.EqualFold(strings.TrimSpace(cached.Candidates[i].Slug), wantSlug) {
@@ -174,7 +188,11 @@ func (s *Service) SearchContent(ctx context.Context, id int64, req SearchContent
 			Candidates:         []SearchCandidate{},
 		}
 
-		if s.resourceSearcher == nil {
+		searcher := s.resourceSearcher
+		if s.unifiedPipeline != nil {
+			searcher = s.unifiedPipeline.Search
+		}
+		if searcher == nil {
 			_ = s.store.RecordSearchOutcome(ctx, sub.ID, 0, "未配置可用搜索源")
 			resp.ProviderReasons["router"] = "no_searcher_configured"
 			return resp, nil
@@ -182,14 +200,20 @@ func (s *Service) SearchContent(ctx context.Context, id int64, req SearchContent
 
 		q := resources.Query{
 			AllowPack: true,
+			Automatic: req.inspection != nil,
 			Providers: req.Providers,
 			Title:     sub.Title,
 			MediaType: sub.MediaType,
 			TMDBID:    int(sub.TMDBID),
+			Year:      sub.Year,
 			Season:    sub.Season,
 			Limit:     limit,
 		}
-		searchRes := s.resourceSearcher(ctx, q)
+		if req.inspection != nil {
+			q.Episodes = req.inspection.missing
+			q.AllowPack = req.inspection.ended
+		}
+		searchRes := searcher(ctx, q)
 		resp.AttemptedProviders = append([]string(nil), searchRes.AttemptedProviders...)
 		for k, v := range searchRes.Reasons {
 			resp.ProviderReasons[k] = string(v)
@@ -207,6 +231,9 @@ func (s *Service) SearchContent(ctx context.Context, id int64, req SearchContent
 			cand.MatchedTags = eval.MatchedTags
 			cand.RejectReason = eval.RejectReason
 			cand.Score = eval.Score
+			if s.unifiedPipeline != nil {
+				evaluateUnifiedCandidate(*sub, req, &cand)
+			}
 			if cand.Matched {
 				matchedCount++
 			}
@@ -216,6 +243,9 @@ func (s *Service) SearchContent(ctx context.Context, id int64, req SearchContent
 		sort.SliceStable(candidates, func(i, j int) bool {
 			if candidates[i].Matched != candidates[j].Matched {
 				return candidates[i].Matched
+			}
+			if req.inspection != nil && candidates[i].Provider != candidates[j].Provider {
+				return slices.Index(resp.AttemptedProviders, candidates[i].Provider) < slices.Index(resp.AttemptedProviders, candidates[j].Provider)
 			}
 			if candidates[i].Score != candidates[j].Score {
 				return candidates[i].Score > candidates[j].Score
@@ -227,8 +257,14 @@ func (s *Service) SearchContent(ctx context.Context, id int64, req SearchContent
 		resp.MatchedCount = matchedCount
 		resp.Candidates = candidates
 
-		_ = s.store.RecordSearchOutcome(ctx, sub.ID, matchedCount, "")
-		s.putCachedSearch(sub.ID, *resp)
+		if req.inspection == nil {
+			lastErr := ""
+			if matchedCount == 0 && s.unifiedPipeline != nil {
+				lastErr = searchAttemptSummary(resp)
+			}
+			_ = s.store.RecordSearchOutcome(ctx, sub.ID, matchedCount, lastErr)
+			s.putCachedSearch(sub.ID, *resp)
+		}
 	}
 
 	// Safety guard: only trigger 115 transfer when caller explicitly passes auto_transfer: true.
@@ -272,7 +308,15 @@ func (s *Service) SearchContent(ctx context.Context, id int64, req SearchContent
 		}
 	}
 
-	if s.resourceTransferer == nil {
+	transferer := s.resourceTransferer
+	if s.unifiedPipeline != nil {
+		transferer = s.unifiedPipeline.Transfer
+		if !chosen.Matched {
+			resp.Transfer = &TransferOutcome{Provider: chosen.Provider, Candidate: chosen.Title, Error: chosen.RejectReason}
+			return resp, nil
+		}
+	}
+	if transferer == nil {
 		resp.Transfer = &TransferOutcome{
 			Triggered:  true,
 			Success:    false,
@@ -284,12 +328,37 @@ func (s *Service) SearchContent(ctx context.Context, id int64, req SearchContent
 		return resp, nil
 	}
 
-	outcome, tErr := s.resourceTransferer(ctx, TransferRequest{
+	transferReq := TransferRequest{
 		Subscription: *sub,
 		Candidate:    *chosen,
 		TargetPath:   saveDir,
 		DryRun:       req.DryRun,
-	})
+		Automatic:    req.inspection != nil,
+	}
+	if req.inspection != nil {
+		live, err := s.store.GetContent(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if !live.Enabled || live.Status != "active" || live.TMDBID != sub.TMDBID ||
+			live.Season != sub.Season || live.MediaType != sub.MediaType || live.UpdatedAt != sub.UpdatedAt {
+			return resp, nil
+		}
+	}
+	outcome, tErr := transferer(ctx, transferReq)
+	// Only a definite pre-submission failure allows fallback. An unknown
+	// receipt or an existing reservation may already be waiting for the library.
+	if req.inspection != nil {
+		for i := 1; i < len(resp.Candidates) && errors.Is(tErr, resources.ErrTransferNotStarted); i++ {
+			resp.ProviderReasons[chosen.Provider] = "无法提交 115"
+			if !resp.Candidates[i].Matched || ctx.Err() != nil {
+				break
+			}
+			chosen = &resp.Candidates[i]
+			transferReq.Candidate = *chosen
+			outcome, tErr = transferer(ctx, transferReq)
+		}
+	}
 	if tErr != nil {
 		resp.Transfer = &TransferOutcome{
 			Triggered:  true,
@@ -347,6 +416,69 @@ func buildCandidateEvalText(c SearchCandidate) string {
 		}
 	}
 	return strings.Join(parts, " ")
+}
+
+func mapVal(value any) map[string]any {
+	result, _ := value.(map[string]any)
+	return result
+}
+
+func evaluateUnifiedCandidate(sub ContentSubscription, req SearchContentRequest, cand *SearchCandidate) {
+	if !cand.Matched {
+		return
+	}
+	reject := func(reason string) {
+		cand.Matched = false
+		cand.RejectReason = reason
+	}
+	if cand.Check115Status == "invalid" {
+		reject("115 分享已失效")
+		return
+	}
+	if cand.Slug == "" {
+		reject("候选缺少资源标识")
+		return
+	}
+	if req.inspection != nil && cand.Check115Status != "" && cand.Check115Status != "valid" {
+		reject("115 分享暂未确认有效")
+		return
+	}
+	if sub.MediaType != "tv" || sub.Season <= 0 {
+		return
+	}
+	text := buildCandidateEvalText(*cand)
+	coverage := resources.ParseEpisodeCoverage(text, sub.Season)
+	if season, ok := cand.ProviderData["season"].(int); ok && season > 0 && season != sub.Season {
+		reject("候选季号与订阅不符")
+		return
+	}
+	if len(coverage.Episodes) == 0 {
+		coverage.Episodes, _ = cand.ProviderData["episode_numbers"].([]int)
+	}
+	if coverage.HasOtherSeasonOnly {
+		reject("候选季号与订阅不符")
+		return
+	}
+	if req.inspection == nil {
+		cand.Episodes = coverage.Episodes
+		return
+	}
+	inv := req.inspection
+	episodes, ok := coverage.EvaluateFollowCoverage(inv.missing, len(inv.episodes), inv.ended)
+	if !ok {
+		reject("候选未明确覆盖已播缺集")
+		return
+	}
+	if resources.WouldDowngradePresentEpisodes(coverage, resources.ParseResolutionHeight(text), inv.episodes, inv.heights) {
+		reject("候选会降低已入库集数画质")
+		return
+	}
+	if (cand.Magnet != "" || cand.MagnetID != "" || cand.PanType == "ed2k" || cand.ProviderData["resource_kind"] == "ed2k") &&
+		(len(coverage.Episodes) > len(episodes) || len(coverage.Episodes) == 0 && len(inv.episodes) > 0) {
+		reject("离线资源包含无需补齐的集数")
+		return
+	}
+	cand.Episodes = episodes
 }
 
 func normalizeSearchCandidate(raw map[string]any) SearchCandidate {
@@ -437,6 +569,11 @@ func normalizeSearchCandidate(raw map[string]any) SearchCandidate {
 		Passcode:         str("passcode", "access_code"),
 		Magnet:           str("magnet"),
 		MagnetID:         str("magnet_id"),
+		Check115Status:   str("check_115_status"),
+		Check115Message:  str("check_115_message"),
+		Locked:           boolVal("locked"),
+		UnlockMeta:       mapVal(raw["unlock_meta"]),
+		ProviderData:     raw,
 		ShareSize:        shareSize,
 		SizeGB:           sizeGB,
 		IsUnlocked:       boolVal("is_unlocked"),

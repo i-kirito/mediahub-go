@@ -530,8 +530,23 @@ func (s *Service) deleteRequestCompat(ctx context.Context, rawID string) error {
 		return nil
 	}
 
-	s.store.writeMu.Lock()
-	defer s.store.writeMu.Unlock()
+	collectRowIDs := func(query string, args ...any) ([]int64, error) {
+		rows, err := s.store.reader.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var ids []int64
+		for rows.Next() {
+			var rowID int64
+			if err := rows.Scan(&rowID); err != nil {
+				return nil, err
+			}
+			ids = append(ids, rowID)
+		}
+		return ids, rows.Err()
+	}
+
 	if strings.Contains(rawID, ":") {
 		parts := strings.SplitN(rawID, ":", 2)
 		tmdbID, err1 := strconv.ParseInt(strings.TrimSpace(parts[0]), 10, 64)
@@ -539,6 +554,20 @@ func (s *Service) deleteRequestCompat(ctx context.Context, rawID string) error {
 		if err1 != nil || err2 != nil {
 			return ErrInvalidArgument
 		}
+		rowIDs, err := collectRowIDs(`SELECT rowid FROM media_requests WHERE tmdb_id = ? AND season = ?`, tmdbID, season)
+		if err != nil {
+			return err
+		}
+		if len(rowIDs) == 0 {
+			return ErrNotFound
+		}
+		for _, rowID := range rowIDs {
+			if err := s.cancelManualSubscriptionLinks(ctx, MediaRequest{ID: rowID}); err != nil {
+				return err
+			}
+		}
+		s.store.writeMu.Lock()
+		defer s.store.writeMu.Unlock()
 		res, err := s.store.writer.ExecContext(ctx, `DELETE FROM media_requests WHERE tmdb_id = ? AND season = ?`, tmdbID, season)
 		if err != nil {
 			return err
@@ -556,6 +585,20 @@ func (s *Service) deleteRequestCompat(ctx context.Context, rawID string) error {
 	if err != nil {
 		return ErrInvalidArgument
 	}
+	rowIDs, err := collectRowIDs(`SELECT rowid FROM media_requests WHERE rowid = ? OR tmdb_id = ?`, id, id)
+	if err != nil {
+		return err
+	}
+	if len(rowIDs) == 0 {
+		return ErrNotFound
+	}
+	for _, rowID := range rowIDs {
+		if err := s.cancelManualSubscriptionLinks(ctx, MediaRequest{ID: rowID}); err != nil {
+			return err
+		}
+	}
+	s.store.writeMu.Lock()
+	defer s.store.writeMu.Unlock()
 	res, err := s.store.writer.ExecContext(ctx, `DELETE FROM media_requests WHERE rowid = ? OR tmdb_id = ?`, id, id)
 	if err != nil {
 		return err

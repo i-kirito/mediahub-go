@@ -909,6 +909,12 @@ test('Phase 1B 资源站 tab: provider cards, masked modal + explicit clear, sea
       addEventListener() {},
     },
     async fetch(url, opts) {
+      if (url.endsWith('/sources')) {
+        return { ok: true, json: async () => ({ status: 'success', items: [
+          { key: 'aiying', name: '爱影', enabled: true, priority: 10, legacy: true },
+          { key: 'framehdr', name: '帧影 (FrameHDR)', enabled: true, priority: 40, max_credit: 20 },
+        ] }) };
+      }
       if (url.endsWith('/providers') && (!opts || !opts.method || opts.method === 'GET')) {
         return {
           ok: true,
@@ -1218,7 +1224,7 @@ test('MP-Style UX overhaul: full-bleed poster cards, card-click modal with quick
   assert.doesNotMatch(gridHTML, /sc-poster-actions/);
   assert.match(gridHTML, /data-sc-card-id="101"/);
   assert.match(gridHTML, /class="sc-poster-ep-text">S01 · 6\/30 集<\/span>/);
-  assert.match(gridHTML, /class="sc-poster-progress"><span class="sc-poster-progress-bar" style="width:20%"><\/span><\/div>/);
+  assert.match(gridHTML, /class="sc-poster-progress" role="progressbar"[^>]*aria-valuemax="30" aria-valuenow="6"><span class="sc-poster-progress-bar" style="width:20%"><\/span><\/div>/);
   assert.match(gridHTML, /class="sc-poster-ep-text">电影 · 2024<\/span>/);
   assert.match(gridHTML, /class="sc-poster-status is-paused">已暂停<\/span>/);
   assert.doesNotMatch(gridHTML, /sc-poster-status is-active/, 'active cards must omit top-right status pill');
@@ -1235,7 +1241,7 @@ test('MP-Style UX overhaul: full-bleed poster cards, card-click modal with quick
   assert.equal(elements['sc-tmdb-search-box'].classList.contains('hidden'), true);
   assert.equal(elements['sc-content-edit-summary'].classList.contains('hidden'), false);
   assert.equal(elements['sc-content-modal-edit-actions'].classList.contains('hidden'), false);
-  assert.match(elements['sc-content-edit-summary'].innerHTML, /已更 6\/30 集/);
+  assert.match(elements['sc-content-edit-summary'].innerHTML, /已入库 6\/30 集/);
   assert.equal(elements['sc-f-start-episode'].value, '1');
   assert.equal(elements['sc-f-total-episodes'].value, '30');
 
@@ -2123,6 +2129,19 @@ test('Apple Bento Tabs 2-5 polish regression: header glow, lowered Bento breakpo
       if (url.endsWith('/pt/sites')) {
         return { ok: true, json: async () => ({ status: 'success', data: [{ id: 1, name: 'M-Team', domain: 'm-team.cc', adapter_type: 'mteam_v2', enabled: true, search_enabled: true, rss_enabled: true, has_rss_url: true }] }) };
       }
+      if (url.endsWith('/sources')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            items: [
+              { key: 'aiying', name: '爱影', enabled: true, priority: 10, max_credit: 0, legacy: true },
+              { key: 'mikan', name: '蜜柑计划', enabled: true, priority: 60, max_credit: 0, legacy: false },
+              { key: 'dian115', name: '癫影 (Dian115)', enabled: false, priority: 70, max_credit: 0, legacy: false },
+            ],
+          }),
+        };
+      }
       if (url.endsWith('/providers')) {
         return {
           ok: true,
@@ -2209,4 +2228,181 @@ test('PR #72 Carbon P2 regression: CSS cascade specificity, code-textarea orderi
   const detailsToggles = tpl.match(/class="sc-pt-details-toggle"><span>展开 \/ 收起<\/span><i class="fa-solid fa-chevron-down sc-pt-details-chevron" aria-hidden="true"><\/i><\/span>/g) || [];
   assert.equal(detailsToggles.length, 2, 'both .sc-pt-details summaries must use .sc-pt-details-toggle with rotating chevron');
   assert.doesNotMatch(tpl, /点击展开\/收起/, 'legacy plain text toggle hint must be replaced');
+});
+
+test('PR #70 + PR #72 fusion regression: Tab 1 source filter, 115 auto-runner, progress bar, and Tab 5 13-source Bento controller', async () => {
+  const tpl = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+
+  // 1. Tab 1 source filter options include request, manual, popular, mp_import, gap_autofill
+  for (const val of ['request', 'manual', 'popular', 'mp_import', 'gap_autofill']) {
+    assert.match(tpl, new RegExp(`<option value="${val}">`), `Expected #sc-filter-source option ${val}`);
+  }
+  // Tab 1 auto-runner IDs all present
+  for (const id of ['sc-auto-enabled', 'sc-auto-interval', 'sc-auto-limit', 'sc-auto-cooldown', 'sc-auto-save', 'sc-auto-run']) {
+    assert.ok(tpl.includes(`id="${id}"`), `Expected #${id} in subscriptions.html`);
+  }
+
+  const makeInteractiveEl = (id, initial) => {
+    const el = makeElement(id, initial);
+    const evts = {};
+    el.disabled = Boolean(initial && initial.disabled);
+    el.addEventListener = (type, fn) => {
+      evts[type] = evts[type] || [];
+      evts[type].push(fn);
+    };
+    el.trigger = type => (evts[type] || []).forEach(fn => fn({ target: el }));
+    return el;
+  };
+  const listeners = {};
+  const elements = {
+    'sc-root': makeElement('sc-root'),
+    'sc-contents-grid': makeElement('sc-contents-grid'),
+    'sc-contents-tbody': makeElement('sc-contents-tbody'),
+    'sc-contents-page-info': makeElement('sc-contents-page-info'),
+    'sc-contents-count-pill': makeElement('sc-contents-count-pill'),
+    'sc-batch-bar': makeElement('sc-batch-bar', { classes: ['hidden'] }),
+    'sc-batch-count': makeElement('sc-batch-count'),
+    'sc-auto-enabled': makeInteractiveEl('sc-auto-enabled', { disabled: true }),
+    'sc-auto-interval': makeElement('sc-auto-interval', { value: '30' }),
+    'sc-auto-limit': makeElement('sc-auto-limit', { value: '10' }),
+    'sc-auto-cooldown': makeElement('sc-auto-cooldown', { value: '120' }),
+    'sc-auto-save': makeInteractiveEl('sc-auto-save'),
+    'sc-auto-run': makeInteractiveEl('sc-auto-run'),
+    'sc-rh-providers-grid': makeElement('sc-rh-providers-grid'),
+    'sc-rh-search-provider-chips': makeElement('sc-rh-search-provider-chips'),
+    'sc-content-modal': makeElement('sc-content-modal', { classes: ['hidden'] }),
+    'sc-tmdb-search-box': makeElement('sc-tmdb-search-box'),
+    'sc-content-edit-summary': makeElement('sc-content-edit-summary', { classes: ['hidden'] }),
+    'sc-content-modal-edit-actions': makeElement('sc-content-modal-edit-actions', { classes: ['hidden'] }),
+  };
+  const runLabel = { textContent: '立即巡检' };
+  elements['sc-auto-run'].querySelector = sel => (sel === 'span' ? runLabel : null);
+
+  const thirteenSources = [
+    { key: 'aiying', name: '爱影', enabled: true, priority: 10, max_credit: 0, legacy: true },
+    { key: 'hdhive', name: '影巢', enabled: true, priority: 20, max_credit: 50, legacy: true },
+    { key: 'tg_monitor', name: 'TG', enabled: true, priority: 30, max_credit: 0, legacy: true },
+    { key: 'sidhub', name: 'SidHub', enabled: true, priority: 40, max_credit: 0, legacy: false },
+    { key: 'hhkan', name: '好好看', enabled: true, priority: 50, max_credit: 0, legacy: true },
+    { key: 'mikan', name: '蜜柑计划', enabled: false, priority: 60, max_credit: 0, legacy: false },
+    { key: 'dian115', name: '癫影 (Dian115)', enabled: false, priority: 70, max_credit: 0, legacy: false },
+    { key: 'guanying', name: '观影', enabled: false, priority: 80, max_credit: 0, legacy: false },
+    { key: 'wn4k', name: '玩偶4K', enabled: false, priority: 90, max_credit: 0, legacy: false },
+    { key: 'framehdr', name: '帧影 (FrameHDR)', enabled: true, priority: 100, max_credit: 20, legacy: false },
+    { key: 'quanyibao', name: '全意宝', enabled: false, priority: 110, max_credit: 0, legacy: false },
+    { key: 'juying', name: '聚影', enabled: false, priority: 120, max_credit: 0, legacy: false },
+    { key: 'gimy', name: '剧迷', enabled: false, priority: 130, max_credit: 0, legacy: false },
+  ];
+
+  const apiCalls = [];
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast() {},
+    document: {
+      readyState: 'complete',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: () => [],
+      addEventListener(type, fn) {
+        listeners[type] = listeners[type] || [];
+        listeners[type].push(fn);
+      },
+    },
+    async fetch(url, opts) {
+      const method = (opts && opts.method) || 'GET';
+      const body = opts && opts.body ? JSON.parse(opts.body) : null;
+      apiCalls.push({ url, method, body });
+      if (url.endsWith('/auto-runner/config') && method === 'GET') {
+        return { ok: true, json: async () => ({ status: 'success', data: { enabled: true, interval_minutes: 45, max_per_run: 15, cooldown_minutes: 90 } }) };
+      }
+      if (url.endsWith('/auto-runner/config') && method === 'PUT') {
+        return { ok: true, json: async () => ({ status: 'success', data: Object.assign({ enabled: true, interval_minutes: 45, max_per_run: 15, cooldown_minutes: 90 }, body) }) };
+      }
+      if (url.endsWith('/auto-runner/run') && method === 'POST') {
+        return { ok: true, json: async () => ({ status: 'success', data: { started: true } }) };
+      }
+      if (url.endsWith('/sources') && method === 'GET') {
+        return { ok: true, json: async () => ({ status: 'success', items: thirteenSources }) };
+      }
+      if (url.endsWith('/sources') && method === 'PUT') {
+        return { ok: true, json: async () => ({ status: 'success', items: thirteenSources }) };
+      }
+      if (url.endsWith('/providers')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: thirteenSources.filter(s => !s.legacy).map(s => ({
+              provider_key: s.key,
+              display_name: s.name,
+              base_url: `https://${s.key}.example.com`,
+              enabled: s.enabled,
+              priority: s.priority,
+              max_credit: s.max_credit,
+              capabilities: { search: true, checkin: s.key === 'framehdr' },
+              last_status: s.enabled ? 'ok' : '',
+            })),
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: { items: [], total: 0, stats: {} } }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  // 2. Auto-runner hydrated on init, toggle + save + run hit exact endpoints
+  assert.equal(elements['sc-auto-enabled'].checked, true);
+  assert.equal(elements['sc-auto-enabled'].disabled, false);
+  assert.equal(elements['sc-auto-interval'].value, 45);
+  assert.equal(elements['sc-auto-limit'].value, 15);
+  assert.equal(elements['sc-auto-cooldown'].value, 90);
+
+  elements['sc-auto-interval'].value = '60';
+  elements['sc-auto-save'].trigger('click');
+  await new Promise(r => setImmediate(r));
+  const autoSaveCall = apiCalls.find(c => c.url.endsWith('/auto-runner/config') && c.method === 'PUT');
+  assert.ok(autoSaveCall, 'clicking #sc-auto-save must PUT /auto-runner/config');
+  assert.equal(autoSaveCall.body.interval_minutes, 60);
+
+  elements['sc-auto-run'].trigger('click');
+  await new Promise(r => setImmediate(r));
+  assert.ok(apiCalls.some(c => c.url.endsWith('/auto-runner/run') && c.method === 'POST'), 'clicking #sc-auto-run must POST /auto-runner/run');
+
+  // 3. Tab 1 poster cards render source badges (求片 / 缺集补齐) + progressbar & modal progress
+  const sc = ctx.SubscriptionCenter;
+  sc.state.contents = [
+    { id: 201, title: '求片剧集', media_type: 'tv', year: 2025, season: 1, total_episodes: 10, downloaded_episodes: [1, 2, 3, 4], enabled: true, status: 'active', source_tag: 'request', requester_name: 'Alice', last_provider: 'hdhive' },
+    { id: 202, title: '缺集补齐剧', media_type: 'tv', year: 2024, season: 2, total_episodes: 12, downloaded_episodes: [1, 2], enabled: true, status: 'active', source_tag: 'gap_autofill' },
+  ];
+  sc.state.total = 2;
+  sc.renderContentsGrid();
+  assert.match(elements['sc-contents-grid'].innerHTML, /<span class="sc-poster-source">求片<\/span>/);
+  assert.match(elements['sc-contents-grid'].innerHTML, /<span class="sc-poster-source">缺集补齐<\/span>/);
+  sc.openContentModal(sc.state.contents[0]);
+  assert.match(elements['sc-content-edit-summary'].innerHTML, /<progress class="sc-library-progress"/);
+  assert.match(elements['sc-content-edit-summary'].innerHTML, /申请人 Alice/);
+
+  // 4. Tab 5 renders all 13 sources with Bento monograms, priority/credit inputs, and PUT /sources updates
+  await sc.loadRHProviders();
+  const provHTML = elements['sc-rh-providers-grid'].innerHTML;
+  const cardCount = (provHTML.match(/class="sc-rh-provider-card/g) || []).length;
+  assert.equal(cardCount, 13, 'Tab 5 must render all 13 unified sources (4 legacy + 9 new)');
+  assert.match(provHTML, /href="\/plugins"[^>]*>在插件中心配置<\/a>/);
+  assert.match(provHTML, /data-sc-source-credit/);
+  assert.match(provHTML, /data-sc-rh-action="priority" data-sc-rh-key="hdhive"/);
+  assert.match(provHTML, /data-sc-rh-action="config" data-sc-rh-key="framehdr"/);
+  assert.doesNotMatch(provHTML, /data-sc-rh-action="config" data-sc-rh-key="aiying"/, 'legacy source must not render config button');
+
+  const fakeBtn = { disabled: false };
+  await sc.saveSourceSettings(fakeBtn, { key: 'hdhive', priority: 15, max_credit: 30 });
+  const srcPut = apiCalls.find(c => c.url.endsWith('/sources') && c.method === 'PUT');
+  assert.ok(srcPut, 'saveSourceSettings must PUT /api/subscription-center/sources');
+  assert.deepEqual(srcPut.body, { key: 'hdhive', priority: 15, max_credit: 30 });
+  assert.equal(fakeBtn.disabled, false);
 });

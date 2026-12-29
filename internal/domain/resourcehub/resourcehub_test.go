@@ -57,7 +57,7 @@ func newTestEnv(t *testing.T, secretKey []byte, extraOpts ...Option) (*Service, 
 	return svc, mgr, subSvc
 }
 
-func TestDefaultDisabledAndDian115Seeded(t *testing.T) {
+func TestDefaultSiteEnablementAndDian115Seed(t *testing.T) {
 	ctx := context.Background()
 	svc, _, _ := newTestEnv(t, []byte("test-key-1"))
 
@@ -70,8 +70,8 @@ func TestDefaultDisabledAndDian115Seeded(t *testing.T) {
 	}
 	foundDian115 := false
 	for _, v := range views {
-		if v.Enabled {
-			t.Fatalf("expected provider %s disabled by default", v.ProviderKey)
+		if v.Enabled != (v.ProviderKey == "sidhub") {
+			t.Fatalf("provider %s has unexpected default enabled=%v", v.ProviderKey, v.Enabled)
 		}
 		if v.ProviderKey == "dian115" {
 			foundDian115 = true
@@ -99,6 +99,47 @@ func TestDefaultDisabledAndDian115Seeded(t *testing.T) {
 	}
 	if _, err := p.Ping(ctx, ProviderConfig{}); !errors.Is(err, ErrAuthRequired) {
 		t.Fatalf("expected ErrAuthRequired for dian115 Ping without cookie, got %v", err)
+	}
+}
+
+func TestUnifiedSourcesShareProviderSettingsAndKeepExplicitDisable(t *testing.T) {
+	ctx := context.Background()
+	svc, _, _ := newTestEnv(t, []byte("synthetic-source-settings"))
+	items, err := svc.ListSources(ctx)
+	if err != nil || len(items) != 13 {
+		t.Fatalf("unified sources: %d items, %v", len(items), err)
+	}
+	for i, key := range []string{"aiying", "hdhive", "tg_monitor", "sidhub", "hhkan"} {
+		if items[i].Key != key || items[i].Priority != (i+1)*10 || !items[i].Enabled || items[i].MaxCredit != 0 {
+			t.Fatalf("source %d: %+v", i, items[i])
+		}
+	}
+	disabled := false
+	priority := 7
+	if err := svc.updateSources(ctx, []sourceUpdate{
+		{Key: "sidhub", Enabled: &disabled},
+		{Key: "mikan", Priority: &priority},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	items, err = svc.ListSources(ctx)
+	if err != nil || items[0].Key != "mikan" || items[0].Priority != priority {
+		t.Fatalf("sort update lost: %+v, %v", items, err)
+	}
+	cfg, err := svc.store.GetConfig(ctx, "sidhub")
+	if err != nil || cfg.Enabled {
+		t.Fatalf("SidHub disable was not persisted in provider configuration: %+v, %v", cfg, err)
+	}
+	enabled := true
+	if err := svc.updateSources(ctx, []sourceUpdate{{Key: "sidhub", Enabled: &enabled}, {Key: "invalid"}}); err == nil {
+		t.Fatal("invalid batch should fail")
+	}
+	cfg, err = svc.store.GetConfig(ctx, "sidhub")
+	if err != nil || cfg.Enabled {
+		t.Fatalf("invalid batch partially applied: %+v, %v", cfg, err)
 	}
 }
 
@@ -208,7 +249,7 @@ func TestSSRFAndCrossHostRedirectHeaderScrubbing(t *testing.T) {
 		t.Fatalf("expected valid public https URL, got %v", err)
 	}
 
-	// Production service rejects private base_url and proxy_url on UpdateProvider
+	// Production service rejects private base URLs and permits LAN proxy URLs
 	ctx := context.Background()
 	svcProd, _, _ := newTestEnv(t, []byte("k"), WithAllowPrivateNetworkForTest(false))
 	badBase := "http://127.0.0.1:9999/"
@@ -216,8 +257,8 @@ func TestSSRFAndCrossHostRedirectHeaderScrubbing(t *testing.T) {
 		t.Fatalf("expected ErrSSRFBlocked for loopback base_url, got %v", err)
 	}
 	badProxy := "http://10.0.0.2:7890"
-	if _, err := svcProd.UpdateProvider(ctx, "mikan", ProviderConfigUpdateRequest{ProxyURL: &badProxy}); !errors.Is(err, ErrSSRFBlocked) {
-		t.Fatalf("expected ErrSSRFBlocked for private proxy_url, got %v", err)
+	if _, err := svcProd.UpdateProvider(ctx, "mikan", ProviderConfigUpdateRequest{ProxyURL: &badProxy}); err != nil {
+		t.Fatalf("private proxy_url rejected: %v", err)
 	}
 
 	// 2. Cross-host redirect strips Cookie, Authorization, x-api-key, x-app-key, x-app-user-token, X-CSRFToken
