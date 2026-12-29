@@ -4918,12 +4918,24 @@ test('MoviePilot-style PT Site Card Wall: card anatomy, icon fallback, traffic f
   assert.equal(sortedByDownload[0].id, 2, 'highest download site (1.91 TB) must sort first');
   assert.equal(sortedByDownload[1].id, 1);
 
-  // 5. Proxy quick toggle sends ONLY { proxy_enabled } and NEVER opens modal
+  // 5. Proxy quick toggle sends ONLY { proxy_enabled }, never opens modal, unlocks button, and supports consecutive toggles
   await sc.togglePTSiteProxy(sc.state.ptSites[0]);
-  const proxyPut = requests.find(r => r.url.endsWith('/pt/sites/1') && r.method === 'PUT');
-  assert.ok(proxyPut, 'expected PUT /pt/sites/1 on proxy quick toggle');
-  assert.deepEqual(proxyPut.body, { proxy_enabled: false });
+  const proxyPutsAfterFirst = requests.filter(r => r.url.endsWith('/pt/sites/1') && r.method === 'PUT');
+  assert.equal(proxyPutsAfterFirst.length, 1, 'expected first PUT /pt/sites/1 on proxy quick toggle');
+  assert.deepEqual(proxyPutsAfterFirst[0].body, { proxy_enabled: false });
   assert.equal(elements['sc-pt-site-modal'].classList.contains('hidden'), true, 'proxy toggle must not open modal');
+  const firstProxyBtnMatch = elements['sc-pt-sites-grid'].innerHTML.match(/<button[^>]*data-sc-pt-proxy-toggle="1"[^>]*>/);
+  assert.ok(firstProxyBtnMatch, 'expected rerendered proxy toggle button for site 1');
+  assert.equal(firstProxyBtnMatch[0].includes(' disabled'), false, 'rerendered proxy toggle button must not remain disabled');
+
+  await sc.togglePTSiteProxy(sc.state.ptSites[0]);
+  const proxyPutsAfterSecond = requests.filter(r => r.url.endsWith('/pt/sites/1') && r.method === 'PUT');
+  assert.equal(proxyPutsAfterSecond.length, 2, 'expected second consecutive PUT /pt/sites/1');
+  assert.deepEqual(proxyPutsAfterSecond[1].body, { proxy_enabled: true });
+  assert.equal(sc.state.ptSites[0].proxy_enabled, true);
+  const secondProxyBtnMatch = elements['sc-pt-sites-grid'].innerHTML.match(/<button[^>]*data-sc-pt-proxy-toggle="1"[^>]*>/);
+  assert.ok(secondProxyBtnMatch, 'expected rerendered proxy toggle button after second toggle');
+  assert.equal(secondProxyBtnMatch[0].includes(' disabled'), false, 'proxy toggle button must not remain disabled after second toggle');
 
   // 6. MP sync popover passes include_inactive, sync_stats=true, sync_icons=true
   await sc.syncMPFromPopover();
@@ -4942,4 +4954,151 @@ test('MoviePilot-style PT Site Card Wall: card anatomy, icon fallback, traffic f
   await sc.deletePTSite(sc.state.ptSites[1], true);
   assert.equal(confirms.length, 1, 'delete must go through window.showConfirm');
   assert.ok(requests.some(r => r.url.endsWith('/pt/sites/2') && r.method === 'DELETE'));
+});
+
+test('PR #97 regression: popover outside click closes over filter/card controls, closeModal clears editingPTSite, syncPTSnapshot refreshes sites, and proxy toggle failure restores live button', async () => {
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+  const ids = [
+    'sc-root', 'sc-pt-sites-grid', 'sc-pt-sites-summary', 'sc-pt-sites-search', 'sc-pt-sites-sort',
+    'sc-pt-mp-sync-popover', 'sc-btn-pt-sync-mp-toggle',
+    'sc-pt-site-modal', 'sc-pt-site-modal-title', 'sc-pt-site-stats-banner', 'sc-pt-site-modal-edit-actions',
+    'sc-btn-pt-modal-toggle', 'sc-btn-pt-modal-refresh', 'sc-btn-pt-modal-test', 'sc-btn-pt-modal-delete',
+    'sc-pt-f-id', 'sc-pt-f-name', 'sc-pt-f-adapter', 'sc-pt-f-site-url', 'sc-pt-f-domain',
+    'sc-pt-f-rss-url', 'sc-pt-f-cookie', 'sc-pt-f-api-key',
+    'sc-pt-f-rss-hint', 'sc-pt-f-cookie-hint', 'sc-pt-f-apikey-hint',
+    'sc-pt-f-ua', 'sc-pt-f-priority', 'sc-pt-f-enabled', 'sc-pt-f-rss-enabled',
+    'sc-pt-f-search-enabled', 'sc-pt-f-proxy-enabled',
+    'sc-pt-search-site-chips', 'sc-pt-site-selected-count', 'sc-pt-search-site-select',
+    'sc-pt-snap-base-url', 'sc-pt-snap-token', 'sc-pt-snapshot-meta', 'sc-pt-snapshot-tbody',
+  ];
+  const elements = {};
+  ids.forEach(id => {
+    const el = makeElement(id);
+    const attrs = new Map();
+    el.setAttribute = (k, v) => { attrs.set(k, String(v)); };
+    el.getAttribute = k => (attrs.has(k) ? attrs.get(k) : '');
+    el.hasAttribute = k => attrs.has(k);
+    elements[id] = el;
+  });
+  elements['sc-pt-site-modal'].classList.add('hidden');
+  elements['sc-pt-mp-sync-popover'].classList.add('hidden');
+
+  const liveProxyBtn = { disabled: true };
+  elements['sc-pt-sites-grid'].querySelector = sel => (sel === '[data-sc-pt-proxy-toggle="1"]' ? liveProxyBtn : null);
+
+  const docListeners = {};
+  const requests = [];
+  let failNextProxyPut = false;
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast() {},
+    document: {
+      readyState: 'complete',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: () => [],
+      addEventListener(type, fn) {
+        if (!docListeners[type]) docListeners[type] = [];
+        docListeners[type].push(fn);
+      },
+    },
+    async fetch(url, opts) {
+      const method = (opts && opts.method) || 'GET';
+      requests.push({ url, method, body: opts && opts.body ? JSON.parse(opts.body) : null });
+      if (url.endsWith('/pt/sites') && method === 'GET') {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: [{
+              id: 1,
+              name: '观众',
+              domain: 'audiences.me',
+              site_url: 'https://audiences.me',
+              adapter_type: 'nexusphp',
+              proxy_enabled: true,
+              enabled: true,
+              rss_enabled: true,
+              search_enabled: true,
+              priority: 1,
+              stats: { has_data: true, upload_bytes: 1024, download_bytes: 512, ratio: 2.0 },
+            }],
+          }),
+        };
+      }
+      if (url.endsWith('/pt/sites/1') && method === 'PUT' && failNextProxyPut) {
+        failNextProxyPut = false;
+        return { ok: false, status: 500, json: async () => ({ status: 'error', message: 'save failed' }) };
+      }
+      if (url.endsWith('/pt/mp-snapshot/sync') && method === 'POST') {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: { synced_at: '2026-12-29T12:00:00Z', total: 1, items: [] },
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: { items: [], total: 0, stats: {} } }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  const sc = ctx.SubscriptionCenter;
+  await sc.loadPTSites();
+  assert.ok(Array.isArray(docListeners.click) && docListeners.click.length > 0, 'document click listener must be registered');
+
+  const dispatchDocClick = target => {
+    for (const fn of docListeners.click) fn({ target });
+  };
+
+  // 1. Popover open -> clicking external filter chip closes popover AND still applies filter
+  elements['sc-pt-mp-sync-popover'].classList.remove('hidden');
+  elements['sc-btn-pt-sync-mp-toggle'].setAttribute('aria-expanded', 'true');
+  const filterChip = {
+    getAttribute(attr) { return attr === 'data-sc-pt-site-filter' ? 'proxy' : ''; },
+    closest(sel) { return sel === '[data-sc-pt-site-filter]' ? this : null; },
+  };
+  dispatchDocClick(filterChip);
+  assert.equal(elements['sc-pt-mp-sync-popover'].classList.contains('hidden'), true, 'clicking filter chip must hide sync popover');
+  assert.equal(elements['sc-btn-pt-sync-mp-toggle'].getAttribute('aria-expanded'), 'false', 'aria-expanded must reset to false');
+  assert.equal(sc.state.ptSitesFilter, 'proxy', 'filter chip click must still take effect');
+
+  // 2. Popover open -> clicking external site card closes popover AND still opens site modal
+  elements['sc-pt-mp-sync-popover'].classList.remove('hidden');
+  elements['sc-btn-pt-sync-mp-toggle'].setAttribute('aria-expanded', 'true');
+  const cardEl = {
+    getAttribute(attr) { return attr === 'data-sc-pt-card-id' ? '1' : ''; },
+    closest(sel) { return sel === '[data-sc-pt-card-id]' ? this : null; },
+  };
+  dispatchDocClick(cardEl);
+  assert.equal(elements['sc-pt-mp-sync-popover'].classList.contains('hidden'), true, 'clicking site card must hide sync popover');
+  assert.equal(elements['sc-btn-pt-sync-mp-toggle'].getAttribute('aria-expanded'), 'false');
+  assert.equal(elements['sc-pt-site-modal'].classList.contains('hidden'), false, 'site card click must still open detail modal');
+  assert.ok(sc.state.editingPTSite && sc.state.editingPTSite.id === 1);
+
+  // 3. closeModal('sc-pt-site-modal') clears state.editingPTSite
+  sc.closeModal('sc-pt-site-modal');
+  assert.equal(elements['sc-pt-site-modal'].classList.contains('hidden'), true);
+  assert.equal(sc.state.editingPTSite, null, 'closing sc-pt-site-modal must reset state.editingPTSite to null');
+
+  // 4. syncPTSnapshot() triggers GET /pt/sites after POST /pt/mp-snapshot/sync
+  const sitesGetBefore = requests.filter(r => r.url.endsWith('/pt/sites') && r.method === 'GET').length;
+  await sc.syncPTSnapshot();
+  assert.ok(requests.some(r => r.url.endsWith('/pt/mp-snapshot/sync') && r.method === 'POST'));
+  const sitesGetAfter = requests.filter(r => r.url.endsWith('/pt/sites') && r.method === 'GET').length;
+  assert.equal(sitesGetAfter, sitesGetBefore + 1, 'syncPTSnapshot must refresh PT sites via GET /pt/sites');
+
+  // 5. Failed proxy toggle restores both detached btnEl and live DOM button inside #sc-pt-sites-grid
+  failNextProxyPut = true;
+  const detachedBtn = { disabled: false };
+  liveProxyBtn.disabled = true;
+  await sc.togglePTSiteProxy(sc.state.ptSites[0], detachedBtn);
+  assert.equal(detachedBtn.disabled, false, 'original button must be re-enabled on failure');
+  assert.equal(liveProxyBtn.disabled, false, 'live DOM button in #sc-pt-sites-grid must be re-enabled on failure');
 });

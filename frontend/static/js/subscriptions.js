@@ -385,6 +385,7 @@
         const el = byId(id);
         if (el) el.classList.add('hidden');
         state.openModalStack = state.openModalStack.filter(item => item !== id);
+        if (id === 'sc-pt-site-modal') state.editingPTSite = null;
     }
 
     function closeTopModal() {
@@ -2141,6 +2142,14 @@
         if (!doc) return;
 
         doc.addEventListener('click', ev => {
+            const syncPopover = byId('sc-pt-mp-sync-popover');
+            if (syncPopover && !syncPopover.classList.contains('hidden')) {
+                const insideSyncWrap = ev.target && ev.target.closest ? ev.target.closest('.pt-mp-sync-wrap') : null;
+                if (!insideSyncWrap) {
+                    closePTMPSyncPopover();
+                }
+            }
+
             if (ev.target && ev.target.classList && (ev.target.classList.contains('sc-modal-root') || ev.target.classList.contains('sc-drawer-root')) && ev.target.id) {
                 closeModal(ev.target.id);
                 return;
@@ -2277,14 +2286,6 @@
                 const site = state.ptSites.find(s => s.id === id);
                 if (site) openPTSiteModal(site);
                 return;
-            }
-
-            const syncPopover = byId('sc-pt-mp-sync-popover');
-            if (syncPopover && !syncPopover.classList.contains('hidden')) {
-                const insideSyncWrap = ev.target && ev.target.closest ? ev.target.closest('.pt-mp-sync-wrap') : null;
-                if (!insideSyncWrap) {
-                    closePTMPSyncPopover();
-                }
             }
 
             const ptMPModeBtn = ev.target.closest ? ev.target.closest('[data-sc-pt-mp-mode]') : null;
@@ -3382,6 +3383,7 @@
         const nextProxy = !Boolean(site.proxy_enabled);
         state.ptTogglingProxyIDs.add(site.id);
         if (btnEl) btnEl.disabled = true;
+        let needRerender = false;
         try {
             const res = await apiFetch('/pt/sites/' + site.id, {
                 method: 'PUT',
@@ -3390,13 +3392,22 @@
             const updated = res.data || Object.assign({}, site, { proxy_enabled: nextProxy });
             state.ptSites = state.ptSites.map(s => (s.id === site.id ? updated : s));
             state.ptSitesSummary = null;
-            renderPTSitesSummary();
-            renderPTSitesGrid();
+            needRerender = true;
             notify('success', nextProxy ? '已开启站点代理' : '已关闭站点代理', site.name);
         } catch (err) {
             notify('error', '切换代理状态失败', err.message);
         } finally {
             state.ptTogglingProxyIDs.delete(site.id);
+            if (needRerender) {
+                renderPTSitesSummary();
+                renderPTSitesGrid();
+            } else {
+                const grid = byId('sc-pt-sites-grid');
+                if (grid && typeof grid.querySelector === 'function') {
+                    const liveBtn = grid.querySelector('[data-sc-pt-proxy-toggle="' + String(site.id) + '"]');
+                    if (liveBtn) liveBtn.disabled = false;
+                }
+            }
             if (btnEl) btnEl.disabled = false;
         }
     }
@@ -3837,6 +3848,7 @@
             state.ptSnapshots = Array.isArray(d.items) ? d.items : [];
             if (byId('sc-pt-snap-token')) byId('sc-pt-snap-token').value = '';
             renderPTSnapshots(d);
+            await loadPTSites();
             notify('success', 'MP 站点快照已同步', '共 ' + state.ptSnapshots.length + ' 个站点');
         } catch (err) {
             notify('error', '同步 MP 快照失败', err.message);

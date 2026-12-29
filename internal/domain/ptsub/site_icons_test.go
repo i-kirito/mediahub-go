@@ -492,3 +492,140 @@ func TestQuickToggleProxyAndEnabledStrictlyPreservesEncryptedCredentials(t *test
 		t.Fatalf("decrypted credentials altered after quick toggle: rss=%q cookie=%q key=%q", stored.RSSURL, stored.Cookie, stored.APIKey)
 	}
 }
+
+func TestListSiteViewsIconFallbackByMPSiteIDPicksLatestUpdatedAt(t *testing.T) {
+	ctx := context.Background()
+	mgr, _ := openTestDB(t)
+
+	newPNG := makeValidPNGBytes(t, 16, 185, 129)
+	oldPNG := makeValidPNGBytes(t, 239, 68, 68)
+	_, _, newSHA, err := parseAndValidateSiteIconPayload("data:image/png;base64," + base64.StdEncoding.EncodeToString(newPNG))
+	if err != nil {
+		t.Fatalf("parse newPNG: %v", err)
+	}
+	_, _, oldSHA, err := parseAndValidateSiteIconPayload("data:image/png;base64," + base64.StdEncoding.EncodeToString(oldPNG))
+	if err != nil {
+		t.Fatalf("parse oldPNG: %v", err)
+	}
+	if newSHA == oldSHA {
+		t.Fatal("expected distinct SHA-256 hashes for old and new PNGs")
+	}
+
+	// Serve the newer icon first (so its rowid is smaller) and the older icon second (larger rowid)
+	// under the same mp_site_id with different domains, reproducing non-deterministic map overwrite.
+	var phase atomic.Int32
+	mpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/site/":
+			domain := "new-migrated.example"
+			if phase.Load() == 2 {
+				domain = "old-migrated.example"
+			}
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{
+					"id":        501,
+					"name":      "MigratedPT",
+					"domain":    domain,
+					"url":       "https://" + domain + "/",
+					"is_active": true,
+					"pri":       1,
+				},
+			})
+		case "/api/v1/site/icon/501":
+			raw := newPNG
+			if phase.Load() == 2 {
+				raw = oldPNG
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"success": true,
+				"data":    map[string]any{"icon": "data:image/png;base64," + base64.StdEncoding.EncodeToString(raw)},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mpServer.Close()
+
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, []byte("test-key-0123456789")),
+		WithMoviePilotHTTPClient(mpServer.Client()),
+	)
+
+	phase.Store(1)
+	if _, err := svc.SyncFromMoviePilot(ctx, MPImportSitesRequest{
+		BaseURL:    mpServer.URL,
+		Token:      "TEMP_TOK",
+		SyncIcons:  true,
+		ForceIcons: true,
+	}); err != nil {
+		t.Fatalf("sync phase 1: %v", err)
+	}
+
+	phase.Store(2)
+	if _, err := svc.SyncFromMoviePilot(ctx, MPImportSitesRequest{
+		BaseURL:    mpServer.URL,
+		Token:      "TEMP_TOK",
+		SyncIcons:  true,
+		ForceIcons: true,
+	}); err != nil {
+		t.Fatalf("sync phase 2: %v", err)
+	}
+
+	// Ensure deterministic timestamps: earlier-inserted row is newer, later-inserted row is older.
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `UPDATE pt_site_icons SET updated_at = ? WHERE domain = ?`, "2026-12-29T10:00:00Z", "new-migrated.example"); err != nil {
+		t.Fatalf("update new icon timestamp: %v", err)
+	}
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `UPDATE pt_site_icons SET updated_at = ? WHERE domain = ?`, "2026-12-20T10:00:00Z", "old-migrated.example"); err != nil {
+		t.Fatalf("update old icon timestamp: %v", err)
+	}
+
+	var iconRows int
+	if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM pt_site_icons WHERE mp_site_id = 501`).Scan(&iconRows); err != nil {
+		t.Fatalf("count pt_site_icons: %v", err)
+	}
+	if iconRows != 2 {
+		t.Fatalf("expected 2 cached icon rows for mp_site_id=501, got %d", iconRows)
+	}
+
+	// Create a site whose current domain has no direct icon entry, forcing mp_site_id fallback.
+	mpID := int64(501)
+	fallbackSite, err := svc.CreateSite(ctx, PTSiteUpsertRequest{
+		Name:     "FallbackMPIDSite",
+		Domain:   "third-domain.example",
+		SiteURL:  "https://third-domain.example",
+		MPSiteID: &mpID,
+	})
+	if err != nil {
+		t.Fatalf("CreateSite fallback: %v", err)
+	}
+
+	views, err := svc.ListSiteViews(ctx)
+	if err != nil {
+		t.Fatalf("ListSiteViews: %v", err)
+	}
+	var gotView PTSiteView
+	found := false
+	for _, v := range views {
+		if v.ID == fallbackSite.ID {
+			gotView = v
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("fallback site id=%d not found in ListSiteViews", fallbackSite.ID)
+	}
+
+	icon, err := svc.GetSiteIcon(ctx, fallbackSite.ID)
+	if err != nil {
+		t.Fatalf("GetSiteIcon: %v", err)
+	}
+	if icon.SHA256 != newSHA || !bytes.Equal(icon.Data, newPNG) {
+		t.Fatalf("GetSiteIcon returned sha=%q want newer sha=%q", icon.SHA256, newSHA)
+	}
+
+	wantIconURL := "/api/subscription-center/pt/sites/" + strconv.FormatInt(fallbackSite.ID, 10) + "/icon?v=" + siteIconVersionSuffix(icon.SHA256)
+	if !gotView.HasIcon || gotView.IconURL != wantIconURL {
+		t.Fatalf("ListSiteViews icon mismatch: has_icon=%v icon_url=%q want %q", gotView.HasIcon, gotView.IconURL, wantIconURL)
+	}
+}

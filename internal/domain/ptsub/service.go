@@ -279,7 +279,9 @@ func (s *Service) enrichSiteViews(ctx context.Context, sites []PTSite) ([]PTSite
 				iconByDomain[d] = m
 			}
 			if m.MPSiteID > 0 {
-				iconByMPID[m.MPSiteID] = m
+				if existing, ok := iconByMPID[m.MPSiteID]; !ok || m.UpdatedAt > existing.UpdatedAt {
+					iconByMPID[m.MPSiteID] = m
+				}
 			}
 		}
 	}
