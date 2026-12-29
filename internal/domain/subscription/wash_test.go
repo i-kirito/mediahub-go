@@ -3,9 +3,12 @@ package subscription
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -452,10 +455,10 @@ func TestWashEngineFourModesAntiDowngradeSatisfiedAndDryRun(t *testing.T) {
 					MovieQuality: func(context.Context, int64) (LibraryQuality, error) {
 						return LibraryQuality{Exists: true, MinHeight: 1080, MaxHeight: 1080}, nil
 					},
-					WashPTSearch: func(_ context.Context, _ ContentSubscription, minH int, tq string, dry bool) (WashChannelOutcome, error) {
+					WashPTSearch: func(_ context.Context, _ ContentSubscription, minH, maxH int, _ *SeasonInventory, tq string, dry bool) (WashChannelOutcome, error) {
 						calls = append(calls, "pt")
-						if minH != 1080 || tq != WashQuality4K || dry {
-							t.Fatalf("unexpected PT args: minH=%d tq=%s dry=%v", minH, tq, dry)
+						if minH != 1080 || maxH != 1080 || tq != WashQuality4K || dry {
+							t.Fatalf("unexpected PT args: minH=%d maxH=%d tq=%s dry=%v", minH, maxH, tq, dry)
 						}
 						if !tc.ptHas4K {
 							return WashChannelOutcome{Matched: false, Message: "PT 无候选"}, nil
@@ -669,4 +672,297 @@ func TestWashEngineFourModesAntiDowngradeSatisfiedAndDryRun(t *testing.T) {
 		}
 		_ = strconv.FormatInt(subActive.ID, 10)
 	})
+}
+
+func TestWashFailClosedQualityProbeErrorAndUnknownHeight(t *testing.T) {
+	ctx := context.Background()
+
+	// WashCandidateQualifies / WashCandidateQualifiesWithMax must fail closed when currentHeight <= 0.
+	for _, tq := range []string{WashQuality4K, WashQuality4KRemux, WashQuality1080pRemux, WashQualityAnyHigher} {
+		if WashCandidateQualifies("Film 2025 2160p REMUX", 0, tq) {
+			t.Fatalf("expected WashCandidateQualifies(..., 0, %q) to return false", tq)
+		}
+		if WashCandidateQualifiesWithMax("Film 2025 2160p REMUX", 0, 0, tq) {
+			t.Fatalf("expected WashCandidateQualifiesWithMax(..., 0, 0, %q) to return false", tq)
+		}
+	}
+
+	t.Run("MovieQuality error fails closed without invoking search or transfer", func(t *testing.T) {
+		svc, _, _ := newTestService(t)
+		sub, err := svc.CreateContent(ctx, ContentUpsertRequest{
+			Title: "探测报错电影", MediaType: "movie", TMDBID: 78001, Year: 2025, Status: StatusWashPending,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		searchCalled := false
+		transferCalled := false
+		ptCalled := false
+		svc.autoHandlers = AutoRunnerHandlers{
+			MovieQuality: func(context.Context, int64) (LibraryQuality, error) {
+				return LibraryQuality{}, errors.New("emby timeout")
+			},
+			WashPTSearch: func(context.Context, ContentSubscription, int, int, *SeasonInventory, string, bool) (WashChannelOutcome, error) {
+				ptCalled = true
+				return WashChannelOutcome{}, nil
+			},
+		}
+		svc.AttachUnifiedResourcePipeline(UnifiedResourcePipeline{
+			Search: func(context.Context, resources.Query) resources.Result {
+				searchCalled = true
+				return resources.Result{}
+			},
+			Transfer: func(context.Context, TransferRequest) (*TransferOutcome, error) {
+				transferCalled = true
+				return &TransferOutcome{Success: true}, nil
+			},
+		})
+
+		res, err := svc.RunWash(ctx, WashRunRequest{SubscriptionID: sub.ID, SourceOverride: WashSourceCloudFirst})
+		if err != nil {
+			t.Fatalf("RunWash: %v", err)
+		}
+		if searchCalled || transferCalled || ptCalled {
+			t.Fatalf("must not invoke search/transfer/pt on MovieQuality error: search=%v transfer=%v pt=%v", searchCalled, transferCalled, ptCalled)
+		}
+		if res.ErrorCount != 1 || len(res.Items) != 1 || res.Items[0].Action != WashActionError || !strings.Contains(res.Items[0].Message, "读取媒体库当前画质失败") {
+			t.Fatalf("expected WashActionError on MovieQuality failure, got %+v", res)
+		}
+		got, _ := svc.GetContent(ctx, sub.ID)
+		if !strings.Contains(got.LastError, "emby timeout") {
+			t.Fatalf("expected LastError recorded on non-dryRun, got %+v", got)
+		}
+	})
+
+	t.Run("SeasonInventory error fails closed without invoking search or transfer", func(t *testing.T) {
+		svc, _, _ := newTestService(t)
+		sub, err := svc.CreateContent(ctx, ContentUpsertRequest{
+			Title: "探测报错剧集", MediaType: "tv", TMDBID: 78002, Season: 1, Status: StatusWashPending,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		searchCalled := false
+		svc.autoHandlers = AutoRunnerHandlers{
+			SeasonInventory: func(context.Context, int64, int) (SeasonInventory, error) {
+				return SeasonInventory{}, errors.New("fbz 503")
+			},
+		}
+		svc.AttachUnifiedResourcePipeline(UnifiedResourcePipeline{
+			Search: func(context.Context, resources.Query) resources.Result {
+				searchCalled = true
+				return resources.Result{}
+			},
+		})
+
+		res, err := svc.RunWash(ctx, WashRunRequest{SubscriptionID: sub.ID, SourceOverride: WashSourceCloud})
+		if err != nil {
+			t.Fatalf("RunWash: %v", err)
+		}
+		if searchCalled {
+			t.Fatal("must not call cloud search when SeasonInventory returns error")
+		}
+		if res.ErrorCount != 1 || len(res.Items) != 1 || res.Items[0].Action != WashActionError || !strings.Contains(res.Items[0].Message, "读取媒体库当前画质失败") {
+			t.Fatalf("expected WashActionError on SeasonInventory failure, got %+v", res)
+		}
+	})
+
+	t.Run("unknown currentHeight fails closed with skipped", func(t *testing.T) {
+		svc, _, _ := newTestService(t)
+		sub, err := svc.CreateContent(ctx, ContentUpsertRequest{
+			Title: "画质未知电影", MediaType: "movie", TMDBID: 78003, Year: 2025, Status: StatusWashPending,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		searchCalled := false
+		svc.autoHandlers = AutoRunnerHandlers{
+			MovieQuality: func(context.Context, int64) (LibraryQuality, error) {
+				// Exists in library but unprobed / height == 0
+				return LibraryQuality{Exists: true, MinHeight: 0, MaxHeight: 0}, nil
+			},
+		}
+		svc.AttachUnifiedResourcePipeline(UnifiedResourcePipeline{
+			Search: func(context.Context, resources.Query) resources.Result {
+				searchCalled = true
+				return resources.Result{
+					AttemptedProviders: []string{"hdhive"},
+					Items: []map[string]any{
+						{"provider": "hdhive", "slug": "uhd", "title": "画质未知电影 2025 2160p REMUX"},
+					},
+				}
+			},
+		})
+
+		res, err := svc.RunWash(ctx, WashRunRequest{SubscriptionID: sub.ID, SourceOverride: WashSourceCloud})
+		if err != nil {
+			t.Fatalf("RunWash: %v", err)
+		}
+		if searchCalled {
+			t.Fatal("must not call search when currentHeight == 0")
+		}
+		if res.SkippedCount != 1 || len(res.Items) != 1 || res.Items[0].Action != WashActionSkipped || !strings.Contains(res.Items[0].Message, "无法确认媒体库当前画质") {
+			t.Fatalf("expected WashActionSkipped on unknown quality, got %+v", res)
+		}
+	})
+}
+
+func TestWashRemuxCandidateExcludesEncodes(t *testing.T) {
+	if WashCandidateQualifies("Movie 2025 2160p UHD BluRay x265 10bit", 1080, WashQuality4KRemux) {
+		t.Fatal("UHD BluRay x265 encode must NOT satisfy 4k_remux")
+	}
+	if WashCandidateQualifies("Movie 2025 2160p UHD BluRay H.265 HDR", 1080, WashQuality4KRemux) {
+		t.Fatal("UHD BluRay H.265 encode must NOT satisfy 4k_remux")
+	}
+	if WashCandidateQualifies("Movie 2025 2160p UHD BluRay BDRip", 1080, WashQuality4KRemux) {
+		t.Fatal("UHD BluRay BDRip must NOT satisfy 4k_remux")
+	}
+	if !WashCandidateQualifies("Movie 2025 2160p UHD BluRay REMUX HEVC", 1080, WashQuality4KRemux) {
+		t.Fatal("2160p UHD BluRay REMUX should satisfy 4k_remux")
+	}
+	if !WashCandidateQualifies("Movie 2025 2160p UHD BluRay x265 REMUX", 1080, WashQuality4KRemux) {
+		t.Fatal("explicit REMUX tag should still satisfy 4k_remux")
+	}
+	if !WashCandidateQualifies("Movie 2025 2160p UHD BluRay 原盘", 1080, WashQuality4KRemux) {
+		t.Fatal("2160p 原盘 should satisfy 4k_remux")
+	}
+	if !WashCandidateQualifies("Movie.2025.2160p.UHD.BluRay.iso", 1080, WashQuality4KRemux) {
+		t.Fatal("2160p single .iso should satisfy 4k_remux")
+	}
+}
+
+func TestWashCloudFallthroughOnReservedAndAutomaticPropagation(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("first candidate reserved falls through to second candidate", func(t *testing.T) {
+		svc, _, _ := newTestService(t)
+		sub, err := svc.CreateContent(ctx, ContentUpsertRequest{
+			Title: "顺延候选电影", MediaType: "movie", TMDBID: 78010, Year: 2025, Status: StatusWashPending,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc.autoHandlers = AutoRunnerHandlers{
+			MovieQuality: func(context.Context, int64) (LibraryQuality, error) {
+				return LibraryQuality{Exists: true, MinHeight: 1080, MaxHeight: 1080}, nil
+			},
+		}
+		var tried []string
+		var sawAutomatic bool
+		svc.AttachUnifiedResourcePipeline(UnifiedResourcePipeline{
+			Search: func(context.Context, resources.Query) resources.Result {
+				return resources.Result{
+					AttemptedProviders: []string{"hdhive"},
+					Items: []map[string]any{
+						{"provider": "hdhive", "slug": "cand-1", "title": "顺延候选电影 2025 2160p REMUX HDR HEVC", "check_115_status": "valid"},
+						{"provider": "hdhive", "slug": "cand-2", "title": "顺延候选电影 2025 2160p WEB-DL HEVC", "check_115_status": "valid"},
+					},
+				}
+			},
+			Transfer: func(_ context.Context, req TransferRequest) (*TransferOutcome, error) {
+				tried = append(tried, req.Candidate.Slug)
+				sawAutomatic = req.Automatic
+				if req.Candidate.Slug == "cand-1" {
+					return nil, fmt.Errorf("%w: 该资源或目标集数已提交 115，等待入库核对", resources.ErrTransferNotStarted)
+				}
+				return &TransferOutcome{Success: true, Provider: "hdhive", Candidate: req.Candidate.Title}, nil
+			},
+		})
+
+		res, err := svc.RunWash(ctx, WashRunRequest{SubscriptionID: sub.ID, SourceOverride: WashSourceCloud, automatic: true})
+		if err != nil {
+			t.Fatalf("RunWash: %v", err)
+		}
+		if len(tried) != 2 || tried[0] != "cand-1" || tried[1] != "cand-2" {
+			t.Fatalf("expected fallthrough [cand-1 cand-2], got %v", tried)
+		}
+		if !sawAutomatic {
+			t.Fatal("expected WashRunRequest.automatic=true to propagate to TransferRequest.Automatic")
+		}
+		if res.WashedCount != 1 || res.Items[0].Action != WashActionWashed {
+			t.Fatalf("expected washed on second candidate, got %+v", res)
+		}
+	})
+
+	t.Run("all qualified candidates reserved returns skipped instead of error", func(t *testing.T) {
+		svc, _, _ := newTestService(t)
+		sub, err := svc.CreateContent(ctx, ContentUpsertRequest{
+			Title: "全预约电影", MediaType: "movie", TMDBID: 78011, Year: 2025, Status: StatusWashPending,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc.autoHandlers = AutoRunnerHandlers{
+			MovieQuality: func(context.Context, int64) (LibraryQuality, error) {
+				return LibraryQuality{Exists: true, MinHeight: 1080, MaxHeight: 1080}, nil
+			},
+		}
+		svc.AttachUnifiedResourcePipeline(UnifiedResourcePipeline{
+			Search: func(context.Context, resources.Query) resources.Result {
+				return resources.Result{
+					AttemptedProviders: []string{"hdhive"},
+					Items: []map[string]any{
+						{"provider": "hdhive", "slug": "cand-a", "title": "全预约电影 2025 2160p HDR", "check_115_status": "valid"},
+						{"provider": "hdhive", "slug": "cand-b", "title": "全预约电影 2025 2160p REMUX", "check_115_status": "valid"},
+					},
+				}
+			},
+			Transfer: func(context.Context, TransferRequest) (*TransferOutcome, error) {
+				return nil, errors.New("该资源或目标集数已提交 115，等待入库核对")
+			},
+		})
+
+		res, err := svc.RunWash(ctx, WashRunRequest{SubscriptionID: sub.ID, SourceOverride: WashSourceCloud})
+		if err != nil {
+			t.Fatalf("RunWash: %v", err)
+		}
+		if res.SkippedCount != 1 || res.ErrorCount != 0 || res.Items[0].Action != WashActionSkipped || !strings.Contains(res.Items[0].Message, "已提交") {
+			t.Fatalf("expected WashActionSkipped when all candidates reserved, got %+v", res)
+		}
+	})
+}
+
+func TestWashPTSearchReceivesMaxPresentHeightAndSeasonInventory(t *testing.T) {
+	ctx := context.Background()
+	svc, _, _ := newTestService(t)
+
+	total := FlexInt(2)
+	sub, err := svc.CreateContent(ctx, ContentUpsertRequest{
+		Title: "混合画质剧集", MediaType: "tv", TMDBID: 78020, Season: 1, TotalEpisodes: &total, Status: StatusWashPending,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var gotMinH, gotMaxH int
+	var gotInv *SeasonInventory
+	svc.autoHandlers = AutoRunnerHandlers{
+		SeasonInventory: func(context.Context, int64, int) (SeasonInventory, error) {
+			return SeasonInventory{
+				Present: []int{1, 2},
+				Heights: map[int]int{1: 720, 2: 2160},
+				Total:   2,
+			}, nil
+		},
+		WashPTSearch: func(_ context.Context, _ ContentSubscription, minH, maxH int, tvInv *SeasonInventory, _ string, _ bool) (WashChannelOutcome, error) {
+			gotMinH = minH
+			gotMaxH = maxH
+			gotInv = tvInv
+			return WashChannelOutcome{Matched: false, Message: "无合格整季 4K"}, nil
+		},
+	}
+
+	res, err := svc.RunWash(ctx, WashRunRequest{SubscriptionID: sub.ID, SourceOverride: WashSourcePT})
+	if err != nil {
+		t.Fatalf("RunWash: %v", err)
+	}
+	if res.NoMatchCount != 1 {
+		t.Fatalf("expected no_match, got %+v", res)
+	}
+	if gotMinH != 720 || gotMaxH != 2160 {
+		t.Fatalf("expected minH=720 maxH=2160, got minH=%d maxH=%d", gotMinH, gotMaxH)
+	}
+	if gotInv == nil || len(gotInv.Present) != 2 || gotInv.Heights[1] != 720 || gotInv.Heights[2] != 2160 {
+		t.Fatalf("expected full tvInv forwarded to WashPTSearch, got %+v", gotInv)
+	}
 }

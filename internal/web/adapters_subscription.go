@@ -464,8 +464,8 @@ func (l *ResourceHubCloud115Lister) ListOfflineTasks(ctx context.Context) ([]res
 // NewSubscriptionWashPTHandler bridges subscription wash execution to ptsub.Service
 // Search & PushCandidate, returning a clean skipped outcome when no PT site or
 // download client is configured.
-func NewSubscriptionWashPTHandler(ptSvc *ptsub.Service) func(context.Context, subscription.ContentSubscription, int, string, bool) (subscription.WashChannelOutcome, error) {
-	return func(ctx context.Context, sub subscription.ContentSubscription, minHeight int, targetQuality string, dryRun bool) (subscription.WashChannelOutcome, error) {
+func NewSubscriptionWashPTHandler(ptSvc *ptsub.Service) func(context.Context, subscription.ContentSubscription, int, int, *subscription.SeasonInventory, string, bool) (subscription.WashChannelOutcome, error) {
+	return func(ctx context.Context, sub subscription.ContentSubscription, minHeight, maxPresentHeight int, tvInv *subscription.SeasonInventory, targetQuality string, dryRun bool) (subscription.WashChannelOutcome, error) {
 		if ptSvc == nil {
 			return subscription.WashChannelOutcome{
 				Skipped: true,
@@ -519,79 +519,104 @@ func NewSubscriptionWashPTHandler(ptSvc *ptsub.Service) func(context.Context, su
 		if err != nil {
 			return subscription.WashChannelOutcome{}, err
 		}
-		var chosen *ptsub.TorrentCandidate
+		var qualified []*ptsub.TorrentCandidate
 		for i := range res.Candidates {
 			cand := &res.Candidates[i]
 			if !cand.RuleMatched {
 				continue
 			}
-			if sub.MediaType == "tv" && sub.Season > 0 && cand.Season > 0 && cand.Season != sub.Season {
+			if !ptsub.CandidateMatchesSubscriptionMeta(*cand, sub) {
 				continue
 			}
 			evalText := strings.TrimSpace(cand.Title + " " + cand.Subtitle)
-			if !subscription.WashCandidateQualifies(evalText, minHeight, targetQuality) {
+			if !subscription.WashCandidateQualifiesWithMax(evalText, minHeight, maxPresentHeight, targetQuality) {
 				continue
 			}
-			chosen = cand
-			break
+			if sub.MediaType == "tv" && sub.Season > 0 {
+				cov := resources.ParseEpisodeCoverage(evalText, sub.Season)
+				if cov.HasOtherSeasonOnly {
+					continue
+				}
+				if cand.Episode > 0 || cov.IsPartialIndicator || (len(cov.Episodes) == 1 && !cov.IsFullSeason) {
+					continue
+				}
+				if tvInv != nil && resources.WouldDowngradePresentEpisodes(cov, resources.ParseResolutionHeight(evalText), tvInv.Present, tvInv.Heights) {
+					continue
+				}
+			}
+			qualified = append(qualified, cand)
 		}
-		if chosen == nil {
+		if len(qualified) == 0 {
 			return subscription.WashChannelOutcome{
 				Matched: false,
 				Message: "PT 未找到高于当前画质的候选种子",
 			}, nil
 		}
 		if dryRun {
+			first := qualified[0]
 			return subscription.WashChannelOutcome{
 				Matched:        true,
 				WouldWash:      true,
-				Provider:       firstNonEmptyStr(chosen.SiteName, "PT"),
-				CandidateTitle: chosen.Title,
-				Message:        fmt.Sprintf("预演命中 PT 洗版候选 (%s)", firstNonEmptyStr(chosen.SiteName, "PT")),
+				Provider:       firstNonEmptyStr(first.SiteName, "PT"),
+				CandidateTitle: first.Title,
+				Message:        fmt.Sprintf("预演命中 PT 洗版候选 (%s)", firstNonEmptyStr(first.SiteName, "PT")),
 			}, nil
 		}
 
 		subID := sub.ID
 		dryFalse := false
-		pushRes, err := ptSvc.PushCandidate(ctx, ptsub.PushRequest{
-			SiteID:         chosen.SiteID,
-			SubscriptionID: &subID,
-			TorrentID:      chosen.TorrentID,
-			Title:          chosen.Title,
-			DownloadURL:    chosen.DownloadURL,
-			MagnetURL:      chosen.MagnetURL,
-			GUID:           chosen.GUID,
-			InfoHash:       chosen.InfoHash,
-			SizeBytes:      chosen.SizeBytes,
-			Season:         chosen.Season,
-			Episode:        chosen.Episode,
-			RuleScore:      chosen.RuleScore,
-			DryRun:         &dryFalse,
-		})
-		if err != nil {
-			return subscription.WashChannelOutcome{}, err
+		var lastDup *subscription.WashChannelOutcome
+		for _, cand := range qualified {
+			pushRes, err := ptSvc.PushCandidate(ctx, ptsub.PushRequest{
+				SiteID:         cand.SiteID,
+				SubscriptionID: &subID,
+				TorrentID:      cand.TorrentID,
+				Title:          cand.Title,
+				DownloadURL:    cand.DownloadURL,
+				MagnetURL:      cand.MagnetURL,
+				GUID:           cand.GUID,
+				InfoHash:       cand.InfoHash,
+				SizeBytes:      cand.SizeBytes,
+				Season:         cand.Season,
+				Episode:        cand.Episode,
+				RuleScore:      cand.RuleScore,
+				DryRun:         &dryFalse,
+				AllowUpgrade:   true,
+			})
+			if err != nil {
+				return subscription.WashChannelOutcome{}, err
+			}
+			if pushRes == nil {
+				return subscription.WashChannelOutcome{}, fmt.Errorf("PT 推送未返回结果")
+			}
+			switch pushRes.Status {
+			case ptsub.StatusPushed:
+				return subscription.WashChannelOutcome{
+					Matched:        true,
+					Washed:         true,
+					Provider:       firstNonEmptyStr(cand.SiteName, "PT"),
+					CandidateTitle: cand.Title,
+					Message:        firstNonEmptyStr(pushRes.Message, "已推送 PT 洗版种子至下载器"),
+				}, nil
+			case ptsub.StatusSkippedDuplicate:
+				dupOutcome := subscription.WashChannelOutcome{
+					Skipped:        true,
+					Provider:       firstNonEmptyStr(cand.SiteName, "PT"),
+					CandidateTitle: cand.Title,
+					Message:        firstNonEmptyStr(pushRes.Message, "该 PT 种子已推送过，已跳过"),
+				}
+				lastDup = &dupOutcome
+				continue
+			default:
+				return subscription.WashChannelOutcome{}, fmt.Errorf("%s", firstNonEmptyStr(pushRes.Message, "PT 洗版推送失败"))
+			}
 		}
-		if pushRes == nil {
-			return subscription.WashChannelOutcome{}, fmt.Errorf("PT 推送未返回结果")
+		if lastDup != nil {
+			return *lastDup, nil
 		}
-		switch pushRes.Status {
-		case ptsub.StatusPushed:
-			return subscription.WashChannelOutcome{
-				Matched:        true,
-				Washed:         true,
-				Provider:       firstNonEmptyStr(chosen.SiteName, "PT"),
-				CandidateTitle: chosen.Title,
-				Message:        firstNonEmptyStr(pushRes.Message, "已推送 PT 洗版种子至下载器"),
-			}, nil
-		case ptsub.StatusSkippedDuplicate:
-			return subscription.WashChannelOutcome{
-				Skipped:        true,
-				Provider:       firstNonEmptyStr(chosen.SiteName, "PT"),
-				CandidateTitle: chosen.Title,
-				Message:        firstNonEmptyStr(pushRes.Message, "该 PT 种子已推送过，已跳过"),
-			}, nil
-		default:
-			return subscription.WashChannelOutcome{}, fmt.Errorf("%s", firstNonEmptyStr(pushRes.Message, "PT 洗版推送失败"))
-		}
+		return subscription.WashChannelOutcome{
+			Matched: false,
+			Message: "PT 未找到高于当前画质的候选种子",
+		}, nil
 	}
 }

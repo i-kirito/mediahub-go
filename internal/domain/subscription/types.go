@@ -746,6 +746,7 @@ type WashRunRequest struct {
 	SubscriptionID int64  `json:"subscription_id,omitempty"`
 	SourceOverride string `json:"source_override,omitempty"`
 	DryRun         bool   `json:"dry_run,omitempty"`
+	automatic      bool
 }
 
 // WashItemResult describes the outcome for a single wash_pending subscription.

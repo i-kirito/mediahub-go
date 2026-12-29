@@ -1105,7 +1105,7 @@ func (s *Service) dispatchCandidate(ctx context.Context, cfg *EngineConfig, site
 	}
 
 	// Deduplication check before any network call or upload (fail closed on DB errors).
-	dup, reason, dErr := s.store.IsDuplicatePush(ctx, req.SubscriptionID, infoHash, guid, req.Season, req.Episode)
+	dup, reason, dErr := s.store.IsDuplicatePushWithOptions(ctx, req.SubscriptionID, infoHash, guid, req.Season, req.Episode, req.AllowUpgrade)
 	if dErr != nil {
 		return nil, fmt.Errorf("防重查询失败，已中止推送以避免重复下载: %w", dErr)
 	}
@@ -1251,7 +1251,7 @@ func (s *Service) dispatchCandidate(ctx context.Context, cfg *EngineConfig, site
 		if infoHash == "" && parsedHash != "" {
 			infoHash = parsedHash
 			// Re-check dedupe now that we extracted the exact info_hash from the .torrent file (fail closed on DB errors).
-			dup2, reason2, dErr2 := s.store.IsDuplicatePush(ctx, req.SubscriptionID, infoHash, guid, req.Season, req.Episode)
+			dup2, reason2, dErr2 := s.store.IsDuplicatePushWithOptions(ctx, req.SubscriptionID, infoHash, guid, req.Season, req.Episode, req.AllowUpgrade)
 			if dErr2 != nil {
 				return nil, fmt.Errorf("防重二次查询失败，已中止推送以避免重复下载: %w", dErr2)
 			}

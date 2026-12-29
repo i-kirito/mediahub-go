@@ -5351,4 +5351,82 @@ test('Wash strategy Bento card, wash_pending quick actions, CSS completeness & z
   await sc.markSubscriptionCompleted(343, null);
   const doneCall = apiCalls.find(c => c.url.endsWith('/contents/batch') && c.body && c.body.action === 'set_status' && c.body.status === 'completed');
   assert.ok(doneCall && doneCall.body.ids[0] === 343, 'markSubscriptionCompleted must POST /contents/batch set_status completed');
+
+  // CSS responsive layout check for 768px 2-col intermediate and 1180px 4-col expansion
+  assert.match(css, /@media\s*\(min-width:\s*1180px\)/, 'subscriptions.css must define 1180px breakpoint for .sc-wash-controls-row');
+});
+
+test('Wash P2-3 regression: runWashForSubscription omits source_override before washConfig loads and poster wash action gap blocks card modal click', async () => {
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+  const apiCalls = [];
+  const docListeners = {};
+  let modalOpened = false;
+
+  const elements = {
+    'sc-root': makeElement('sc-root'),
+    'sc-content-modal': makeElement('sc-content-modal', { classes: ['hidden'] }),
+  };
+  const origRemove = elements['sc-content-modal'].classList.remove.bind(elements['sc-content-modal'].classList);
+  elements['sc-content-modal'].classList.remove = c => {
+    if (c === 'hidden') modalOpened = true;
+    origRemove(c);
+  };
+
+  const ctx = vm.createContext({
+    console,
+    setTimeout,
+    clearTimeout,
+    URLSearchParams,
+    __EP_NAV_IS_ADMIN: true,
+    location: { search: '' },
+    showToast() {},
+    fetch: async (url, opts) => {
+      const method = (opts && opts.method) || 'GET';
+      const body = opts && opts.body ? JSON.parse(opts.body) : null;
+      apiCalls.push({ url, method, body });
+      if (url.endsWith('/wash/run') && method === 'POST') {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: { items: [{ subscription_id: 343, title: '心诉', action: 'no_match' }] },
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: { items: [], total: 0, stats: {} } }) };
+    },
+    document: {
+      readyState: 'complete',
+      cookie: 'ep_csrf=test-csrf-token',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: () => [],
+      addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); },
+    },
+  });
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+
+  vm.runInContext(jsSource, ctx);
+  await new Promise(r => setImmediate(r));
+
+  const sc = ctx.SubscriptionCenter;
+  // Without #sc-wash-card in DOM, washConfig was never loaded -> washDraftSource stays ''
+  assert.equal(sc.state.washDraftSource, '', 'washDraftSource must initialize empty so it never overrides server strategy');
+
+  await sc.runWashForSubscription(343, null);
+  const washCall = apiCalls.find(c => c.url.endsWith('/wash/run') && c.method === 'POST');
+  assert.ok(washCall, 'runWashForSubscription must call POST /wash/run');
+  assert.equal(Object.prototype.hasOwnProperty.call(washCall.body, 'source_override'), false, 'must NOT send hardcoded source_override when washConfig not loaded');
+
+  // Clicking gap inside .sc-poster-wash-actions must NOT bubble to open poster card edit modal
+  sc.state.contents = [{ id: 343, title: '心诉', media_type: 'tv', status: 'wash_pending' }];
+  const gapTarget = {
+    closest(sel) {
+      if (sel.includes('.sc-poster-wash-actions')) return { className: 'sc-poster-wash-actions' };
+      if (sel === '[data-sc-card-id]') return { getAttribute: () => '343' };
+      return null;
+    },
+  };
+  (docListeners.click || []).forEach(fn => fn({ target: gapTarget }));
+  assert.equal(modalOpened, false, 'clicking inside .sc-poster-wash-actions gap must not open edit modal');
 });

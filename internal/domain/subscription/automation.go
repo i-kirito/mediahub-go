@@ -31,7 +31,7 @@ type AutoRunnerHandlers struct {
 	MovieInLibrary  func(context.Context, int64) (bool, error)
 	MovieQuality    func(context.Context, int64) (LibraryQuality, error)
 	SeasonInventory func(context.Context, int64, int) (SeasonInventory, error)
-	WashPTSearch    func(context.Context, ContentSubscription, int, string, bool) (WashChannelOutcome, error)
+	WashPTSearch    func(context.Context, ContentSubscription, int, int, *SeasonInventory, string, bool) (WashChannelOutcome, error)
 	SyncRequests    func(context.Context) error
 	RequestComplete func(context.Context, string) error
 	RequestTransfer func(context.Context, ContentSubscription, TransferOutcome) error
@@ -92,7 +92,7 @@ func (s *Service) StartContentAutoScheduler(ctx context.Context, handlers AutoRu
 				if wErr == nil && washCfg.Enabled && now.Sub(lastWash) >= time.Duration(washCfg.IntervalMinutes)*time.Minute {
 					lastWash = now
 					s.withAutoRunSlot(ctx, func(runCtx context.Context) {
-						if _, runErr := s.RunWash(runCtx, WashRunRequest{}); runErr != nil && runCtx.Err() == nil && s.logger != nil {
+						if _, runErr := s.RunWash(runCtx, WashRunRequest{automatic: true}); runErr != nil && runCtx.Err() == nil && s.logger != nil {
 							s.logger.Warn("自动洗版巡检失败", "error", runErr)
 						}
 					})

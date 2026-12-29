@@ -144,7 +144,7 @@
         sources: [],
         autoConfig: null,
         washConfig: null,
-        washDraftSource: 'cloud_first',
+        washDraftSource: '',
         washPanelOpen: false,
         washRunning: false,
         rhCandidates: [],
@@ -793,12 +793,13 @@
         state.washRunning = true;
         if (btn) btn.disabled = true;
         try {
+            const body = { dry_run: Boolean(dryRun) };
+            if (state.washDraftSource) {
+                body.source_override = state.washDraftSource;
+            }
             const res = await apiFetch('/wash/run', {
                 method: 'POST',
-                body: {
-                    dry_run: Boolean(dryRun),
-                    source_override: state.washDraftSource || undefined,
-                },
+                body,
             });
             const d = res.data || {};
             const modeLabel = dryRun ? '洗版预演' : '洗版执行';
@@ -830,13 +831,16 @@
         if (!id) return;
         if (triggerBtn) triggerBtn.disabled = true;
         try {
+            const body = {
+                subscription_id: id,
+                dry_run: false,
+            };
+            if (state.washDraftSource) {
+                body.source_override = state.washDraftSource;
+            }
             const res = await apiFetch('/wash/run', {
                 method: 'POST',
-                body: {
-                    subscription_id: id,
-                    source_override: state.washDraftSource || undefined,
-                    dry_run: false,
-                },
+                body,
             });
             const d = res.data || {};
             const first = Array.isArray(d.items) && d.items.length > 0 ? d.items[0] : null;
@@ -2431,7 +2435,7 @@
                 return;
             }
 
-            if (!ev.target.closest || !ev.target.closest('.sc-poster-check-wrap, [data-sc-select-id], [data-sc-action]')) {
+            if (!ev.target.closest || !ev.target.closest('.sc-poster-check-wrap, .sc-poster-wash-actions, [data-sc-select-id], [data-sc-action]')) {
                 const posterCard = ev.target.closest ? ev.target.closest('[data-sc-card-id]') : null;
                 if (posterCard) {
                     const cardId = Number(posterCard.getAttribute('data-sc-card-id'));

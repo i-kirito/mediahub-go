@@ -1168,13 +1168,12 @@ func NewSubscriptionMovieQuality(embyClient *emby.HTTPClient) func(context.Conte
 			out.Exists = true
 			best := checkStreams(mv.MediaStreams)
 			for _, src := range mv.MediaSources {
-				if h := checkStreams(src.MediaStreams); h > best {
-					best = h
+				srcH := checkStreams(src.MediaStreams)
+				if srcH == 0 {
+					srcH = resources.ParseResolutionHeight(src.Path + " " + src.Name)
 				}
-				if best == 0 {
-					if h := resources.ParseResolutionHeight(src.Path + " " + src.Name); h > best {
-						best = h
-					}
+				if srcH > best {
+					best = srcH
 				}
 			}
 			if best == 0 {

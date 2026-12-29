@@ -12,7 +12,11 @@ import (
 	"mediahub-go/internal/domain/resources"
 )
 
-var washRemuxDiscRe = regexp.MustCompile(`(?i)(\bremux\b|\bbdremux\b|\buhd[\s._-]*blu-?ray\b|原盘|\.iso(\s|$|[\])】）]))`)
+var (
+	washExplicitRemuxDiscRe = regexp.MustCompile(`(?i)(\bremux\b|\bbdremux\b|原盘|\.iso(\s|$|[\])】）]))`)
+	washRemuxDiscRe         = regexp.MustCompile(`(?i)(\bremux\b|\bbdremux\b|\buhd[\s._-]*blu-?ray\b|原盘|\.iso(\s|$|[\])】）]))`)
+	washEncodeExcludeRe     = regexp.MustCompile(`(?i)((?:\b|_)x26[45](?:\b|_)|(?:\b|_)h\.?26[45](?:\b|_)|(?:\b|_)web-?dl(?:\b|_)|(?:\b|_)webrip(?:\b|_)|(?:\b|_)bdrip(?:\b|_)|(?:\b|_)dvdrip(?:\b|_)|(?:\b|_)encode(?:\b|_))`)
+)
 
 // IsValidWashSource reports whether raw is a supported wash source strategy.
 func IsValidWashSource(raw string) bool {
@@ -115,10 +119,16 @@ func (s *Service) UpdateWashConfig(ctx context.Context, cfg WashConfig) (WashCon
 // WashCandidateQualifies checks whether a candidate title/metadata string strictly
 // upgrades the current library quality without downgrading and satisfies targetQuality.
 func WashCandidateQualifies(text string, currentHeight int, targetQuality string) bool {
-	return washCandidateQualifiesWithMax(text, currentHeight, currentHeight, targetQuality)
+	return WashCandidateQualifiesWithMax(text, currentHeight, currentHeight, targetQuality)
 }
 
-func washCandidateQualifiesWithMax(text string, currentHeight, maxPresentHeight int, targetQuality string) bool {
+// WashCandidateQualifiesWithMax checks whether a candidate title/metadata string
+// strictly upgrades the current library quality without downgrading maxPresentHeight
+// and satisfies targetQuality. Unknown currentHeight (<= 0) fails closed.
+func WashCandidateQualifiesWithMax(text string, currentHeight, maxPresentHeight int, targetQuality string) bool {
+	if currentHeight <= 0 {
+		return false
+	}
 	candHeight := resources.ParseResolutionHeight(text)
 	if candHeight <= 0 {
 		return false
@@ -149,7 +159,13 @@ func washCandidateQualifiesWithMax(text string, currentHeight, maxPresentHeight 
 }
 
 func isWashRemuxCandidate(text string) bool {
-	return washRemuxDiscRe.MatchString(text) || isSingleISOFile(text, "")
+	if washExplicitRemuxDiscRe.MatchString(text) || isSingleISOFile(text, "") {
+		return true
+	}
+	if !washRemuxDiscRe.MatchString(text) {
+		return false
+	}
+	return !washEncodeExcludeRe.MatchString(text)
 }
 
 func isLibraryQualitySatisfied(targetQuality string, knownHeight int, qualityKnown bool) bool {
@@ -278,7 +294,7 @@ func (s *Service) RunWash(ctx context.Context, req WashRunRequest) (*WashRunResu
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		item := s.washSingleSubscription(ctx, sub, effectiveSource, cfg.TargetQuality, req.DryRun)
+		item := s.washSingleSubscription(ctx, sub, effectiveSource, cfg.TargetQuality, req.DryRun, req.automatic)
 		result.Processed++
 		switch item.Action {
 		case WashActionAlreadySatisfied:
@@ -329,6 +345,7 @@ func (s *Service) washSingleSubscription(
 	effectiveSource string,
 	targetQuality string,
 	dryRun bool,
+	automatic bool,
 ) WashItemResult {
 	item := WashItemResult{
 		SubscriptionID: sub.ID,
@@ -342,14 +359,30 @@ func (s *Service) washSingleSubscription(
 
 	if sub.MediaType == "tv" {
 		if s.autoHandlers.SeasonInventory != nil && sub.TMDBID > 0 && sub.Season > 0 {
-			if inv, err := s.autoHandlers.SeasonInventory(ctx, sub.TMDBID, sub.Season); err == nil {
-				tvInv = &inv
-				currentHeight, maxPresentHeight, qualityKnown = computeTVWashLibraryQuality(sub, inv)
+			inv, err := s.autoHandlers.SeasonInventory(ctx, sub.TMDBID, sub.Season)
+			if err != nil {
+				item.Action = WashActionError
+				item.Message = "读取媒体库当前画质失败: " + err.Error()
+				if !dryRun {
+					s.recordWashOutcome(ctx, sub.ID, false, "", item.Message)
+				}
+				return item
 			}
+			tvInv = &inv
+			currentHeight, maxPresentHeight, qualityKnown = computeTVWashLibraryQuality(sub, inv)
 		}
 	} else {
 		if s.autoHandlers.MovieQuality != nil && sub.TMDBID > 0 {
-			if mq, err := s.autoHandlers.MovieQuality(ctx, sub.TMDBID); err == nil && mq.Exists {
+			mq, err := s.autoHandlers.MovieQuality(ctx, sub.TMDBID)
+			if err != nil {
+				item.Action = WashActionError
+				item.Message = "读取媒体库当前画质失败: " + err.Error()
+				if !dryRun {
+					s.recordWashOutcome(ctx, sub.ID, false, "", item.Message)
+				}
+				return item
+			}
+			if mq.Exists {
 				h := mq.MaxHeight
 				if h <= 0 {
 					h = mq.MinHeight
@@ -361,6 +394,15 @@ func (s *Service) washSingleSubscription(
 				}
 			}
 		}
+	}
+
+	if currentHeight <= 0 {
+		item.Action = WashActionSkipped
+		item.Message = "无法确认媒体库当前画质，为防降级已跳过洗版"
+		if !dryRun {
+			s.recordWashOutcome(ctx, sub.ID, false, "", "")
+		}
+		return item
 	}
 
 	if isLibraryQualitySatisfied(targetQuality, currentHeight, qualityKnown) {
@@ -393,9 +435,9 @@ func (s *Service) washSingleSubscription(
 		var chErr error
 		switch ch {
 		case WashSourceCloud:
-			outcome, chErr = s.tryWashCloud(ctx, sub, currentHeight, maxPresentHeight, tvInv, targetQuality, dryRun)
+			outcome, chErr = s.tryWashCloud(ctx, sub, currentHeight, maxPresentHeight, tvInv, targetQuality, dryRun, automatic)
 		case WashSourcePT:
-			outcome, chErr = s.tryWashPT(ctx, sub, currentHeight, targetQuality, dryRun)
+			outcome, chErr = s.tryWashPT(ctx, sub, currentHeight, maxPresentHeight, tvInv, targetQuality, dryRun)
 		}
 		if chErr != nil {
 			allSkipped = false
@@ -482,6 +524,7 @@ func (s *Service) tryWashCloud(
 	tvInv *SeasonInventory,
 	targetQuality string,
 	dryRun bool,
+	automatic bool,
 ) (WashChannelOutcome, error) {
 	searcher := s.resourceSearcher
 	if s.unifiedPipeline != nil {
@@ -502,7 +545,7 @@ func (s *Service) tryWashCloud(
 		return WashChannelOutcome{}, err
 	}
 
-	var chosen *SearchCandidate
+	var qualified []*SearchCandidate
 	for i := range res.Candidates {
 		cand := &res.Candidates[i]
 		if !cand.Matched {
@@ -512,7 +555,7 @@ func (s *Service) tryWashCloud(
 			continue
 		}
 		evalText := buildCandidateEvalText(*cand)
-		if !washCandidateQualifiesWithMax(evalText, currentHeight, maxPresentHeight, targetQuality) {
+		if !WashCandidateQualifiesWithMax(evalText, currentHeight, maxPresentHeight, targetQuality) {
 			continue
 		}
 		if sub.MediaType == "tv" && sub.Season > 0 {
@@ -527,11 +570,10 @@ func (s *Service) tryWashCloud(
 				continue
 			}
 		}
-		chosen = cand
-		break
+		qualified = append(qualified, cand)
 	}
 
-	if chosen == nil {
+	if len(qualified) == 0 {
 		return WashChannelOutcome{
 			Matched: false,
 			Message: "网盘未找到高于当前画质的洗版候选",
@@ -539,6 +581,7 @@ func (s *Service) tryWashCloud(
 	}
 
 	if dryRun {
+		chosen := qualified[0]
 		return WashChannelOutcome{
 			Matched:        true,
 			WouldWash:      true,
@@ -560,39 +603,70 @@ func (s *Service) tryWashCloud(
 	}
 
 	saveDir := EffectiveSaveDirForMediaType(sub.MediaType, sub.SaveDirOverride)
-	outcome, tErr := transferer(ctx, TransferRequest{
-		Subscription: sub,
-		Candidate:    *chosen,
-		TargetPath:   saveDir,
-		DryRun:       false,
-		Automatic:    false,
-	})
-	if tErr != nil {
-		return WashChannelOutcome{}, tErr
+	sawReserved := false
+	var lastNotStartedErr error
+	for _, cand := range qualified {
+		outcome, tErr := transferer(ctx, TransferRequest{
+			Subscription: sub,
+			Candidate:    *cand,
+			TargetPath:   saveDir,
+			DryRun:       false,
+			Automatic:    automatic,
+		})
+		if tErr != nil {
+			if strings.Contains(tErr.Error(), "已提交 115") {
+				sawReserved = true
+				continue
+			}
+			if errors.Is(tErr, resources.ErrTransferNotStarted) {
+				lastNotStartedErr = tErr
+				continue
+			}
+			return WashChannelOutcome{}, tErr
+		}
+		if outcome != nil && !outcome.Success {
+			errMsg := firstNonEmpty(outcome.Error, outcome.Message, "115 洗版转存失败")
+			if strings.Contains(errMsg, "已提交 115") {
+				sawReserved = true
+				continue
+			}
+			return WashChannelOutcome{}, errors.New(errMsg)
+		}
+		provider := cand.Provider
+		candTitle := cand.Title
+		msg := "已提交 115 洗版转存"
+		if outcome != nil {
+			if outcome.Provider != "" {
+				provider = outcome.Provider
+			}
+			if outcome.Candidate != "" {
+				candTitle = outcome.Candidate
+			}
+			if outcome.Message != "" {
+				msg = outcome.Message
+			}
+		}
+		return WashChannelOutcome{
+			Matched:        true,
+			Washed:         true,
+			Provider:       provider,
+			CandidateTitle: candTitle,
+			Message:        msg,
+		}, nil
 	}
-	if outcome != nil && !outcome.Success {
-		return WashChannelOutcome{}, errors.New(firstNonEmpty(outcome.Error, outcome.Message, "115 洗版转存失败"))
+
+	if sawReserved {
+		return WashChannelOutcome{
+			Skipped: true,
+			Message: "合格 115 洗版候选已提交，等待媒体库入库核对",
+		}, nil
 	}
-	provider := chosen.Provider
-	candTitle := chosen.Title
-	msg := "已提交 115 洗版转存"
-	if outcome != nil {
-		if outcome.Provider != "" {
-			provider = outcome.Provider
-		}
-		if outcome.Candidate != "" {
-			candTitle = outcome.Candidate
-		}
-		if outcome.Message != "" {
-			msg = outcome.Message
-		}
+	if lastNotStartedErr != nil {
+		return WashChannelOutcome{}, lastNotStartedErr
 	}
 	return WashChannelOutcome{
-		Matched:        true,
-		Washed:         true,
-		Provider:       provider,
-		CandidateTitle: candTitle,
-		Message:        msg,
+		Matched: false,
+		Message: "网盘未找到高于当前画质的洗版候选",
 	}, nil
 }
 
@@ -600,6 +674,8 @@ func (s *Service) tryWashPT(
 	ctx context.Context,
 	sub ContentSubscription,
 	currentHeight int,
+	maxPresentHeight int,
+	tvInv *SeasonInventory,
 	targetQuality string,
 	dryRun bool,
 ) (WashChannelOutcome, error) {
@@ -609,7 +685,7 @@ func (s *Service) tryWashPT(
 			Message: "未配置可用 PT 站点或下载器",
 		}, nil
 	}
-	return s.autoHandlers.WashPTSearch(ctx, sub, currentHeight, targetQuality, dryRun)
+	return s.autoHandlers.WashPTSearch(ctx, sub, currentHeight, maxPresentHeight, tvInv, targetQuality, dryRun)
 }
 
 // ---------------- HTTP Handlers ----------------

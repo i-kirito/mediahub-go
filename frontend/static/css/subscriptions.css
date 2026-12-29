@@ -6091,7 +6091,23 @@ html.dark .sc-wash-seg-btn.is-active {
 
 @media (min-width: 768px) {
     .sc-wash-controls-row {
-        grid-template-columns: minmax(220px, 1.4fr) minmax(110px, 0.65fr) minmax(96px, 0.55fr) auto;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .sc-wash-controls-row .sc-wash-switch,
+    .sc-wash-controls-row .sc-wash-actions {
+        grid-column: 1 / -1;
+    }
+}
+
+@media (min-width: 1180px) {
+    .sc-wash-controls-row {
+        grid-template-columns: minmax(220px, 1.4fr) minmax(110px, 0.65fr) minmax(96px, 0.55fr) minmax(0, auto);
+    }
+
+    .sc-wash-controls-row .sc-wash-switch,
+    .sc-wash-controls-row .sc-wash-actions {
+        grid-column: auto;
     }
 }
 
