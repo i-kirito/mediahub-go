@@ -40,6 +40,7 @@ type CalendarEntry struct {
 	Status           string `json:"status,omitempty"` // ready | missing | today | upcoming
 	InLibrary        bool   `json:"in_library"`
 	PosterPath       string `json:"poster_path,omitempty"`
+	PosterURL        string `json:"poster_url,omitempty"`
 	Overview         string `json:"overview,omitempty"`
 	SeriesOverview   string `json:"series_overview,omitempty"`
 	CalendarEpisodes []int  `json:"calendar_episodes,omitempty"`
@@ -265,7 +266,9 @@ type CalendarCompactEntry struct {
 	Season     int    `json:"season"`
 	Episode    int    `json:"episode"`
 	Status     string `json:"status,omitempty"`
+	InLibrary  bool   `json:"in_library,omitempty"`
 	PosterPath string `json:"poster_path,omitempty"`
+	PosterURL  string `json:"poster_url,omitempty"`
 }
 
 // CalendarCompactDay is the lightweight today-only day used by /api/calendar/weekly?compact=1.

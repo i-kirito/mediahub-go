@@ -5,9 +5,9 @@
 <style>
     /* === 🔥 Apple 级极简卡片质感 === */
     .apple-card { 
-        background-color: rgba(255, 255, 255, 0.95); 
-        backdrop-filter: blur(20px);
-        -webkit-backdrop-filter: blur(20px);
+        background-color: rgba(255, 255, 255, 0.96); 
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
         border-radius: 24px; 
         padding: 24px; 
         box-shadow: 0 4px 24px -8px rgba(0,0,0,0.04);
@@ -157,14 +157,14 @@
     .cal-col-header {
         padding: 6px 10px;
         border-radius: 12px;
-        background-color: rgba(242, 242, 247, 0.88);
-        backdrop-filter: blur(14px);
-        -webkit-backdrop-filter: blur(14px);
+        background-color: rgba(242, 242, 247, 0.96);
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
         border: 1px solid rgba(15, 23, 42, 0.05);
     }
     html.dark .cal-col-header,
     .dark .cal-col-header {
-        background-color: rgba(22, 22, 24, 0.86);
+        background-color: rgba(22, 22, 24, 0.96);
         border-color: rgba(255, 255, 255, 0.06);
     }
     .cal-col-header.is-today {
@@ -319,42 +319,42 @@
         background: linear-gradient(to top, rgba(0, 0, 0, 0.76) 0%, rgba(0, 0, 0, 0.22) 55%, rgba(0, 0, 0, 0) 100%);
     }
     .cal-status-glass {
-        backdrop-filter: blur(10px) saturate(1.35);
-        -webkit-backdrop-filter: blur(10px) saturate(1.35);
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
         box-shadow: 0 2px 8px rgba(0, 0, 0, 0.24);
         border: 1px solid rgba(255, 255, 255, 0.22);
         color: #ffffff;
     }
     .cal-status-glass--ready {
-        background-color: rgba(6, 78, 59, 0.82);
+        background-color: rgba(6, 78, 59, 0.92);
         border-color: rgba(52, 211, 153, 0.45);
         color: #ecfdf5;
     }
     .cal-status-glass--missing {
-        background-color: rgba(127, 29, 29, 0.84);
+        background-color: rgba(127, 29, 29, 0.92);
         border-color: rgba(248, 113, 113, 0.48);
         color: #fef2f2;
     }
     .cal-status-glass--today {
-        background-color: rgba(0, 88, 190, 0.84);
+        background-color: rgba(0, 88, 190, 0.92);
         border-color: rgba(96, 165, 250, 0.48);
         color: #eff6ff;
     }
     .cal-status-glass--upcoming {
-        background-color: rgba(30, 58, 138, 0.82);
+        background-color: rgba(30, 58, 138, 0.92);
         border-color: rgba(147, 197, 253, 0.42);
         color: #eff6ff;
     }
     .cal-status-glass--unknown {
-        background-color: rgba(17, 24, 39, 0.80);
+        background-color: rgba(17, 24, 39, 0.90);
         border-color: rgba(255, 255, 255, 0.22);
         color: #f3f4f6;
     }
     .cal-ep-glass {
         max-width: calc(100% - 16px);
-        background-color: rgba(12, 14, 18, 0.64);
-        backdrop-filter: blur(8px);
-        -webkit-backdrop-filter: blur(8px);
+        background-color: rgba(12, 14, 18, 0.84);
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
         border: 1px solid rgba(255, 255, 255, 0.18);
         box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
         text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
@@ -364,7 +364,7 @@
         transition: opacity 0.2s ease;
     }
 
-    /* === 桌面端悬停毛玻璃预览遮罩（零高度抖动，仅精细指针悬停生效） === */
+    /* === 桌面端悬停高对比预览遮罩（零高度抖动、零活跃 backdrop-filter，仅精细指针悬停生效） === */
     .cal-hover-overlay {
         display: none;
         position: absolute;
@@ -378,12 +378,12 @@
         color: #f8fafc;
         background: linear-gradient(
             180deg,
-            rgba(15, 18, 26, 0.88) 0%,
-            rgba(12, 15, 22, 0.92) 55%,
-            rgba(9, 12, 18, 0.96) 100%
+            rgba(15, 18, 26, 0.93) 0%,
+            rgba(12, 15, 22, 0.96) 55%,
+            rgba(9, 12, 18, 0.98) 100%
         );
-        backdrop-filter: blur(10px) saturate(1.25);
-        -webkit-backdrop-filter: blur(10px) saturate(1.25);
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
         opacity: 0;
         transform: translateY(6px);
         transition: opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1),
@@ -784,7 +784,7 @@
         </div>
     </div>
 
-    <div id="mobile-day-nav" class="md:hidden sticky top-[72px] z-30 -mx-4 px-4 py-3 bg-apple-bgLight/80 dark:bg-apple-bgDark/80 backdrop-blur-[24px] saturate-[1.5] border-b border-gray-200/50 dark:border-white/5 flex gap-2 overflow-x-auto no-scrollbar shadow-sm transition-all scroll-smooth">
+    <div id="mobile-day-nav" class="md:hidden sticky top-[72px] z-30 -mx-4 px-4 py-3 bg-apple-bgLight/95 dark:bg-apple-bgDark/95 border-b border-gray-200/50 dark:border-white/5 flex gap-2 overflow-x-auto no-scrollbar shadow-sm transition-all scroll-smooth">
     </div>
 
     <div id="loading" class="flex flex-col items-center justify-center py-40">
@@ -803,11 +803,11 @@
 </div>
 
 <div id="detail-modal" class="fixed inset-0 z-[100] hidden flex items-end sm:items-center justify-center p-0 sm:p-4 transition-opacity opacity-0 duration-300">
-    <div class="absolute inset-0 bg-black/50 backdrop-blur-sm" onclick="closeDetails()"></div>
+    <div class="absolute inset-0 bg-black/55" onclick="closeDetails()"></div>
     
     <div id="modal-container" class="relative w-full sm:w-[90%] max-w-4xl bg-apple-bgLight dark:bg-[#1C1C1E] shadow-[0_-20px_40px_rgba(0,0,0,0.2)] sm:shadow-2xl rounded-t-[32px] sm:rounded-[28px] overflow-hidden transition-transform duration-400 ease-out transform translate-y-full sm:translate-y-0 sm:scale-95 flex flex-col md:flex-row max-h-[92vh] border border-transparent dark:border-white/5">
         
-        <button onclick="closeDetails()" class="absolute top-4 right-4 w-8 h-8 flex items-center justify-center rounded-full bg-black/30 hover:bg-black/50 text-white transition-all z-50 backdrop-blur-md">
+        <button onclick="closeDetails()" class="absolute top-4 right-4 w-8 h-8 flex items-center justify-center rounded-full bg-black/55 hover:bg-black/75 text-white transition-all z-50">
             <i class="fa-solid fa-xmark text-[13px]"></i>
         </button>
         
@@ -842,11 +842,11 @@
 
 <!-- 🔥 搜索结果弹窗 -->
 <div id="search-result-modal" class="fixed inset-0 z-[110] hidden flex items-end sm:items-center justify-center p-0 sm:p-4 transition-opacity opacity-0 duration-300">
-    <div class="absolute inset-0 bg-black/50 backdrop-blur-sm" onclick="closeSearchResultModal()"></div>
+    <div class="absolute inset-0 bg-black/55" onclick="closeSearchResultModal()"></div>
     
     <div id="search-modal-container" class="relative w-full sm:w-[90%] max-w-2xl bg-apple-bgLight dark:bg-[#1C1C1E] shadow-[0_-20px_40px_rgba(0,0,0,0.2)] sm:shadow-2xl rounded-t-[32px] sm:rounded-[28px] overflow-hidden transition-transform duration-400 ease-out transform translate-y-full sm:translate-y-0 sm:scale-95 flex flex-col max-h-[85vh] border border-transparent dark:border-white/5">
         
-        <button onclick="closeSearchResultModal()" class="absolute top-4 right-4 w-8 h-8 flex items-center justify-center rounded-full bg-black/30 hover:bg-black/50 text-white transition-all z-50 backdrop-blur-md">
+        <button onclick="closeSearchResultModal()" class="absolute top-4 right-4 w-8 h-8 flex items-center justify-center rounded-full bg-black/55 hover:bg-black/75 text-white transition-all z-50">
             <i class="fa-solid fa-xmark text-[13px]"></i>
         </button>
         
@@ -867,7 +867,7 @@
 
 <!-- 文件夹选择弹窗 -->
 <div id="calendar-folder-modal" class="hidden fixed inset-0 z-[120] flex items-center justify-center p-4">
-    <div class="absolute inset-0 bg-black/50 backdrop-blur-sm" onclick="closeCalendarFolderModal()"></div>
+    <div class="absolute inset-0 bg-black/55" onclick="closeCalendarFolderModal()"></div>
     <div class="relative bg-white dark:bg-[#1C1C1E] rounded-2xl shadow-2xl w-full max-w-sm p-6 z-10">
         <h3 class="text-lg font-bold text-gray-900 dark:text-white mb-1">选择115转存文件夹</h3>
         <p class="text-[12px] text-gray-500 dark:text-gray-400 mb-4">点击文件夹即可选择并转存</p>
@@ -878,7 +878,7 @@
 
 <!-- 日历通知设置弹窗 -->
 <div id="notify-modal" class="hidden fixed inset-0 z-[100] flex items-center justify-center p-4 transition-opacity opacity-0 duration-300">
-    <div class="absolute inset-0 bg-black/50 backdrop-blur-sm" onclick="closeNotifyModal()"></div>
+    <div class="absolute inset-0 bg-black/55" onclick="closeNotifyModal()"></div>
     <div id="notify-modal-container" class="relative w-full max-w-md bg-white dark:bg-[#1C1C1E] shadow-2xl rounded-[24px] overflow-hidden transition-transform duration-300 scale-95 border border-transparent dark:border-white/5">
         <div class="px-6 py-5 border-b border-gray-100 dark:border-white/5 flex justify-between items-center bg-gray-50/50 dark:bg-black/10">
             <h3 class="font-black text-[17px] text-gray-900 dark:text-white flex items-center gap-2">
@@ -1065,37 +1065,191 @@ function calendarItemEpisodeNumbers(item) {
     return expandCalendarEpisodeNumbers(calendarItemEpisodeValue(item));
 }
 
-const CALENDAR_POSTER_FALLBACK = '/static/img/logo-app.png';
+const CALENDAR_POSTER_FALLBACK = '/static/img/logo-app-2.png';
+const SAFE_CAL_EMBY_ID_RE = /^[A-Za-z0-9_.-]{1,128}$/;
+const SAFE_CAL_TMDB_FILE_RE = /^\/[A-Za-z0-9_-]{4,80}\.(?:jpg|jpeg|png|webp)$/i;
+const SAFE_CAL_TMDB_ABS_RE = /^https?:\/\/image\.tmdb\.org(?::443)?\/t\/p\/[A-Za-z0-9_]{1,24}(\/[A-Za-z0-9_-]{4,80}\.(?:jpg|jpeg|png|webp))$/i;
+const SAFE_CAL_FBZ_IMG_RE = /^\/Items\/([A-Za-z0-9_.-]{1,128})\/Images\/Primary(?:[/?].*)?$/i;
+const SAFE_CAL_PROXY_IMG_RE = /^\/api\/proxy\/image\/([A-Za-z0-9_.-]{1,128})\/primary$/i;
+const SAFE_CAL_STATIC_ASSET_RE = /^\/static\/[A-Za-z0-9_./-]+\.(?:png|jpg|jpeg|webp|svg|ico)$/i;
+const SAFE_CAL_DOUBAN_HOST_RE = /^img[1-9]\.doubanio\.com$/;
+const SAFE_CAL_DOUBAN_PATH_RE = /^\/view\/photo\/[A-Za-z0-9_-]{1,40}\/public\/p[0-9]{4,16}\.(?:jpg|jpeg|png|webp)$/i;
+const SAFE_CAL_BGM_PATH_RE = /^\/pic\/cover\/[lcmsg]\/[0-9a-f]{2}\/[0-9a-f]{2}\/[A-Za-z0-9_-]{4,80}\.(?:jpg|jpeg|png|webp)$/i;
+
+function isSafeCalendarItemId(value) {
+    if (value === null || value === undefined || typeof value === 'boolean') return false;
+    const id = String(value).trim();
+    if (!id || id === '0' || id === '.' || id === '..' || id.includes('..')) return false;
+    return SAFE_CAL_EMBY_ID_RE.test(id);
+}
 
 function isCalendarUUID(value) {
     const text = typeof value === 'string' ? value.trim() : '';
     return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(text);
 }
 
+function normalizeCalendarExternalPosterUrl(rawUrl) {
+    const s = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+    if (!s || /[?#\\@%\s]/.test(s)) return '';
+    let isHttp = false;
+    let rest = '';
+    if (s.startsWith('https://')) {
+        rest = s.slice(8);
+    } else if (s.startsWith('http://')) {
+        rest = s.slice(7);
+        isHttp = true;
+    } else {
+        return '';
+    }
+    if (!rest || rest.includes('//') || rest.includes('..')) return '';
+    const slash = rest.indexOf('/');
+    if (slash <= 0) return '';
+    let authority = rest.slice(0, slash).toLowerCase();
+    const pathname = rest.slice(slash);
+    if (isHttp) {
+        if (authority.endsWith(':80')) authority = authority.slice(0, -3);
+        if (!authority || authority.includes(':')) return '';
+        if (authority === 'lain.bgm.tv' && SAFE_CAL_BGM_PATH_RE.test(pathname)) {
+            return `https://${authority}${pathname}`;
+        }
+        return '';
+    }
+    if (authority.endsWith(':443')) authority = authority.slice(0, -4);
+    if (!authority || authority.includes(':')) return '';
+    if (SAFE_CAL_DOUBAN_HOST_RE.test(authority) && SAFE_CAL_DOUBAN_PATH_RE.test(pathname)) {
+        return `https://${authority}${pathname}`;
+    }
+    if (authority === 'lain.bgm.tv' && SAFE_CAL_BGM_PATH_RE.test(pathname)) {
+        return `https://${authority}${pathname}`;
+    }
+    return '';
+}
+
+function resolveCalendarPosterPathToUrl(rawPath, size = 'w342') {
+    const s = typeof rawPath === 'string' ? rawPath.trim() : '';
+    if (!s) return '';
+    const safeSize = size === 'w185' ? 'w185' : 'w342';
+
+    if (s.startsWith('/api/proxy/') || s.startsWith('/static/')) {
+        if (s.includes('..') || /[\s\\#]/.test(s) || s.startsWith('//')) return '';
+        const qIdx = s.indexOf('?');
+        const rawPathPart = qIdx === -1 ? s : s.slice(0, qIdx);
+        if (/(?:%2e|%2f)/i.test(rawPathPart) || rawPathPart.includes('..') || rawPathPart.includes('//')) {
+            return '';
+        }
+        let parsed;
+        try {
+            parsed = new URL(s, 'https://hub.local');
+        } catch (_) {
+            return '';
+        }
+        if (parsed.origin !== 'https://hub.local' || parsed.hash) return '';
+        const pathname = parsed.pathname;
+        if (/(?:%2e|%2f)/i.test(pathname) || pathname.includes('..') || pathname.includes('//')) {
+            return '';
+        }
+        const imgMatch = SAFE_CAL_PROXY_IMG_RE.exec(pathname);
+        if (imgMatch) {
+            if (!isSafeCalendarItemId(imgMatch[1])) return '';
+            const base = `/api/proxy/image/${encodeURIComponent(imgMatch[1])}/primary`;
+            if (qIdx === -1) return base;
+            const keys = [...parsed.searchParams.keys()];
+            if (keys.length === 1 && keys[0] === 'v') {
+                const v = String(parsed.searchParams.get('v') || '').trim();
+                if (isSafeCalendarItemId(v)) return `${base}?v=${encodeURIComponent(v)}`;
+            }
+            return '';
+        }
+        if (pathname === '/api/proxy/tmdb_poster') {
+            const p = String(parsed.searchParams.get('path') || '').trim();
+            if (SAFE_CAL_TMDB_FILE_RE.test(p)) {
+                return `/api/proxy/tmdb_poster?path=${encodeURIComponent(p)}&size=${encodeURIComponent(safeSize)}`;
+            }
+            return '';
+        }
+        if (pathname === '/api/proxy/external_poster') {
+            const extUrl = normalizeCalendarExternalPosterUrl(parsed.searchParams.get('url') || '');
+            if (extUrl) {
+                return `/api/proxy/external_poster?url=${encodeURIComponent(extUrl)}`;
+            }
+            return '';
+        }
+        if (pathname.startsWith('/static/')) {
+            if (qIdx !== -1 || parsed.search) return '';
+            if (SAFE_CAL_STATIC_ASSET_RE.test(pathname)) return pathname;
+            return '';
+        }
+        return '';
+    }
+
+    const fbzRel = SAFE_CAL_FBZ_IMG_RE.exec(s);
+    if (fbzRel) {
+        if (!isSafeCalendarItemId(fbzRel[1])) return '';
+        return `/api/proxy/image/${encodeURIComponent(fbzRel[1])}/primary`;
+    }
+
+    if (SAFE_CAL_TMDB_FILE_RE.test(s)) {
+        return `/api/proxy/tmdb_poster?path=${encodeURIComponent(s)}&size=${encodeURIComponent(safeSize)}`;
+    }
+
+    const tmdbAbs = SAFE_CAL_TMDB_ABS_RE.exec(s);
+    if (tmdbAbs) {
+        return `/api/proxy/tmdb_poster?path=${encodeURIComponent(tmdbAbs[1])}&size=${encodeURIComponent(safeSize)}`;
+    }
+
+    const extUrl = normalizeCalendarExternalPosterUrl(s);
+    if (extUrl) {
+        return `/api/proxy/external_poster?url=${encodeURIComponent(extUrl)}`;
+    }
+
+    if (s.startsWith('http://') || s.startsWith('https://')) {
+        try {
+            const parsed = new URL(s);
+            const fbzAbs = SAFE_CAL_FBZ_IMG_RE.exec(parsed.pathname);
+            if (fbzAbs && isSafeCalendarItemId(fbzAbs[1])) {
+                return `/api/proxy/image/${encodeURIComponent(fbzAbs[1])}/primary`;
+            }
+        } catch (_) {}
+    }
+
+    return '';
+}
+
 function hasValidCalendarPosterPath(value) {
-    const path = typeof value === 'string' ? value.trim() : '';
-    return /^\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]+$/.test(path);
+    return Boolean(resolveCalendarPosterPathToUrl(value, 'w342'));
 }
 
 function calendarProxyPosterUrl(item) {
-    const sid = normalizeCalendarSeriesId(item?.emby_series_id) || normalizeCalendarSeriesId(item?.series_id);
-    return sid ? `/api/proxy/image/${encodeURIComponent(sid)}/primary` : '';
+    if (!item || typeof item !== 'object') return '';
+    for (const candidate of [item.emby_series_id, item.series_id, item.emby_id, item.emby_item_id]) {
+        const sid = normalizeCalendarSeriesId(candidate);
+        if (isSafeCalendarItemId(sid)) {
+            return `/api/proxy/image/${encodeURIComponent(sid)}/primary`;
+        }
+    }
+    return '';
 }
 
 function resolveCalendarPoster(itemOrPath) {
     const isObj = itemOrPath && typeof itemOrPath === 'object';
-    const rawPath = isObj ? itemOrPath.poster_path : itemOrPath;
-    const path = typeof rawPath === 'string' ? rawPath.trim() : '';
+    const explicitUrl = isObj ? resolveCalendarPosterPathToUrl(itemOrPath.poster_url, 'w342') : '';
+    const pathUrl = resolveCalendarPosterPathToUrl(isObj ? itemOrPath.poster_path : itemOrPath, 'w342');
     const proxyUrl = isObj ? calendarProxyPosterUrl(itemOrPath) : '';
 
-    if (hasValidCalendarPosterPath(path)) {
-        if (path.startsWith('/api/proxy/')) {
-            return { primary: path, fallback: '', hasPoster: true };
-        }
-        return { primary: `${imgBase}${path}`, fallback: proxyUrl, hasPoster: true };
+    const status = isObj ? normalizeCalendarStatus(itemOrPath.status, itemOrPath.in_library) : 'unknown';
+    const isInLibrary = isObj && (Boolean(itemOrPath.in_library) || status === 'ready');
+    const ordered = isInLibrary
+        ? [proxyUrl, explicitUrl, pathUrl]
+        : [pathUrl, explicitUrl, proxyUrl];
+
+    const candidates = [];
+    for (const u of ordered) {
+        if (!u || u === CALENDAR_POSTER_FALLBACK || candidates.includes(u)) continue;
+        candidates.push(u);
     }
-    if (proxyUrl) {
-        return { primary: proxyUrl, fallback: '', hasPoster: true };
+
+    if (candidates.length > 0) {
+        return { primary: candidates[0], fallback: candidates[1] || '', hasPoster: true };
     }
     return { primary: CALENDAR_POSTER_FALLBACK, fallback: '', hasPoster: false };
 }
@@ -1106,15 +1260,16 @@ function safeCalendarPosterUrl(itemOrPath) {
 
 function handleCalendarPosterError(imgEl) {
     if (!imgEl) return;
-    const fallback = (imgEl.dataset && imgEl.dataset.fallbackPoster) ? imgEl.dataset.fallbackPoster.trim() : '';
-    if (fallback && imgEl.dataset.fallbackTried !== '1') {
-        imgEl.dataset.fallbackTried = '1';
+    const ds = imgEl.dataset || (imgEl.dataset = {});
+    const fallback = typeof ds.fallbackPoster === 'string' ? ds.fallbackPoster.trim() : '';
+    if (fallback && ds.fallbackTried !== '1') {
+        ds.fallbackTried = '1';
         imgEl.src = fallback;
         return;
     }
     imgEl.onerror = null;
     imgEl.src = CALENDAR_POSTER_FALLBACK;
-    imgEl.classList.add('is-placeholder');
+    if (imgEl.classList) imgEl.classList.add('is-placeholder');
 }
 
 function normalizeCalendarStatus(status, inLibrary = false) {
@@ -1149,7 +1304,7 @@ function mergeCalendarStatuses(statuses) {
 function normalizeCalendarSeriesId(value) {
     if (value === null || value === undefined || typeof value === 'boolean') return '';
     const text = String(value).trim();
-    if (!text || text === '0') return '';
+    if (!text || text === '0' || text === '.' || text === '..' || text.includes('..')) return '';
     return text;
 }
 
@@ -1246,6 +1401,17 @@ function mergeCalendarDayItems(items) {
             } else if (!base.poster_path && typeof raw.poster_path === 'string' && raw.poster_path.trim()) {
                 base.poster_path = raw.poster_path.trim();
             }
+            const resolvedBasePosterUrl = resolveCalendarPosterPathToUrl(base.poster_url, 'w342');
+            const resolvedRawPosterUrl = resolveCalendarPosterPathToUrl(raw.poster_url, 'w342');
+            const baseIsProxyImg = resolvedBasePosterUrl.startsWith('/api/proxy/image/');
+            const rawIsProxyImg = resolvedRawPosterUrl.startsWith('/api/proxy/image/');
+            if (rawIsProxyImg && !baseIsProxyImg) {
+                base.poster_url = raw.poster_url.trim();
+            } else if (!resolvedBasePosterUrl && resolvedRawPosterUrl) {
+                base.poster_url = raw.poster_url.trim();
+            } else if (!base.poster_url && typeof raw.poster_url === 'string' && raw.poster_url.trim()) {
+                base.poster_url = raw.poster_url.trim();
+            }
             base.series_name = pickPreferredString(base.series_name, raw.series_name);
             base.series_overview = pickPreferredString(base.series_overview, raw.series_overview);
             base.overview = pickPreferredString(base.overview, raw.overview);
@@ -1255,10 +1421,16 @@ function mergeCalendarDayItems(items) {
             if (!normalizeCalendarSeriesId(base.emby_series_id) && normalizeCalendarSeriesId(raw.emby_series_id)) {
                 base.emby_series_id = raw.emby_series_id;
             }
+            if (!normalizeCalendarSeriesId(base.emby_id) && normalizeCalendarSeriesId(raw.emby_id)) {
+                base.emby_id = raw.emby_id;
+            }
             if (!normalizeCalendarSeriesId(base.series_id) && normalizeCalendarSeriesId(raw.series_id)) {
                 base.series_id = raw.series_id;
             } else if (isCalendarUUID(raw.series_id) && !isCalendarUUID(base.series_id)) {
                 base.series_id = raw.series_id;
+                if (resolvedRawPosterUrl && (rawIsProxyImg || !baseIsProxyImg)) {
+                    base.poster_url = raw.poster_url.trim();
+                }
             }
             if (!isValidCalendarAirDate(base.air_date) && isValidCalendarAirDate(raw.air_date)) {
                 base.air_date = raw.air_date.trim();
@@ -1396,7 +1568,6 @@ let clickScrollTimeout = null;
 let lastActiveIndex = -1;
 let currentTTL = 3600;
 let scrollSpyCleanup = null;  // 清理上一次 scroll spy 监听器
-const imgBase = "https://image.tmdb.org/t/p/w500";
 
 document.addEventListener('DOMContentLoaded', () => {
     fetchCalendar(false);
@@ -1965,12 +2136,14 @@ function showDetails(item) {
     const modalPoster = document.getElementById('m-poster');
     const modalPosterInfo = resolveCalendarPoster(item);
     const hasPoster = modalPosterInfo.hasPoster;
+    if (!modalPoster.dataset) modalPoster.dataset = {};
     delete modalPoster.dataset.fallbackTried;
     modalPoster.dataset.fallbackPoster = modalPosterInfo.fallback || '';
     modalPoster.onerror = function () {
-        if (this.dataset.fallbackPoster && this.dataset.fallbackTried !== '1') {
-            this.dataset.fallbackTried = '1';
-            this.src = this.dataset.fallbackPoster;
+        const ds = this.dataset || (this.dataset = {});
+        if (ds.fallbackPoster && ds.fallbackTried !== '1') {
+            ds.fallbackTried = '1';
+            this.src = ds.fallbackPoster;
             return;
         }
         this.onerror = null;

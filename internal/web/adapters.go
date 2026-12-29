@@ -2744,7 +2744,7 @@ func (a *OpsCalendarAdapter) GetWeeklyCalendar(ctx context.Context, weekStart, w
 		MinPremiereDate: weekStart + "T00:00:00Z",
 		MaxPremiereDate: weekEnd + "T23:59:59Z",
 		Limit:           200,
-		Fields:          "ProviderIds,Overview,PremiereDate",
+		Fields:          "ProviderIds,Overview,PremiereDate,ParentId,SeriesId,SeriesName,SeriesPrimaryImageTag",
 	})
 	if err != nil {
 		return nil, err
@@ -2770,9 +2770,32 @@ func (a *OpsCalendarAdapter) GetWeeklyCalendar(ctx context.Context, weekStart, w
 				}
 			}
 		}
+		isSafeOpsEmbyID := func(raw string) bool {
+			v := strings.TrimSpace(raw)
+			if v == "" || v == "0" || v == "." || v == ".." || strings.Contains(v, "..") {
+				return false
+			}
+			return safeEmbyIDRe.MatchString(v)
+		}
+		seriesID := ""
+		for _, cand := range []string{it.SeriesID, it.PrimaryImageItemID, it.ParentID} {
+			if v := strings.TrimSpace(cand); isSafeOpsEmbyID(v) {
+				seriesID = v
+				break
+			}
+		}
+		if seriesID == "" && strings.EqualFold(strings.TrimSpace(it.Type), "Series") {
+			if v := strings.TrimSpace(it.ID); isSafeOpsEmbyID(v) {
+				seriesID = v
+			}
+		}
+		posterURL := ""
+		if isSafeOpsEmbyID(seriesID) {
+			posterURL = "/api/proxy/image/" + url.PathEscape(seriesID) + "/primary"
+		}
 		out = append(out, ops.CalendarEntry{
 			ID:           it.ID,
-			SeriesID:     it.SeriesID,
+			SeriesID:     seriesID,
 			SeriesName:   it.SeriesName,
 			TMDBID:       tmdbID,
 			Season:       it.ParentIndexNumber,
@@ -2781,6 +2804,7 @@ func (a *OpsCalendarAdapter) GetWeeklyCalendar(ctx context.Context, weekStart, w
 			AirDate:      airDate,
 			Status:       "in_library",
 			InLibrary:    true,
+			PosterURL:    posterURL,
 			Overview:     it.Overview,
 		})
 	}

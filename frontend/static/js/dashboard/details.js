@@ -149,7 +149,7 @@
             const id = item.SeriesId || item.Id || '';
             const name = item.Name || '未知内容';
             const src = `/api/proxy/smart_image?item_id=${encodeURIComponent(id)}&type=Primary&name=${encodeURIComponent(name)}`;
-            return `<div class="detail-poster"><img src="${src}" alt="" loading="lazy" onerror="this.src='/static/img/logo-app-2.png';this.style.objectFit='contain';this.style.padding='12px'"><span>${safe(name)}</span></div>`;
+            return `<div class="detail-poster"><img src="${src}" alt="" loading="lazy" onerror="this.onerror=null;this.src='/static/img/logo-app-2.png';this.style.objectFit='contain';this.style.padding='12px'"><span>${safe(name)}</span></div>`;
         }).join('')}</div>`;
     }
 
@@ -162,7 +162,7 @@
             const version = tag ? `?v=${encodeURIComponent(tag)}` : '';
             const src = `/api/proxy/image/${encodeURIComponent(id)}/primary${version}`;
             const count = item.Count == null ? '读取失败' : `${number(item.Count)} ${item.CountUnit || '项'}`;
-            return `<article class="detail-library-card"><button type="button" class="detail-library-main" data-detail-library-id="${safe(id)}" aria-label="进入 ${safe(name)}"><img src="${src}" alt="" loading="lazy" onerror="this.src='/static/img/logo-app-2.png';this.style.objectFit='contain';this.style.padding='18px'"><span class="detail-library-shade"></span><span class="detail-library-copy"><strong>${safe(name)}</strong><small>${safe(count)}</small></span></button><div class="detail-library-actions"><button type="button" data-detail-library-id="${safe(id)}" title="进入 Emby 媒体库"><i class="fa-solid fa-arrow-up-right-from-square"></i></button></div></article>`;
+            return `<article class="detail-library-card"><button type="button" class="detail-library-main" data-detail-library-id="${safe(id)}" aria-label="进入 ${safe(name)}"><img src="${src}" alt="" loading="lazy" onerror="this.onerror=null;this.src='/static/img/logo-app-2.png';this.style.objectFit='contain';this.style.padding='18px'"><span class="detail-library-shade"></span><span class="detail-library-copy"><strong>${safe(name)}</strong><small>${safe(count)}</small></span></button><div class="detail-library-actions"><button type="button" data-detail-library-id="${safe(id)}" title="进入 Emby 媒体库"><i class="fa-solid fa-arrow-up-right-from-square"></i></button></div></article>`;
         }).join('')}</div>`;
     }
 
@@ -226,6 +226,170 @@
         return [stateName || '未知', 'is-neutral'];
     }
 
+    const SAFE_DETAIL_EMBY_ID_RE = /^[A-Za-z0-9_.-]{1,128}$/;
+    const SAFE_DETAIL_TMDB_FILE_RE = /^\/[A-Za-z0-9_-]{4,80}\.(?:jpg|jpeg|png|webp)$/i;
+    const SAFE_DETAIL_TMDB_ABS_RE = /^https?:\/\/image\.tmdb\.org(?::443)?\/t\/p\/[A-Za-z0-9_]{1,24}(\/[A-Za-z0-9_-]{4,80}\.(?:jpg|jpeg|png|webp))$/i;
+    const SAFE_DETAIL_FBZ_IMG_RE = /^\/Items\/([A-Za-z0-9_.-]{1,128})\/Images\/Primary(?:[/?].*)?$/i;
+    const SAFE_DETAIL_PROXY_IMG_RE = /^\/api\/proxy\/image\/([A-Za-z0-9_.-]{1,128})\/primary$/i;
+    const SAFE_DETAIL_STATIC_ASSET_RE = /^\/static\/[A-Za-z0-9_./-]+\.(?:png|jpg|jpeg|webp|svg|ico)$/i;
+    const SAFE_DETAIL_DOUBAN_HOST_RE = /^img[1-9]\.doubanio\.com$/;
+    const SAFE_DETAIL_DOUBAN_PATH_RE = /^\/view\/photo\/[A-Za-z0-9_-]{1,40}\/public\/p[0-9]{4,16}\.(?:jpg|jpeg|png|webp)$/i;
+    const SAFE_DETAIL_BGM_PATH_RE = /^\/pic\/cover\/[lcmsg]\/[0-9a-f]{2}\/[0-9a-f]{2}\/[A-Za-z0-9_-]{4,80}\.(?:jpg|jpeg|png|webp)$/i;
+
+    function isSafeDetailItemId(value) {
+        if (value === null || value === undefined || typeof value === 'boolean') return false;
+        const id = String(value).trim();
+        if (!id || id === '0' || id === '.' || id === '..' || id.includes('..')) return false;
+        return SAFE_DETAIL_EMBY_ID_RE.test(id);
+    }
+
+    function normalizeDetailExternalPosterUrl(rawUrl) {
+        const s = String(rawUrl == null ? '' : rawUrl).trim();
+        if (!s || /[?#\\@%\s]/.test(s)) return '';
+        let isHttp = false;
+        let rest = '';
+        if (s.startsWith('https://')) {
+            rest = s.slice(8);
+        } else if (s.startsWith('http://')) {
+            rest = s.slice(7);
+            isHttp = true;
+        } else {
+            return '';
+        }
+        if (!rest || rest.includes('//') || rest.includes('..')) return '';
+        const slash = rest.indexOf('/');
+        if (slash <= 0) return '';
+        let authority = rest.slice(0, slash).toLowerCase();
+        const pathname = rest.slice(slash);
+        if (isHttp) {
+            if (authority.endsWith(':80')) authority = authority.slice(0, -3);
+            if (!authority || authority.includes(':')) return '';
+            if (authority === 'lain.bgm.tv' && SAFE_DETAIL_BGM_PATH_RE.test(pathname)) {
+                return `https://${authority}${pathname}`;
+            }
+            return '';
+        }
+        if (authority.endsWith(':443')) authority = authority.slice(0, -4);
+        if (!authority || authority.includes(':')) return '';
+        if (SAFE_DETAIL_DOUBAN_HOST_RE.test(authority) && SAFE_DETAIL_DOUBAN_PATH_RE.test(pathname)) {
+            return `https://${authority}${pathname}`;
+        }
+        if (authority === 'lain.bgm.tv' && SAFE_DETAIL_BGM_PATH_RE.test(pathname)) {
+            return `https://${authority}${pathname}`;
+        }
+        return '';
+    }
+
+    function resolveDetailPosterUrl(rawPath, size = 'w185') {
+        if (typeof window.resolveDashboardPosterUrl === 'function') {
+            return window.resolveDashboardPosterUrl(rawPath, size);
+        }
+        const s = typeof rawPath === 'string' ? rawPath.trim() : '';
+        if (!s) return '';
+        const safeSize = size === 'w342' ? 'w342' : 'w185';
+        if (s.startsWith('/api/proxy/') || s.startsWith('/static/')) {
+            if (s.includes('..') || /[\s\\#]/.test(s) || s.startsWith('//')) return '';
+            const qIdx = s.indexOf('?');
+            const rawPathPart = qIdx === -1 ? s : s.slice(0, qIdx);
+            if (/(?:%2e|%2f)/i.test(rawPathPart) || rawPathPart.includes('..') || rawPathPart.includes('//')) {
+                return '';
+            }
+            let parsed;
+            try {
+                parsed = new URL(s, 'https://hub.local');
+            } catch (_) {
+                return '';
+            }
+            if (parsed.origin !== 'https://hub.local' || parsed.hash) return '';
+            const pathname = parsed.pathname;
+            if (/(?:%2e|%2f)/i.test(pathname) || pathname.includes('..') || pathname.includes('//')) {
+                return '';
+            }
+            const imgMatch = SAFE_DETAIL_PROXY_IMG_RE.exec(pathname);
+            if (imgMatch) {
+                if (!isSafeDetailItemId(imgMatch[1])) return '';
+                const base = `/api/proxy/image/${encodeURIComponent(imgMatch[1])}/primary`;
+                if (qIdx === -1) return base;
+                const keys = [...parsed.searchParams.keys()];
+                if (keys.length === 1 && keys[0] === 'v') {
+                    const v = String(parsed.searchParams.get('v') || '').trim();
+                    if (isSafeDetailItemId(v)) return `${base}?v=${encodeURIComponent(v)}`;
+                }
+                return '';
+            }
+            if (pathname === '/api/proxy/tmdb_poster') {
+                const p = String(parsed.searchParams.get('path') || '').trim();
+                if (SAFE_DETAIL_TMDB_FILE_RE.test(p)) {
+                    return `/api/proxy/tmdb_poster?path=${encodeURIComponent(p)}&size=${encodeURIComponent(safeSize)}`;
+                }
+                return '';
+            }
+            if (pathname === '/api/proxy/external_poster') {
+                const extUrl = normalizeDetailExternalPosterUrl(parsed.searchParams.get('url') || '');
+                if (extUrl) {
+                    return `/api/proxy/external_poster?url=${encodeURIComponent(extUrl)}`;
+                }
+                return '';
+            }
+            if (pathname.startsWith('/static/')) {
+                if (qIdx !== -1 || parsed.search) return '';
+                if (SAFE_DETAIL_STATIC_ASSET_RE.test(pathname)) return pathname;
+                return '';
+            }
+            return '';
+        }
+        const fbzMatch = SAFE_DETAIL_FBZ_IMG_RE.exec(s);
+        if (fbzMatch) {
+            if (!isSafeDetailItemId(fbzMatch[1])) return '';
+            return `/api/proxy/image/${encodeURIComponent(fbzMatch[1])}/primary`;
+        }
+        if (SAFE_DETAIL_TMDB_FILE_RE.test(s)) {
+            return `/api/proxy/tmdb_poster?path=${encodeURIComponent(s)}&size=${encodeURIComponent(safeSize)}`;
+        }
+        const tmdbAbs = SAFE_DETAIL_TMDB_ABS_RE.exec(s);
+        if (tmdbAbs) {
+            return `/api/proxy/tmdb_poster?path=${encodeURIComponent(tmdbAbs[1])}&size=${encodeURIComponent(safeSize)}`;
+        }
+        const extUrl = normalizeDetailExternalPosterUrl(s);
+        if (extUrl) {
+            return `/api/proxy/external_poster?url=${encodeURIComponent(extUrl)}`;
+        }
+        if (s.startsWith('http://') || s.startsWith('https://')) {
+            try {
+                const parsed = new URL(s);
+                const fbzAbs = SAFE_DETAIL_FBZ_IMG_RE.exec(parsed.pathname);
+                if (fbzAbs && isSafeDetailItemId(fbzAbs[1])) {
+                    return `/api/proxy/image/${encodeURIComponent(fbzAbs[1])}/primary`;
+                }
+            } catch (_) {}
+        }
+        return '';
+    }
+
+    function resolveDetailCalendarPoster(item) {
+        if (typeof window.resolveCalendarPosterSources === 'function') {
+            return window.resolveCalendarPosterSources(item, { size: 'w185', fallbackImg: '/static/img/logo-app-2.png' });
+        }
+        const obj = item && typeof item === 'object' ? item : {};
+        let sid = '';
+        for (const c of [obj.emby_series_id, obj.series_id, obj.emby_id, obj.emby_item_id]) {
+            if (isSafeDetailItemId(c)) { sid = String(c).trim(); break; }
+        }
+        const seriesUrl = sid ? `/api/proxy/image/${encodeURIComponent(sid)}/primary` : '';
+        const explicitUrl = resolveDetailPosterUrl(obj.poster_url, 'w185');
+        const pathUrl = resolveDetailPosterUrl(obj.poster_path, 'w185');
+        const st = String(obj.status || '').trim().toLowerCase();
+        const inLib = Boolean(obj.in_library) || st === 'ready' || st === 'in_library';
+        const ordered = inLib ? [seriesUrl, explicitUrl, pathUrl] : [pathUrl, explicitUrl, seriesUrl];
+        const list = [];
+        for (const u of ordered) {
+            if (u && u !== '/static/img/logo-app-2.png' && !list.includes(u)) list.push(u);
+        }
+        return list.length
+            ? { primary: list[0], fallback: list[1] || '', hasPoster: true }
+            : { primary: '/static/img/logo-app-2.png', fallback: '', hasPoster: false };
+    }
+
     async function loadSubscriptions(force) {
         const response = await fetchJSON('/api/dashboard/subscriptions', { noCache: true });
         const data = (response && response.data) || {};
@@ -263,15 +427,12 @@
                 const dlEps = Math.max(0, finite(item.downloaded_episodes));
                 const metaParts = [tag, subSourceLabel(item.source)];
                 if (totalEps > 0) metaParts.push(`已更 ${dlEps}/${totalEps}`);
-                const posterPath = typeof item.poster_path === 'string' ? item.poster_path.trim() : '';
-                let posterSrc = '';
-                if (posterPath.startsWith('/')) {
-                    posterSrc = `/api/proxy/tmdb_poster?path=${encodeURIComponent(posterPath)}&size=w185`;
-                } else if (posterPath.startsWith('https://')) {
-                    posterSrc = `/api/proxy/external_poster?url=${encodeURIComponent(posterPath)}`;
-                }
+                const rawPoster = (typeof item.poster_url === 'string' && item.poster_url.trim())
+                    ? item.poster_url.trim()
+                    : (typeof item.poster_path === 'string' ? item.poster_path.trim() : '');
+                const posterSrc = resolveDetailPosterUrl(rawPoster, 'w185');
                 const posterImg = posterSrc
-                    ? `<img src="${safe(posterSrc)}" alt="" loading="lazy" decoding="async" onerror="this.remove()">`
+                    ? `<img src="${safe(posterSrc)}" alt="" loading="lazy" decoding="async" onerror="this.onerror=null;this.remove()">`
                     : '';
                 return `<div class="detail-list-row"><span class="detail-sub-poster ${isTV ? 'is-tv' : 'is-movie'}"><i class="fa-solid ${isTV ? 'fa-tv' : 'fa-film'}" aria-hidden="true"></i>${posterImg}</span><span class="detail-list-main"><strong class="detail-list-title">${safe(item.title || '未命名订阅')}</strong><small class="detail-list-sub">${safe(metaParts.join(' · '))}</small></span><span class="detail-pill is-indigo">追更中</span></div>`;
             }).join('')}</div>`
@@ -401,9 +562,11 @@
             const episodes = Array.isArray(day.items) ? day.items : [];
             const content = episodes.length ? episodes.map(item => {
                 const status = calendarStatus(item.status);
-                const poster = item.poster_path ? `https://image.tmdb.org/t/p/w185${item.poster_path}` : '/static/img/logo-app-2.png';
+                const posterInfo = resolveDetailCalendarPoster(item);
+                const fallbackAttr = posterInfo.fallback ? ` data-fallback-poster="${safe(posterInfo.fallback)}"` : '';
+                const placeholderStyle = posterInfo.hasPoster ? '' : ' style="object-fit:contain;padding:8px"';
                 const note = item.ep_name || item.overview || item.series_overview || '暂无单集简介';
-                return `<article class="detail-calendar-item"><img src="${safe(poster)}" alt="" loading="lazy" onerror="this.src='/static/img/logo-app-2.png';this.style.objectFit='contain';this.style.padding='8px'"><div class="detail-calendar-copy"><div><strong>${safe(item.series_name || '未知剧集')}</strong><span class="detail-calendar-status ${status[1]}">${status[0]}</span></div><b>${safe(calendarEpisode(item))}</b><p>${safe(note)}</p></div></article>`;
+                return `<article class="detail-calendar-item"><img src="${safe(posterInfo.primary)}"${fallbackAttr}${placeholderStyle} alt="" loading="lazy" onerror="window.handleDashboardCalendarPosterError ? window.handleDashboardCalendarPosterError(this) : (this.onerror=null,this.src='/static/img/logo-app-2.png',this.style.objectFit='contain',this.style.padding='8px')"><div class="detail-calendar-copy"><div><strong>${safe(item.series_name || '未知剧集')}</strong><span class="detail-calendar-status ${status[1]}">${status[0]}</span></div><b>${safe(calendarEpisode(item))}</b><p>${safe(note)}</p></div></article>`;
             }).join('') : `<div class="detail-calendar-rest"><i class="fa-solid fa-mug-hot"></i><span>${response.updating ? '排期正在后台查询' : response.warning ? '排期未能完整查询' : '暂无已公布排期'}</span></div>`;
             return `<section class="detail-calendar-day${day.is_today ? ' is-today' : ''}"><header><div><span>${safe(day.weekday_cn || '')}</span><strong>${safe(dateLabel)}</strong></div><small>${episodes.length ? `${episodes.length} 部更新` : '休息日'}</small></header><div class="detail-calendar-items">${content}</div></section>`;
         }).join('');
@@ -467,7 +630,7 @@
             const title = sessionTitle(session);
             const src = `/api/proxy/smart_image?item_id=${encodeURIComponent(imageId)}&type=Primary&name=${encodeURIComponent(title)}`;
             const method = session.TranscodingInfo ? '转码' : (play.PlayMethod === 'DirectStream' ? '直通' : '直连');
-            return `<article class="detail-session"><img class="detail-session-poster" src="${src}" alt="" loading="lazy" onerror="this.src='/static/img/logo-app-2.png';this.style.objectFit='contain';this.style.padding='8px'"><div class="min-w-0"><h3 class="detail-session-title">${safe(title)}</h3><div class="detail-session-meta"><span><i class="fa-solid fa-user mr-1"></i>${safe(session.UserName || '未知用户')}</span><span><i class="fa-solid fa-display mr-1"></i>${safe(session.DeviceName || session.Client || '未知设备')}</span><span><i class="fa-solid fa-clock mr-1"></i>${safe(formatTicks(current))} / ${safe(formatTicks(total))}</span></div><div class="detail-session-progress"><i style="width:${progress}%"></i></div></div><span class="detail-session-state">${safe(method)}</span></article>`;
+            return `<article class="detail-session"><img class="detail-session-poster" src="${src}" alt="" loading="lazy" onerror="this.onerror=null;this.src='/static/img/logo-app-2.png';this.style.objectFit='contain';this.style.padding='8px'"><div class="min-w-0"><h3 class="detail-session-title">${safe(title)}</h3><div class="detail-session-meta"><span><i class="fa-solid fa-user mr-1"></i>${safe(session.UserName || '未知用户')}</span><span><i class="fa-solid fa-display mr-1"></i>${safe(session.DeviceName || session.Client || '未知设备')}</span><span><i class="fa-solid fa-clock mr-1"></i>${safe(formatTicks(current))} / ${safe(formatTicks(total))}</span></div><div class="detail-session-progress"><i style="width:${progress}%"></i></div></div><span class="detail-session-state">${safe(method)}</span></article>`;
         }).join('');
         return `<div class="detail-kpi-grid">${kpi('fa-circle-play','活跃会话',number(sessions.length),'当前正在播放')}${kpi('fa-link','直接播放',number(direct),'直连或直通')}${kpi('fa-gears','转码会话',number(transcode),transcode ? '正在消耗服务器资源' : '当前没有转码')}</div><div class="detail-list" style="margin-top:14px">${cards}</div>`;
     }
