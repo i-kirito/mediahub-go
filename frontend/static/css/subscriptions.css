@@ -707,8 +707,7 @@ html.dark .sc-card-icon--teal { background: rgba(20, 184, 166, 0.2); color: #5ee
     align-items: start;
 }
 
-.sc-split-5-7,
-.sc-rules-bento-grid {
+.sc-split-5-7 {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 16px;
@@ -719,8 +718,7 @@ html.dark .sc-card-icon--teal { background: rgba(20, 184, 166, 0.2); color: #5ee
     .sc-split-6-6 {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
-    .sc-split-5-7,
-    .sc-rules-bento-grid {
+    .sc-split-5-7 {
         grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
     }
 }
@@ -1951,10 +1949,20 @@ html.dark .sc-edit-summary-thumb-fallback.is-tv {
 /* ==========================================================================
    8a. Rule Template Library & Merged MP Import Polish
    ========================================================================== */
+.sc-templates-card {
+    container-type: inline-size;
+    container-name: sc-tpl-grid;
+}
+
 .sc-tpl-list {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+    gap: 12px;
+    align-items: stretch;
+}
+
+.sc-tpl-empty {
+    grid-column: 1 / -1;
 }
 
 .sc-tpl-card,
@@ -1966,6 +1974,7 @@ html.dark .sc-edit-summary-thumb-fallback.is-tv {
     display: flex;
     flex-direction: column;
     gap: 8px;
+    height: 100%;
     min-width: 0;
     transition: border-color 0.15s ease, background-color 0.15s ease;
 }
@@ -2036,7 +2045,8 @@ html.dark .sc-tpl-item.is-default {
     align-items: center;
     justify-content: flex-end;
     gap: 6px;
-    padding-top: 2px;
+    margin-top: auto;
+    padding-top: 6px;
 }
 
 .sc-tpl-act-pill {
@@ -5122,6 +5132,18 @@ html.dark .sc-crss-meta-err {
 }
 
 @media (max-width: 640px) {
+    .sc-tpl-list {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 10px;
+    }
+    .sc-templates-card .sc-card-head {
+        flex-wrap: wrap;
+        gap: 10px;
+    }
+    .sc-templates-card .sc-card-actions {
+        width: 100%;
+        justify-content: flex-start;
+    }
     .sc-crss-task-card {
         padding: 13px 14px;
     }

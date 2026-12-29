@@ -19,7 +19,7 @@
                 </div>
                 <div class="min-w-0">
                     <h2 class="sc-header-title">订阅中心</h2>
-                    <p class="sc-header-sub">内容追更订阅 · 规则沙盒与导入 · 榜单自动订阅 · PT 与多源资源站</p>
+                    <p class="sc-header-sub">内容追更订阅 · 规则模板与导入 · 榜单自动订阅 · PT 与多源资源站</p>
                 </div>
             </div>
             <div class="ra-mode-seg sc-nav-seg" role="tablist" aria-label="订阅中心功能页签">
@@ -304,75 +304,27 @@
             </details>
         </div>
 
-        <div class="sc-split-shell">
-            <div class="sc-rules-bento-grid">
-                <!-- Left: Templates Library -->
-                <div class="apple-card sc-card space-y-3">
-                    <div class="sc-card-head">
-                        <div class="sc-card-title-wrap">
-                            <span class="sc-card-icon sc-card-icon--indigo"><i class="fa-solid fa-sliders"></i></span>
-                            <div class="min-w-0">
-                                <div class="sc-card-title-row">
-                                    <h2 class="sc-card-title">规则模板库</h2>
-                                    <span id="sc-templates-count" class="sc-chip sc-chip-neutral">共 0 个</span>
-                                </div>
-                                <p class="sc-card-sub">默认放行单文件 .iso 与 REMUX/BluRay MKV，拦截 /BDMV/ 碎片与广告词</p>
-                            </div>
+        <!-- Rule Templates Library (Full-width Adaptive Bento Grid) -->
+        <div id="sc-templates-card" class="apple-card sc-card sc-templates-card space-y-3">
+            <div class="sc-card-head">
+                <div class="sc-card-title-wrap">
+                    <span class="sc-card-icon sc-card-icon--indigo"><i class="fa-solid fa-sliders"></i></span>
+                    <div class="min-w-0">
+                        <div class="sc-card-title-row">
+                            <h2 class="sc-card-title">规则模板库</h2>
+                            <span id="sc-templates-count" class="sc-chip sc-chip-neutral">共 0 个</span>
                         </div>
-                        <div class="sc-card-actions">
-                            <button type="button" id="sc-btn-add-template" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
-                                <i class="fa-solid fa-plus text-xs"></i><span>新建模板</span>
-                            </button>
-                        </div>
-                    </div>
-                    <div id="sc-templates-list" class="sc-tpl-list">
-                        <div class="py-8 text-center sc-muted text-xs">加载规则模板中...</div>
+                        <p class="sc-card-sub">默认放行单文件 .iso 与 REMUX/BluRay MKV，拦截 /BDMV/ 碎片与广告词</p>
                     </div>
                 </div>
-
-                <!-- Right: Interactive Rule Sandbox -->
-                <div class="apple-card sc-card space-y-3">
-                    <div class="sc-card-head">
-                        <div class="sc-card-title-wrap">
-                            <span class="sc-card-icon sc-card-icon--blue"><i class="fa-solid fa-flask"></i></span>
-                            <div class="min-w-0">
-                                <h2 class="sc-card-title">规则测试沙盒</h2>
-                                <p class="sc-card-sub">每行输入候选标题或路径，可选用 | 体积GB 标注大小，实时校验命中评分与淘汰原因</p>
-                            </div>
-                        </div>
-                    </div>
-                    <div>
-                        <label class="sc-field-label" for="sc-sandbox-template">选择基准模板</label>
-                        <select id="sc-sandbox-template" class="sc-select"></select>
-                    </div>
-                    <div class="sc-form-grid-2">
-                        <div>
-                            <label class="sc-field-label" for="sc-sandbox-include-regex">附加包含正则 (可选)</label>
-                            <input id="sc-sandbox-include-regex" type="text" class="sc-input font-mono" placeholder="如 (?i)(2160p|1080p)">
-                        </div>
-                        <div>
-                            <label class="sc-field-label" for="sc-sandbox-exclude-regex">附加排除正则 (可选)</label>
-                            <input id="sc-sandbox-exclude-regex" type="text" class="sc-input font-mono" placeholder="如 (?i)(CAM|TS|枪版)">
-                        </div>
-                    </div>
-                    <div>
-                        <label class="sc-field-label" for="sc-sandbox-samples">测试样本列表（每行一条）</label>
-                        <textarea id="sc-sandbox-samples" rows="4" class="sc-textarea sc-code-textarea font-mono text-xs">Movie.2024.2160p.UHD.BluRay.DIY.BDMV.iso | 68.4
-Movie/BDMV/STREAM/00001.m2ts | 32.1
-Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
-热辣滚烫.2024.1080p.澳门新葡京.博彩.mkv | 4.8</textarea>
-                    </div>
-                    <div class="flex flex-wrap items-center gap-2">
-                        <button type="button" id="sc-btn-sandbox-compile" class="ra-head-btn ra-btn-sm">
-                            <i class="fa-solid fa-check-double text-xs"></i><span>校验正则编译</span>
-                        </button>
-                        <button type="button" id="sc-btn-sandbox-run" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
-                            <i class="fa-solid fa-play text-xs"></i><span>运行沙盒测试</span>
-                        </button>
-                        <span id="sc-sandbox-summary" class="text-xs font-bold sc-muted ml-auto"></span>
-                    </div>
-                    <div id="sc-sandbox-results" class="space-y-2"></div>
+                <div class="sc-card-actions">
+                    <button type="button" id="sc-btn-add-template" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
+                        <i class="fa-solid fa-plus text-xs"></i><span>新建模板</span>
+                    </button>
                 </div>
+            </div>
+            <div id="sc-templates-list" class="sc-tpl-list">
+                <div class="sc-tpl-empty py-8 text-center sc-muted text-xs">加载规则模板中...</div>
             </div>
         </div>
 

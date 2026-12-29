@@ -34,15 +34,14 @@ function makeElement(id, initial) {
   };
 }
 
-test('SubscriptionCenter JS parses sandbox lines, escapes XSS, renders contents, sandbox and MP import', async () => {
+test('SubscriptionCenter JS escapes XSS, renders contents, rule templates, and MP import', async () => {
   const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
   const ids = [
     'sc-root', 'sc-stat-total', 'sc-stat-active', 'sc-stat-movies', 'sc-stat-tv',
     'sc-contents-grid-wrap', 'sc-contents-grid', 'sc-contents-table-wrap',
     'sc-contents-tbody', 'sc-contents-page-info', 'sc-contents-count-pill',
     'sc-select-all-contents', 'sc-select-all-grid', 'sc-batch-bar', 'sc-batch-count',
-    'sc-templates-list', 'sc-sandbox-template', 'sc-sandbox-include-regex', 'sc-sandbox-exclude-regex',
-    'sc-sandbox-samples', 'sc-sandbox-summary', 'sc-sandbox-results',
+    'sc-templates-count', 'sc-templates-list',
     'sc-f-template-id', 'sc-batch-template-select', 'sc-pop-movie-tpl', 'sc-pop-tv-tpl',
     'sc-mp-target-template', 'sc-mp-raw-json', 'sc-mp-preview-section', 'sc-mp-preview-stats',
     'sc-mp-preview-tbody', 'sc-mp-import-enabled', 'sc-mp-execute-result',
@@ -61,10 +60,6 @@ test('SubscriptionCenter JS parses sandbox lines, escapes XSS, renders contents,
   ];
   const elements = {};
   ids.forEach(id => { elements[id] = makeElement(id); });
-  elements['sc-sandbox-samples'].value = [
-    'Movie.2024.2160p.UHD.BluRay.DIY.BDMV.iso | 68.4',
-    'Movie/BDMV/STREAM/00001.m2ts | 30.0',
-  ].join('\n');
   elements['sc-mp-raw-json'].value = '[{"name":"沙丘2","year":"2024","type":"电影","tmdbid":693134}]';
   elements['sc-mp-import-enabled'].checked = true;
 
@@ -269,10 +264,14 @@ test('SubscriptionCenter JS parses sandbox lines, escapes XSS, renders contents,
   assert.ok(sc, 'SubscriptionCenter must be exported on window');
   assert.equal(sc.escapeHTML('<img onerror="x">'), '&lt;img onerror=&quot;x&quot;&gt;');
   assert.deepEqual(Array.from(sc.splitCSV('2160p, 1080p，4K')), ['2160p', '1080p', '4K']);
+  assert.equal(sc.parseSandboxLines, undefined, 'parseSandboxLines must be removed');
+  assert.equal(sc.runRuleSandbox, undefined, 'runRuleSandbox must be removed');
 
-  const parsed = sc.parseSandboxLines(elements['sc-sandbox-samples'].value);
-  assert.equal(parsed.length, 2);
-  assert.equal(parsed[0].size_gb, 68.4);
+  // Rule templates card renders only Edit and Delete actions (no sandbox button)
+  assert.match(elements['sc-templates-list'].innerHTML, /data-sc-tpl-action="edit"/);
+  assert.match(elements['sc-templates-list'].innerHTML, /data-sc-tpl-action="delete"/);
+  assert.doesNotMatch(elements['sc-templates-list'].innerHTML, /data-sc-tpl-action="sandbox"/);
+  assert.doesNotMatch(elements['sc-templates-list'].innerHTML, /沙盒试跑/);
 
   // XSS must be escaped in contents table and poster wall grid
   assert.equal(elements['sc-stat-total'].textContent, '1');
@@ -286,12 +285,6 @@ test('SubscriptionCenter JS parses sandbox lines, escapes XSS, renders contents,
   assert.equal(sc.state.viewMode, 'grid');
   assert.equal(elements['sc-contents-grid-wrap'].classList.contains('hidden'), false);
   assert.equal(elements['sc-contents-table-wrap'].classList.contains('hidden'), true);
-
-  // Sandbox test rendering
-  await sc.runRuleSandbox(false);
-  assert.match(elements['sc-sandbox-summary'].textContent, /命中 1 \/ 2/);
-  assert.match(elements['sc-sandbox-results'].innerHTML, /SingleISO/);
-  assert.match(elements['sc-sandbox-results'].innerHTML, /\/BDMV\//);
 
   // MP Import preview + execute
   await sc.previewMPImport('json');
@@ -543,13 +536,13 @@ test('Subscription Center template, CSS and layout sidebar entry exist with 6 ta
   assert.deepEqual(actualTabs, expectedTabs, 'Subscription Center must render exactly the 6 active tabs');
   assert.doesNotMatch(tpl, /id="sc-panel-mp-import"/, 'standalone mp-import panel must be merged into sc-panel-templates');
 
-  // Merged 规则与导入 panel must contain both rule sandbox & MP import without literal backticks
+  // Merged 规则与导入 panel must contain adaptive rule templates card & MP import without rule sandbox or literal backticks
   const tplStart = tpl.indexOf('id="sc-panel-templates"');
   const popStart = tpl.indexOf('id="sc-panel-popular"');
   const mergedPanel = tpl.slice(tplStart, popStart);
+  assert.match(mergedPanel, /id="sc-templates-card"/);
   assert.match(mergedPanel, /规则模板库/);
   assert.match(mergedPanel, /id="sc-templates-count"/);
-  assert.match(mergedPanel, /id="sc-sandbox-template"/);
   assert.match(mergedPanel, /id="sc-mp-mode-json"/);
   assert.match(mergedPanel, /id="sc-mp-preview-section"/);
   assert.doesNotMatch(mergedPanel, /`/, 'merged Rules & Import panel must not contain literal backticks');
@@ -1987,14 +1980,14 @@ test('Subscription Center action buttons moved to Tab 2 (规则与导入) and Ta
   assert.match(contentsPanel, /id="sc-filter-source"/);
   assert.match(contentsPanel, /id="sc-batch-bar"/);
 
-  // 2. Tab 2 (#sc-panel-templates) MUST contain ALL 4 action buttons inside .sc-quick-actions-card strictly above .sc-split-shell
-  const splitShellIdx = templatesPanel.indexOf('class="sc-split-shell"');
+  // 2. Tab 2 (#sc-panel-templates) MUST contain ALL 4 action buttons inside .sc-quick-actions-card strictly above #sc-templates-card
+  const templatesCardIdx = templatesPanel.indexOf('id="sc-templates-card"');
   const quickCardIdx = templatesPanel.indexOf('sc-quick-actions-card');
-  assert.ok(quickCardIdx !== -1 && splitShellIdx !== -1, 'Expected .sc-quick-actions-card and .sc-split-shell in #sc-panel-templates');
-  assert.ok(quickCardIdx < splitShellIdx, '.sc-quick-actions-card must appear strictly above .sc-split-shell');
-  const aboveSplit = templatesPanel.slice(0, splitShellIdx);
+  assert.ok(quickCardIdx !== -1 && templatesCardIdx !== -1, 'Expected .sc-quick-actions-card and #sc-templates-card in #sc-panel-templates');
+  assert.ok(quickCardIdx < templatesCardIdx, '.sc-quick-actions-card must appear strictly above #sc-templates-card');
+  const aboveTemplates = templatesPanel.slice(0, templatesCardIdx);
   for (const btnId of movedButtonIds) {
-    assert.equal(aboveSplit.includes(`id="${btnId}"`), true, `#sc-panel-templates must contain #${btnId} above .sc-split-shell`);
+    assert.equal(aboveTemplates.includes(`id="${btnId}"`), true, `#sc-panel-templates must contain #${btnId} above #sc-templates-card`);
   }
 
   // 3. CSS defines .sc-card.sc-quick-actions-card without active backdrop-filter
@@ -2444,14 +2437,14 @@ test('115 auto patrol moved from #sc-panel-contents to #sc-panel-templates with 
   assert.match(contentsPanel, /class="sc-filter-grid"/, '#sc-panel-contents must keep filter grid');
   assert.match(contentsPanel, /id="sc-batch-bar"/, '#sc-panel-contents must keep batch bar');
 
-  // 2. Tab 2 (#sc-panel-templates) MUST place .sc-auto-patrol-card immediately after .sc-quick-actions-card and above .sc-split-shell
+  // 2. Tab 2 (#sc-panel-templates) MUST place .sc-auto-patrol-card immediately after .sc-quick-actions-card and above #sc-templates-card
   const quickCardIdx = templatesPanel.indexOf('sc-quick-actions-card');
   const patrolCardIdx = templatesPanel.indexOf('sc-auto-patrol-card');
-  const splitShellIdx = templatesPanel.indexOf('class="sc-split-shell"');
-  assert.ok(quickCardIdx !== -1 && patrolCardIdx !== -1 && splitShellIdx !== -1);
-  assert.ok(quickCardIdx < patrolCardIdx && patrolCardIdx < splitShellIdx, '.sc-auto-patrol-card must appear between .sc-quick-actions-card and .sc-split-shell');
+  const templatesCardIdx = templatesPanel.indexOf('id="sc-templates-card"');
+  assert.ok(quickCardIdx !== -1 && patrolCardIdx !== -1 && templatesCardIdx !== -1);
+  assert.ok(quickCardIdx < patrolCardIdx && patrolCardIdx < templatesCardIdx, '.sc-auto-patrol-card must appear between .sc-quick-actions-card and #sc-templates-card');
 
-  const patrolBlock = templatesPanel.slice(patrolCardIdx, splitShellIdx);
+  const patrolBlock = templatesPanel.slice(patrolCardIdx, templatesCardIdx);
   for (const id of patrolIds) {
     assert.equal(patrolBlock.includes(`id="${id}"`), true, `#sc-panel-templates must contain #${id} inside .sc-auto-patrol-card`);
   }
@@ -4456,4 +4449,118 @@ test('Default active filter and latest-updated sort: template markup, initial lo
   // Verify browser-like <select> constraint: assigning a value absent from template options clears value to ''
   createdAscEnv.elements['sc-filter-sort'].value = 'missing_template_option';
   assert.equal(createdAscEnv.elements['sc-filter-sort'].value, '');
+});
+
+test('Tab 2 adaptive rule templates Bento grid & rule sandbox removal regression', async () => {
+  const tpl = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../static/css/subscriptions.css'), 'utf8');
+  const js = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+
+  // 1. Card order in #sc-panel-templates: .sc-quick-actions-card < .sc-auto-patrol-card < id="sc-templates-card" < MoviePilot 订阅导入
+  const tplStart = tpl.indexOf('id="sc-panel-templates"');
+  const popStart = tpl.indexOf('id="sc-panel-popular"');
+  assert.ok(tplStart !== -1 && popStart > tplStart);
+  const tab2Html = tpl.slice(tplStart, popStart);
+  const quickIdx = tab2Html.indexOf('sc-quick-actions-card');
+  const patrolIdx = tab2Html.indexOf('sc-auto-patrol-card');
+  const templatesIdx = tab2Html.indexOf('id="sc-templates-card"');
+  const mpImportIdx = tab2Html.indexOf('MoviePilot 订阅导入');
+  assert.ok(quickIdx !== -1 && patrolIdx !== -1 && templatesIdx !== -1 && mpImportIdx !== -1, 'Expected all 4 cards in #sc-panel-templates');
+  assert.ok(quickIdx < patrolIdx && patrolIdx < templatesIdx && templatesIdx < mpImportIdx, 'Tab 2 card order must be quick-actions < auto-patrol < sc-templates-card < MP import');
+  assert.doesNotMatch(tab2Html, /sc-split-shell/, '#sc-panel-templates must not use .sc-split-shell');
+  assert.doesNotMatch(tab2Html, /sc-rules-bento-grid/, '#sc-panel-templates must not use .sc-rules-bento-grid');
+  assert.match(tab2Html, /class="sc-tpl-empty py-8 text-center sc-muted text-xs"/, 'Initial loading placeholder must include .sc-tpl-empty');
+
+  // Keep .sc-split-shell / .sc-split-5-7 intact in Tab 5 (Selection Snapshots)
+  const rhSnapStart = tpl.indexOf('id="sc-rh-snapshots-panel"');
+  assert.ok(rhSnapStart !== -1);
+  const rhSnapSlice = tpl.slice(rhSnapStart, rhSnapStart + 1500);
+  assert.match(rhSnapSlice, /class="sc-split-shell"/);
+  assert.match(rhSnapSlice, /class="sc-split-5-7"/);
+
+  // 2. Header copy updated & zero sandbox leftovers in subscriptions.html and subscriptions.js
+  assert.match(tpl, /内容追更订阅 · 规则模板与导入 · 榜单自动订阅 · PT 与多源资源站/);
+  const forbidden = ['sc-sandbox-', '规则测试沙盒', '沙盒试跑', '规则沙盒与导入', 'data-sc-tpl-action="sandbox"'];
+  for (const token of forbidden) {
+    assert.equal(tpl.includes(token), false, `subscriptions.html must not contain ${token}`);
+    assert.equal(js.includes(token), false, `subscriptions.js must not contain ${token}`);
+  }
+  assert.doesNotMatch(js, /\bparseSandboxLines\b|\brunRuleSandbox\b|sc-btn-sandbox-/);
+
+  // 3. CSS adaptive Bento grid, full-span empty state, equal-height cards, footer auto margin, container query, and dead selector removal
+  assert.doesNotMatch(css, /\.sc-rules-bento-grid\b/, 'dead .sc-rules-bento-grid selector must be removed');
+  assert.match(css, /\.sc-templates-card\s*\{[^}]*container-type:\s*inline-size;[^}]*container-name:\s*sc-tpl-grid;/);
+  assert.match(css, /\.sc-tpl-list\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(min\(100%,\s*340px\),\s*1fr\)\);[^}]*gap:\s*12px;[^}]*align-items:\s*stretch;/);
+  assert.match(css, /\.sc-tpl-empty\s*\{[^}]*grid-column:\s*1\s*\/\s*-1;/);
+  assert.match(css, /\.sc-tpl-card,\s*\.sc-tpl-item\s*\{[^}]*height:\s*100%;/);
+  assert.match(css, /\.sc-tpl-card-foot\s*\{[^}]*margin-top:\s*auto;[^}]*padding-top:\s*6px;/);
+  const bfMatches = [...css.matchAll(/backdrop-filter\s*:\s*([^;]+);/gi)];
+  for (const m of bfMatches) {
+    assert.equal(m[1].trim().toLowerCase(), 'none', `subscriptions.css must not contain active backdrop-filter: ${m[0]}`);
+  }
+
+  // 4. Runtime renderTemplatesList(): renders only Edit/Delete buttons for templates and .sc-tpl-empty for empty state
+  let mockTemplates = [
+    {
+      id: 1,
+      name: '默认高质量',
+      is_default: true,
+      media_type: 'all',
+      description: '短描述',
+      rule_config: { resolutions: ['2160p', '1080p'], allow_single_iso: true, block_disc_fragments: true },
+    },
+    {
+      id: 2,
+      name: '动漫轻量化模板',
+      is_default: false,
+      media_type: 'tv',
+      description: '较长的模板描述用于验证两张卡片并排等高且底栏按钮保持水平齐平',
+      rule_config: { resolutions: ['1080p'], allow_single_iso: false, block_disc_fragments: true },
+    },
+  ];
+  const elements = {
+    'sc-root': makeElement('sc-root'),
+    'sc-templates-count': makeElement('sc-templates-count'),
+    'sc-templates-list': makeElement('sc-templates-list'),
+    'sc-f-template-id': makeElement('sc-f-template-id'),
+    'sc-batch-template-select': makeElement('sc-batch-template-select'),
+    'sc-pop-movie-tpl': makeElement('sc-pop-movie-tpl'),
+    'sc-pop-tv-tpl': makeElement('sc-pop-tv-tpl'),
+    'sc-mp-target-template': makeElement('sc-mp-target-template'),
+  };
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast() {},
+    document: {
+      readyState: 'complete',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    async fetch(url) {
+      if (url.endsWith('/rule-templates')) {
+        return { ok: true, json: async () => ({ status: 'success', data: mockTemplates }) };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: { items: [], total: 0, stats: {} } }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(js, ctx);
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  const listHtml = elements['sc-templates-list'].innerHTML;
+  assert.equal(elements['sc-templates-count'].textContent, '共 2 个');
+  assert.equal((listHtml.match(/data-sc-tpl-action="edit"/g) || []).length, 2);
+  assert.equal((listHtml.match(/data-sc-tpl-action="delete"/g) || []).length, 2);
+  assert.doesNotMatch(listHtml, /data-sc-tpl-action="sandbox"|沙盒试跑/);
+
+  mockTemplates = [];
+  await ctx.SubscriptionCenter.loadTemplates();
+  assert.equal(elements['sc-templates-count'].textContent, '共 0 个');
+  assert.match(elements['sc-templates-list'].innerHTML, /class="sc-tpl-empty py-8 text-center sc-muted text-\[13px\]"/);
+  assert.match(elements['sc-templates-list'].innerHTML, /暂无规则模板/);
 });
