@@ -100,6 +100,7 @@ func (s *Service) handleListContents(w http.ResponseWriter, r *http.Request) {
 		Enabled:   enabledPtr,
 		SourceTag: q.Get("source_tag"),
 		Keyword:   kw,
+		Sort:      q.Get("sort"),
 		Page:      page,
 		PageSize:  pageSize,
 	})
@@ -114,6 +115,7 @@ func (s *Service) handleListContents(w http.ResponseWriter, r *http.Request) {
 		"total":     res.Total,
 		"page":      res.Page,
 		"page_size": res.PageSize,
+		"sort":      res.Sort,
 		"stats":     res.Stats,
 	})
 }

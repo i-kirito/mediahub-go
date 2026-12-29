@@ -491,7 +491,7 @@ html.dark .sc-kpi-icon--violet {
 
 @container sc-tb (min-width: 760px) {
     .sc-filter-grid {
-        grid-template-columns: minmax(200px, 2fr) repeat(3, minmax(112px, 1fr));
+        grid-template-columns: minmax(180px, 2fr) repeat(4, minmax(104px, 1fr));
     }
     .sc-filter-search-cell {
         grid-column: auto;

@@ -579,7 +579,7 @@ test('Subscription Center template, CSS and layout sidebar entry exist with 6 ta
   assert.equal(js.includes(retiredApi), false, 'retired automation API must be absent from JS');
   assert.doesNotMatch(js, /['"`]\/automation\//);
 
-  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v2/);
+  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v3/);
   assert.doesNotMatch(tpl, /\/api\/download-center/);
   assert.match(css, /var\(--ra-card\)/);
   assert.match(css, /var\(--ra-subtle\)/);
@@ -692,9 +692,9 @@ test('Apple Bento rewrite regression: CSS load order, zero missing CSS classes, 
 
   // 1. requests-admin.css MUST be loaded BEFORE subscriptions.css
   const raIdx = tpl.indexOf('/static/css/requests-admin.css?v={{ asset_version }}-20261223-full');
-  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-v2');
+  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-v3');
   assert.ok(raIdx !== -1, 'requests-admin.css link must exist');
-  assert.ok(subIdx !== -1, 'subscriptions.css bento-v2 link must exist');
+  assert.ok(subIdx !== -1, 'subscriptions.css bento-v3 link must exist');
   assert.ok(raIdx < subIdx, 'requests-admin.css must be loaded before subscriptions.css');
 
   // 2. Zero missing Tailwind/CSS classes across subscriptions.html and subscriptions.js
@@ -866,7 +866,10 @@ test('Apple Bento UX regression: confirmAction uses window.showConfirm (with con
   (listeners.click || []).forEach(fn => fn({ target: backdropTarget }));
   assert.equal(elements['sc-content-modal'].classList.contains('hidden'), true);
 
-  // 5. KPI filter toggles media_type / status and resets cleanly
+  // 5. KPI filter toggles media_type / status and resets cleanly (default status starts as 'active')
+  assert.equal(elements['sc-filter-status'].value, 'active');
+  await sc.applyKPIFilter('all');
+  assert.equal(elements['sc-filter-status'].value, '');
   await sc.applyKPIFilter('movie');
   assert.equal(elements['sc-filter-media-type'].value, 'movie');
   assert.match(lastFetchUrl, /media_type=movie/);
@@ -2728,18 +2731,17 @@ test('Wash queue (待洗版) full alignment: 5-card KPI grid, dropdown bidirecti
   await new Promise(r => setImmediate(r));
   await new Promise(r => setImmediate(r));
 
-  // Verify KPI counter renders wash_pending stat
+  // Verify KPI counter renders wash_pending stat and initial default is active + updated_desc
   assert.equal(elements['sc-stat-wash-pending'].textContent, '1');
   assert.equal(elements['sc-stat-total'].textContent, '2');
-
-  // Verify poster card and table view render 待洗版 badges
-  assert.match(elements['sc-contents-grid'].innerHTML, /class="sc-poster-status is-wash-pending">待洗版<\/span>/);
-  assert.match(elements['sc-contents-grid'].innerHTML, /class="sc-poster-dot is-wash-pending"/);
-  assert.match(elements['sc-contents-tbody'].innerHTML, /class="sc-chip sc-chip-wash">待洗版<\/span>/);
-
-  // Bidirectional sync A: clicking wash_pending KPI card updates #sc-filter-status, highlights card, and queries ?status=wash_pending
+  assert.equal(elements['sc-filter-status'].value, 'active');
+  const activeKpiBtn = kpiBtns.find(b => b.id === 'kpi-active');
   const washKpiBtn = kpiBtns.find(b => b.id === 'kpi-wash_pending');
   const allKpiBtn = kpiBtns.find(b => b.id === 'kpi-all');
+  assert.equal(activeKpiBtn.classList.contains('is-active'), true);
+  assert.equal(allKpiBtn.classList.contains('is-active'), false);
+
+  // Bidirectional sync A: clicking wash_pending KPI card updates #sc-filter-status, highlights card, queries ?status=wash_pending, and renders 待洗版 badges
   const clickHandlers = docListeners.click || [];
   clickHandlers.forEach(fn => fn({ target: { closest: sel => (sel === '[data-sc-kpi]' ? washKpiBtn : null) } }));
   await new Promise(r => setImmediate(r));
@@ -2748,6 +2750,9 @@ test('Wash queue (待洗版) full alignment: 5-card KPI grid, dropdown bidirecti
   assert.equal(washKpiBtn.classList.contains('is-active'), true);
   assert.equal(allKpiBtn.classList.contains('is-active'), false);
   assert.ok(apiCalls.some(c => c.url.includes('status=wash_pending')));
+  assert.match(elements['sc-contents-grid'].innerHTML, /class="sc-poster-status is-wash-pending">待洗版<\/span>/);
+  assert.match(elements['sc-contents-grid'].innerHTML, /class="sc-poster-dot is-wash-pending"/);
+  assert.match(elements['sc-contents-tbody'].innerHTML, /class="sc-chip sc-chip-wash">待洗版<\/span>/);
 
   // Bidirectional sync B: changing #sc-filter-status to '' restores 'all' KPI active state, then back to 'wash_pending' re-highlights wash KPI
   const changeHandlers = docListeners.change || [];
@@ -4130,4 +4135,170 @@ test('PR #80 autofix regressions: unknown-switch saveGapPolicy guard, targetCID/
   assert.equal(elements['sc-req-page-info'].textContent, '第 1 / 1 页 · 共 24 条');
   assert.equal(elements['sc-req-page-prev'].disabled, true);
   assert.equal(elements['sc-req-page-next'].disabled, true);
+});
+
+test('Default active filter and latest-updated sort: template markup, initial load, total KPI reset, explicit URL overrides, and sort switching', async () => {
+  const html = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+
+  // 1. Template defaults: active KPI card carries is-active (not all), #sc-filter-status defaults to active, #sc-filter-sort defaults to updated_desc
+  assert.match(html, /class="ra-kpi-card sc-kpi-card sc-kpi-card--indigo" data-sc-kpi="all"/);
+  assert.match(html, /class="ra-kpi-card sc-kpi-card sc-kpi-card--emerald is-active" data-sc-kpi="active"/);
+  assert.match(html, /id="sc-filter-status"[\s\S]*?<option value="active" selected>追更中 \(active\)<\/option>/);
+  assert.match(html, /id="sc-filter-sort"[\s\S]*?<option value="updated_desc" selected>最新更新<\/option>/);
+
+  async function bootWithSearch(search) {
+    const docListeners = {};
+    const kpiBtns = ['all', 'active', 'wash_pending', 'movie', 'tv'].map(kind => {
+      const btn = makeElement('kpi-' + kind, { classes: kind === 'active' ? ['is-active'] : [] });
+      btn.getAttribute = attr => (attr === 'data-sc-kpi' ? kind : '');
+      return btn;
+    });
+    const ids = [
+      'sc-root', 'sc-stat-total', 'sc-stat-active', 'sc-stat-wash-pending', 'sc-stat-movies', 'sc-stat-tv',
+      'sc-filter-q', 'sc-filter-media-type', 'sc-filter-status', 'sc-filter-source', 'sc-filter-sort',
+      'sc-contents-grid', 'sc-contents-tbody', 'sc-contents-page-info', 'sc-contents-count-pill',
+      'sc-batch-bar', 'sc-batch-count', 'sc-select-all-contents', 'sc-select-all-grid',
+    ];
+    const elements = {};
+    ids.forEach(id => { elements[id] = makeElement(id); });
+    elements['sc-batch-bar'].classList.add('hidden');
+
+    const contentCalls = [];
+    const ctx = {
+      URLSearchParams,
+      console,
+      setTimeout,
+      clearTimeout,
+      location: { search: search || '' },
+      showToast() {},
+      document: {
+        readyState: 'complete',
+        getElementById: id => elements[id] || null,
+        querySelectorAll: sel => (sel === '[data-sc-kpi]' ? kpiBtns : []),
+        addEventListener(type, fn) {
+          docListeners[type] = docListeners[type] || [];
+          docListeners[type].push(fn);
+        },
+      },
+      async fetch(url) {
+        if (url.startsWith('/api/subscription-center/contents?')) {
+          contentCalls.push(url);
+          return {
+            ok: true,
+            json: async () => ({
+              status: 'success',
+              data: {
+                items: [{
+                  id: 301,
+                  title: 'Synthetic Ongoing Show',
+                  media_type: 'tv',
+                  tmdb_id: 96001,
+                  year: 2026,
+                  season: 1,
+                  source_tag: 'manual',
+                  enabled: true,
+                  status: 'active',
+                  effective_save_dir: '/115转存/剧集',
+                }],
+                total: 1,
+                page: 1,
+                page_size: 24,
+                sort: 'updated_desc',
+                stats: { total: 4, active: 2, paused: 1, wash_pending: 1, completed: 0, movies: 1, tv_shows: 3 },
+              },
+            }),
+          };
+        }
+        return { ok: true, json: async () => ({ status: 'success', data: [] }) };
+      },
+    };
+    ctx.window = ctx;
+    vm.runInNewContext(jsSource, ctx);
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    return { sc: ctx.SubscriptionCenter, elements, kpiBtns, docListeners, contentCalls };
+  }
+
+  // 2. Fresh open (/subscriptions): defaults to status=active + sort=updated_desc, highlights active KPI card
+  const fresh = await bootWithSearch('');
+  const freshAllKpi = fresh.kpiBtns.find(b => b.id === 'kpi-all');
+  const freshActiveKpi = fresh.kpiBtns.find(b => b.id === 'kpi-active');
+  assert.equal(fresh.elements['sc-filter-status'].value, 'active');
+  assert.equal(fresh.elements['sc-filter-sort'].value, 'updated_desc');
+  assert.equal(freshActiveKpi.classList.contains('is-active'), true);
+  assert.equal(freshAllKpi.classList.contains('is-active'), false);
+  assert.equal(fresh.contentCalls.length, 1);
+  const firstParams = new URL('http://local' + fresh.contentCalls[0]).searchParams;
+  assert.equal(firstParams.get('status'), 'active');
+  assert.equal(firstParams.get('sort'), 'updated_desc');
+
+  // 3. Clicking 总订阅数 KPI resets status to '' (all), highlights all KPI, and omits status query param
+  (fresh.docListeners.click || []).forEach(fn => fn({ target: { closest: sel => (sel === '[data-sc-kpi]' ? freshAllKpi : null) } }));
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.equal(fresh.elements['sc-filter-status'].value, '');
+  assert.equal(freshAllKpi.classList.contains('is-active'), true);
+  assert.equal(freshActiveKpi.classList.contains('is-active'), false);
+  const afterResetParams = new URL('http://local' + fresh.contentCalls[fresh.contentCalls.length - 1]).searchParams;
+  assert.equal(afterResetParams.has('status'), false, 'clicking total KPI must not lock status=active');
+  assert.equal(afterResetParams.get('sort'), 'updated_desc');
+
+  // 4. Changing sort dropdown and status dropdown stay synchronized and preserve each other
+  fresh.elements['sc-filter-sort'].value = 'created_desc';
+  (fresh.docListeners.change || []).forEach(fn => fn({ target: fresh.elements['sc-filter-sort'] }));
+  await new Promise(r => setImmediate(r));
+  const afterSortParams = new URL('http://local' + fresh.contentCalls[fresh.contentCalls.length - 1]).searchParams;
+  assert.equal(afterSortParams.get('sort'), 'created_desc');
+  assert.equal(afterSortParams.has('status'), false);
+
+  fresh.elements['sc-filter-status'].value = 'active';
+  (fresh.docListeners.change || []).forEach(fn => fn({ target: fresh.elements['sc-filter-status'] }));
+  await new Promise(r => setImmediate(r));
+  const afterStatusParams = new URL('http://local' + fresh.contentCalls[fresh.contentCalls.length - 1]).searchParams;
+  assert.equal(afterStatusParams.get('status'), 'active');
+  assert.equal(afterStatusParams.get('sort'), 'created_desc');
+  assert.equal(freshActiveKpi.classList.contains('is-active'), true);
+
+  // Changing status dropdown back to '' switches to all and highlights 总订阅数
+  fresh.elements['sc-filter-status'].value = '';
+  (fresh.docListeners.change || []).forEach(fn => fn({ target: fresh.elements['sc-filter-status'] }));
+  await new Promise(r => setImmediate(r));
+  const backToAllParams = new URL('http://local' + fresh.contentCalls[fresh.contentCalls.length - 1]).searchParams;
+  assert.equal(backToAllParams.has('status'), false);
+  assert.equal(freshAllKpi.classList.contains('is-active'), true);
+  assert.equal(freshActiveKpi.classList.contains('is-active'), false);
+
+  // 5. Explicit URL query ?status=wash_pending is respected
+  const washEnv = await bootWithSearch('?status=wash_pending');
+  assert.equal(washEnv.elements['sc-filter-status'].value, 'wash_pending');
+  assert.equal(washEnv.kpiBtns.find(b => b.id === 'kpi-wash_pending').classList.contains('is-active'), true);
+  assert.equal(washEnv.kpiBtns.find(b => b.id === 'kpi-active').classList.contains('is-active'), false);
+  const washParams = new URL('http://local' + washEnv.contentCalls[0]).searchParams;
+  assert.equal(washParams.get('status'), 'wash_pending');
+  assert.equal(washParams.get('sort'), 'updated_desc');
+
+  // 6. Explicit URL query ?status=all resets to all subscriptions (status='')
+  const allEnv = await bootWithSearch('?status=all');
+  assert.equal(allEnv.elements['sc-filter-status'].value, '');
+  assert.equal(allEnv.kpiBtns.find(b => b.id === 'kpi-all').classList.contains('is-active'), true);
+  assert.equal(allEnv.kpiBtns.find(b => b.id === 'kpi-active').classList.contains('is-active'), false);
+  const allParams = new URL('http://local' + allEnv.contentCalls[0]).searchParams;
+  assert.equal(allParams.has('status'), false);
+  assert.equal(allParams.get('sort'), 'updated_desc');
+
+  // 7. Explicit URL query ?status=paused&sort=title_asc is respected, and invalid params fall back safely
+  const customEnv = await bootWithSearch('?status=paused&sort=title_asc');
+  assert.equal(customEnv.elements['sc-filter-status'].value, 'paused');
+  assert.equal(customEnv.elements['sc-filter-sort'].value, 'title_asc');
+  const customParams = new URL('http://local' + customEnv.contentCalls[0]).searchParams;
+  assert.equal(customParams.get('status'), 'paused');
+  assert.equal(customParams.get('sort'), 'title_asc');
+
+  const invalidEnv = await bootWithSearch('?status=nonexistent&sort=drop_table');
+  assert.equal(invalidEnv.elements['sc-filter-status'].value, 'active');
+  assert.equal(invalidEnv.elements['sc-filter-sort'].value, 'updated_desc');
+  const invalidParams = new URL('http://local' + invalidEnv.contentCalls[0]).searchParams;
+  assert.equal(invalidParams.get('status'), 'active');
+  assert.equal(invalidParams.get('sort'), 'updated_desc');
 });
