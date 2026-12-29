@@ -4131,3 +4131,264 @@ test('PR #80 autofix regressions: unknown-switch saveGapPolicy guard, targetCID/
   assert.equal(elements['sc-req-page-prev'].disabled, true);
   assert.equal(elements['sc-req-page-next'].disabled, true);
 });
+
+test('Requests quick-management table converges row action buttons by ticket status and quick-import flag', async () => {
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+  const ids = [
+    'sc-root', 'sc-panel-contents', 'sc-subs-view-body', 'sc-requests-view-body',
+    'sc-req-filter-q', 'sc-req-filter-status', 'sc-req-count-pill', 'sc-req-page-info',
+    'sc-req-page-prev', 'sc-req-page-next', 'sc-requests-tbody', 'sc-requests-tab-badge',
+  ];
+  const elements = {};
+  ids.forEach(id => { elements[id] = makeElement(id); });
+  elements['sc-req-filter-status'].value = 'all';
+
+  let docClickHandler = null;
+  const fetchCalls = [];
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    location: { search: '' },
+    __EP_NAV_IS_ADMIN: true,
+    __EP_NAV_PERMISSIONS: ['all'],
+    showToast() {},
+    async showConfirm() { return true; },
+    document: {
+      readyState: 'complete',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: () => [],
+      addEventListener(type, fn) {
+        if (type === 'click') docClickHandler = fn;
+      },
+    },
+    async fetch(url, opts) {
+      const method = (opts && opts.method) || 'GET';
+      const body = opts && opts.body ? JSON.parse(opts.body) : null;
+      fetchCalls.push({ url, method, body });
+      return { ok: true, json: async () => ({ status: 'success', deleted: 1, data: { items: [], total: 0, stats: {} } }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+  await new Promise(r => setImmediate(r));
+
+  const sc = ctx.SubscriptionCenter;
+  assert.equal(typeof sc.getRequestTicketRowActions, 'function');
+
+  const parseRowButtons = rowHTML => {
+    const btns = [];
+    const re = /<button\b([^>]*)>([^<]*)<\/button>/g;
+    let m;
+    while ((m = re.exec(rowHTML)) !== null) {
+      const attrStr = m[1];
+      const getAttr = name => {
+        const am = attrStr.match(new RegExp('\\b' + name + '="([^"]*)"'));
+        return am ? am[1] : null;
+      };
+      btns.push({
+        label: m[2],
+        cls: getAttr('class'),
+        action: getAttr('data-sc-req-action'),
+        id: getAttr('data-sc-req-id'),
+        tmdb: getAttr('data-sc-req-tmdb'),
+        season: getAttr('data-sc-req-season'),
+        quickId: getAttr('data-sc-req-quick-id'),
+        title: getAttr('data-sc-req-title'),
+      });
+    }
+    return btns;
+  };
+
+  const cases = [
+    {
+      name: 'status 0 (pending) normal',
+      item: { id: 10, tmdb_id: 101, season: 0, media_type: 'movie', title: '待审电影', status: 0 },
+      expectedActions: ['1', '4', '2', '3', 'delete'],
+      expectedLabels: ['批准', '转人工', '人工完结', '拒绝', '删除'],
+      expectedQuickId: null,
+    },
+    {
+      name: 'status 0 (pending) quick-import',
+      item: { id: 11, tmdb_id: 102, season: 2, media_type: 'tv', title: '秒传待审剧', status: 0, is_quick_import: true, quick_submission_id: 501 },
+      expectedActions: ['1', '4', '2', '3', 'delete'],
+      expectedLabels: ['批准秒传', '转人工', '人工完结', '拒绝', '删除'],
+      expectedQuickId: '501',
+    },
+    {
+      name: 'status 1 (approved/searching) normal',
+      item: { id: 12, tmdb_id: 103, season: 1, media_type: 'tv', title: '检索中剧', status: 1 },
+      expectedActions: ['4', '2', '0', '3', 'delete'],
+      expectedLabels: ['转人工', '人工完结', '重置待审', '拒绝', '删除'],
+      expectedQuickId: null,
+    },
+    {
+      name: 'status 7 (waiting_library) normal',
+      item: { id: 13, tmdb_id: 104, season: 0, media_type: 'movie', title: '等待入库电影', status: 7 },
+      expectedActions: ['4', '2', '0', '3', 'delete'],
+      expectedLabels: ['转人工', '人工完结', '重置待审', '拒绝', '删除'],
+      expectedQuickId: null,
+    },
+    {
+      name: 'status 7 (waiting_library) quick-import',
+      item: { id: 14, tmdb_id: 105, season: 1, media_type: 'tv', title: '秒传待入库', status: 7, is_quick_import: true, quick_submission_id: 502 },
+      expectedActions: ['4', '2', '0', '3', 'delete'],
+      expectedLabels: ['转人工', '人工完结', '重置待审', '拒绝', '删除'],
+      expectedQuickId: null,
+    },
+    {
+      name: 'status 8 (following) normal',
+      item: { id: 15, tmdb_id: 106, season: 3, media_type: 'tv', title: '连载追更剧', status: 8 },
+      expectedActions: ['4', '2', '0', '3', 'delete'],
+      expectedLabels: ['转人工', '人工完结', '重置待审', '拒绝', '删除'],
+      expectedQuickId: null,
+    },
+    {
+      name: 'status 4 (manual) normal',
+      item: { id: 16, tmdb_id: 107, season: 0, media_type: 'movie', title: '已转人工电影', status: 4 },
+      expectedActions: ['1', '2', '0', '3', 'delete'],
+      expectedLabels: ['批准', '人工完结', '重置待审', '拒绝', '删除'],
+      expectedQuickId: null,
+    },
+    {
+      name: 'status 4 (manual) quick-import',
+      item: { id: 17, tmdb_id: 108, season: 1, media_type: 'tv', title: '秒传已转人工', status: 4, is_quick_import: true, quick_submission_id: 503 },
+      expectedActions: ['1', '2', '0', '3', 'delete'],
+      expectedLabels: ['批准秒传', '人工完结', '重置待审', '拒绝', '删除'],
+      expectedQuickId: '503',
+    },
+    {
+      name: 'status 2 (completed) normal',
+      item: { id: 18, tmdb_id: 109, season: 0, media_type: 'movie', title: '已完成电影', status: 2 },
+      expectedActions: ['0', 'delete'],
+      expectedLabels: ['重置待审', '删除'],
+      expectedQuickId: null,
+    },
+    {
+      name: 'status 2 (completed) quick-import',
+      item: { id: 19, tmdb_id: 110, season: 1, media_type: 'tv', title: '已完成秒传', status: 2, is_quick_import: true, quick_submission_id: 504 },
+      expectedActions: ['0', 'delete'],
+      expectedLabels: ['重置待审', '删除'],
+      expectedQuickId: null,
+    },
+    {
+      name: 'status 3 (rejected) normal',
+      item: { id: 20, tmdb_id: 111, season: 0, media_type: 'movie', title: '已拒绝电影', status: 3 },
+      expectedActions: ['1', '0', 'delete'],
+      expectedLabels: ['批准', '重置待审', '删除'],
+      expectedQuickId: null,
+    },
+    {
+      name: 'status 3 (rejected) quick-import hides quick-approve because backend requires status 0 or 4',
+      item: { id: 21, tmdb_id: 112, season: 1, media_type: 'tv', title: '已拒绝秒传', status: 3, is_quick_import: true, quick_submission_id: 505 },
+      expectedActions: ['0', 'delete'],
+      expectedLabels: ['重置待审', '删除'],
+      expectedQuickId: null,
+    },
+    {
+      name: 'unknown status 99 fallback',
+      item: { id: 22, tmdb_id: 113, season: 0, media_type: 'movie', title: '异常状态99', status: 99 },
+      expectedActions: ['0', 'delete'],
+      expectedLabels: ['重置待审', '删除'],
+      expectedQuickId: null,
+    },
+    {
+      name: 'null status fallback (must not coerce to 0 pending)',
+      item: { id: 23, tmdb_id: 114, season: 0, media_type: 'movie', title: '空状态工单', status: null },
+      expectedActions: ['0', 'delete'],
+      expectedLabels: ['重置待审', '删除'],
+      expectedQuickId: null,
+    },
+    {
+      name: 'empty string status fallback (must not coerce to 0 pending)',
+      item: { id: 24, tmdb_id: 115, season: 0, media_type: 'movie', title: '空串状态工单', status: '' },
+      expectedActions: ['0', 'delete'],
+      expectedLabels: ['重置待审', '删除'],
+      expectedQuickId: null,
+    },
+  ];
+
+  // Verify helper output directly
+  for (const tc of cases) {
+    const defs = sc.getRequestTicketRowActions(tc.item);
+    assert.deepEqual(Array.from(defs, d => d.action), tc.expectedActions, `${tc.name}: helper actions mismatch`);
+    assert.deepEqual(Array.from(defs, d => d.label), tc.expectedLabels, `${tc.name}: helper labels mismatch`);
+  }
+
+  // Verify null/empty status renders as 未知状态 (not 待审批)
+  assert.equal(sc.requestTicketStatusMeta(null).label, '未知状态');
+  assert.equal(sc.requestTicketStatusMeta('').label, '未知状态');
+  assert.equal(sc.requestTicketStatusMeta(99).label, '未知状态');
+
+  // Render full table and inspect every row's buttons & data-sc-req-* attributes
+  sc.state.requestsItems = cases.map(tc => tc.item);
+  sc.state.requestsTotal = cases.length;
+  sc.state.requestsPage = 1;
+  sc.renderRequestsTable();
+
+  const rows = elements['sc-requests-tbody'].innerHTML.match(/<tr>[\s\S]*?<\/tr>/g) || [];
+  assert.equal(rows.length, cases.length, 'rendered row count must match fixtures');
+
+  cases.forEach((tc, idx) => {
+    const btns = parseRowButtons(rows[idx]);
+    assert.deepEqual(btns.map(b => b.action), tc.expectedActions, `${tc.name}: DOM data-sc-req-action mismatch`);
+    assert.deepEqual(btns.map(b => b.label), tc.expectedLabels, `${tc.name}: DOM button labels mismatch`);
+
+    for (const btn of btns) {
+      assert.equal(btn.id, String(tc.item.id), `${tc.name}: data-sc-req-id mismatch on action=${btn.action}`);
+      assert.equal(btn.title, tc.item.title, `${tc.name}: data-sc-req-title mismatch on action=${btn.action}`);
+      if (btn.action === '1' || btn.action === 'delete') {
+        assert.equal(btn.tmdb, String(tc.item.tmdb_id), `${tc.name}: data-sc-req-tmdb mismatch on action=${btn.action}`);
+        assert.equal(btn.season, String(tc.item.season || 0), `${tc.name}: data-sc-req-season mismatch on action=${btn.action}`);
+      }
+      if (btn.action === '1') {
+        assert.equal(btn.quickId, tc.expectedQuickId, `${tc.name}: data-sc-req-quick-id mismatch`);
+      } else {
+        assert.equal(btn.quickId, null, `${tc.name}: non-approve button must not carry data-sc-req-quick-id`);
+      }
+    }
+  });
+
+  // Verify delegated click handler consumes rendered data-sc-req-* attributes end-to-end
+  assert.equal(typeof docClickHandler, 'function', 'document click delegation listener must be registered');
+  const fireButtonClick = async btn => {
+    const attrs = {
+      'data-sc-req-action': btn.action,
+      'data-sc-req-id': btn.id,
+      'data-sc-req-tmdb': btn.tmdb,
+      'data-sc-req-season': btn.season,
+      'data-sc-req-quick-id': btn.quickId,
+      'data-sc-req-title': btn.title,
+    };
+    const btnNode = { getAttribute: k => (attrs[k] == null ? '' : attrs[k]) };
+    docClickHandler({
+      target: {
+        closest: sel => (sel === '[data-sc-req-action]' ? btnNode : null),
+      },
+    });
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+  };
+
+  fetchCalls.length = 0;
+  const quickPendingBtns = parseRowButtons(rows[1]);
+  await fireButtonClick(quickPendingBtns[0]);
+  assert.ok(
+    fetchCalls.some(c => c.url === '/api/manage/requests/102/2/quick-import-approve' && c.body && c.body.event_id === 501),
+    'clicking rendered quick-import approve button must POST /quick-import-approve with event_id'
+  );
+
+  fetchCalls.length = 0;
+  const completedBtns = parseRowButtons(rows[8]);
+  await fireButtonClick(completedBtns[0]); // 重置待审
+  await fireButtonClick(completedBtns[1]); // 删除
+  assert.ok(
+    fetchCalls.some(c => c.url === '/api/manage/requests/18/status' && c.body && c.body.status === 0),
+    'clicking rendered reset button must POST /status with status=0'
+  );
+  assert.ok(
+    fetchCalls.some(c => c.url === '/api/manage/requests/batch' && c.body && c.body.action === 'delete' && c.body.items[0].id === 18 && c.body.items[0].tmdb_id === 109),
+    'clicking rendered delete button must POST /batch delete with id and tmdb_id'
+  );
+});

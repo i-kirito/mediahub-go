@@ -5986,8 +5986,14 @@
         }
     }
 
+    function normalizeRequestTicketStatus(status) {
+        if (status === null || status === undefined || status === '') return NaN;
+        const num = Number(status);
+        return Number.isInteger(num) ? num : NaN;
+    }
+
     function requestTicketStatusMeta(status) {
-        switch (Number(status)) {
+        switch (normalizeRequestTicketStatus(status)) {
             case 0: return { label: '待审批', cls: 'sc-chip-amber' };
             case 1: return { label: '已批准 / 检索中', cls: 'sc-chip-primary' };
             case 2: return { label: '已完成', cls: 'sc-chip-success' };
@@ -5996,6 +6002,68 @@
             case 7: return { label: '等待入库', cls: 'sc-chip-success' };
             case 8: return { label: '追更中', cls: 'sc-chip-primary' };
             default: return { label: '未知状态', cls: 'sc-chip-neutral' };
+        }
+    }
+
+    function getRequestTicketRowActions(item) {
+        const ticket = item && typeof item === 'object' ? item : {};
+        const status = normalizeRequestTicketStatus(ticket.status);
+        const quickID = (ticket.is_quick_import && Number(ticket.quick_submission_id) > 0) ? Number(ticket.quick_submission_id) : 0;
+        const isQuickImport = quickID > 0;
+
+        const actions = {
+            approve: {
+                action: '1',
+                label: isQuickImport ? '批准秒传' : '批准',
+                cls: 'ra-act-btn ra-act-btn--emerald',
+                includeTarget: true,
+                quickID,
+            },
+            manual: {
+                action: '4',
+                label: '转人工',
+                cls: 'ra-act-btn ra-act-btn--slate',
+            },
+            complete: {
+                action: '2',
+                label: '人工完结',
+                cls: 'ra-act-btn ra-act-btn--violet',
+            },
+            reset: {
+                action: '0',
+                label: '重置待审',
+                cls: 'ra-act-btn ra-act-btn--slate',
+            },
+            reject: {
+                action: '3',
+                label: '拒绝',
+                cls: 'ra-act-btn ra-act-btn--rose',
+            },
+            delete: {
+                action: 'delete',
+                label: '删除',
+                cls: 'ra-act-btn ra-act-btn--rose',
+                includeTarget: true,
+            },
+        };
+
+        switch (status) {
+            case 0:
+                return [actions.approve, actions.manual, actions.complete, actions.reject, actions.delete];
+            case 1:
+            case 7:
+            case 8:
+                return [actions.manual, actions.complete, actions.reset, actions.reject, actions.delete];
+            case 4:
+                return [actions.approve, actions.complete, actions.reset, actions.reject, actions.delete];
+            case 2:
+                return [actions.reset, actions.delete];
+            case 3:
+                return isQuickImport
+                    ? [actions.reset, actions.delete]
+                    : [actions.approve, actions.reset, actions.delete];
+            default:
+                return [actions.reset, actions.delete];
         }
     }
 
@@ -6068,6 +6136,17 @@
             const season = Number(item.season) || 0;
             const quickID = (item.is_quick_import && Number(item.quick_submission_id) > 0) ? Number(item.quick_submission_id) : 0;
             const titleText = String(item.title || ('TMDB-' + tmdbID));
+            const rowActionsHTML = getRequestTicketRowActions(item).map(btn => {
+                let attrs = 'data-sc-req-action="' + escapeHTML(btn.action) + '" data-sc-req-id="' + escapeHTML(reqID) + '"';
+                if (btn.includeTarget) {
+                    attrs += ' data-sc-req-tmdb="' + escapeHTML(tmdbID) + '" data-sc-req-season="' + escapeHTML(season) + '"';
+                }
+                if (btn.quickID > 0) {
+                    attrs += ' data-sc-req-quick-id="' + escapeHTML(btn.quickID) + '"';
+                }
+                attrs += ' data-sc-req-title="' + escapeHTML(titleText) + '"';
+                return '<button type="button" class="' + escapeHTML(btn.cls) + '" ' + attrs + '>' + escapeHTML(btn.label) + '</button>';
+            }).join('');
             return '<tr>'
                 + '<td><div class="font-bold text-xs">' + escapeHTML(titleText) + (quickID > 0 ? ' <span class="sc-chip sc-chip-info ml-1.5">115 秒传</span>' : '') + '</div>'
                 + '<div class="text-xs sc-muted mt-1">' + escapeHTML(metaLine) + '</div></td>'
@@ -6076,14 +6155,7 @@
                 + '<td><span class="sc-chip ' + st.cls + '">' + escapeHTML(st.label) + '</span>'
                 + (item.reject_reason ? '<div class="text-xs sc-muted mt-1">' + escapeHTML(item.reject_reason) + '</div>' : '')
                 + '</td>'
-                + '<td class="text-right"><div class="sc-req-row-actions">'
-                + '<button type="button" class="ra-act-btn ra-act-btn--emerald" data-sc-req-action="1" data-sc-req-id="' + escapeHTML(reqID) + '" data-sc-req-tmdb="' + escapeHTML(tmdbID) + '" data-sc-req-season="' + escapeHTML(season) + '"' + (quickID > 0 ? (' data-sc-req-quick-id="' + escapeHTML(quickID) + '"') : '') + ' data-sc-req-title="' + escapeHTML(titleText) + '">' + (quickID > 0 ? '批准秒传' : '批准') + '</button>'
-                + '<button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-req-action="4" data-sc-req-id="' + escapeHTML(reqID) + '" data-sc-req-title="' + escapeHTML(titleText) + '">转人工</button>'
-                + '<button type="button" class="ra-act-btn ra-act-btn--violet" data-sc-req-action="2" data-sc-req-id="' + escapeHTML(reqID) + '" data-sc-req-title="' + escapeHTML(titleText) + '">人工完结</button>'
-                + '<button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-req-action="0" data-sc-req-id="' + escapeHTML(reqID) + '" data-sc-req-title="' + escapeHTML(titleText) + '">重置待审</button>'
-                + '<button type="button" class="ra-act-btn ra-act-btn--rose" data-sc-req-action="3" data-sc-req-id="' + escapeHTML(reqID) + '" data-sc-req-title="' + escapeHTML(titleText) + '">拒绝</button>'
-                + '<button type="button" class="ra-act-btn ra-act-btn--rose" data-sc-req-action="delete" data-sc-req-id="' + escapeHTML(reqID) + '" data-sc-req-tmdb="' + escapeHTML(tmdbID) + '" data-sc-req-season="' + escapeHTML(season) + '" data-sc-req-title="' + escapeHTML(titleText) + '">删除</button>'
-                + '</div></td>'
+                + '<td class="text-right"><div class="sc-req-row-actions">' + rowActionsHTML + '</div></td>'
                 + '</tr>';
         }).join('');
     }
@@ -6352,6 +6424,8 @@
         toggleGapAutoFillEnabled,
         saveGapPolicy,
         setContentsMode,
+        requestTicketStatusMeta,
+        getRequestTicketRowActions,
         loadRequestsTab,
         renderRequestsTable,
         updateRequestTicketStatus,
