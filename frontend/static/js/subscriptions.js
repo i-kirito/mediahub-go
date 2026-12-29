@@ -3,6 +3,13 @@
 
     const API_BASE = '/api/subscription-center';
     const VIEW_MODE_STORAGE_KEY = 'mh_subs_view_mode_v1';
+    const ACTIVE_TAB_STORAGE_KEY = 'mh_subs_active_tab_v1';
+    const VALID_TABS = new Set(['contents', 'templates', 'popular', 'pt', 'providers']);
+    const PT_LAST_SEARCH_STORAGE_KEY = 'mh_subs_pt_last_search_v1';
+    const PT_LAST_SEARCH_TTL_MS = 24 * 60 * 60 * 1000;
+    const PT_LAST_SEARCH_MAX_CANDIDATES = 500;
+    const PT_LAST_SEARCH_MAX_BYTES = 400 * 1024;
+    const RH_PREFS_STORAGE_KEY = 'mh_subs_rh_prefs_v1';
     const CONTENT_SOURCE_LABELS = { request: '求片', manual: '手动', popular: '榜单', mp_import: 'MP 导入', gap_autofill: '缺集补齐' };
     const RESOURCE_SOURCE_LABELS = { aiying: '爱影', hdhive: '影巢', tg_monitor: 'TG', hhkan: '好好看' };
     const SAFE_POSTER_FILE_RE = /^[A-Za-z0-9_-]{4,80}\.(jpg|jpeg|png|webp)$/i;
@@ -97,14 +104,20 @@
         },
         ptMPMatchedOnly: false,
         ptMPFreeOnly: false,
+        ptMPMissingOnly: false,
         ptMPKeyword: '',
         ptMPSort: 'default',
         ptMPOpenPopover: '',
         ptPushedKeys: new Set(),
+        ptRestoredAt: 0,
+        ptLastSavedAt: 0,
         ptHistory: [],
         ptMPMode: 'json',
         rhLoaded: false,
         rhProviders: [],
+        rhDraftSelectedKeys: new Set(),
+        rhDraftInitialized: false,
+        rhVerifyResults: {},
         sources: [],
         autoConfig: null,
         rhCandidates: [],
@@ -358,6 +371,11 @@
     function switchTab(tab) {
         const resolvedTab = tab === 'mp-import' ? 'templates' : tab;
         state.activeTab = resolvedTab;
+        try {
+            if (VALID_TABS.has(resolvedTab) && global.sessionStorage && typeof global.sessionStorage.setItem === 'function') {
+                global.sessionStorage.setItem(ACTIVE_TAB_STORAGE_KEY, resolvedTab);
+            }
+        } catch (_) {}
         const panels = ['contents', 'templates', 'popular', 'pt', 'providers'];
         panels.forEach(name => {
             const p = byId('sc-panel-' + name);
@@ -592,10 +610,23 @@
             const isActive = !isCompleted && Boolean(item.enabled) && item.status === 'active';
             const isWaiting = isActive && !isTV && Boolean(item.last_provider);
             const dotCls = isCompleted ? 'is-completed' : (isActive ? 'is-active' : 'is-paused');
+            const totalEps = Number(item.total_episodes || 0);
+            const dlEps = Array.isArray(item.downloaded_episodes)
+                ? item.downloaded_episodes.length
+                : (item.downloaded_episodes != null && Number.isFinite(Number(item.downloaded_episodes)) ? Number(item.downloaded_episodes) : 0);
+            const hasEpProgress = isTV && totalEps > 0;
+            const missingEps = (isActive && hasEpProgress && !isCompleted) ? Math.max(0, totalEps - dlEps) : 0;
+            const rawPct = hasEpProgress ? Math.round((dlEps / totalEps) * 100) : 0;
+            const pct = hasEpProgress
+                ? (dlEps >= totalEps ? 100 : Math.max(0, Math.min(99, rawPct)))
+                : 0;
+            const isDone = hasEpProgress && (dlEps >= totalEps || isCompleted);
             const statusPillHTML = isCompleted
                 ? '<span class="sc-poster-status is-completed">已完成</span>'
                 : (!isActive ? '<span class="sc-poster-status is-paused">已暂停</span>'
-                    : (isWaiting ? '<span class="sc-poster-status">待入库</span>' : ''));
+                    : (missingEps > 0
+                        ? '<span class="sc-poster-status is-chasing">缺 ' + escapeHTML(missingEps) + ' 集</span>'
+                        : (isWaiting ? '<span class="sc-poster-status">待入库</span>' : '')));
             const posterURL = posterProxyURL(item.poster_path, 'w185');
             const imgLoadAttrs = idx < 6
                 ? 'loading="eager" fetchpriority="high" decoding="async"'
@@ -603,13 +634,9 @@
             const posterImgHTML = posterURL
                 ? '<img class="sc-poster-img" src="' + escapeHTML(posterURL) + '" ' + imgLoadAttrs + ' alt="' + escapeHTML(item.title) + '" onload="this.classList.add(\'is-loaded\')" onerror="this.remove()">'
                 : '';
-            const totalEps = Number(item.total_episodes || 0);
-            const dlEps = Array.isArray(item.downloaded_episodes)
-                ? item.downloaded_episodes.length
-                : (item.downloaded_episodes != null && Number.isFinite(Number(item.downloaded_episodes)) ? Number(item.downloaded_episodes) : 0);
             let epText = '';
-            if (isTV && totalEps > 0) {
-                epText = (item.season > 0 ? 'S' + String(item.season).padStart(2, '0') + ' · ' : '') + dlEps + '/' + totalEps + ' 集';
+            if (hasEpProgress) {
+                epText = (item.season > 0 ? 'S' + String(item.season).padStart(2, '0') + ' · ' : '') + dlEps + '/' + totalEps;
             } else if (isTV) {
                 epText = item.season > 0
                     ? ('S' + String(item.season).padStart(2, '0') + ' · 追更')
@@ -617,10 +644,11 @@
             } else {
                 epText = '电影' + (item.year > 0 ? ' · ' + item.year : '');
             }
+            const epRightHTML = hasEpProgress
+                ? '<span class="sc-poster-ep-meta"><span class="sc-poster-ep-pct' + (isDone ? ' is-done' : '') + '">' + pct + '%</span><span class="sc-poster-dot ' + dotCls + '" aria-hidden="true"></span></span>'
+                : '<span class="sc-poster-dot ' + dotCls + '" aria-hidden="true"></span>';
             let progressHTML = '';
-            if (isTV && totalEps > 0) {
-                const pct = Math.max(0, Math.min(100, Math.round((dlEps / totalEps) * 100)));
-                const isDone = pct >= 100 || isCompleted;
+            if (hasEpProgress) {
                 progressHTML = '<div class="sc-poster-progress" role="progressbar" aria-label="已入库集数" aria-valuemax="' + escapeHTML(totalEps) + '" aria-valuenow="' + escapeHTML(Math.min(dlEps, totalEps)) + '"><span class="sc-poster-progress-bar' + (isDone ? ' is-done' : '') + '" style="width:' + pct + '%"></span></div>';
             }
 
@@ -634,13 +662,13 @@
                 + '<label class="sc-poster-check-wrap" title="选中此订阅">'
                 + '<input type="checkbox" data-sc-select-id="' + escapeHTML(item.id) + '" ' + checked + '>'
                 + '</label>'
+                + '<span class="sc-poster-source">' + escapeHTML(CONTENT_SOURCE_LABELS[item.source_tag] || '手动') + '</span>'
                 + statusPillHTML
-                + '<div class="sc-poster-overlay">'
+                + '<div class="sc-poster-overlay' + (hasEpProgress ? ' has-progress' : '') + '">'
                 + '<div class="sc-poster-title" title="' + escapeHTML(item.title) + '">' + escapeHTML(item.title) + '</div>'
                 + '<div class="sc-poster-ep-row">'
                 + '<span class="sc-poster-ep-text">' + escapeHTML(epText) + '</span>'
-                + '<span class="sc-poster-source">' + escapeHTML(CONTENT_SOURCE_LABELS[item.source_tag] || '手动') + '</span>'
-                + '<span class="sc-poster-dot ' + dotCls + '" aria-hidden="true"></span>'
+                + epRightHTML
                 + '</div>'
                 + '</div>'
                 + progressHTML
@@ -1684,6 +1712,19 @@
                     if (siteLabel) state.ptMPFilters.site.add(siteLabel);
                 }
                 renderPTSearchResults(null);
+                savePTLastSearchState();
+                return;
+            }
+
+            const ptClearSavedBtn = ev.target.closest ? ev.target.closest('[data-sc-pt-clear-saved]') : null;
+            if (ptClearSavedBtn) {
+                clearSavedPTSearch();
+                return;
+            }
+
+            const mpMissingToggle = ev.target.closest ? ev.target.closest('[data-sc-mp-missing-toggle]') : null;
+            if (mpMissingToggle) {
+                setPTMPMissingOnly(!state.ptMPMissingOnly);
                 return;
             }
 
@@ -1745,6 +1786,19 @@
             if (ptPushBtn && !ptPushBtn.disabled) {
                 const idx = Number(ptPushBtn.getAttribute('data-sc-pt-push-idx'));
                 pushPTSearchCandidate(idx, false, ptPushBtn);
+                return;
+            }
+
+            const rhPresetBtn = ev.target.closest ? ev.target.closest('[data-sc-rh-preset]') : null;
+            if (rhPresetBtn) {
+                applyRHSelectionPreset(rhPresetBtn.getAttribute('data-sc-rh-preset') || '');
+                return;
+            }
+
+            const rhChipPingBtn = ev.target.closest ? ev.target.closest('[data-sc-rh-chip-ping]') : null;
+            if (rhChipPingBtn) {
+                const key = rhChipPingBtn.getAttribute('data-sc-rh-chip-ping') || '';
+                if (key) verifySelectedRHProviders([key]);
                 return;
             }
 
@@ -1888,16 +1942,23 @@
             if (t.id === 'sc-pt-res-matched-only') {
                 state.ptMPMatchedOnly = Boolean(t.checked);
                 renderPTSearchResults(null);
+                savePTLastSearchState();
                 return;
             }
             if (t.id === 'sc-pt-res-free-only') {
                 state.ptMPFreeOnly = Boolean(t.checked);
                 renderPTSearchResults(null);
+                savePTLastSearchState();
+                return;
+            }
+            if (t.id === 'sc-pt-res-missing-only') {
+                setPTMPMissingOnly(Boolean(t.checked));
                 return;
             }
             if (t.id === 'sc-pt-res-sort') {
                 state.ptMPSort = String(t.value || 'default');
                 renderPTSearchResults(null);
+                savePTLastSearchState();
                 return;
             }
             if (t.id === 'sc-pt-hist-status') {
@@ -1910,6 +1971,19 @@
                 const sub = pool.find(c => c.id === subId);
                 if (sub && byId('sc-pt-search-keyword') && !byId('sc-pt-search-keyword').value.trim()) {
                     byId('sc-pt-search-keyword').value = sub.title || '';
+                }
+                if (state.ptSearchCandidates.length > 0) {
+                    renderPTSearchResults(null);
+                    savePTLastSearchState();
+                }
+                return;
+            }
+            if (t.hasAttribute && t.hasAttribute('data-sc-rh-search-provider')) {
+                const key = t.getAttribute('data-sc-rh-search-provider') || '';
+                if (key) {
+                    if (t.checked) state.rhDraftSelectedKeys.add(key);
+                    else state.rhDraftSelectedKeys.delete(key);
+                    syncRHSelectionUI();
                 }
                 return;
             }
@@ -1989,6 +2063,8 @@
         const autoSwitch = byId('sc-auto-enabled');
         if (autoSwitch) autoSwitch.addEventListener('change', () => saveAutoRunner(true));
         onClick('sc-btn-rh-refresh', loadRHProviders);
+        onClick('sc-btn-rh-verify-selected', () => verifySelectedRHProviders());
+        onClick('sc-btn-rh-save-selection', saveRHProviderSelection);
         onClick('sc-btn-rh-save-provider', saveRHProviderFromModal);
         onClick('sc-btn-rh-search', runRHSearch);
         onClick('sc-btn-rh-check115', check115ForCurrentResults);
@@ -2042,6 +2118,7 @@
             ptResFilter.addEventListener('input', () => {
                 state.ptMPKeyword = ptResFilter.value.trim();
                 renderPTSearchResults(null);
+                savePTLastSearchState();
             });
         }
 
@@ -2121,13 +2198,19 @@
 
     async function loadPTTab() {
         state.ptLoaded = true;
+        const sitesPromise = loadPTSites();
+        const subsPromise = loadPTSubscriptionOptions();
         const p = Promise.all([
             loadPTConfig(),
-            loadPTSites(),
-            loadPTSubscriptionOptions(),
+            sitesPromise,
+            subsPromise,
             loadPTSnapshots(),
             loadPTHistory(),
-        ]);
+        ]).then(() => {
+            if (state.ptSearchCandidates.length === 0) {
+                restorePTLastSearchState();
+            }
+        });
         state.ptLoadPromise = p;
         return p;
     }
@@ -2620,6 +2703,409 @@
         return String(c.site_id || 0) + ':' + String(c.guid || c.torrent_id || c.title || '');
     }
 
+    function redactSensitiveURL(raw) {
+        const s = String(raw == null ? '' : raw);
+        if (!s) return '';
+        return s
+            .replace(/([?&;](?:passkey|authkey|token|key|secret)=)([^&#;\s]+)/gi, '$1****')
+            .replace(/((?:%3F|%26)(?:passkey|authkey|token|key|secret)%3D)([^%&#\s]+)/gi, '$1****');
+    }
+
+    function sanitizePTCandidateForStorage(c) {
+        if (!c || typeof c !== 'object') return c;
+        const copy = Object.assign({}, c);
+        if (copy.download_url) copy.download_url = redactSensitiveURL(copy.download_url);
+        if (copy.magnet_url) copy.magnet_url = redactSensitiveURL(copy.magnet_url);
+        if (copy.guid) copy.guid = redactSensitiveURL(copy.guid);
+        return copy;
+    }
+
+    function formatSavedClock(ts) {
+        const d = new Date(Number(ts) || Date.now());
+        if (Number.isNaN(d.getTime())) return '--:--';
+        return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+    }
+
+    function savePTLastSearchState() {
+        if (!global.localStorage || typeof global.localStorage.setItem !== 'function') return false;
+        if (state.ptSearchCandidates.length === 0 && state.ptSearchSiteStatuses.length === 0) return false;
+        const savedAt = state.ptLastSavedAt > 0 ? state.ptLastSavedAt : Date.now();
+        state.ptLastSavedAt = savedAt;
+        let selectedSiteIDs = [];
+        if (global.document && typeof global.document.querySelectorAll === 'function') {
+            selectedSiteIDs = Array.from(global.document.querySelectorAll('[data-sc-pt-search-site]'))
+                .filter(cb => cb.checked)
+                .map(cb => Number(cb.getAttribute('data-sc-pt-search-site')))
+                .filter(n => Number.isFinite(n) && n > 0);
+        }
+        const dims = {};
+        PT_MP_DIMENSIONS.forEach(d => {
+            dims[d.key] = Array.from(state.ptMPFilters[d.key] || []);
+        });
+        const payload = {
+            savedAt,
+            keyword: (byId('sc-pt-search-keyword') && byId('sc-pt-search-keyword').value.trim()) || '',
+            subscription_id: Number((byId('sc-pt-search-sub') && byId('sc-pt-search-sub').value) || 0),
+            media_type: (byId('sc-pt-search-media-type') && byId('sc-pt-search-media-type').value) || '',
+            free_only: Boolean(byId('sc-pt-search-free-only') && byId('sc-pt-search-free-only').checked),
+            selectedSiteIDs,
+            filterSite: state.ptSearchFilterSite || 'all',
+            sort: state.ptMPSort || 'default',
+            matchedOnly: Boolean(state.ptMPMatchedOnly),
+            resFreeOnly: Boolean(state.ptMPFreeOnly),
+            missingOnly: Boolean(state.ptMPMissingOnly),
+            filterKeyword: String(state.ptMPKeyword || ''),
+            dims,
+            siteStatuses: Array.isArray(state.ptSearchSiteStatuses) ? state.ptSearchSiteStatuses : [],
+            candidates: state.ptSearchCandidates.slice(0, PT_LAST_SEARCH_MAX_CANDIDATES).map(sanitizePTCandidateForStorage),
+            pushedKeys: Array.from(state.ptPushedKeys),
+        };
+        try {
+            let serialized = JSON.stringify(payload);
+            while (serialized.length > PT_LAST_SEARCH_MAX_BYTES && payload.candidates.length > 1) {
+                const nextLen = Math.max(1, Math.floor(payload.candidates.length * 0.7));
+                payload.candidates = payload.candidates.slice(0, nextLen);
+                serialized = JSON.stringify(payload);
+            }
+            if (serialized.length > PT_LAST_SEARCH_MAX_BYTES) {
+                payload.candidates = [];
+                serialized = JSON.stringify(payload);
+            }
+            global.localStorage.setItem(PT_LAST_SEARCH_STORAGE_KEY, serialized);
+            return true;
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function restorePTLastSearchState() {
+        if (state.ptSearchCandidates.length > 0) return false;
+        if (!global.localStorage || typeof global.localStorage.getItem !== 'function') return false;
+        let raw = null;
+        try {
+            raw = global.localStorage.getItem(PT_LAST_SEARCH_STORAGE_KEY);
+        } catch (_) {
+            return false;
+        }
+        if (!raw) return false;
+        let saved;
+        try {
+            saved = JSON.parse(raw);
+        } catch (_) {
+            try { global.localStorage.removeItem && global.localStorage.removeItem(PT_LAST_SEARCH_STORAGE_KEY); } catch (_) {}
+            return false;
+        }
+        const savedAt = Number(saved && saved.savedAt);
+        if (!saved || !Number.isFinite(savedAt) || (Date.now() - savedAt) > PT_LAST_SEARCH_TTL_MS) {
+            try { global.localStorage.removeItem && global.localStorage.removeItem(PT_LAST_SEARCH_STORAGE_KEY); } catch (_) {}
+            return false;
+        }
+        const candidates = Array.isArray(saved.candidates) ? saved.candidates.slice(0, PT_LAST_SEARCH_MAX_CANDIDATES).map(sanitizePTCandidateForStorage) : [];
+        const siteStatuses = Array.isArray(saved.siteStatuses) ? saved.siteStatuses : [];
+        if (candidates.length === 0 && siteStatuses.length === 0) return false;
+
+        if (byId('sc-pt-search-keyword')) byId('sc-pt-search-keyword').value = String(saved.keyword || '');
+        if (byId('sc-pt-search-sub')) byId('sc-pt-search-sub').value = saved.subscription_id > 0 ? String(saved.subscription_id) : '';
+        if (byId('sc-pt-search-media-type')) byId('sc-pt-search-media-type').value = String(saved.media_type || '');
+        if (byId('sc-pt-search-free-only')) byId('sc-pt-search-free-only').checked = Boolean(saved.free_only);
+
+        if (Array.isArray(saved.selectedSiteIDs) && saved.selectedSiteIDs.length > 0 && global.document && typeof global.document.querySelectorAll === 'function') {
+            const selSet = new Set(saved.selectedSiteIDs.map(Number));
+            const cbs = Array.from(global.document.querySelectorAll('[data-sc-pt-search-site]'));
+            if (cbs.length > 0) {
+                cbs.forEach(cb => {
+                    cb.checked = selSet.has(Number(cb.getAttribute('data-sc-pt-search-site')));
+                });
+                syncPTSiteSelectionUI(true);
+            }
+        }
+
+        state.ptSearchFilterSite = String(saved.filterSite || 'all');
+        state.ptMPSort = String(saved.sort || 'default');
+        state.ptMPMatchedOnly = Boolean(saved.matchedOnly);
+        state.ptMPFreeOnly = Boolean(saved.resFreeOnly);
+        state.ptMPMissingOnly = Boolean(saved.missingOnly);
+        state.ptMPKeyword = String(saved.filterKeyword || '');
+
+        if (byId('sc-pt-res-sort')) byId('sc-pt-res-sort').value = state.ptMPSort;
+        if (byId('sc-pt-res-matched-only')) byId('sc-pt-res-matched-only').checked = state.ptMPMatchedOnly;
+        if (byId('sc-pt-res-free-only')) byId('sc-pt-res-free-only').checked = state.ptMPFreeOnly;
+        if (byId('sc-pt-res-missing-only')) byId('sc-pt-res-missing-only').checked = state.ptMPMissingOnly;
+        if (byId('sc-pt-res-filter')) byId('sc-pt-res-filter').value = state.ptMPKeyword;
+
+        PT_MP_DIMENSIONS.forEach(d => {
+            const arr = saved.dims && Array.isArray(saved.dims[d.key]) ? saved.dims[d.key] : [];
+            state.ptMPFilters[d.key] = new Set(arr);
+        });
+
+        state.ptSearchCandidates = candidates;
+        state.ptSearchSiteStatuses = siteStatuses;
+        state.ptPushedKeys = new Set(Array.isArray(saved.pushedKeys) ? saved.pushedKeys : []);
+        state.ptRestoredAt = savedAt;
+        state.ptLastSavedAt = savedAt;
+
+        renderPTSearchResults(null);
+        return true;
+    }
+
+    function clearSavedPTSearch() {
+        try {
+            if (global.localStorage && typeof global.localStorage.removeItem === 'function') {
+                global.localStorage.removeItem(PT_LAST_SEARCH_STORAGE_KEY);
+            }
+        } catch (_) {}
+        state.ptSearchCandidates = [];
+        state.ptSearchSiteStatuses = [];
+        state.ptPushedKeys.clear();
+        state.ptRestoredAt = 0;
+        state.ptLastSavedAt = 0;
+        closePTMPPopover();
+        resetPTMPFilters({ render: false, resetSort: false });
+        const statusBox = byId('sc-pt-search-status');
+        if (statusBox) {
+            statusBox.innerHTML = '';
+            statusBox.classList.add('hidden');
+        }
+        const controls = byId('sc-pt-result-controls');
+        if (controls) controls.classList.add('hidden');
+        const banner = byId('sc-pt-missing-banner');
+        if (banner) {
+            banner.innerHTML = '';
+            banner.classList.add('hidden');
+        }
+        const tbody = byId('sc-pt-search-tbody');
+        if (tbody) {
+            tbody.innerHTML = '<tr><td colspan="4" class="text-center py-6 sc-muted">输入关键词或选择订阅后点击「开始搜种」</td></tr>';
+        }
+    }
+
+    function formatEpisodeRanges(nums) {
+        if (!nums) return '';
+        const unique = Array.from(new Set(
+            Array.from(nums)
+                .map(n => Number(n))
+                .filter(n => Number.isInteger(n) && n > 0)
+        )).sort((a, b) => a - b);
+        if (unique.length === 0) return '';
+        const segments = [];
+        let start = unique[0];
+        let prev = unique[0];
+        for (let i = 1; i <= unique.length; i++) {
+            const cur = unique[i];
+            if (cur === prev + 1) {
+                prev = cur;
+            } else {
+                segments.push(start === prev
+                    ? ('E' + padTwoDigits(start))
+                    : ('E' + padTwoDigits(start) + '-E' + padTwoDigits(prev)));
+                start = cur;
+                prev = cur;
+            }
+        }
+        if (segments.length > 4) {
+            return segments.slice(0, 4).join(', ') + ' 等 ' + unique.length + ' 集';
+        }
+        return segments.join(', ');
+    }
+
+    function resolvePTMissingContext(subID, keyword, subscriptions) {
+        const list = Array.isArray(subscriptions) ? subscriptions : [];
+        const norm = s => String(s == null ? '' : s).trim().toLowerCase();
+        const sid = Number(subID || 0);
+        let sub = null;
+        let autoMatched = false;
+
+        if (sid > 0) {
+            const found = list.find(s => s && Number(s.id) === sid);
+            if (!found || found.media_type !== 'tv') return null;
+            sub = found;
+        } else {
+            const kw = norm(keyword);
+            if (!kw) return null;
+            const tvSubs = list.filter(s => s && s.media_type === 'tv');
+            const exact = tvSubs.filter(s => norm(s.title) === kw || (s.original_title && norm(s.original_title) === kw));
+            if (exact.length === 1) {
+                sub = exact[0];
+                autoMatched = true;
+            } else if (exact.length > 1) {
+                const activeExact = exact.filter(s => s.status === 'active');
+                if (activeExact.length === 1) {
+                    sub = activeExact[0];
+                    autoMatched = true;
+                }
+            } else {
+                const partial = tvSubs.filter(s => {
+                    const t = norm(s.title);
+                    const ot = norm(s.original_title);
+                    return (t && (t.indexOf(kw) !== -1 || kw.indexOf(t) !== -1))
+                        || (ot && (ot.indexOf(kw) !== -1 || kw.indexOf(ot) !== -1));
+                });
+                if (partial.length === 1) {
+                    sub = partial[0];
+                    autoMatched = true;
+                } else if (partial.length > 1) {
+                    const activePartial = partial.filter(s => s.status === 'active');
+                    if (activePartial.length === 1) {
+                        sub = activePartial[0];
+                        autoMatched = true;
+                    }
+                }
+            }
+        }
+        if (!sub) return null;
+
+        const season = Number(sub.season || 0);
+        const startEp = Math.max(1, Number(sub.start_episode || 1));
+        const totalEps = Number(sub.total_episodes || 0);
+        const downloadedSet = new Set();
+        if (Array.isArray(sub.downloaded_episodes)) {
+            sub.downloaded_episodes.forEach(ep => {
+                const n = Number(ep);
+                if (Number.isInteger(n) && n > 0) downloadedSet.add(n);
+            });
+        }
+        const downloadedCount = downloadedSet.size;
+        const missingEpisodes = [];
+        const missingSet = new Set();
+        if (totalEps > 0) {
+            for (let ep = startEp; ep <= totalEps; ep++) {
+                if (!downloadedSet.has(ep)) {
+                    missingEpisodes.push(ep);
+                    missingSet.add(ep);
+                }
+            }
+        }
+        return {
+            subscription: sub,
+            id: sub.id,
+            title: sub.title || '',
+            season,
+            startEp,
+            totalEps,
+            downloadedSet,
+            downloadedCount,
+            missingEpisodes,
+            missingSet,
+            missingCount: missingEpisodes.length,
+            missingRangesText: formatEpisodeRanges(missingEpisodes),
+            autoMatched,
+        };
+    }
+
+    function extractPTEpisodeRange(c) {
+        if (!c) return null;
+        const structEp = Number(c.episode || 0);
+        if (Number.isFinite(structEp) && structEp > 0) {
+            const start = Math.floor(structEp);
+            const endRaw = Number(c.episode_end || 0);
+            const end = Number.isFinite(endRaw) && endRaw >= start ? Math.floor(endRaw) : start;
+            return { start, end, isSeasonPack: false };
+        }
+        const text = [c.title || '', c.subtitle || ''].filter(Boolean).join(' ');
+        if (!text) return null;
+
+        // Ranges
+        let m = text.match(/S\d{1,2}E(\d{1,3})\s*[-~～]\s*E?(\d{1,3})/i)
+            || text.match(/(?:^|[\s.\[\(_\-【（])EP?(\d{1,3})\s*[-~～]\s*EP?(\d{1,3})(?=$|[\s.\]\)\-_】）])/i)
+            || text.match(/第\s*(\d{1,3})\s*[-~～至到]\s*第?\s*(\d{1,3})\s*集/);
+        if (m) {
+            const s = Number(m[1]);
+            const e = Number(m[2]);
+            if (s > 0 && e >= s && e <= 9999) {
+                return { start: s, end: e, isSeasonPack: false };
+            }
+        }
+        m = text.match(/全\s*(\d{1,3})\s*集/) || text.match(/更新至第?\s*(\d{1,3})\s*集/);
+        if (m) {
+            const n = Number(m[1]);
+            if (n > 0 && n <= 9999) {
+                return { start: 1, end: n, isSeasonPack: false };
+            }
+        }
+
+        // Single episode
+        m = text.match(/S\d{1,2}E(\d{1,3})/i)
+            || text.match(/(?:^|[\s.\[\(_\-【（])EP?(\d{1,3})(?=$|[\s.\]\)\-_】）])/i)
+            || text.match(/第\s*(\d{1,3})\s*集/);
+        if (m) {
+            const ep = Number(m[1]);
+            if (ep > 0 && ep <= 9999) {
+                return { start: ep, end: ep, isSeasonPack: false };
+            }
+        }
+
+        // Season pack
+        if (/\bcomplete\b|全集|全季/i.test(text)) {
+            return { isSeasonPack: true };
+        }
+        const seasonTag = extractPTSeason(c);
+        if (seasonTag && seasonTag !== '无季标') {
+            return { isSeasonPack: true };
+        }
+        return null;
+    }
+
+    function evaluatePTCandidateMissing(c, meta, ctx) {
+        if (!ctx) return { status: 'unknown', matchedMissing: [], label: '' };
+        const metaSeason = (meta && meta.season) || extractPTSeason(c);
+        if (ctx.season > 0) {
+            const rangeM = String(metaSeason || '').match(/^S(\d{2})-S(\d{2})$/);
+            if (rangeM) {
+                const s1 = Number(rangeM[1]);
+                const s2 = Number(rangeM[2]);
+                if (ctx.season < s1 || ctx.season > s2) {
+                    return { status: 'wrong_season', matchedMissing: [], label: '非当前季' };
+                }
+            } else {
+                let candSeason = Number(c && c.season || 0);
+                if (!(candSeason > 0)) {
+                    const singleM = String(metaSeason || '').match(/^S(\d{2})$/);
+                    if (singleM) candSeason = Number(singleM[1]);
+                }
+                if (candSeason > 0 && candSeason !== ctx.season) {
+                    return { status: 'wrong_season', matchedMissing: [], label: '非当前季' };
+                }
+            }
+        }
+
+        const range = extractPTEpisodeRange(c);
+        if (!range) {
+            return { status: 'unknown', matchedMissing: [], label: '' };
+        }
+        if (range.isSeasonPack) {
+            if (ctx.missingCount > 0 || ctx.totalEps === 0) {
+                return { status: 'missing', matchedMissing: ctx.missingEpisodes.slice(), label: '全季包·含缺集' };
+            }
+            return { status: 'downloaded', matchedMissing: [], label: '全季已入库' };
+        }
+
+        const matchedMissing = [];
+        const cap = Math.min(range.end, range.start + 500);
+        for (let ep = range.start; ep <= cap; ep++) {
+            const isMiss = ctx.totalEps > 0
+                ? ctx.missingSet.has(ep)
+                : (ep >= ctx.startEp && !ctx.downloadedSet.has(ep));
+            if (isMiss) matchedMissing.push(ep);
+        }
+        if (matchedMissing.length > 0) {
+            const label = (range.start === range.end && matchedMissing.length === 1)
+                ? ('缺集 E' + padTwoDigits(matchedMissing[0]))
+                : ('含缺集 ' + formatEpisodeRanges(matchedMissing));
+            return { status: 'missing', matchedMissing, label };
+        }
+        const epLabel = range.start === range.end
+            ? ('E' + padTwoDigits(range.start))
+            : ('E' + padTwoDigits(range.start) + '-E' + padTwoDigits(range.end));
+        return { status: 'downloaded', matchedMissing: [], label: '已入库 ' + epLabel };
+    }
+
+    function getCurrentPTMissingContext() {
+        const subID = Number((byId('sc-pt-search-sub') && byId('sc-pt-search-sub').value) || 0);
+        const keyword = (byId('sc-pt-search-keyword') && byId('sc-pt-search-keyword').value.trim()) || '';
+        const pool = state.ptAllSubscriptions.length ? state.ptAllSubscriptions : state.contents;
+        return resolvePTMissingContext(subID, keyword, pool);
+    }
+
     function padTwoDigits(n) {
         return String(Math.floor(Number(n) || 0)).padStart(2, '0');
     }
@@ -2965,6 +3451,11 @@
         if (state.ptMPFreeOnly && !(c.is_free || c.is_2x_free || meta.promotion === 'Free' || meta.promotion === '2xFree')) {
             return false;
         }
+        if (state.ptMPMissingOnly && entry.missingCtx) {
+            if (!entry.missingEval || entry.missingEval.status !== 'missing') {
+                return false;
+            }
+        }
         const kw = String(state.ptMPKeyword || '').trim().toLowerCase();
         if (kw) {
             const hay = [
@@ -3014,6 +3505,7 @@
         });
         if (state.ptMPMatchedOnly) count++;
         if (state.ptMPFreeOnly) count++;
+        if (state.ptMPMissingOnly) count++;
         if (String(state.ptMPKeyword || '').trim()) count++;
         return count;
     }
@@ -3044,6 +3536,7 @@
             syncPTSiteStatusSelectionFromMP();
         }
         renderPTSearchResults(null);
+        savePTLastSearchState();
     }
 
     function clearPTMPDimension(dim) {
@@ -3052,6 +3545,7 @@
         set.clear();
         if (dim === 'site') state.ptSearchFilterSite = 'all';
         renderPTSearchResults(null);
+        savePTLastSearchState();
     }
 
     function setPTMPMatchedOnly(val) {
@@ -3060,6 +3554,7 @@
         const el = byId('sc-pt-res-matched-only');
         if (el) el.checked = next;
         renderPTSearchResults(null);
+        savePTLastSearchState();
     }
 
     function setPTMPFreeOnly(val) {
@@ -3068,6 +3563,16 @@
         const el = byId('sc-pt-res-free-only');
         if (el) el.checked = next;
         renderPTSearchResults(null);
+        savePTLastSearchState();
+    }
+
+    function setPTMPMissingOnly(val) {
+        const next = Boolean(val);
+        state.ptMPMissingOnly = next;
+        const el = byId('sc-pt-res-missing-only');
+        if (el) el.checked = next;
+        renderPTSearchResults(null);
+        savePTLastSearchState();
     }
 
     function setPTMPKeyword(val) {
@@ -3076,6 +3581,7 @@
         const el = byId('sc-pt-res-filter');
         if (el) el.value = next;
         renderPTSearchResults(null);
+        savePTLastSearchState();
     }
 
     function setPTMPSort(sortKey) {
@@ -3084,6 +3590,7 @@
         const sel = byId('sc-pt-res-sort');
         if (sel) sel.value = next;
         renderPTSearchResults(null);
+        savePTLastSearchState();
     }
 
     function removePTMPActiveTag(kind, val) {
@@ -3095,6 +3602,10 @@
             setPTMPFreeOnly(false);
             return;
         }
+        if (kind === 'missingOnly') {
+            setPTMPMissingOnly(false);
+            return;
+        }
         if (kind === 'keyword') {
             setPTMPKeyword('');
             return;
@@ -3103,6 +3614,7 @@
             state.ptMPFilters[kind].delete(val);
             if (kind === 'site') syncPTSiteStatusSelectionFromMP();
             renderPTSearchResults(null);
+            savePTLastSearchState();
         }
     }
 
@@ -3114,11 +3626,14 @@
         state.ptSearchFilterSite = 'all';
         state.ptMPMatchedOnly = false;
         state.ptMPFreeOnly = false;
+        state.ptMPMissingOnly = false;
         state.ptMPKeyword = '';
         const matchedEl = byId('sc-pt-res-matched-only');
         if (matchedEl) matchedEl.checked = false;
         const freeEl = byId('sc-pt-res-free-only');
         if (freeEl) freeEl.checked = false;
+        const missingEl = byId('sc-pt-res-missing-only');
+        if (missingEl) missingEl.checked = false;
         const kwEl = byId('sc-pt-res-filter');
         if (kwEl) kwEl.value = '';
         if (opts.resetSort) {
@@ -3128,6 +3643,7 @@
         }
         if (opts.render !== false) {
             renderPTSearchResults(null);
+            savePTLastSearchState();
         }
     }
 
@@ -3203,10 +3719,13 @@
         return '默认';
     }
 
-    function renderPTMPControlsUI(annotatedEntries, filteredEntries, optionsByDim, sortBy) {
+    function renderPTMPControlsUI(annotatedEntries, filteredEntries, optionsByDim, sortBy, missingCtx) {
         const total = annotatedEntries.length;
         const matched = filteredEntries.length;
         const activeFilterCount = countActivePTMPFilters();
+        const missingMatchCount = missingCtx
+            ? annotatedEntries.filter(e => e.missingEval && e.missingEval.status === 'missing').length
+            : 0;
 
         // 1. Left purple resource count pill
         const countTextEl = byId('sc-pt-mp-count-text');
@@ -3226,6 +3745,47 @@
             sortBtn.classList.toggle('is-selected', sortBy !== 'default');
         }
 
+        // 2b. Missing-episode toggle button & banner
+        const missingBtn = byId('sc-pt-mp-missing-btn');
+        if (missingBtn) {
+            missingBtn.classList.toggle('is-selected', Boolean(state.ptMPMissingOnly));
+            missingBtn.setAttribute('aria-pressed', state.ptMPMissingOnly ? 'true' : 'false');
+        }
+        const missingBanner = byId('sc-pt-missing-banner');
+        if (missingBanner) {
+            if (missingCtx) {
+                const seasonStr = missingCtx.season > 0 ? (' S' + padTwoDigits(missingCtx.season)) : '';
+                let detail = '';
+                if (missingCtx.totalEps > 0) {
+                    detail = missingCtx.missingCount > 0
+                        ? ('已入库 ' + missingCtx.downloadedCount + '/' + missingCtx.totalEps + ' 集 · 还差 ' + missingCtx.missingCount + ' 集（' + missingCtx.missingRangesText + '）')
+                        : ('已入库 ' + missingCtx.downloadedCount + '/' + missingCtx.totalEps + ' 集 · 全部集数已入库');
+                } else {
+                    detail = '已入库 ' + missingCtx.downloadedCount + ' 集';
+                }
+                missingBanner.classList.remove('hidden');
+                missingBanner.classList.remove('is-warn');
+                missingBanner.innerHTML = '<span class="sc-mp-missing-banner-text">'
+                    + '<i class="fa-solid fa-tv text-xs" aria-hidden="true"></i>'
+                    + '<span>追更比对：' + escapeHTML(missingCtx.title + seasonStr) + ' · ' + escapeHTML(detail) + '</span>'
+                    + '</span>'
+                    + '<button type="button" class="sc-mini-btn" data-sc-mp-missing-toggle="true">'
+                    + (state.ptMPMissingOnly ? '显示全部种子' : '仅看还差集')
+                    + '</button>';
+            } else if (state.ptMPMissingOnly) {
+                missingBanner.classList.remove('hidden');
+                missingBanner.classList.add('is-warn');
+                missingBanner.innerHTML = '<span class="sc-mp-missing-banner-text">'
+                    + '<i class="fa-solid fa-circle-info text-xs" aria-hidden="true"></i>'
+                    + '<span>未匹配到在追剧集，请在上方「绑定内容订阅」选择剧集后筛选还差集</span>'
+                    + '</span>';
+            } else {
+                missingBanner.classList.add('hidden');
+                missingBanner.classList.remove('is-warn');
+                missingBanner.innerHTML = '';
+            }
+        }
+
         // 3. 7 Dimension pills + 综合筛选 pill badges & active highlight
         if (global.document && typeof global.document.querySelectorAll === 'function') {
             global.document.querySelectorAll('[data-sc-mp-dim]').forEach(btn => {
@@ -3237,6 +3797,12 @@
             });
             global.document.querySelectorAll('[data-sc-mp-badge]').forEach(badge => {
                 const dim = badge.getAttribute('data-sc-mp-badge');
+                if (dim === 'missing') {
+                    const showCount = missingCtx ? missingMatchCount : 0;
+                    badge.textContent = String(showCount);
+                    badge.classList.toggle('hidden', showCount <= 0);
+                    return;
+                }
                 const count = dim === 'all'
                     ? activeFilterCount
                     : ((state.ptMPFilters[dim] && state.ptMPFilters[dim].size) || 0);
@@ -3278,6 +3844,15 @@
                     + '<span class="sc-mp-tag-dim">免费:</span>'
                     + '<span class="sc-mp-tag-val">仅看免费</span>'
                     + '<button type="button" class="sc-mp-tag-remove" data-sc-mp-remove-tag="freeOnly" aria-label="移除仅看免费"><i class="fa-solid fa-xmark"></i></button>'
+                    + '</span>'
+                );
+            }
+            if (state.ptMPMissingOnly) {
+                tagsHTML.push(
+                    '<span class="sc-mp-tag">'
+                    + '<span class="sc-mp-tag-dim">缺集:</span>'
+                    + '<span class="sc-mp-tag-val">仅看还差集</span>'
+                    + '<button type="button" class="sc-mp-tag-remove" data-sc-mp-remove-tag="missingOnly" aria-label="移除仅看还差集"><i class="fa-solid fa-xmark"></i></button>'
                     + '</span>'
                 );
             }
@@ -3411,9 +3986,12 @@
             const d = res.data || {};
             state.ptSearchCandidates = Array.isArray(d.candidates) ? d.candidates : [];
             state.ptSearchSiteStatuses = Array.isArray(d.site_statuses) ? d.site_statuses : [];
+            state.ptRestoredAt = 0;
+            state.ptLastSavedAt = Date.now();
             closePTMPPopover();
             resetPTMPFilters({ render: false, resetSort: false });
             renderPTSearchResults(d);
+            savePTLastSearchState();
         } catch (err) {
             if (tbody) tbody.innerHTML = '<tr><td colspan="4" class="text-center py-6 sc-danger-text font-bold">' + escapeHTML(err.message) + '</td></tr>';
             notify('error', 'PT 搜种失败', err.message);
@@ -3427,17 +4005,27 @@
         const statusBox = byId('sc-pt-search-status');
         if (statusBox) {
             const list = state.ptSearchSiteStatuses || [];
-            statusBox.classList.toggle('hidden', list.length === 0);
-            if (list.length > 0) {
+            const hasStatus = list.length > 0 || state.ptRestoredAt > 0;
+            statusBox.classList.toggle('hidden', !hasStatus);
+            if (hasStatus) {
                 const allActive = state.ptSearchFilterSite === 'all' ? ' is-active' : '';
-                let pillsHTML = '<button type="button" class="sc-pt-status-pill' + allActive + '" data-sc-pt-filter-site="all">全部站点 (' + escapeHTML(state.ptSearchCandidates.length) + ')</button>';
-                pillsHTML += list.map(st => {
-                    const active = String(state.ptSearchFilterSite) === String(st.site_id) ? ' is-active' : '';
-                    if (st.error) {
-                        return '<button type="button" class="sc-pt-status-pill is-error' + active + '" data-sc-pt-filter-site="' + escapeHTML(st.site_id) + '" title="' + escapeHTML(st.error) + '">' + escapeHTML(st.site_name) + ': ' + escapeHTML(st.error) + '</button>';
-                    }
-                    return '<button type="button" class="sc-pt-status-pill' + active + '" data-sc-pt-filter-site="' + escapeHTML(st.site_id) + '">' + escapeHTML(st.site_name) + ' (' + escapeHTML(st.count || 0) + ')</button>';
-                }).join('');
+                let pillsHTML = '';
+                if (list.length > 0) {
+                    pillsHTML += '<button type="button" class="sc-pt-status-pill' + allActive + '" data-sc-pt-filter-site="all">全部站点 (' + escapeHTML(state.ptSearchCandidates.length) + ')</button>';
+                    pillsHTML += list.map(st => {
+                        const active = String(state.ptSearchFilterSite) === String(st.site_id) ? ' is-active' : '';
+                        if (st.error) {
+                            return '<button type="button" class="sc-pt-status-pill is-error' + active + '" data-sc-pt-filter-site="' + escapeHTML(st.site_id) + '" title="' + escapeHTML(st.error) + '">' + escapeHTML(st.site_name) + ': ' + escapeHTML(st.error) + '</button>';
+                        }
+                        return '<button type="button" class="sc-pt-status-pill' + active + '" data-sc-pt-filter-site="' + escapeHTML(st.site_id) + '">' + escapeHTML(st.site_name) + ' (' + escapeHTML(st.count || 0) + ')</button>';
+                    }).join('');
+                }
+                if (state.ptRestoredAt > 0) {
+                    pillsHTML += '<span class="sc-pt-restored-pill"><i class="fa-solid fa-clock-rotate-left text-[10px]" aria-hidden="true"></i><span>已恢复上次搜索（' + escapeHTML(formatSavedClock(state.ptRestoredAt)) + '）</span></span>';
+                }
+                if (state.ptRestoredAt > 0 || state.ptSearchCandidates.length > 0) {
+                    pillsHTML += '<button type="button" class="sc-mini-btn sc-pt-clear-saved-btn" data-sc-pt-clear-saved="true">清空结果</button>';
+                }
                 statusBox.innerHTML = pillsHTML;
             } else {
                 statusBox.innerHTML = '';
@@ -3454,6 +4042,8 @@
         if (matchedOnlyEl) state.ptMPMatchedOnly = Boolean(matchedOnlyEl.checked);
         const freeOnlyEl = byId('sc-pt-res-free-only');
         if (freeOnlyEl) state.ptMPFreeOnly = Boolean(freeOnlyEl.checked);
+        const missingOnlyEl = byId('sc-pt-res-missing-only');
+        if (missingOnlyEl) state.ptMPMissingOnly = Boolean(missingOnlyEl.checked);
         const filterEl = byId('sc-pt-res-filter');
         if (filterEl) state.ptMPKeyword = filterEl.value.trim();
         const sortEl = byId('sc-pt-res-sort');
@@ -3461,12 +4051,19 @@
             state.ptMPSort = sortEl.value;
         }
         const sortBy = state.ptMPSort || 'default';
+        const missingCtx = getCurrentPTMissingContext();
 
-        const annotated = state.ptSearchCandidates.map((c, origIdx) => ({
-            c,
-            origIdx,
-            meta: extractPTCandidateMeta(c),
-        }));
+        const annotated = state.ptSearchCandidates.map((c, origIdx) => {
+            const meta = extractPTCandidateMeta(c);
+            const missingEval = missingCtx ? evaluatePTCandidateMissing(c, meta, missingCtx) : null;
+            return {
+                c,
+                origIdx,
+                meta,
+                missingCtx,
+                missingEval,
+            };
+        });
         const optionsByDim = aggregatePTFilterOptions(annotated);
 
         let entries = annotated.filter(e => candidateMatchesPTFilters(e, ''));
@@ -3502,7 +4099,7 @@
             return (Number(b.c.rule_score || 0) - Number(a.c.rule_score || 0)) || (a.origIdx - b.origIdx);
         });
 
-        renderPTMPControlsUI(annotated, entries, optionsByDim, sortBy);
+        renderPTMPControlsUI(annotated, entries, optionsByDim, sortBy, missingCtx);
 
         const resCount = byId('sc-pt-res-count');
         if (resCount) {
@@ -3519,17 +4116,25 @@
             tbody.innerHTML = '<tr><td colspan="4" class="text-center py-6 sc-muted">当前筛选条件下无匹配种子，可放宽筛选条件查看</td></tr>';
             return;
         }
-        tbody.innerHTML = entries.map(({ c, origIdx }) => {
+        tbody.innerHTML = entries.map(({ c, origIdx, missingEval }) => {
             const promo = c.is_2x_free
                 ? '<span class="sc-chip sc-chip-success">2xFree</span>'
                 : (c.is_free ? '<span class="sc-chip sc-chip-success">Free</span>' : (c.discount ? '<span class="sc-chip sc-chip-neutral">' + escapeHTML(c.discount) + '</span>' : ''));
+            let epStatusHTML = '';
+            if (missingEval && missingEval.label) {
+                const epCls = missingEval.status === 'missing'
+                    ? 'is-missing'
+                    : (missingEval.status === 'downloaded' ? 'is-downloaded' : 'is-wrong-season');
+                epStatusHTML = '<span class="sc-chip sc-pt-ep-pill ' + epCls + '">' + escapeHTML(missingEval.label) + '</span>';
+            }
             const evalHTML = c.rule_matched
                 ? '<span class="sc-chip sc-chip-primary">评分 ' + escapeHTML(c.rule_score || 0) + '</span> '
                     + (c.matched_tags || []).slice(0, 4).map(t => '<span class="sc-chip sc-chip-neutral">' + escapeHTML(t) + '</span>').join(' ')
                 : '<span class="sc-chip sc-chip-danger">规则淘汰</span><div class="text-[11px] sc-danger-text mt-1">' + escapeHTML(c.reject_reason || '') + '</div>';
             const isPushed = state.ptPushedKeys.has(ptCandidateKey(c));
             return '<tr>'
-                + '<td><div class="flex items-center gap-1.5"><span class="sc-chip sc-chip-neutral">' + escapeHTML(c.site_name) + '</span>'
+                + '<td><div class="flex flex-wrap items-center gap-1.5"><span class="sc-chip sc-chip-neutral">' + escapeHTML(c.site_name) + '</span>'
+                + epStatusHTML
                 + '<span class="font-bold">' + escapeHTML(c.title) + '</span></div>'
                 + (c.subtitle ? '<div class="text-[11px] sc-muted mt-1">' + escapeHTML(c.subtitle) + '</div>' : '')
                 + '</td>'
@@ -3577,11 +4182,16 @@
             if (d.status === 'pushed') {
                 state.ptPushedKeys.add(ptCandidateKey(c));
                 renderPTSearchResults(null);
+                savePTLastSearchState();
             }
             notify(ok ? 'success' : 'warning', d.status === 'pushed' ? '已推送至 qBittorrent' : (d.status === 'would_push' ? 'Dry-Run 演练成功' : '推送未执行'), d.message || '');
             loadPTHistory();
         } catch (err) {
-            notify('error', '推送失败', err.message);
+            let msg = String((err && err.message) || '推送失败');
+            if (/过期|expired|失效|脱敏|\*{4}|passkey|authkey|token|下载链接/i.test(msg)) {
+                msg += '，请点击「开始搜种」刷新最新下载链接';
+            }
+            notify('error', '推送失败', msg);
         } finally {
             if (triggerBtn) triggerBtn.disabled = false;
         }
@@ -3658,8 +4268,37 @@
         if (prev) sel.value = prev;
     }
 
+    function loadRHPrefs() {
+        try {
+            if (!global.localStorage || typeof global.localStorage.getItem !== 'function') return;
+            const raw = global.localStorage.getItem(RH_PREFS_STORAGE_KEY);
+            if (!raw) return;
+            const prefs = JSON.parse(raw);
+            if (prefs && typeof prefs === 'object') {
+                if (byId('sc-rh-search-verify115') && typeof prefs.verify115 === 'boolean') {
+                    byId('sc-rh-search-verify115').checked = prefs.verify115;
+                }
+                if (byId('sc-rh-search-expand') && typeof prefs.expand === 'boolean') {
+                    byId('sc-rh-search-expand').checked = prefs.expand;
+                }
+            }
+        } catch (_) {}
+    }
+
+    function saveRHPrefs() {
+        try {
+            if (!global.localStorage || typeof global.localStorage.setItem !== 'function') return;
+            const payload = {
+                verify115: Boolean(byId('sc-rh-search-verify115') && byId('sc-rh-search-verify115').checked),
+                expand: Boolean(byId('sc-rh-search-expand') && byId('sc-rh-search-expand').checked),
+            };
+            global.localStorage.setItem(RH_PREFS_STORAGE_KEY, JSON.stringify(payload));
+        } catch (_) {}
+    }
+
     async function loadProvidersTab() {
         state.rhLoaded = true;
+        loadRHPrefs();
         await Promise.all([
             loadRHProviders(),
             loadPTSubscriptionOptions(),
@@ -3667,13 +4306,28 @@
         ]);
     }
 
-    async function loadRHProviders() {
+    async function loadRHProviders(options) {
+        const opts = options && typeof options === 'object' ? options : {};
         try {
             const [res, settings] = await Promise.all([apiFetch('/providers'), apiFetch('/sources')]);
             state.rhProviders = Array.isArray(res.data) ? res.data : (Array.isArray(res.items) ? res.items : []);
             state.sources = Array.isArray(settings.items) ? settings.items : [];
+            if (!opts.preserveSelection || !state.rhDraftInitialized) {
+                state.rhDraftSelectedKeys = new Set(
+                    state.rhProviders.filter(p => p && p.enabled).map(p => p.provider_key)
+                );
+                state.rhDraftInitialized = true;
+            } else {
+                const validKeys = new Set(state.rhProviders.map(p => p.provider_key));
+                state.rhDraftSelectedKeys = new Set(
+                    Array.from(state.rhDraftSelectedKeys).filter(k => validKeys.has(k))
+                );
+            }
             renderRHProviders();
             renderRHProviderChips();
+            if (Object.keys(state.rhVerifyResults).length > 0) {
+                renderRHVerifySummary();
+            }
         } catch (err) {
             notify('error', '加载资源站列表失败', err.message);
         }
@@ -3805,19 +4459,282 @@
         }).join('');
     }
 
+    function getRHProviderEffectiveStatus(prov) {
+        if (!prov) return { status: '', message: '', latency_ms: 0 };
+        const v = state.rhVerifyResults[prov.provider_key];
+        if (v && v.status) {
+            return {
+                status: v.status,
+                message: v.message || prov.last_error || '',
+                latency_ms: Number(v.latency_ms || 0),
+            };
+        }
+        return {
+            status: prov.last_status || '',
+            message: prov.last_error || '',
+            latency_ms: 0,
+        };
+    }
+
+    function rhChipStatusMeta(status) {
+        switch (status) {
+            case 'ok':
+            case 'already_checked':
+                return { dotCls: 'is-ok', label: '可用', chipCls: 'sc-chip-success' };
+            case 'blocked':
+                return { dotCls: 'is-danger', label: 'CF拦截', chipCls: 'sc-chip-danger' };
+            case 'auth_required':
+                return { dotCls: 'is-warn', label: '需Cookie', chipCls: 'sc-chip-warning' };
+            case 'region_blocked':
+                return { dotCls: 'is-warn', label: '地区受限', chipCls: 'sc-chip-warning' };
+            case 'error':
+                return { dotCls: 'is-danger', label: '异常', chipCls: 'sc-chip-danger' };
+            default:
+                return { dotCls: 'is-unknown', label: '未验证', chipCls: 'sc-chip-neutral' };
+        }
+    }
+
+    function isRHSelectionDirty() {
+        const savedKeys = new Set(state.rhProviders.filter(p => p && p.enabled).map(p => p.provider_key));
+        if (savedKeys.size !== state.rhDraftSelectedKeys.size) return true;
+        for (const k of state.rhDraftSelectedKeys) {
+            if (!savedKeys.has(k)) return true;
+        }
+        return false;
+    }
+
+    function syncRHSelectionUI() {
+        const total = state.rhProviders.length;
+        let selected = 0;
+        let usable = 0;
+        state.rhProviders.forEach(p => {
+            if (state.rhDraftSelectedKeys.has(p.provider_key)) selected++;
+            const st = getRHProviderEffectiveStatus(p).status;
+            if (st === 'ok' || st === 'already_checked') usable++;
+        });
+        const countEl = byId('sc-rh-selected-count');
+        if (countEl) {
+            countEl.textContent = '已选 ' + selected + ' / ' + total + ' 站 · 可用 ' + usable + ' 站';
+        }
+        const unsavedEl = byId('sc-rh-unsaved-badge');
+        if (unsavedEl) {
+            unsavedEl.classList.toggle('hidden', !isRHSelectionDirty());
+        }
+        if (global.document && typeof global.document.querySelectorAll === 'function') {
+            global.document.querySelectorAll('[data-sc-rh-chip]').forEach(pill => {
+                const key = pill.getAttribute('data-sc-rh-chip') || '';
+                pill.classList.toggle('is-checked', state.rhDraftSelectedKeys.has(key));
+            });
+        }
+    }
+
     function renderRHProviderChips() {
         const box = byId('sc-rh-search-provider-chips');
+        if (box) {
+            if (!state.rhProviders.length) {
+                box.innerHTML = '';
+            } else {
+                box.innerHTML = state.rhProviders.map(p => {
+                    const checked = state.rhDraftSelectedKeys.has(p.provider_key);
+                    const eff = getRHProviderEffectiveStatus(p);
+                    const sm = rhChipStatusMeta(eff.status);
+                    const titleAttr = eff.message ? (' title="' + escapeHTML(eff.message) + '"') : '';
+                    return '<span class="sc-rh-chip-pill' + (checked ? ' is-checked' : '') + '" data-sc-rh-chip="' + escapeHTML(p.provider_key) + '">'
+                        + '<label class="sc-rh-chip-check">'
+                        + '<input type="checkbox" data-sc-rh-search-provider="' + escapeHTML(p.provider_key) + '" ' + (checked ? 'checked' : '') + '>'
+                        + '<span class="sc-rh-chip-name">' + escapeHTML(p.display_name || p.provider_key) + '</span>'
+                        + '<span class="sc-rh-chip-state ' + sm.dotCls + '"' + titleAttr + '>'
+                        + '<span class="sc-rh-chip-dot ' + sm.dotCls + '" aria-hidden="true"></span>'
+                        + '<span>' + escapeHTML(sm.label) + '</span>'
+                        + '</span>'
+                        + '</label>'
+                        + '<button type="button" class="sc-rh-chip-ping" data-sc-rh-chip-ping="' + escapeHTML(p.provider_key) + '" title="验证 ' + escapeHTML(p.display_name || p.provider_key) + ' 连通性">验</button>'
+                        + '</span>';
+                }).join('');
+            }
+        }
+        syncRHSelectionUI();
+    }
+
+    function renderRHVerifySummary() {
+        const box = byId('sc-rh-verify-summary');
         if (!box) return;
-        if (!state.rhProviders.length) {
+        const keys = state.rhProviders
+            .map(p => p.provider_key)
+            .filter(k => Object.prototype.hasOwnProperty.call(state.rhVerifyResults, k));
+        Object.keys(state.rhVerifyResults).forEach(k => {
+            if (keys.indexOf(k) === -1) keys.push(k);
+        });
+        if (keys.length === 0) {
+            box.classList.add('hidden');
             box.innerHTML = '';
             return;
         }
-        box.innerHTML = state.rhProviders.map(p => (
-            '<label class="sc-site-chip-check">'
-            + '<input type="checkbox" data-sc-rh-search-provider="' + escapeHTML(p.provider_key) + '" ' + (p.enabled ? 'checked' : '') + '> '
-            + '<span>' + escapeHTML(p.display_name || p.provider_key) + '</span>'
-            + '</label>'
-        )).join('');
+        let okCount = 0;
+        let failCount = 0;
+        const cardsHTML = keys.map(key => {
+            const v = state.rhVerifyResults[key];
+            const prov = state.rhProviders.find(p => p.provider_key === key);
+            const name = (prov && prov.display_name) || key;
+            const sm = rhChipStatusMeta(v.status);
+            if (v.ok || v.status === 'ok' || v.status === 'already_checked') okCount++;
+            else failCount++;
+            const needsConfig = v.status === 'auth_required' || v.status === 'blocked';
+            return '<div class="sc-rh-verify-item">'
+                + '<div class="sc-rh-verify-item-head">'
+                + '<span class="sc-rh-verify-name" title="' + escapeHTML(name) + '">' + escapeHTML(name) + '</span>'
+                + '<span class="sc-rh-verify-badges">'
+                + '<span class="sc-chip ' + sm.chipCls + '">' + escapeHTML(sm.label) + '</span>'
+                + (v.latency_ms > 0 ? '<span class="sc-rh-verify-latency">' + escapeHTML(v.latency_ms) + ' ms</span>' : '')
+                + '</span>'
+                + '</div>'
+                + (v.message ? '<div class="sc-rh-verify-msg">' + escapeHTML(v.message) + '</div>' : '')
+                + (needsConfig ? '<div class="sc-rh-verify-foot"><button type="button" class="sc-mini-btn sc-rh-verify-cfg-btn" data-sc-rh-action="config" data-sc-rh-key="' + escapeHTML(key) + '">去配置</button></div>' : '')
+                + '</div>';
+        }).join('');
+        box.classList.remove('hidden');
+        box.innerHTML = '<div class="sc-rh-verify-head">'
+            + '<span>站点连通性实测结果</span>'
+            + '<span class="sc-rh-verify-badges">'
+            + '<span class="sc-chip sc-chip-success">可用 ' + okCount + '</span>'
+            + '<span class="sc-chip ' + (failCount > 0 ? 'sc-chip-danger' : 'sc-chip-neutral') + '">不可用 ' + failCount + '</span>'
+            + '</span>'
+            + '</div>'
+            + '<div class="sc-rh-verify-grid">' + cardsHTML + '</div>';
+    }
+
+    async function verifySelectedRHProviders(keysOptional) {
+        let targetKeys = [];
+        if (Array.isArray(keysOptional) && keysOptional.length > 0) {
+            targetKeys = keysOptional.map(k => String(k || '').trim()).filter(Boolean);
+        } else if (state.rhDraftSelectedKeys.size > 0) {
+            targetKeys = state.rhProviders
+                .map(p => p.provider_key)
+                .filter(k => state.rhDraftSelectedKeys.has(k));
+        } else {
+            targetKeys = state.rhProviders.map(p => p.provider_key);
+        }
+        if (targetKeys.length === 0) return [];
+
+        const btn = byId('sc-btn-rh-verify-selected');
+        const btnLabel = btn && typeof btn.querySelector === 'function' ? btn.querySelector('span') : null;
+        if (btn) btn.disabled = true;
+        if (btnLabel) btnLabel.textContent = '验证中 0/' + targetKeys.length + '...';
+
+        const concurrency = Math.min(3, targetKeys.length);
+        let cursor = 0;
+        let completed = 0;
+        const results = new Array(targetKeys.length);
+
+        async function runWorker() {
+            while (cursor < targetKeys.length) {
+                const idx = cursor++;
+                const key = targetKeys[idx];
+                const started = Date.now();
+                try {
+                    const res = await apiFetch('/providers/' + encodeURIComponent(key) + '/ping', { method: 'POST' });
+                    const d = res.data || {};
+                    const ok = Boolean(d.ok) || d.status === 'ok';
+                    const status = d.status || (ok ? 'ok' : 'error');
+                    const rec = {
+                        provider_key: key,
+                        ok,
+                        status,
+                        message: d.message || (ok ? '连通正常' : '连通失败'),
+                        latency_ms: Number(d.latency_ms != null ? d.latency_ms : (Date.now() - started)),
+                        checkedAt: Date.now(),
+                    };
+                    state.rhVerifyResults[key] = rec;
+                    results[idx] = rec;
+                } catch (err) {
+                    const rec = {
+                        provider_key: key,
+                        ok: false,
+                        status: 'error',
+                        message: (err && err.message) || '验证请求失败',
+                        latency_ms: Date.now() - started,
+                        checkedAt: Date.now(),
+                    };
+                    state.rhVerifyResults[key] = rec;
+                    results[idx] = rec;
+                }
+                completed++;
+                if (btnLabel) btnLabel.textContent = '验证中 ' + completed + '/' + targetKeys.length + '...';
+            }
+        }
+
+        try {
+            await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
+            await loadRHProviders({ preserveSelection: true });
+            renderRHVerifySummary();
+            const okCount = results.filter(r => r && (r.ok || r.status === 'ok' || r.status === 'already_checked')).length;
+            const failCount = results.length - okCount;
+            notify(
+                failCount === 0 ? 'success' : 'warning',
+                '验证完成',
+                '验证完成：可用 ' + okCount + ' / 不可用 ' + failCount
+            );
+            return results;
+        } finally {
+            if (btn) btn.disabled = false;
+            if (btnLabel) btnLabel.textContent = '验证选中站点';
+        }
+    }
+
+    async function saveRHProviderSelection() {
+        const btn = byId('sc-btn-rh-save-selection');
+        if (btn) btn.disabled = true;
+        try {
+            const items = state.rhProviders.map(p => ({
+                key: p.provider_key,
+                enabled: state.rhDraftSelectedKeys.has(p.provider_key),
+            }));
+            await apiFetch('/sources', { method: 'PUT', body: { items } });
+            saveRHPrefs();
+            await loadRHProviders();
+            const enabledProviders = state.rhProviders.filter(p => p && p.enabled);
+            const enabledCount = enabledProviders.length;
+            const totalCount = state.rhProviders.length;
+            const riskyEnabled = enabledProviders.filter(p => {
+                const st = getRHProviderEffectiveStatus(p).status;
+                return st === 'blocked' || st === 'auth_required' || st === 'error';
+            });
+            let msg = '已保存资源站勾选（启用 ' + enabledCount + ' / ' + totalCount + ' 站）';
+            if (riskyEnabled.length > 0) {
+                msg += '；注意：其中 ' + riskyEnabled.length + ' 个已启用站点当前存在拦截/需配置或异常状态';
+            }
+            notify('success', '保存成功', msg);
+            return true;
+        } catch (err) {
+            notify('error', '保存勾选失败', err.message);
+            return false;
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    function applyRHSelectionPreset(preset) {
+        if (preset === 'all') {
+            state.rhDraftSelectedKeys = new Set(state.rhProviders.map(p => p.provider_key));
+        } else if (preset === 'clear') {
+            state.rhDraftSelectedKeys = new Set();
+        } else if (preset === 'usable') {
+            const usableKeys = state.rhProviders
+                .filter(p => {
+                    const st = getRHProviderEffectiveStatus(p).status;
+                    return st === 'ok' || st === 'already_checked';
+                })
+                .map(p => p.provider_key);
+            if (usableKeys.length === 0) {
+                notify('warning', '尚无可用资源站', '尚无已验证可用的资源站，请先点击「验证选中站点」检测连通性');
+                return false;
+            }
+            state.rhDraftSelectedKeys = new Set(usableKeys);
+        } else {
+            return false;
+        }
+        renderRHProviderChips();
+        return true;
     }
 
     function openRHProviderModal(prov) {
@@ -4192,6 +5109,15 @@
     async function init() {
         bindEvents();
         setViewMode(state.viewMode, false);
+        let savedTab = '';
+        try {
+            if (global.sessionStorage && typeof global.sessionStorage.getItem === 'function') {
+                savedTab = String(global.sessionStorage.getItem(ACTIVE_TAB_STORAGE_KEY) || '').trim();
+            }
+        } catch (_) {}
+        if (savedTab && VALID_TABS.has(savedTab) && savedTab !== 'contents') {
+            switchTab(savedTab);
+        }
         await Promise.all([loadTemplates(), loadAutoRunner()]);
         await loadContents();
     }
@@ -4241,6 +5167,14 @@
         syncPTSiteSelectionUI,
         applyPTSitePreset,
         selectOnlyPTSite,
+        sanitizePTCandidateForStorage,
+        savePTLastSearchState,
+        restorePTLastSearchState,
+        clearSavedPTSearch,
+        formatEpisodeRanges,
+        resolvePTMissingContext,
+        extractPTEpisodeRange,
+        evaluatePTCandidateMissing,
         extractPTSite,
         extractPTSeason,
         extractPTPromotion,
@@ -4255,6 +5189,7 @@
         clearPTMPDimension,
         setPTMPMatchedOnly,
         setPTMPFreeOnly,
+        setPTMPMissingOnly,
         setPTMPKeyword,
         setPTMPSort,
         removePTMPActiveTag,
@@ -4270,6 +5205,16 @@
         syncPTSnapshot,
         loadProvidersTab,
         loadRHProviders,
+        loadRHPrefs,
+        saveRHPrefs,
+        getRHProviderEffectiveStatus,
+        isRHSelectionDirty,
+        syncRHSelectionUI,
+        renderRHProviderChips,
+        renderRHVerifySummary,
+        verifySelectedRHProviders,
+        saveRHProviderSelection,
+        applyRHSelectionPreset,
         openRHProviderModal,
         saveRHProviderFromModal,
         saveSourceSettings,
