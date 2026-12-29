@@ -416,7 +416,8 @@
 
     // ==================== Tab 1: Content Subscriptions ====================
 
-    async function loadContents() {
+    async function loadContents(options) {
+        const opts = options && typeof options === 'object' ? options : {};
         const q = byId('sc-filter-q') ? byId('sc-filter-q').value.trim() : '';
         const mt = byId('sc-filter-media-type') ? byId('sc-filter-media-type').value : '';
         const status = byId('sc-filter-status') ? byId('sc-filter-status').value : '';
@@ -438,8 +439,26 @@
             syncKPIActiveState();
             renderContents();
             populatePTSearchSubscriptions();
+            if (opts.notifySuccess) {
+                notify('success', '订阅列表已刷新', '当前共 ' + state.total + ' 条订阅');
+            }
+            return true;
         } catch (err) {
             notify('error', '加载订阅失败', err.message);
+            return false;
+        }
+    }
+
+    async function refreshContentsFromButton() {
+        const btn = byId('sc-btn-refresh-contents');
+        const icon = btn && typeof btn.querySelector === 'function' ? btn.querySelector('i') : null;
+        if (btn) btn.disabled = true;
+        if (icon && icon.classList) icon.classList.add('fa-spin');
+        try {
+            await loadContents({ notifySuccess: true });
+        } finally {
+            if (btn) btn.disabled = false;
+            if (icon && icon.classList) icon.classList.remove('fa-spin');
         }
     }
 
@@ -499,7 +518,7 @@
         const grid = byId('sc-contents-grid');
         if (!grid) return;
         if (state.contents.length === 0) {
-            grid.innerHTML = '<div class="sc-poster-empty sc-muted">暂无匹配的订阅记录，点击右上角「添加订阅」开始追更</div>';
+            grid.innerHTML = '<div class="sc-poster-empty sc-muted">暂无匹配的订阅记录，可前往「规则与导入」点击「添加订阅」开始追更</div>';
             return;
         }
         grid.innerHTML = state.contents.map((item, idx) => {
@@ -580,7 +599,7 @@
             pageInfo.textContent = '共 ' + state.total + ' 条 · 第 ' + state.page + ' / ' + totalPages + ' 页';
         }
         if (state.contents.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="6" class="text-center py-10 sc-muted">暂无匹配的订阅记录，点击右上角「添加订阅」开始追更</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="6" class="text-center py-10 sc-muted">暂无匹配的订阅记录，可前往「规则与导入」点击「添加订阅」开始追更</td></tr>';
             syncBatchBar();
             return;
         }
@@ -1047,28 +1066,30 @@
         const mediaMap = { all: '全部', tv: '剧集', movie: '电影' };
         container.innerHTML = state.templates.map(tpl => {
             const cfg = tpl.rule_config || {};
-            const resTags = (cfg.resolutions || []).map(r => '<span class="sc-chip sc-chip-neutral">' + escapeHTML(r) + '</span>').join(' ');
+            const resTags = (cfg.resolutions || []).map(r => '<span class="sc-chip sc-chip-indigo">' + escapeHTML(r) + '</span>').join(' ');
             const isoOn = cfg.allow_single_iso !== false;
             const discOn = cfg.block_disc_fragments !== false;
             const mediaLabel = mediaMap[tpl.media_type] || tpl.media_type || '全部';
             const desc = String(tpl.description || '').trim();
-            return '<div class="sc-tpl-card">'
+            return '<div class="sc-tpl-card sc-tpl-item' + (tpl.is_default ? ' is-default' : '') + '">'
                 + '<div class="sc-tpl-card-head">'
                 + '<div class="sc-tpl-card-title">' + escapeHTML(tpl.name) + '</div>'
                 + '<div class="sc-tpl-card-badges">'
-                + (tpl.is_default ? '<span class="sc-chip sc-chip-primary">默认</span>' : '')
+                + (tpl.is_default ? '<span class="sc-chip sc-chip-indigo">默认</span>' : '')
                 + '<span class="sc-chip sc-chip-neutral">' + escapeHTML(mediaLabel) + '</span>'
                 + '</div>'
                 + '</div>'
                 + (desc ? '<p class="sc-tpl-card-desc">' + escapeHTML(desc) + '</p>' : '')
                 + '<div class="sc-tpl-card-tags">'
-                + (isoOn ? '<span class="sc-chip sc-chip-success">放行单文件 ISO</span>' : '<span class="sc-chip sc-chip-warning">禁止 ISO</span>')
-                + (discOn ? '<span class="sc-chip sc-chip-success">防原盘目录碎片</span>' : '')
+                + (isoOn
+                    ? '<span class="sc-chip sc-chip-success"><i class="fa-solid fa-circle-check text-[10px]" aria-hidden="true"></i>放行单文件 ISO</span>'
+                    : '<span class="sc-chip sc-chip-warning">禁止 ISO</span>')
+                + (discOn ? '<span class="sc-chip sc-chip-success"><i class="fa-solid fa-circle-check text-[10px]" aria-hidden="true"></i>防原盘目录碎片</span>' : '')
                 + resTags + '</div>'
                 + '<div class="sc-tpl-card-foot">'
-                + '<button type="button" class="ra-act-btn ra-act-btn--violet" data-sc-tpl-action="sandbox" data-sc-id="' + escapeHTML(tpl.id) + '">沙盒试跑</button>'
-                + '<button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-tpl-action="edit" data-sc-id="' + escapeHTML(tpl.id) + '">编辑</button>'
-                + '<button type="button" class="ra-act-btn ra-act-btn--rose" data-action-tone="danger" data-sc-tpl-action="delete" data-sc-id="' + escapeHTML(tpl.id) + '">删除</button>'
+                + '<button type="button" class="ra-act-btn ra-act-btn--violet sc-tpl-act-pill" data-sc-tpl-action="sandbox" data-sc-id="' + escapeHTML(tpl.id) + '"><i class="fa-solid fa-flask text-[10px]"></i><span>沙盒试跑</span></button>'
+                + '<button type="button" class="ra-act-btn ra-act-btn--slate sc-tpl-act-pill" data-sc-tpl-action="edit" data-sc-id="' + escapeHTML(tpl.id) + '">编辑</button>'
+                + '<button type="button" class="ra-act-btn ra-act-btn--rose sc-tpl-act-pill" data-action-tone="danger" data-sc-tpl-action="delete" data-sc-id="' + escapeHTML(tpl.id) + '">删除</button>'
                 + '</div></div>';
         }).join('');
     }
@@ -1209,16 +1230,25 @@
         const grid = byId('sc-pop-sources-grid');
         if (!grid) return;
         const sources = cfg.sources || {};
+        const groupBadgeClass = group => {
+            if (group === 'TMDB') return 'sc-brand-pill sc-brand-pill--tmdb';
+            if (group === '豆瓣') return 'sc-brand-pill sc-brand-pill--douban';
+            if (group === 'Bangumi') return 'sc-brand-pill sc-brand-pill--bangumi';
+            return 'sc-chip sc-chip-neutral';
+        };
         grid.innerHTML = POPULAR_SOURCES_META.map(meta => {
             const sc = sources[meta.key] || { enabled: false, min_rating: 7.0, min_year: 2020, max_items: 10 };
-            return '<div class="sc-surface-tonal p-3 space-y-2" data-sc-source-card="' + escapeHTML(meta.key) + '">'
-                + '<label class="flex items-center justify-between gap-2 cursor-pointer">'
-                + '<span class="text-[13px] font-bold">' + escapeHTML(meta.label) + ' <span class="sc-chip sc-chip-neutral ml-1">' + escapeHTML(meta.group) + '</span></span>'
+            return '<div class="sc-source-card" data-sc-source-card="' + escapeHTML(meta.key) + '">'
+                + '<label class="sc-source-card-head">'
+                + '<span class="sc-source-card-title-wrap">'
+                + '<span class="' + groupBadgeClass(meta.group) + '">' + escapeHTML(meta.group) + '</span>'
+                + '<span class="sc-source-card-name">' + escapeHTML(meta.label) + '</span>'
+                + '</span>'
                 + '<input type="checkbox" data-sc-src-field="enabled" ' + (sc.enabled ? 'checked' : '') + '></label>'
-                + '<div class="grid grid-cols-3 gap-2">'
-                + '<div><label class="block text-[10px] sc-muted mb-1">最低评分</label><input type="number" step="0.1" min="0" max="10" data-sc-src-field="min_rating" class="sc-input sc-input--sm" value="' + escapeHTML(sc.min_rating || 0) + '"></div>'
-                + '<div><label class="block text-[10px] sc-muted mb-1">最早年份</label><input type="number" min="0" max="2100" data-sc-src-field="min_year" class="sc-input sc-input--sm" value="' + escapeHTML(sc.min_year || 0) + '"></div>'
-                + '<div><label class="block text-[10px] sc-muted mb-1">最大抓取</label><input type="number" min="1" max="50" data-sc-src-field="max_items" class="sc-input sc-input--sm" value="' + escapeHTML(sc.max_items || 10) + '"></div>'
+                + '<div class="sc-source-metrics">'
+                + '<div class="sc-source-metric-cell"><label class="sc-source-metric-label">最低评分</label><input type="number" step="0.1" min="0" max="10" data-sc-src-field="min_rating" class="sc-input sc-input--sm sc-source-metric-input" value="' + escapeHTML(sc.min_rating || 0) + '"></div>'
+                + '<div class="sc-source-metric-cell"><label class="sc-source-metric-label">最早年份</label><input type="number" min="0" max="2100" data-sc-src-field="min_year" class="sc-input sc-input--sm sc-source-metric-input" value="' + escapeHTML(sc.min_year || 0) + '"></div>'
+                + '<div class="sc-source-metric-cell"><label class="sc-source-metric-label">最大抓取</label><input type="number" min="1" max="50" data-sc-src-field="max_items" class="sc-input sc-input--sm sc-source-metric-input" value="' + escapeHTML(sc.max_items || 10) + '"></div>'
                 + '</div></div>';
         }).join('');
     }
@@ -1804,7 +1834,7 @@
         });
 
         const onClick = (id, fn) => { const el = byId(id); if (el) el.addEventListener('click', fn); };
-        onClick('sc-btn-refresh-contents', loadContents);
+        onClick('sc-btn-refresh-contents', refreshContentsFromButton);
         onClick('sc-btn-add-content', () => openContentModal(null));
         onClick('sc-btn-save-content', saveContentFromModal);
         onClick('sc-btn-modal-delete-content', () => {
@@ -2154,25 +2184,27 @@
                     ? '<span class="sc-chip sc-chip-danger" title="' + escapeHTML(site.last_rss_error || '') + '">失败</span><div class="text-[11px] sc-danger-text mt-1 sc-truncate-220">' + escapeHTML(site.last_rss_error || '') + '</div>'
                     : '<span class="sc-chip sc-chip-neutral">未运行</span>');
             return '<tr>'
-                + '<td><div class="font-black">' + escapeHTML(site.name) + '</div>'
-                + '<div class="text-[11px] sc-muted font-mono">' + escapeHTML(site.domain) + ' · ' + escapeHTML(site.adapter_type) + '</div></td>'
+                + '<td><div class="font-extrabold text-[13px]">' + escapeHTML(site.name) + '</div>'
+                + '<div class="text-[11px] sc-muted font-mono mt-0.5">' + escapeHTML(site.domain) + ' · ' + escapeHTML(site.adapter_type) + '</div></td>'
                 + '<td><div class="flex flex-wrap gap-1">' + credBadges + '</div>'
                 + (site.rss_url_masked ? '<div class="text-[11px] sc-muted font-mono sc-truncate-260 mt-1">' + escapeHTML(site.rss_url_masked) + '</div>' : '')
                 + '</td>'
-                + '<td><div class="flex flex-wrap gap-1">'
-                + (site.enabled ? '<span class="sc-chip sc-chip-success">已启用</span>' : '<span class="sc-chip sc-chip-neutral">已停用</span>')
+                + '<td><div class="flex flex-wrap items-center gap-1">'
+                + (site.enabled
+                    ? '<span class="sc-chip sc-chip-success sc-status-pill"><span class="sc-status-dot is-on" aria-hidden="true"></span>已启用</span>'
+                    : '<span class="sc-chip sc-chip-neutral sc-status-pill"><span class="sc-status-dot is-off" aria-hidden="true"></span>已停用</span>')
                 + (site.rss_enabled ? '<span class="sc-chip sc-chip-neutral">RSS</span>' : '')
                 + (site.search_enabled ? '<span class="sc-chip sc-chip-neutral">搜索</span>' : '')
                 + (site.proxy_enabled ? '<span class="sc-chip sc-chip-warning">代理</span>' : '')
                 + '<span class="sc-chip sc-chip-neutral">P' + escapeHTML(site.priority || 100) + '</span>'
                 + '</div></td>'
                 + '<td>' + rssStatus + '</td>'
-                + '<td class="text-right"><div class="inline-flex flex-wrap justify-end gap-1.5">'
-                + (site.enabled && site.search_enabled ? '<button type="button" class="ra-act-btn ra-act-btn--blue" data-sc-pt-site-action="search-site" data-sc-id="' + escapeHTML(site.id) + '">搜资源</button>' : '')
-                + '<button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-pt-site-action="test" data-sc-id="' + escapeHTML(site.id) + '">测试</button>'
-                + '<button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-pt-site-action="edit" data-sc-id="' + escapeHTML(site.id) + '">编辑</button>'
-                + '<button type="button" class="ra-act-btn ra-act-btn--violet" data-sc-pt-site-action="toggle" data-sc-id="' + escapeHTML(site.id) + '">' + (site.enabled ? '停用' : '启用') + '</button>'
-                + '<button type="button" class="ra-act-btn ra-act-btn--rose" data-action-tone="danger" data-sc-pt-site-action="delete" data-sc-id="' + escapeHTML(site.id) + '">删除</button>'
+                + '<td class="text-right"><div class="sc-pt-site-actions">'
+                + (site.enabled && site.search_enabled ? '<button type="button" class="ra-act-btn ra-act-btn--blue sc-site-act-pill" data-sc-pt-site-action="search-site" data-sc-id="' + escapeHTML(site.id) + '">搜资源</button>' : '')
+                + '<button type="button" class="ra-act-btn ra-act-btn--slate sc-site-act-pill" data-sc-pt-site-action="test" data-sc-id="' + escapeHTML(site.id) + '">测试</button>'
+                + '<button type="button" class="ra-act-btn ra-act-btn--slate sc-site-act-pill" data-sc-pt-site-action="edit" data-sc-id="' + escapeHTML(site.id) + '">编辑</button>'
+                + '<button type="button" class="ra-act-btn ra-act-btn--violet sc-site-act-pill" data-sc-pt-site-action="toggle" data-sc-id="' + escapeHTML(site.id) + '">' + (site.enabled ? '停用' : '启用') + '</button>'
+                + '<button type="button" class="ra-act-btn ra-act-btn--rose sc-site-act-pill" data-action-tone="danger" data-sc-pt-site-action="delete" data-sc-id="' + escapeHTML(site.id) + '">删除</button>'
                 + '</div></td>'
                 + '</tr>';
         }).join('');
@@ -3571,6 +3603,43 @@
         }
     }
 
+    function rhProviderMonogram(p, idx) {
+        const key = String((p && p.provider_key) || '').toLowerCase();
+        const toneClasses = [
+            'sc-rh-monogram--0',
+            'sc-rh-monogram--1',
+            'sc-rh-monogram--2',
+            'sc-rh-monogram--3',
+            'sc-rh-monogram--4',
+            'sc-rh-monogram--5',
+            'sc-rh-monogram--6',
+            'sc-rh-monogram--7',
+            'sc-rh-monogram--8',
+        ];
+        const presets = {
+            mikan: { label: 'MK', tone: 0 },
+            guanying: { label: 'GY', tone: 1 },
+            wn4k: { label: '4K', tone: 2 },
+            framehdr: { label: 'FH', tone: 3 },
+            quanyibao: { label: 'QY', tone: 4 },
+            juying: { label: 'JY', tone: 5 },
+            sidhub: { label: 'SH', tone: 6 },
+            gimy: { label: 'GM', tone: 7 },
+            dian115: { label: 'D1', tone: 8 },
+        };
+        if (presets[key]) {
+            return { label: presets[key].label, toneClass: toneClasses[presets[key].tone] };
+        }
+        const fallback = (key || String((p && p.display_name) || 'RH')).replace(/[^A-Za-z0-9\u4e00-\u9fa5]/g, '').slice(0, 2).toUpperCase() || 'RH';
+        return { label: fallback, toneClass: toneClasses[(idx || 0) % toneClasses.length] };
+    }
+
+    function formatProviderHost(rawURL) {
+        const s = String(rawURL || '').trim();
+        if (!s) return '-';
+        return s.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+    }
+
     function renderRHProviders() {
         const grid = byId('sc-rh-providers-grid');
         if (!grid) return;
@@ -3578,40 +3647,44 @@
             grid.innerHTML = '<div class="col-span-full py-8 text-center sc-muted">暂无资源站配置</div>';
             return;
         }
-        grid.innerHTML = state.rhProviders.map(p => {
+        grid.innerHTML = state.rhProviders.map((p, idx) => {
             const caps = p.capabilities || {};
+            const mono = rhProviderMonogram(p, idx);
             const creds = [];
             if (p.has_cookie) creds.push('Cookie ' + escapeHTML(p.cookie_masked || '****'));
             if (p.has_password) creds.push('密码已配');
             if (p.has_api_id || p.has_api_key) creds.push('Dev API 已配');
             if (p.has_app_token) creds.push('Token 已配');
             const credHTML = creds.length
-                ? creds.map(c => '<span class="sc-chip sc-chip-neutral">' + c + '</span>').join(' ')
-                : '<span class="text-[11px] sc-muted">未配置私有凭据</span>';
+                ? creds.map(c => '<span class="sc-chip sc-chip-indigo">' + c + '</span>').join(' ')
+                : '<span class="sc-chip sc-chip-neutral">未配置凭据</span>';
             const checkinBtn = caps.checkin
-                ? '<button type="button" class="ra-act-btn ra-act-btn--emerald" data-sc-rh-action="checkin" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-calendar-check"></i><span>签到</span></button>'
+                ? '<button type="button" class="ra-act-btn ra-act-btn--emerald sc-rh-act-pill" data-sc-rh-action="checkin" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-calendar-check"></i><span>签到</span></button>'
                 : '';
             return '<div class="sc-rh-provider-card ' + (p.enabled ? 'is-enabled' : '') + '">'
-                + '<div class="space-y-2">'
-                + '<div class="flex items-start justify-between gap-2">'
-                + '<div class="min-w-0">'
-                + '<div class="font-extrabold text-[14px] truncate">' + escapeHTML(p.display_name || p.provider_key) + '</div>'
-                + '<div class="text-[11px] font-mono sc-muted truncate">' + escapeHTML(p.base_url || '-') + '</div>'
+                + '<div class="space-y-2.5">'
+                + '<div class="sc-rh-card-head">'
+                + '<span class="sc-rh-monogram ' + escapeHTML(mono.toneClass) + '" aria-hidden="true">' + escapeHTML(mono.label) + '</span>'
+                + '<div class="sc-rh-card-meta">'
+                + '<div class="sc-rh-card-title" title="' + escapeHTML(p.display_name || p.provider_key) + '">' + escapeHTML(p.display_name || p.provider_key) + '</div>'
+                + '<div class="sc-rh-card-domain font-mono" title="' + escapeHTML(p.base_url || '-') + '">' + escapeHTML(formatProviderHost(p.base_url)) + '</div>'
                 + '</div>'
-                + '<button type="button" class="ra-act-btn ' + (p.enabled ? 'ra-act-btn--solid-blue' : 'ra-act-btn--slate') + ' shrink-0" data-sc-rh-action="toggle" data-sc-rh-key="' + escapeHTML(p.provider_key) + '">'
-                + (p.enabled ? '已启用' : '已停用') + '</button>'
+                + '<button type="button" class="sc-rh-status-toggle ' + (p.enabled ? 'is-on' : 'is-off') + '" data-sc-rh-action="toggle" data-sc-rh-key="' + escapeHTML(p.provider_key) + '">'
+                + '<span class="sc-status-dot ' + (p.enabled ? 'is-on' : 'is-off') + '" aria-hidden="true"></span>'
+                + '<span>' + (p.enabled ? '已启用' : '已停用') + '</span></button>'
                 + '</div>'
-                + '<div class="flex flex-wrap items-center gap-1.5">'
+                + '<div class="sc-rh-card-chips">'
                 + renderRHStatusBadge(p.last_status)
-                + (p.max_credit > 0 ? '<span class="sc-chip sc-chip-primary">上限 ' + escapeHTML(p.max_credit) + ' 积分</span>' : '')
                 + (caps.requires_tmdb ? '<span class="sc-chip sc-chip-neutral">TMDB索引</span>' : '')
+                + (caps.checkin ? '<span class="sc-chip sc-chip-success">支持签到</span>' : '')
+                + (p.max_credit > 0 ? '<span class="sc-chip sc-chip-primary">上限 ' + escapeHTML(p.max_credit) + ' 积分</span>' : '')
+                + credHTML
                 + '</div>'
-                + '<div class="flex flex-wrap gap-1">' + credHTML + '</div>'
                 + (p.last_error ? '<div class="text-[11px] sc-danger-text line-clamp-2" title="' + escapeHTML(p.last_error) + '">' + escapeHTML(p.last_error) + '</div>' : '')
                 + '</div>'
-                + '<div class="flex flex-wrap items-center gap-1.5 pt-2 sc-divider-top">'
-                + '<button type="button" class="ra-act-btn ra-act-btn--violet" data-sc-rh-action="config" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-sliders"></i><span>配置</span></button>'
-                + '<button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-rh-action="ping" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-plug"></i><span>测试连通</span></button>'
+                + '<div class="sc-rh-card-actions">'
+                + '<button type="button" class="ra-act-btn ra-act-btn--violet sc-rh-act-pill" data-sc-rh-action="config" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-sliders"></i><span>配置</span></button>'
+                + '<button type="button" class="ra-act-btn ra-act-btn--slate sc-rh-act-pill" data-sc-rh-action="ping" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-plug"></i><span>测试连通</span></button>'
                 + checkinBtn
                 + '</div>'
                 + '</div>';
@@ -4030,6 +4103,7 @@
         switchPTMPMode,
         loadTemplates,
         loadContents,
+        refreshContentsFromButton,
         openContentModal,
         saveContentFromModal,
         deleteContentSubscription,

@@ -1944,3 +1944,218 @@ test('Poster wall grid fill & zero backdrop-filter regression: @container sc-wal
   }
   assert.doesNotMatch(css, /backdrop-filter\s*:\s*blur\(/i, 'subscriptions.css must have zero backdrop-filter blur');
 });
+
+test('Subscription Center action buttons moved to Tab 2 (规则与导入) and Tab 1 toolbar stays filter-only', async () => {
+  const tpl = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../static/css/subscriptions.css'), 'utf8');
+
+  const contentsStart = tpl.indexOf('id="sc-panel-contents"');
+  const templatesStart = tpl.indexOf('id="sc-panel-templates"');
+  const popularStart = tpl.indexOf('id="sc-panel-popular"');
+  assert.ok(contentsStart !== -1 && templatesStart > contentsStart && popularStart > templatesStart);
+
+  const contentsPanel = tpl.slice(contentsStart, templatesStart);
+  const templatesPanel = tpl.slice(templatesStart, popularStart);
+
+  const movedButtonIds = [
+    'sc-btn-refresh-contents',
+    'sc-btn-export-backup',
+    'sc-btn-open-import',
+    'sc-btn-add-content',
+  ];
+
+  // 1. Tab 1 (#sc-panel-contents) MUST NOT contain any of the 4 action buttons, while keeping filter & batch controls
+  for (const btnId of movedButtonIds) {
+    assert.equal(contentsPanel.includes(`id="${btnId}"`), false, `#sc-panel-contents must not contain #${btnId}`);
+  }
+  assert.match(contentsPanel, /class="sc-filter-grid"/);
+  assert.match(contentsPanel, /id="sc-filter-q"/);
+  assert.match(contentsPanel, /id="sc-filter-media-type"/);
+  assert.match(contentsPanel, /id="sc-filter-status"/);
+  assert.match(contentsPanel, /id="sc-filter-source"/);
+  assert.match(contentsPanel, /id="sc-batch-bar"/);
+
+  // 2. Tab 2 (#sc-panel-templates) MUST contain ALL 4 action buttons inside .sc-quick-actions-card strictly above .sc-split-shell
+  const splitShellIdx = templatesPanel.indexOf('class="sc-split-shell"');
+  const quickCardIdx = templatesPanel.indexOf('sc-quick-actions-card');
+  assert.ok(quickCardIdx !== -1 && splitShellIdx !== -1, 'Expected .sc-quick-actions-card and .sc-split-shell in #sc-panel-templates');
+  assert.ok(quickCardIdx < splitShellIdx, '.sc-quick-actions-card must appear strictly above .sc-split-shell');
+  const aboveSplit = templatesPanel.slice(0, splitShellIdx);
+  for (const btnId of movedButtonIds) {
+    assert.equal(aboveSplit.includes(`id="${btnId}"`), true, `#sc-panel-templates must contain #${btnId} above .sc-split-shell`);
+  }
+
+  // 3. CSS defines .sc-quick-actions-card without active backdrop-filter
+  const quickCardCss = css.match(/\.sc-quick-actions-card\s*\{([^}]*)\}/);
+  assert.ok(quickCardCss, '.sc-quick-actions-card CSS rule must exist');
+  assert.match(quickCardCss[1], /backdrop-filter\s*:\s*none/);
+  assert.match(quickCardCss[1], /-webkit-backdrop-filter\s*:\s*none/);
+
+  // 4. Empty state hints reference 「规则与导入」 and manual refresh button provides toast feedback while automatic loadContents stays quiet
+  const toasts = [];
+  const elements = {
+    'sc-root': makeElement('sc-root'),
+    'sc-contents-grid': makeElement('sc-contents-grid'),
+    'sc-contents-tbody': makeElement('sc-contents-tbody'),
+    'sc-contents-page-info': makeElement('sc-contents-page-info'),
+    'sc-contents-count-pill': makeElement('sc-contents-count-pill'),
+    'sc-batch-bar': makeElement('sc-batch-bar', { classes: ['hidden'] }),
+    'sc-batch-count': makeElement('sc-batch-count'),
+    'sc-btn-refresh-contents': makeElement('sc-btn-refresh-contents'),
+  };
+  const iconClasses = new Set();
+  elements['sc-btn-refresh-contents'].querySelector = sel => (sel === 'i' ? {
+    classList: {
+      add(c) { iconClasses.add(c); },
+      remove(c) { iconClasses.delete(c); },
+      contains(c) { return iconClasses.has(c); },
+    },
+  } : null);
+
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast(type, title, msg) { toasts.push({ type, title, msg }); },
+    document: {
+      readyState: 'complete',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    async fetch(url) {
+      if (url.includes('/contents?')) {
+        return {
+          ok: true,
+          json: async () => ({ status: 'success', data: { total: 0, stats: { total: 0, active: 0, movies: 0, tv_shows: 0 }, items: [] } }),
+        };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: [] }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  const sc = ctx.SubscriptionCenter;
+  assert.match(elements['sc-contents-grid'].innerHTML, /可前往「规则与导入」点击「添加订阅」开始追更/);
+  assert.match(elements['sc-contents-tbody'].innerHTML, /可前往「规则与导入」点击「添加订阅」开始追更/);
+
+  // Automatic loadContents() stays quiet (no success toast)
+  toasts.length = 0;
+  await sc.loadContents();
+  assert.equal(toasts.length, 0, 'automatic loadContents() must not emit a toast on success');
+
+  // Button-triggered refresh emits success toast and cleans up spin state
+  await sc.refreshContentsFromButton();
+  assert.equal(toasts.length, 1);
+  assert.equal(toasts[0].type, 'success');
+  assert.equal(toasts[0].title, '订阅列表已刷新');
+  assert.equal(elements['sc-btn-refresh-contents'].disabled, false);
+  assert.equal(iconClasses.has('fa-spin'), false);
+});
+
+test('Apple Bento Tabs 2-5 polish regression: header glow, lowered Bento breakpoints, pill toggle switches, PT capsule chips, and Tab 5 monograms', async () => {
+  const tpl = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../static/css/subscriptions.css'), 'utf8');
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+
+  // 1. Header ambient glow with pointer-events: none & zero backdrop-filter
+  const headerGlow = css.match(/\.sc-header::before\s*\{([^}]*)\}/);
+  assert.ok(headerGlow, '.sc-header::before ambient glow must exist');
+  assert.match(headerGlow[1], /pointer-events\s*:\s*none/);
+  assert.doesNotMatch(headerGlow[1], /backdrop-filter/);
+
+  // 2. Lowered container breakpoints for 1160px & 1440px zero-orphan Bento layouts
+  assert.match(css, /@container\s+sc-split\s*\(min-width:\s*820px\)/);
+  assert.match(css, /@container\s+sc-src\s*\(min-width:\s*780px\)/);
+  assert.match(css, /@container\s+sc-prov\s*\(min-width:\s*780px\)/);
+  assert.doesNotMatch(css, /@container\s+sc-prov\s*\(min-width:\s*1320px\)/, 'Tab 5 must stay 3x3 on wide desktop rather than 4+4+1 orphan');
+
+  // 3. Pill toggle switches on Tab 3 option cards & source cards (appearance: none over native checkbox)
+  assert.match(css, /\.sc-toggle-card\s+input\[type="checkbox"\][\s\S]*?appearance:\s*none/);
+  assert.match(css, /\.sc-source-card\s+input\[type="checkbox"\]\[data-sc-src-field="enabled"\]/);
+  assert.match(css, /\.sc-source-card:has\(input\[data-sc-src-field="enabled"\]:checked\)/);
+
+  // 4. Tab 4 Apple capsule site pills & single-row site action bar
+  const sitePillMatch = css.match(/\.sc-site-pill\s*\{([^}]*)\}/);
+  assert.ok(sitePillMatch, '.sc-site-pill rule must exist');
+  assert.match(sitePillMatch[1], /border-radius\s*:\s*9999px/);
+  assert.match(css, /\.sc-pt-site-actions\s*\{[^}]*flex-wrap\s*:\s*nowrap/);
+
+  // 5. Tab 5 subtitle fixed (no hardcoded "8 个资源站") and monogram squircle rendered
+  assert.doesNotMatch(tpl, /洁净室原生适配\s*8\s*个资源站/);
+  assert.match(tpl, /洁净室原生适配多源资源站/);
+
+  const elements = {
+    'sc-root': makeElement('sc-root'),
+    'sc-templates-count': makeElement('sc-templates-count'),
+    'sc-templates-list': makeElement('sc-templates-list'),
+    'sc-pop-sources-grid': makeElement('sc-pop-sources-grid'),
+    'sc-pt-sites-tbody': makeElement('sc-pt-sites-tbody'),
+    'sc-rh-providers-grid': makeElement('sc-rh-providers-grid'),
+  };
+  const rhCtx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast() {},
+    document: {
+      readyState: 'complete',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    async fetch(url) {
+      if (url.endsWith('/rule-templates')) {
+        return { ok: true, json: async () => ({ status: 'success', data: [{ id: 1, name: 'Default 4K', media_type: 'all', is_default: true, rule_config: { resolutions: ['2160p'], allow_single_iso: true, block_disc_fragments: true } }] }) };
+      }
+      if (url.endsWith('/popular/config')) {
+        return { ok: true, json: async () => ({ status: 'success', data: { enabled: false, sources: { tmdb_trending_movie: { enabled: true, min_rating: 7.5, min_year: 2022, max_items: 12 } } } }) };
+      }
+      if (url.endsWith('/popular/runs')) {
+        return { ok: true, json: async () => ({ status: 'success', data: [] }) };
+      }
+      if (url.endsWith('/pt/sites')) {
+        return { ok: true, json: async () => ({ status: 'success', data: [{ id: 1, name: 'M-Team', domain: 'm-team.cc', adapter_type: 'mteam_v2', enabled: true, search_enabled: true, rss_enabled: true, has_rss_url: true }] }) };
+      }
+      if (url.endsWith('/providers')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: [
+              { provider_key: 'mikan', display_name: '蜜柑计划', base_url: 'https://mikanani.me', enabled: true, capabilities: { search: true } },
+              { provider_key: 'dian115', display_name: '癫影 (Dian115)', base_url: 'https://m.dian115.com/', enabled: false, capabilities: { search: true, checkin: true } },
+            ],
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: { items: [], total: 0, stats: {} } }) };
+    },
+  };
+  rhCtx.window = rhCtx;
+  vm.runInNewContext(jsSource, rhCtx);
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  await rhCtx.SubscriptionCenter.loadPopularTab();
+  await rhCtx.SubscriptionCenter.loadPTSites();
+  await rhCtx.SubscriptionCenter.loadRHProviders();
+
+  assert.match(elements['sc-templates-list'].innerHTML, /sc-tpl-card sc-tpl-item is-default/);
+  assert.match(elements['sc-templates-list'].innerHTML, /sc-chip-indigo/);
+  assert.match(elements['sc-pop-sources-grid'].innerHTML, /sc-source-card/);
+  assert.match(elements['sc-pop-sources-grid'].innerHTML, /sc-brand-pill--tmdb/);
+  assert.match(elements['sc-pop-sources-grid'].innerHTML, /sc-brand-pill--douban/);
+  assert.match(elements['sc-pop-sources-grid'].innerHTML, /sc-brand-pill--bangumi/);
+  assert.match(elements['sc-pt-sites-tbody'].innerHTML, /sc-status-dot is-on/);
+  assert.match(elements['sc-pt-sites-tbody'].innerHTML, /sc-pt-site-actions/);
+  assert.match(elements['sc-rh-providers-grid'].innerHTML, /sc-rh-monogram sc-rh-monogram--0/);
+  assert.match(elements['sc-rh-providers-grid'].innerHTML, /sc-rh-monogram sc-rh-monogram--8/);
+  assert.match(elements['sc-rh-providers-grid'].innerHTML, /sc-rh-status-toggle is-on/);
+  assert.match(elements['sc-rh-providers-grid'].innerHTML, /sc-rh-card-actions/);
+});

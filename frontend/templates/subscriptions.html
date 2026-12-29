@@ -90,7 +90,7 @@
             </section>
         </div>
 
-        <!-- Sticky Filter & Action Toolbar -->
+        <!-- Sticky Filter Toolbar -->
         <div class="ra-toolbar sc-toolbar">
             <div class="sc-toolbar-main">
                 <div class="sc-filter-grid">
@@ -115,20 +115,6 @@
                         <option value="popular">榜单自动</option>
                         <option value="mp_import">MP 导入</option>
                     </select>
-                </div>
-                <div class="sc-toolbar-actions">
-                    <button type="button" id="sc-btn-refresh-contents" class="ra-head-btn ra-btn-sm">
-                        <i class="fa-solid fa-rotate text-xs"></i><span>刷新</span>
-                    </button>
-                    <button type="button" id="sc-btn-export-backup" class="ra-head-btn ra-btn-sm">
-                        <i class="fa-solid fa-download text-xs"></i><span>导出 JSON</span>
-                    </button>
-                    <button type="button" id="sc-btn-open-import" class="ra-head-btn ra-btn-sm">
-                        <i class="fa-solid fa-upload text-xs"></i><span>导入 JSON</span>
-                    </button>
-                    <button type="button" id="sc-btn-add-content" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
-                        <i class="fa-solid fa-plus text-xs"></i><span>添加订阅</span>
-                    </button>
                 </div>
             </div>
 
@@ -214,6 +200,31 @@
 
     <!-- ==================== TAB 2: 规则与导入 ==================== -->
     <section id="sc-panel-templates" class="hidden space-y-4">
+        <!-- Quick Actions & JSON Backup Card (Moved from 内容订阅) -->
+        <div class="apple-card sc-card sc-quick-actions-card">
+            <div class="sc-card-title-wrap">
+                <span class="sc-card-icon sc-card-icon--indigo"><i class="fa-solid fa-layer-group"></i></span>
+                <div class="min-w-0">
+                    <h2 class="sc-card-title">订阅管理与 JSON 备份</h2>
+                    <p class="sc-card-sub">新建追更订阅、手动刷新列表，或导出 / 导入 MediaHub 完整订阅备份 JSON</p>
+                </div>
+            </div>
+            <div class="sc-toolbar-actions">
+                <button type="button" id="sc-btn-refresh-contents" class="ra-head-btn ra-btn-sm">
+                    <i class="fa-solid fa-rotate text-xs"></i><span>刷新</span>
+                </button>
+                <button type="button" id="sc-btn-export-backup" class="ra-head-btn ra-btn-sm">
+                    <i class="fa-solid fa-download text-xs"></i><span>导出 JSON</span>
+                </button>
+                <button type="button" id="sc-btn-open-import" class="ra-head-btn ra-btn-sm">
+                    <i class="fa-solid fa-upload text-xs"></i><span>导入 JSON</span>
+                </button>
+                <button type="button" id="sc-btn-add-content" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
+                    <i class="fa-solid fa-plus text-xs"></i><span>添加订阅</span>
+                </button>
+            </div>
+        </div>
+
         <div class="sc-split-shell">
             <div class="sc-rules-bento-grid">
                 <!-- Left: Templates Library -->
@@ -267,7 +278,7 @@
                     </div>
                     <div>
                         <label class="sc-field-label" for="sc-sandbox-samples">测试样本列表（每行一条）</label>
-                        <textarea id="sc-sandbox-samples" rows="4" class="sc-textarea font-mono text-xs">Movie.2024.2160p.UHD.BluRay.DIY.BDMV.iso | 68.4
+                        <textarea id="sc-sandbox-samples" rows="4" class="sc-textarea sc-code-textarea font-mono text-xs">Movie.2024.2160p.UHD.BluRay.DIY.BDMV.iso | 68.4
 Movie/BDMV/STREAM/00001.m2ts | 32.1
 Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
 热辣滚烫.2024.1080p.澳门新葡京.博彩.mkv | 4.8</textarea>
@@ -311,7 +322,7 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
                         <input id="sc-mp-json-file" type="file" accept=".json,application/json" class="hidden">
                     </label>
                 </div>
-                <textarea id="sc-mp-raw-json" rows="4" class="sc-textarea font-mono text-xs" placeholder='[{"name":"沙丘2","year":"2024","type":"电影","tmdbid":693134},{"name":"三体","year":"2023","type":"电视剧","tmdbid":136283,"season":1}]'></textarea>
+                <textarea id="sc-mp-raw-json" rows="4" class="sc-textarea sc-code-textarea font-mono text-xs" placeholder='[{"name":"沙丘2","year":"2024","type":"电影","tmdbid":693134},{"name":"三体","year":"2023","type":"电视剧","tmdbid":136283,"season":1}]'></textarea>
                 <div class="sc-mp-action-bar">
                     <span class="text-xs sc-muted">支持 MoviePilot 导出的完整 JSON 订阅列表，自动标注库内与已有订阅查重状态</span>
                     <button type="button" id="sc-btn-mp-preview-json" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
@@ -422,26 +433,28 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
                 </label>
             </div>
 
-            <div class="sc-form-grid-5">
-                <div>
-                    <label class="sc-field-label" for="sc-pop-cron">Cron 表达式</label>
-                    <input id="sc-pop-cron" type="text" class="sc-input font-mono" value="0 */6 * * *">
-                </div>
-                <div>
-                    <label class="sc-field-label" for="sc-pop-interval">兜底间隔 (分钟)</label>
-                    <input id="sc-pop-interval" type="number" min="15" class="sc-input" value="360">
-                </div>
-                <div>
-                    <label class="sc-field-label" for="sc-pop-max-add">单次最大新增上限</label>
-                    <input id="sc-pop-max-add" type="number" min="1" max="100" class="sc-input" value="10">
-                </div>
-                <div>
-                    <label class="sc-field-label" for="sc-pop-movie-tpl">电影默认规则模板</label>
-                    <select id="sc-pop-movie-tpl" class="sc-select"></select>
-                </div>
-                <div>
-                    <label class="sc-field-label" for="sc-pop-tv-tpl">剧集默认规则模板</label>
-                    <select id="sc-pop-tv-tpl" class="sc-select"></select>
+            <div class="sc-config-strip">
+                <div class="sc-form-grid-5 sc-pop-config-grid">
+                    <div>
+                        <label class="sc-field-label" for="sc-pop-cron">Cron 表达式</label>
+                        <input id="sc-pop-cron" type="text" class="sc-input font-mono" value="0 */6 * * *">
+                    </div>
+                    <div>
+                        <label class="sc-field-label" for="sc-pop-interval">兜底间隔 (分钟)</label>
+                        <input id="sc-pop-interval" type="number" min="15" class="sc-input" value="360">
+                    </div>
+                    <div>
+                        <label class="sc-field-label" for="sc-pop-max-add">单次最大新增上限</label>
+                        <input id="sc-pop-max-add" type="number" min="1" max="100" class="sc-input" value="10">
+                    </div>
+                    <div>
+                        <label class="sc-field-label" for="sc-pop-movie-tpl">电影默认规则模板</label>
+                        <select id="sc-pop-movie-tpl" class="sc-select"></select>
+                    </div>
+                    <div>
+                        <label class="sc-field-label" for="sc-pop-tv-tpl">剧集默认规则模板</label>
+                        <select id="sc-pop-tv-tpl" class="sc-select"></select>
+                    </div>
                 </div>
             </div>
 
@@ -527,10 +540,10 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
                     </div>
                 </div>
                 <div class="sc-pt-search-actions">
-                    <label class="sc-check-inline">
+                    <label class="sc-check-inline sc-pt-free-toggle">
                         <input id="sc-pt-search-free-only" type="checkbox"><span>仅看免费</span>
                     </label>
-                    <button type="button" id="sc-btn-pt-search" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
+                    <button type="button" id="sc-btn-pt-search" class="ra-head-btn ra-head-btn--primary sc-pt-search-cta">
                         <i class="fa-solid fa-magnifying-glass text-xs"></i><span>开始搜种</span>
                     </button>
                 </div>
@@ -681,7 +694,7 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
                     <span class="font-bold text-xs flex items-center gap-2">
                         <i class="fa-solid fa-sliders"></i><span>下载投递参数（默认使用引擎配置，可按本次搜索覆盖）</span>
                     </span>
-                    <span class="text-[11px] sc-muted">展开/收起</span>
+                    <span class="sc-pt-details-toggle"><span>展开 / 收起</span><i class="fa-solid fa-chevron-down sc-pt-details-chevron" aria-hidden="true"></i></span>
                 </summary>
                 <div class="sc-form-grid-3 pt-3">
                     <div>
@@ -920,7 +933,7 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
                     <span class="sc-card-icon sc-card-icon--blue"><i class="fa-solid fa-layer-group"></i></span>
                     <div class="min-w-0">
                         <h2 class="sc-card-title">多源资源站配置与状态</h2>
-                        <p class="sc-card-sub">洁净室原生适配 8 个资源站（全部默认关闭，凭据 AES-256-GCM 加密存储且绝不回显明文；遇站方验证仅提示不绕过）</p>
+                        <p class="sc-card-sub">洁净室原生适配多源资源站（全部默认关闭，凭据 AES-256-GCM 加密存储且绝不回显明文；遇站方验证仅提示不绕过）</p>
                     </div>
                 </div>
                 <div class="sc-card-actions">
