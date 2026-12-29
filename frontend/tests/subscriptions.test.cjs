@@ -579,7 +579,7 @@ test('Subscription Center template, CSS and layout sidebar entry exist with 6 ta
   assert.equal(js.includes(retiredApi), false, 'retired automation API must be absent from JS');
   assert.doesNotMatch(js, /['"`]\/automation\//);
 
-  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v3/);
+  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v4/);
   assert.doesNotMatch(tpl, /\/api\/download-center/);
   assert.match(css, /var\(--ra-card\)/);
   assert.match(css, /var\(--ra-subtle\)/);
@@ -692,9 +692,9 @@ test('Apple Bento rewrite regression: CSS load order, zero missing CSS classes, 
 
   // 1. requests-admin.css MUST be loaded BEFORE subscriptions.css
   const raIdx = tpl.indexOf('/static/css/requests-admin.css?v={{ asset_version }}-20261223-full');
-  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-v3');
+  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-v4');
   assert.ok(raIdx !== -1, 'requests-admin.css link must exist');
-  assert.ok(subIdx !== -1, 'subscriptions.css bento-v3 link must exist');
+  assert.ok(subIdx !== -1, 'subscriptions.css bento-v4 link must exist');
   assert.ok(raIdx < subIdx, 'requests-admin.css must be loaded before subscriptions.css');
 
   // 2. Zero missing Tailwind/CSS classes across subscriptions.html and subscriptions.js
@@ -3719,27 +3719,32 @@ test('HHKan resourcehub migration regression: chip & card render, dedicated moda
   assert.equal(elements['sc-rh-f-app-token-label'].textContent, 'App Token (x-app-user-token)');
 });
 
-test('Phase 2 regression: lazy-loaded 库内缺集 tab (24/page), promote/fill/ignore, and 求片工单 quick-approval (?tab=requests) with XSS & showConfirm guards', async () => {
+test('Phase 2 regression: lazy-loaded 库内缺集 tab (24/page), promote/fill/ignore, and merged requests tab removed from subscriptions center', async () => {
   const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+  const tplSource = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
+
+  assert.doesNotMatch(tplSource, /data-sc-contents-mode="requests"/, 'merged requests mode switcher must be removed from subscriptions.html');
+  assert.doesNotMatch(tplSource, /id="sc-requests-view-body"/, 'merged requests panel must be removed from subscriptions.html');
+  assert.doesNotMatch(tplSource, /id="sc-requests-tbody"/, 'merged requests table must be removed from subscriptions.html');
+  assert.match(tplSource, /data-sc-tab="gaps"/, '库内缺集 tab must remain in subscriptions.html');
+  assert.match(tplSource, /id="sc-panel-gaps"/, '库内缺集 panel must remain in subscriptions.html');
 
   const buildMockEnv = (searchQuery) => {
     const ids = [
       'sc-root', 'sc-panel-contents', 'sc-panel-templates', 'sc-panel-popular', 'sc-panel-pt', 'sc-panel-providers', 'sc-panel-gaps',
-      'sc-subs-view-body', 'sc-requests-view-body', 'sc-contents-grid', 'sc-contents-tbody', 'sc-contents-page-info', 'sc-contents-count-pill',
-      'sc-batch-bar', 'sc-batch-count', 'sc-gaps-tab-badge', 'sc-requests-tab-badge',
+      'sc-contents-grid', 'sc-contents-tbody', 'sc-contents-page-info', 'sc-contents-count-pill',
+      'sc-batch-bar', 'sc-batch-count', 'sc-gaps-tab-badge',
       'sc-gaps-kpi-series', 'sc-gaps-kpi-episodes', 'sc-gaps-kpi-waiting', 'sc-gaps-kpi-nores',
       'sc-gaps-filter-q', 'sc-gaps-filter-status', 'sc-gaps-autofill-enabled', 'sc-gaps-tbody',
       'sc-gaps-count-pill', 'sc-gaps-page-info', 'sc-gaps-page-prev', 'sc-gaps-page-next',
       'sc-gaps-cfg-auto-scan', 'sc-gaps-cfg-scan-hours', 'sc-gaps-cfg-interval', 'sc-gaps-cfg-max-series', 'sc-gaps-cfg-target-cid',
-      'sc-req-filter-q', 'sc-req-filter-status', 'sc-req-count-pill', 'sc-req-page-info', 'sc-req-page-prev', 'sc-req-page-next', 'sc-requests-tbody',
     ];
     const elements = {};
     ids.forEach(id => { elements[id] = makeElement(id); });
-    ['sc-panel-templates', 'sc-panel-popular', 'sc-panel-pt', 'sc-panel-providers', 'sc-panel-gaps', 'sc-requests-view-body'].forEach(id => {
+    ['sc-panel-templates', 'sc-panel-popular', 'sc-panel-pt', 'sc-panel-providers', 'sc-panel-gaps'].forEach(id => {
       elements[id].classList.add('hidden');
     });
     elements['sc-gaps-filter-status'].value = 'all';
-    elements['sc-req-filter-status'].value = 'all';
 
     const calls = [];
     const confirmCalls = [];
@@ -3791,11 +3796,6 @@ test('Phase 2 regression: lazy-loaded 库内缺集 tab (24/page), promote/fill/i
         if (url === '/api/gaps/config') {
           return { ok: true, json: async () => ({ status: 'success', data: { auto_scan_enabled: true, cache_interval_hours: 12, cloud115_target_cid: '888' } }) };
         }
-        if (url.startsWith('/api/manage/requests?')) {
-          return { ok: true, json: async () => ({ status: 'success', total: 1, counts: { '0': 1, '4': 1 }, data: [
-            { id: 77, tmdb_id: 693134, media_type: 'movie', title: '沙丘2 <script>xss</script>', year: '2024', status: 0, requested_by_name: 'Alice<b>' },
-          ] }) };
-        }
         return { ok: true, json: async () => ({ status: 'success', data: { items: [], total: 0, stats: {} } }) };
       },
     };
@@ -3834,30 +3834,9 @@ test('Phase 2 regression: lazy-loaded 库内缺集 tab (24/page), promote/fill/i
   await scGaps.ignoreGapSeries('s-1', '黑镜');
   assert.equal(envGaps.confirmCalls.length, 1);
   assert.ok(envGaps.calls.some(c => c.url === '/api/gaps/ignore/series' && c.body && c.body.series_id === 's-1'));
-
-  // 3. ?tab=requests opens requests quick-approval view, escapes XSS, confirms approve/manual/complete/reset/reject/delete via showConfirm
-  const envReq = buildMockEnv('?tab=requests');
-  await new Promise(r => setImmediate(r));
-  await new Promise(r => setImmediate(r));
-  const scReq = envReq.ctx.SubscriptionCenter;
-  assert.equal(scReq.state.contentsMode, 'requests');
-  assert.equal(envReq.elements['sc-requests-view-body'].classList.contains('hidden'), false);
-  assert.equal(envReq.elements['sc-requests-tab-badge'].textContent, '2');
-  assert.doesNotMatch(envReq.elements['sc-requests-tbody'].innerHTML, /<script>xss<\/script>/);
-  assert.doesNotMatch(envReq.elements['sc-requests-tbody'].innerHTML, /Alice<b>/);
-
-  for (const st of [1, 4, 2, 0, 3]) {
-    await scReq.updateRequestTicketStatus(77, st, '沙丘2');
-  }
-  await scReq.deleteRequestTicket(77, 693134, 0, '沙丘2');
-  assert.equal(envReq.confirmCalls.length, 6, 'all 6 request actions must confirm via window.showConfirm');
-  for (const st of [1, 4, 2, 0, 3]) {
-    assert.ok(envReq.calls.some(c => c.url === '/api/manage/requests/77/status' && c.body && c.body.status === st), `missing status=${st} call`);
-  }
-  assert.ok(envReq.calls.some(c => c.url === '/api/manage/requests/batch' && c.body && c.body.action === 'delete'));
 });
 
-test('Carbon P1/P2 review regressions: sub_admin gating, toggle-all sync, contents reload, unignore type/whole-series, quick-import approve, Season 0 & policy bounds', async () => {
+test('Carbon P1/P2 review regressions: sub_admin gating, toggle-all sync, contents reload, unignore type/whole-series, Season 0 & policy bounds', async () => {
   const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
   const tpl = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
 
@@ -3868,32 +3847,25 @@ test('Carbon P1/P2 review regressions: sub_admin gating, toggle-all sync, conten
   const makeEnv = (opts) => {
     const ids = [
       'sc-root', 'sc-panel-contents', 'sc-panel-templates', 'sc-panel-popular', 'sc-panel-pt', 'sc-panel-providers', 'sc-panel-gaps',
-      'sc-subs-view-body', 'sc-requests-view-body', 'sc-contents-grid', 'sc-contents-tbody', 'sc-contents-page-info', 'sc-contents-count-pill',
-      'sc-batch-bar', 'sc-batch-count', 'sc-gaps-tab-badge', 'sc-requests-tab-badge',
+      'sc-contents-grid', 'sc-contents-tbody', 'sc-contents-page-info', 'sc-contents-count-pill',
+      'sc-batch-bar', 'sc-batch-count', 'sc-gaps-tab-badge',
       'sc-gaps-kpi-series', 'sc-gaps-kpi-episodes', 'sc-gaps-kpi-waiting', 'sc-gaps-kpi-nores',
       'sc-gaps-filter-q', 'sc-gaps-filter-status', 'sc-gaps-autofill-enabled', 'sc-gaps-tbody',
       'sc-gaps-count-pill', 'sc-gaps-page-info', 'sc-gaps-page-prev', 'sc-gaps-page-next',
       'sc-gaps-cfg-auto-scan', 'sc-gaps-cfg-scan-hours', 'sc-gaps-cfg-interval', 'sc-gaps-cfg-max-series', 'sc-gaps-cfg-target-cid',
-      'sc-req-filter-q', 'sc-req-filter-status', 'sc-req-count-pill', 'sc-req-page-info', 'sc-req-page-prev', 'sc-req-page-next', 'sc-requests-tbody',
     ];
     const elements = {};
     ids.forEach(id => { elements[id] = makeElement(id); });
-    ['sc-panel-templates', 'sc-panel-popular', 'sc-panel-pt', 'sc-panel-providers', 'sc-panel-gaps', 'sc-requests-view-body'].forEach(id => {
+    ['sc-panel-templates', 'sc-panel-popular', 'sc-panel-pt', 'sc-panel-providers', 'sc-panel-gaps'].forEach(id => {
       elements[id].classList.add('hidden');
     });
     elements['sc-gaps-filter-status'].value = 'all';
-    elements['sc-req-filter-status'].value = 'all';
     elements['sc-gaps-cfg-interval'].value = '5';
     elements['sc-gaps-cfg-max-series'].value = '99';
 
     const tabBtns = ['contents', 'templates', 'popular', 'pt', 'providers', 'gaps'].map(t => {
       const el = makeElement('tab-' + t);
       el.getAttribute = a => (a === 'data-sc-tab' ? t : '');
-      return el;
-    });
-    const modeBtns = ['subs', 'requests'].map(m => {
-      const el = makeElement('mode-' + m);
-      el.getAttribute = a => (a === 'data-sc-contents-mode' ? m : '');
       return el;
     });
 
@@ -3913,8 +3885,6 @@ test('Carbon P1/P2 review regressions: sub_admin gating, toggle-all sync, conten
         getElementById: id => elements[id] || null,
         querySelectorAll(sel) {
           if (sel === '[data-sc-tab]') return tabBtns;
-          if (sel === '[data-sc-contents-mode="subs"]') return [modeBtns[0]];
-          if (sel === '[data-sc-contents-mode]') return modeBtns;
           return [];
         },
         addEventListener() {},
@@ -3943,17 +3913,12 @@ test('Carbon P1/P2 review regressions: sub_admin gating, toggle-all sync, conten
             { id: 88, series_id: 'whole-9', series_name: '整剧忽略', type: 'record', target: '全剧集' },
           ] }) };
         }
-        if (url.startsWith('/api/manage/requests?')) {
-          return { ok: true, json: async () => ({ status: 'success', total: 1, counts: { '0': 1 }, data: [
-            { id: 99, tmdb_id: 12345, season: 2, media_type: 'tv', title: '秒传剧集', status: 0, is_quick_import: true, quick_submission_id: 555 },
-          ] }) };
-        }
         return { ok: true, json: async () => ({ status: 'success', data: { items: [], total: 0, stats: {} } }) };
       },
     };
     ctx.window = ctx;
     vm.runInNewContext(jsSource, ctx);
-    return { ctx, elements, calls, tabBtns, modeBtns };
+    return { ctx, elements, calls, tabBtns };
   };
 
   // 1. P1-1: sub_admin with only ['gaps'] skips admin endpoints, hides admin tabs & promote button, defaults to gaps
@@ -3962,6 +3927,7 @@ test('Carbon P1/P2 review regressions: sub_admin gating, toggle-all sync, conten
   await new Promise(r => setImmediate(r));
   assert.equal(subEnv.ctx.SubscriptionCenter.state.activeTab, 'gaps');
   assert.equal(subEnv.calls.some(c => c.url.includes('/api/subscription-center/')), false, 'sub_admin must not call admin subscription-center APIs on init');
+  assert.equal(subEnv.tabBtns.find(b => b.id === 'tab-contents').classList.contains('hidden'), true);
   assert.equal(subEnv.tabBtns.find(b => b.id === 'tab-providers').classList.contains('hidden'), true);
   assert.doesNotMatch(subEnv.elements['sc-gaps-tbody'].innerHTML, /data-sc-gap-action="promote"/, 'promote button must be hidden for sub_admin');
   // P2-2: Season 0 must render S00, not S01!
@@ -3997,56 +3963,50 @@ test('Carbon P1/P2 review regressions: sub_admin gating, toggle-all sync, conten
   assert.ok(adminEnv.calls.some(c => c.url.includes('/api/subscription-center/contents?')), 'switching back from ?tab=gaps to contents must trigger loadContents()');
   assert.equal(adminEnv.ctx.SubscriptionCenter.state.contentsLoaded, true);
 
-  // 5. P1-6: Approving is_quick_import request calls /quick-import-approve with event_id instead of /status
-  const reqEnv = makeEnv({ isAdmin: true, perms: ['all'], search: '?tab=requests' });
+  // 5. sub_admin with only ['requests_admin'] hides all subscription tabs including gaps and fetches nothing
+  const reqOnlySubEnv = makeEnv({ isAdmin: false, perms: ['requests_admin'], search: '' });
   await new Promise(r => setImmediate(r));
   await new Promise(r => setImmediate(r));
-  assert.match(reqEnv.elements['sc-requests-tbody'].innerHTML, /data-sc-req-quick-id="555"/);
-  await reqEnv.ctx.SubscriptionCenter.updateRequestTicketStatus(99, 1, '秒传剧集');
-  assert.ok(reqEnv.calls.some(c => c.url === '/api/manage/requests/12345/2/quick-import-approve' && c.body && c.body.event_id === 555));
-  assert.equal(reqEnv.calls.some(c => c.url === '/api/manage/requests/99/status'), false, 'quick-import approve must not fall back to generic /status');
+  assert.equal(reqOnlySubEnv.calls.length, 0, 'requests_admin-only sub_admin must not fetch subscriptions or gaps APIs');
+  for (const hiddenTab of ['contents', 'templates', 'popular', 'pt', 'providers', 'gaps']) {
+    assert.equal(reqOnlySubEnv.tabBtns.find(b => b.id === 'tab-' + hiddenTab).classList.contains('hidden'), true, `tab ${hiddenTab} must be hidden for requests_admin-only sub_admin`);
+  }
 
   // 6. P2-R1 regression: sub_admin with permissions=['all'] MUST NOT call /api/subscription-center/*,
-  // hides admin tabs & promote button, and can switch smoothly between gaps and requests views.
+  // hides all admin tabs (including contents) & promote button, and stays scoped to gaps only.
   const subAllEnv = makeEnv({ isAdmin: false, perms: ['all'], search: '?tab=gaps' });
   await new Promise(r => setImmediate(r));
   await new Promise(r => setImmediate(r));
   assert.equal(subAllEnv.ctx.SubscriptionCenter.state.activeTab, 'gaps');
   assert.equal(subAllEnv.calls.some(c => c.url.includes('/api/subscription-center/')), false, 'sub_admin(all) must never call /api/subscription-center/* on init');
-  for (const hiddenTab of ['templates', 'popular', 'pt', 'providers']) {
+  for (const hiddenTab of ['contents', 'templates', 'popular', 'pt', 'providers']) {
     assert.equal(subAllEnv.tabBtns.find(b => b.id === 'tab-' + hiddenTab).classList.contains('hidden'), true, `tab ${hiddenTab} must be hidden for sub_admin(all)`);
   }
-  assert.equal(subAllEnv.modeBtns.find(b => b.id === 'mode-subs').classList.contains('hidden'), true, 'subs mode button must be hidden for sub_admin(all)');
   assert.doesNotMatch(subAllEnv.elements['sc-gaps-tbody'].innerHTML, /data-sc-gap-action="promote"/, 'promote button must be hidden for sub_admin(all)');
-  // Switching to requests view works cleanly without touching admin APIs
   subAllEnv.ctx.SubscriptionCenter.switchTab('requests');
   await new Promise(r => setImmediate(r));
-  assert.equal(subAllEnv.ctx.SubscriptionCenter.state.contentsMode, 'requests');
-  assert.equal(subAllEnv.elements['sc-requests-view-body'].classList.contains('hidden'), false);
-  assert.ok(subAllEnv.calls.some(c => c.url.startsWith('/api/manage/requests?')));
-  assert.equal(subAllEnv.calls.some(c => c.url.includes('/api/subscription-center/')), false, 'sub_admin(all) switching between gaps and requests must never call /api/subscription-center/*');
+  assert.equal(subAllEnv.ctx.SubscriptionCenter.state.activeTab, 'gaps', 'removed requests tab must not switch away from gaps');
+  assert.equal(subAllEnv.calls.some(c => c.url.startsWith('/api/manage/requests')), false, 'subscriptions.js must not call /api/manage/requests');
 });
 
-test('Codex final audit regressions: P1-4 S00 promote disabled, P2-6 ignored pagination state, P2-7 delete=0 warning, P2-8 partial toggle/save sync', async () => {
+test('Codex final audit regressions: P1-4 S00 promote disabled, P2-6 ignored pagination state, P2-8 partial toggle/save sync', async () => {
   const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
 
   const ids = [
     'sc-root', 'sc-panel-contents', 'sc-panel-templates', 'sc-panel-popular', 'sc-panel-pt', 'sc-panel-providers', 'sc-panel-gaps',
-    'sc-subs-view-body', 'sc-requests-view-body', 'sc-contents-grid', 'sc-contents-tbody', 'sc-contents-page-info', 'sc-contents-count-pill',
-    'sc-batch-bar', 'sc-batch-count', 'sc-gaps-tab-badge', 'sc-requests-tab-badge',
+    'sc-contents-grid', 'sc-contents-tbody', 'sc-contents-page-info', 'sc-contents-count-pill',
+    'sc-batch-bar', 'sc-batch-count', 'sc-gaps-tab-badge',
     'sc-gaps-kpi-series', 'sc-gaps-kpi-episodes', 'sc-gaps-kpi-waiting', 'sc-gaps-kpi-nores',
     'sc-gaps-filter-q', 'sc-gaps-filter-status', 'sc-gaps-autofill-enabled', 'sc-gaps-tbody',
     'sc-gaps-count-pill', 'sc-gaps-page-info', 'sc-gaps-page-prev', 'sc-gaps-page-next',
     'sc-gaps-cfg-auto-scan', 'sc-gaps-cfg-scan-hours', 'sc-gaps-cfg-interval', 'sc-gaps-cfg-max-series', 'sc-gaps-cfg-target-cid',
-    'sc-req-filter-q', 'sc-req-filter-status', 'sc-req-count-pill', 'sc-req-page-info', 'sc-req-page-prev', 'sc-req-page-next', 'sc-requests-tbody',
   ];
   const elements = {};
   ids.forEach(id => { elements[id] = makeElement(id); });
-  ['sc-panel-templates', 'sc-panel-popular', 'sc-panel-pt', 'sc-panel-providers', 'sc-panel-gaps', 'sc-requests-view-body'].forEach(id => {
+  ['sc-panel-templates', 'sc-panel-popular', 'sc-panel-pt', 'sc-panel-providers', 'sc-panel-gaps'].forEach(id => {
     elements[id].classList.add('hidden');
   });
   elements['sc-gaps-filter-status'].value = 'all';
-  elements['sc-req-filter-status'].value = 'all';
 
   const calls = [];
   const toasts = [];
@@ -4105,12 +4065,6 @@ test('Codex final audit regressions: P1-4 S00 promote disabled, P2-6 ignored pag
       if (url === '/api/gaps/auto-fill/toggle-all' && failToggleAll) {
         return { ok: false, status: 500, json: async () => ({ status: 'error', message: 'toggle-all 写入失败' }) };
       }
-      if (url === '/api/manage/requests/batch') {
-        return { ok: true, json: async () => ({ status: 'success', deleted: 0, message: '无匹配工单' }) };
-      }
-      if (url.startsWith('/api/manage/requests?')) {
-        return { ok: true, json: async () => ({ status: 'success', total: 0, counts: {}, data: [] }) };
-      }
       return { ok: true, json: async () => ({ status: 'success', data: {} }) };
     },
   };
@@ -4149,13 +4103,7 @@ test('Codex final audit regressions: P1-4 S00 promote disabled, P2-6 ignored pag
   assert.equal(elements['sc-gaps-page-prev'].disabled, false);
   assert.equal(elements['sc-gaps-page-next'].disabled, true);
 
-  // 3. P2-7: deleteRequestTicket when backend returns deleted=0 emits warning toast (never success).
-  toasts.length = 0;
-  await sc.deleteRequestTicket(77, 1234, 1, '已消失工单');
-  assert.equal(toasts.some(t => t.type === 'success'), false, 'deleted=0 must never show success toast');
-  assert.ok(toasts.some(t => t.type === 'warning' && t.title.includes('未删除')), 'deleted=0 must emit warning toast');
-
-  // 4. P2-8: Partial failure on toggleGapAutoFillEnabled & saveGapPolicy reloads authoritative state and warns (never reports full success).
+  // 3. P2-8: Partial failure on toggleGapAutoFillEnabled & saveGapPolicy reloads authoritative state and warns (never reports full success).
   failToggleAll = true;
   serverToggleEnabled = false;
   elements['sc-gaps-autofill-enabled'].checked = true;
@@ -4172,7 +4120,7 @@ test('Codex final audit regressions: P1-4 S00 promote disabled, P2-6 ignored pag
   assert.ok(toasts.some(t => t.type === 'warning' && t.title.includes('部分保存失败')));
   assert.equal(elements['sc-gaps-autofill-enabled'].checked, false, 'saveGapPolicy partial failure must resync switch from backend');
 
-  // 5. P2-8: When authoritative re-read (/api/gaps/auto-fill/status) fails, NEVER swallow error, fabricate false, or claim refreshed.
+  // 4. P2-8: When authoritative re-read (/api/gaps/auto-fill/status) fails, NEVER swallow error, fabricate false, or claim refreshed.
   failAutoFillStatusRead = true;
   elements['sc-gaps-autofill-enabled'].checked = true;
   toasts.length = 0;
@@ -4182,7 +4130,7 @@ test('Codex final audit regressions: P1-4 S00 promote disabled, P2-6 ignored pag
   assert.equal(toasts.some(t => t.title.includes('已按后端状态刷新')), false, 'must not claim refreshed when re-read failed');
   assert.ok(toasts.some(t => t.type === 'warning' && t.title.includes('当前状态未知')), 'must warn user that current switch state is unknown');
 
-  // 6. P2-8b: HTTP 200 invalid JSON OR missing boolean enabled field MUST also refuse to claim refreshed or fabricate switch state.
+  // 5. P2-8b: HTTP 200 invalid JSON OR missing boolean enabled field MUST also refuse to claim refreshed or fabricate switch state.
   failAutoFillStatusRead = false;
   for (const mode of ['bad_json', 'missing_enabled']) {
     autoFillReadMode = mode;
@@ -4196,20 +4144,17 @@ test('Codex final audit regressions: P1-4 S00 promote disabled, P2-6 ignored pag
   }
 });
 
-test('PR #80 autofix regressions: unknown-switch saveGapPolicy guard, targetCID/scanHours bounds, toggle clear unknown, and requests pager out-of-range clamp', async () => {
+test('PR #80 autofix regressions: unknown-switch saveGapPolicy guard, targetCID/scanHours bounds, and toggle clear unknown', async () => {
   const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
   const ids = [
-    'sc-root', 'sc-panel-contents', 'sc-panel-gaps', 'sc-subs-view-body', 'sc-requests-view-body',
+    'sc-root', 'sc-panel-contents', 'sc-panel-gaps',
     'sc-gaps-autofill-enabled', 'sc-gaps-cfg-auto-scan', 'sc-gaps-cfg-scan-hours',
     'sc-gaps-cfg-interval', 'sc-gaps-cfg-max-series', 'sc-gaps-cfg-target-cid',
     'sc-gaps-tbody', 'sc-gaps-filter-q', 'sc-gaps-filter-status',
-    'sc-req-filter-q', 'sc-req-filter-status', 'sc-req-count-pill', 'sc-req-page-info',
-    'sc-req-page-prev', 'sc-req-page-next', 'sc-requests-tbody', 'sc-requests-tab-badge',
   ];
   const elements = {};
   ids.forEach(id => { elements[id] = makeElement(id); });
   elements['sc-gaps-filter-status'].value = 'all';
-  elements['sc-req-filter-status'].value = 'all';
 
   const calls = [];
   const toasts = [];
@@ -4233,22 +4178,6 @@ test('PR #80 autofix regressions: unknown-switch saveGapPolicy guard, targetCID/
       const method = (opts && opts.method) || 'GET';
       const body = opts && opts.body ? JSON.parse(opts.body) : null;
       calls.push({ url, method, body });
-      if (url.startsWith('/api/manage/requests?')) {
-        const qs = new URLSearchParams(url.split('?')[1] || '');
-        const page = Number(qs.get('page') || 1);
-        if (page === 2) {
-          return { ok: true, json: async () => ({ status: 'success', total: 24, counts: {}, data: [] }) };
-        }
-        return {
-          ok: true,
-          json: async () => ({
-            status: 'success',
-            total: 24,
-            counts: { '0': 1 },
-            data: [{ id: 101, tmdb_id: 550, media_type: 'movie', title: '搏击俱乐部', year: '1999', status: 0, requested_by_name: 'Bob' }],
-          }),
-        };
-      }
       if (url === '/api/gaps/auto-fill/config' && method === 'POST') {
         return { ok: true, json: async () => ({ status: 'success', data: Object.assign({ enabled: true }, body) }) };
       }
@@ -4311,19 +4240,6 @@ test('PR #80 autofix regressions: unknown-switch saveGapPolicy guard, targetCID/
   sc.state.gapsSwitchStateUnknown = true;
   await sc.toggleGapAutoFillEnabled(true);
   assert.equal(sc.state.gapsSwitchStateUnknown, false, 'successful toggleGapAutoFillEnabled must clear gapsSwitchStateUnknown');
-
-  // 5. Requests pager out-of-range clamp: page=2 returns empty with total=24 -> auto-clamps to page=1, re-fetches, renders non-empty table.
-  calls.length = 0;
-  sc.state.requestsPage = 2;
-  sc.state.requestsPageSize = 24;
-  await sc.loadRequestsTab();
-  assert.equal(sc.state.requestsPage, 1);
-  assert.ok(calls.some(c => c.url.includes('/api/manage/requests?') && c.url.includes('page=2')));
-  assert.ok(calls.some(c => c.url.includes('/api/manage/requests?') && c.url.includes('page=1')));
-  assert.match(elements['sc-requests-tbody'].innerHTML, /搏击俱乐部/);
-  assert.equal(elements['sc-req-page-info'].textContent, '第 1 / 1 页 · 共 24 条');
-  assert.equal(elements['sc-req-page-prev'].disabled, true);
-  assert.equal(elements['sc-req-page-next'].disabled, true);
 });
 
 test('Default active filter and latest-updated sort: template markup, initial load, total KPI reset, explicit URL overrides, and sort switching', async () => {

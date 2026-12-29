@@ -158,6 +158,38 @@ func TestCompatSystemSearchEndpoints(t *testing.T) {
 		t.Fatalf("expected media match for Inception, got empty")
 	}
 
+	// Global search resolves 工单大厅 to standalone /requests_admin and 缺集 to /subscriptions?tab=gaps
+	rr = doReq(t, h, http.MethodGet, "/api/global-search?q=工单大厅", nil)
+	m = assertStatusSuccess(t, rr, "global-search-requests-admin")
+	reqPages := m["data"].(map[string]any)["pages"].([]any)
+	foundReqPage := false
+	for _, item := range reqPages {
+		pm := item.(map[string]any)
+		if pm["path"] == "/requests_admin" {
+			foundReqPage = true
+		}
+		if pm["path"] == "/subscriptions?tab=requests" {
+			t.Fatalf("global search must not return retired /subscriptions?tab=requests path: %v", pm)
+		}
+	}
+	if !foundReqPage {
+		t.Fatalf("expected global search for 工单大厅 to include /requests_admin, got %v", reqPages)
+	}
+
+	rr = doReq(t, h, http.MethodGet, "/api/global-search?q=缺集", nil)
+	m = assertStatusSuccess(t, rr, "global-search-gaps")
+	gapPages := m["data"].(map[string]any)["pages"].([]any)
+	foundGapPage := false
+	for _, item := range gapPages {
+		pm := item.(map[string]any)
+		if pm["path"] == "/subscriptions?tab=gaps" {
+			foundGapPage = true
+		}
+	}
+	if !foundGapPage {
+		t.Fatalf("expected global search for 缺集 to include /subscriptions?tab=gaps, got %v", gapPages)
+	}
+
 	// GET /api/library/search
 	rr = doReq(t, h, http.MethodGet, "/api/library/search?query=Interstellar", nil)
 	m = assertStatusSuccess(t, rr, "library-search")
