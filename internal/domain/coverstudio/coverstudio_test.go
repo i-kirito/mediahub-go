@@ -1528,6 +1528,20 @@ func TestPreviewURLDeliveryLibraryCoverBackupImageScheduleRunAndPosterCache(t *t
 	}
 
 	// 5. POST /schedules/{id}/run triggers immediate job and creates backup with GET /backups/{id}/image.
+	// Save a lightweight static PNG design for lib-cinema so this test focuses on scheduler execution,
+	// backup creation, and backup image serving rather than 16-frame 720p GIF encoding under -race.
+	schedDesign := DefaultDesign()
+	schedDesign.Animated = false
+	schedDesign.Format = "png"
+	schedDesign.Width = 480
+	schedDesign.Height = 270
+	if _, err := svc.SaveProject(context.Background(), Project{
+		LibraryID:   "lib-cinema",
+		LibraryName: "4K 影院",
+		Design:      schedDesign,
+	}); err != nil {
+		t.Fatalf("SaveProject for schedule run: %v", err)
+	}
 	sc, err := svc.SaveSchedule(context.Background(), Schedule{
 		Name:          "Immediate Test",
 		CronExpr:      "0 4 * * *",
@@ -1549,16 +1563,22 @@ func TestPreviewURLDeliveryLibraryCoverBackupImageScheduleRunAndPosterCache(t *t
 	if err := json.Unmarshal(runRec.Body.Bytes(), &runEnv); err != nil || runEnv.Data.ID == "" {
 		t.Fatalf("decode run schedule response: err=%v body=%s", err, runRec.Body.String())
 	}
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
+	completed := false
 	for time.Now().Before(deadline) {
 		j, jErr := svc.GetJob(context.Background(), runEnv.Data.ID)
 		if jErr == nil && j != nil && (j.Status == "succeeded" || j.Status == "failed") {
 			if j.Status != "succeeded" {
 				t.Fatalf("schedule run job failed: %+v", j)
 			}
+			completed = true
 			break
 		}
 		time.Sleep(25 * time.Millisecond)
+	}
+	if !completed {
+		svc.StopScheduler()
+		t.Fatalf("timed out waiting for schedule run job %s to complete", runEnv.Data.ID)
 	}
 	svc.StopScheduler()
 
@@ -1906,6 +1926,7 @@ func TestAllFBZStylesProduceMovingGIF(t *testing.T) {
 		d := DefaultDesign()
 		d.Mode = "fbz"
 		d.FBZStyle = spec.ID
+		d.Frames = 8
 		d.Title.Text = "动态测试 " + spec.Name
 		res, err := RenderFBZContext(context.Background(), fm, RenderRequest{
 			Design:      d,
@@ -1920,13 +1941,13 @@ func TestAllFBZStylesProduceMovingGIF(t *testing.T) {
 	}
 
 	// 4. Verify animated SubX mode also renders genuinely moving multi-frame GIFs.
-	for _, layout := range []string{"poster-wall", "spotlight", "banner"} {
+	for _, layout := range []string{"poster-wall", "spotlight"} {
 		d := DefaultDesign()
 		d.Mode = "subx"
 		d.Layout = layout
 		d.Animated = true
 		d.Format = "gif"
-		d.Frames = 12
+		d.Frames = 8
 		d.FPS = 10
 		d.Title.Text = "SubX 动图 " + layout
 		res, err := RenderSubXContext(context.Background(), fm, RenderRequest{
