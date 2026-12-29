@@ -21,7 +21,7 @@ import (
 
 var (
 	sizeRangeValidRe = regexp.MustCompile(`^\d+(?:\.\d+)?(?:-\d+(?:\.\d+)?)?$`)
-	yearSeasonRe     = regexp.MustCompile(`(?i)S((?:19|20)\d{2})`)
+	yearSeasonRe     = regexp.MustCompile(`(?i)S((?:19|20)\d{2})(?:[\s._-]*E(\d{1,3})(?:\s*[-~]\s*E?(\d{1,3}))?)?`)
 	multiSpaceRe     = regexp.MustCompile(`\s+`)
 	releaseCutRe     = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(（])(?:2160p|1080p|1080i|720p|576p|480p|4k|uhd|blu-?ray|remux|web-?dl|webrip|hdtv|dvdrip|hevc|avc|h\.?26[45]|x26[45]|s\d{1,4}(?:e\d{1,3})?|ep?\d{1,3}|complete|第\s*\d+\s*[季集话話])`)
 	bracketPrefixRe  = regexp.MustCompile(`^\s*(?:[\[【\(（][^\]】\)）]{1,40}[\]】\)）]\s*)+`)
@@ -297,17 +297,16 @@ func isPlaceholderMultiURL(incoming, existingMasked string) bool {
 
 // ---------------- Scheduler Tick ----------------
 
-// TickCustomRSSScheduler checks all enabled custom RSS tasks against Asia/Shanghai 5-field cron,
-// enforcing minute-level deduplication and per-task reentrancy locks.
-func (s *Service) TickCustomRSSScheduler(ctx context.Context, now time.Time) {
+func (s *Service) collectDueCustomRSSTasks(ctx context.Context, now time.Time) []CustomRSSTask {
 	if s == nil || s.store == nil {
-		return
+		return nil
 	}
 	tasks, err := s.store.ListCustomRSSTasks(ctx)
 	if err != nil || len(tasks) == 0 {
-		return
+		return nil
 	}
 	minKey := CronMinuteKey(now)
+	due := make([]CustomRSSTask, 0)
 	for _, task := range tasks {
 		if !task.Enabled || len(task.RSSURLs) == 0 {
 			continue
@@ -323,12 +322,21 @@ func (s *Service) TickCustomRSSScheduler(ctx context.Context, now time.Time) {
 		if !s.claimCustomTaskMinute(task.ID, minKey) {
 			continue
 		}
+		due = append(due, task)
+	}
+	return due
+}
+
+// TickCustomRSSScheduler checks all enabled custom RSS tasks against Asia/Shanghai 5-field cron,
+// enforcing minute-level deduplication and per-task reentrancy locks.
+func (s *Service) TickCustomRSSScheduler(ctx context.Context, now time.Time) {
+	for _, task := range s.collectDueCustomRSSTasks(ctx, now) {
 		runCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		dry := false
 		if _, err := s.RunCustomRSSTask(runCtx, task.ID, CustomRSSRunRequest{
 			DryRun:      &dry,
 			TriggerMode: "scheduled",
-		}); err != nil && s.logger != nil {
+		}); err != nil && !errors.Is(err, ErrRSSRunInProgress) && s.logger != nil {
 			s.logger.Warn("scheduled custom RSS task failed", "task_id", task.ID, "name", task.Name, "error", err.Error())
 		}
 		cancel()
@@ -412,7 +420,9 @@ func (s *Service) RunCustomRSSTask(ctx context.Context, taskID int64, req Custom
 	}
 	res.FinishedAt = s.nowFn().UTC().Format(time.RFC3339Nano)
 
-	if !dryRun {
+	if dryRun {
+		_ = s.store.PruneCustomRSSDryRunHistory(ctx, task.ID, 100)
+	} else {
 		status := "ok"
 		if len(res.FeedErrors) > 0 && res.ItemsFetched == 0 {
 			status = "error"
@@ -451,8 +461,9 @@ func ParseReleaseMeta(title, description string) ReleaseMeta {
 		return meta
 	}
 
-	// Detect explicit 4-digit year-season marker like S2025 before standard parsing.
-	if ys := extractUniqueYearSeason(meta.RawTitle); ys > 0 {
+	// Detect explicit 4-digit year-season marker like S2025 or S2025E03 before standard parsing.
+	ys, ysEpStart, ysEpEnd := extractUniqueYearSeasonEpisode(meta.RawTitle)
+	if ys > 0 {
 		meta.RawYearSeason = ys
 		meta.MediaType = "tv"
 		meta.BeginSeason = ys
@@ -461,6 +472,10 @@ func ParseReleaseMeta(title, description string) ReleaseMeta {
 	season, epStart, epEnd := ParseSeasonEpisode(meta.RawTitle)
 	if season == 0 && epStart == 0 && description != "" {
 		season, epStart, epEnd = ParseExplicitSeasonEpisode(description)
+	}
+	if ys > 0 && ysEpStart > 0 {
+		epStart = ysEpStart
+		epEnd = ysEpEnd
 	}
 	if season > 0 {
 		meta.MediaType = "tv"
@@ -472,13 +487,11 @@ func ParseReleaseMeta(title, description string) ReleaseMeta {
 			meta.MediaType = "tv"
 			meta.BeginSeason = sn
 		}
-	} else if hasAlphaNumBoundedMatch(tvSeasonOnlyRe, meta.RawTitle) {
-		if m := tvSeasonOnlyRe.FindStringSubmatch(meta.RawTitle); len(m) == 2 {
-			if sn, err := strconv.Atoi(m[1]); err == nil && sn > 0 {
-				meta.MediaType = "tv"
-				if meta.BeginSeason == 0 {
-					meta.BeginSeason = sn
-				}
+	} else if m := findAlphaNumBoundedSubmatch(tvSeasonOnlyRe, meta.RawTitle); len(m) == 2 {
+		if sn, err := strconv.Atoi(m[1]); err == nil && sn > 0 {
+			meta.MediaType = "tv"
+			if meta.BeginSeason == 0 {
+				meta.BeginSeason = sn
 			}
 		}
 	}
@@ -498,8 +511,10 @@ func ParseReleaseMeta(title, description string) ReleaseMeta {
 	}
 
 	// Extract 4-digit release year (avoiding S2025 if that's the only year marker).
+	// Prefer the last non-year-season candidate so titles starting with a year (e.g. "2001 A Space Odyssey 1968", "2012 2009") pick the release year.
 	years := extractCandidateYears(meta.RawTitle)
-	for _, y := range years {
+	for i := len(years) - 1; i >= 0; i-- {
+		y := years[i]
 		if meta.RawYearSeason > 0 && y == meta.RawYearSeason {
 			continue
 		}
@@ -520,7 +535,7 @@ func ParseReleaseMeta(title, description string) ReleaseMeta {
 	cleaned = strings.NewReplacer(".", " ", "_", " ").Replace(cleaned)
 	if meta.Year > 0 {
 		yearStr := strconv.Itoa(meta.Year)
-		if idx := strings.Index(cleaned, yearStr); idx > 0 {
+		if idx := strings.LastIndex(cleaned, yearStr); idx > 0 {
 			cleaned = cleaned[:idx]
 		}
 	}
@@ -544,9 +559,14 @@ func ParseReleaseMeta(title, description string) ReleaseMeta {
 }
 
 func extractUniqueYearSeason(title string) int {
+	ys, _, _ := extractUniqueYearSeasonEpisode(title)
+	return ys
+}
+
+func extractUniqueYearSeasonEpisode(title string) (yearSeason, epStart, epEnd int) {
 	spans := yearSeasonRe.FindAllStringSubmatchIndex(title, -1)
 	if len(spans) == 0 {
-		return 0
+		return 0, 0, 0
 	}
 	unique := make([]int, 0, len(spans))
 	seen := make(map[int]struct{})
@@ -566,11 +586,21 @@ func extractUniqueYearSeason(title string) int {
 			seen[y] = struct{}{}
 			unique = append(unique, y)
 		}
+		if epStart == 0 && len(idx) >= 6 && idx[4] >= 0 && idx[5] >= 0 {
+			if s, err := strconv.Atoi(title[idx[4]:idx[5]]); err == nil && s > 0 {
+				epStart = s
+				if len(idx) >= 8 && idx[6] >= 0 && idx[7] >= 0 {
+					if e, err := strconv.Atoi(title[idx[6]:idx[7]]); err == nil && e > s {
+						epEnd = e
+					}
+				}
+			}
+		}
 	}
 	if len(unique) != 1 {
-		return 0
+		return 0, 0, 0
 	}
-	return unique[0]
+	return unique[0], epStart, epEnd
 }
 
 // NormalizeYearSeason mirrors RssQualitySubscribe.__normalize_year_season:
@@ -982,7 +1012,7 @@ func (s *Service) mergePendingPool(existing *PendingPool, cands []*washCandidate
 			ReleaseKey:          c.ReleaseKey,
 			TorrentTitle:        c.TorrentTitle,
 			Description:         c.Description,
-			Enclosure:           c.Enclosure,
+			Enclosure:           firstNonEmpty(c.Enclosure, c.MagnetURL),
 			Link:                c.Link,
 			Priority:            c.Priority,
 			UpgradePriority:     c.UpgradePriority,
@@ -1287,7 +1317,7 @@ func (s *Service) inspectLibraryState(
 					allRemux := true
 					var minQual scoredFile
 					allRuleMatched := true
-					minRule := 0
+					var minRule *int
 					for ep := range targetEpSet {
 						q := byEpQual[ep]
 						if first || q.upPri < minQual.upPri {
@@ -1298,8 +1328,9 @@ func (s *Service) inspectLibraryState(
 							allRemux = false
 						}
 						if r, ok := byEpRule[ep]; ok && r.pri != nil {
-							if allRuleMatched && (minRule == 0 || *r.pri < minRule) {
-								minRule = *r.pri
+							if allRuleMatched && (minRule == nil || *r.pri < *minRule) {
+								v := *r.pri
+								minRule = &v
 							}
 						} else {
 							allRuleMatched = false
@@ -1312,10 +1343,19 @@ func (s *Service) inspectLibraryState(
 					st.BestSize = minQual.size
 					st.BestProfile = &pCopy
 					st.HasRemux = allRemux
-					if allRuleMatched {
-						rp := minRule
+					if allRuleMatched && minRule != nil {
+						rp := *minRule
 						st.Priority = &rp
 					}
+				} else if eps, ok := st.SeasonEpisodes[targetSeason]; ok && len(eps) > 0 {
+					allInSeason := true
+					for ep := range targetEpSet {
+						if _, ok := eps[ep]; !ok {
+							allInSeason = false
+							break
+						}
+					}
+					st.Exists = allInSeason
 				}
 			} else if len(sameSeason) > 0 {
 				st.Exists = true
@@ -1343,18 +1383,7 @@ func (s *Service) inspectLibraryState(
 				st.HasRemux = allRemux
 				st.Priority = minRule
 			} else if eps, ok := st.SeasonEpisodes[targetSeason]; ok && len(eps) > 0 {
-				if len(targetEpSet) > 0 {
-					allFound := true
-					for ep := range targetEpSet {
-						if _, ok := eps[ep]; !ok {
-							allFound = false
-							break
-						}
-					}
-					st.Exists = allFound
-				} else {
-					st.Exists = true
-				}
+				st.Exists = true
 			}
 		} else {
 			// Movie
@@ -1865,10 +1894,17 @@ func (s *Service) runQualityWashTask(
 					errs = append(errs, snap.TorrentTitle+" 缺少下载地址")
 					continue
 				}
+				rawEnc := strings.TrimSpace(snap.Enclosure)
+				dlURL, magnetURL := rawEnc, ""
+				if strings.HasPrefix(strings.ToLower(rawEnc), "magnet:") {
+					dlURL = ""
+					magnetURL = rawEnc
+				}
 				rebuilt := buildCand(TorrentCandidate{
 					Title:       snap.TorrentTitle,
 					Subtitle:    snap.Description,
-					DownloadURL: snap.Enclosure,
+					DownloadURL: dlURL,
+					MagnetURL:   magnetURL,
 					GUID:        snap.Link,
 					SizeBytes:   snap.SizeBytes,
 					PubDate:     snap.PubDate,
@@ -1912,10 +1948,11 @@ func (s *Service) runQualityWashTask(
 					hasNewRel = true
 				}
 			}
+			wasLegacyPending := pending.SchemaVersion < PendingSchemaVersion
 			pending = s.mergePendingPool(pending, currentCands, mediaKey, policy)
 
 			if policy.SameReleaseFallback {
-				if pending.State == "waiting" && len(pending.Candidates) == 1 && record.HitCount > 1 {
+				if wasLegacyPending && pending.State == "waiting" && len(pending.Candidates) == 1 && record.HitCount > 1 {
 					inferred := record.HitCount - 1
 					if inferred > policy.PendingFallbackRounds-1 {
 						inferred = policy.PendingFallbackRounds - 1
@@ -2980,6 +3017,13 @@ func (s *Service) runCustomSubscribeTask(
 			s.notifyCustomRSSHit(ctx, task, task.Name, wc, CustomActionDownload, msg, true)
 		}
 	}
+	if !dryRun {
+		keep := task.Policy.Normalized().HistoryLimit
+		if keep < 2000 {
+			keep = 2000
+		}
+		_ = s.store.PruneCustomRSSHistory(ctx, task.ID, keep)
+	}
 	return res, nil
 }
 
@@ -3054,6 +3098,7 @@ func (s *Service) ImportCustomRSSMPState(ctx context.Context, taskID int64, req 
 			}
 			rec.Extra[k] = v
 		}
+		rec.Extra = sanitizeRecordExtra(rec.Extra)
 		if rawPending, ok := obj["pending"]; ok && rawPending != nil {
 			if b, mErr := json.Marshal(rawPending); mErr == nil {
 				rec.Pending = parseMPPending(b, canonicalKey)
@@ -3266,7 +3311,7 @@ func parseMPPending(raw []byte, mediaKey string) *PendingPool {
 			snap.ReleaseKey = ComputeReleaseKey(snap.TorrentTitle, snap.SizeBytes, snap.Enclosure, snap.Link)
 		}
 		return &PendingPool{
-			SchemaVersion:     PendingSchemaVersion,
+			SchemaVersion:     1,
 			MediaKey:          mediaKey,
 			State:             "waiting",
 			InitialReleaseKey: snap.ReleaseKey,

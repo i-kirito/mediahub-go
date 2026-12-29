@@ -106,7 +106,16 @@ test('PTCustomRSS loads tasks, toggles mode fields, preserves masked RSS URLs, r
       last_downloaded_count: 1,
       last_skipped_count: 3,
       last_media_groups: 4,
-      policy: { wait_next_hit: true, movie_dual_version: true, min_upgrade_delta: 2, history_limit: 200 },
+      policy: {
+        wait_next_hit: true,
+        movie_dual_version: true,
+        min_upgrade_delta: 2,
+        history_limit: 200,
+        allow_single_iso: true,
+        pending_fallback_rounds: 5,
+        pending_max_candidates: 6,
+        pending_max_item_keys: 96,
+      },
     },
     {
       id: 12,
@@ -128,16 +137,33 @@ test('PTCustomRSS loads tasks, toggles mode fields, preserves masked RSS URLs, r
 
   const apiCalls = [];
   const toasts = [];
+  const showConfirmCalls = [];
+  let nativeConfirmCalls = 0;
+  let showConfirmReturn = false;
+  const zoomChildren = [];
+  const bodyChildren = [];
+  const zoomShell = Object.assign(makeEl('ep-zoom-shell'), {
+    appendChild(node) { zoomChildren.push(node); return node; },
+  });
+  elements['ep-zoom-shell'] = zoomShell;
+
   const ctx = {
     URLSearchParams,
     console,
     setTimeout,
     clearTimeout,
-    confirm: () => true,
+    confirm: () => { nativeConfirmCalls++; return true; },
+    async showConfirm(opts) { showConfirmCalls.push(opts); return showConfirmReturn; },
     showToast(type, title, msg) { toasts.push({ type, title, msg }); },
     document: {
       readyState: 'complete',
       cookie: 'ep_csrf=test_csrf_tok',
+      body: {
+        appendChild(node) { bodyChildren.push(node); return node; },
+      },
+      createElement(tag) {
+        return Object.assign(makeEl('created-' + tag), { tagName: tag.toUpperCase() });
+      },
       getElementById: id => elements[id] || null,
       querySelectorAll: () => [],
       addEventListener() {},
@@ -228,6 +254,11 @@ test('PTCustomRSS loads tasks, toggles mode fields, preserves masked RSS URLs, r
   await new Promise(r => setImmediate(r));
   await new Promise(r => setImmediate(r));
 
+  // 0) init() mounts #sc-pt-custom-rss-modals inside #ep-zoom-shell rather than document.body
+  assert.equal(zoomChildren.length, 1);
+  assert.equal(zoomChildren[0].id, 'sc-pt-custom-rss-modals');
+  assert.equal(bodyChildren.length, 0);
+
   // 1) Summary & task list rendered with XSS safety & masked URLs
   assert.equal(elements['sc-crss-summary-total'].textContent, '2 个任务');
   assert.equal(elements['sc-crss-summary-enabled'].textContent, '启用 1');
@@ -251,6 +282,7 @@ test('PTCustomRSS loads tasks, toggles mode fields, preserves masked RSS URLs, r
   assert.equal(elements['sc-crss-subscribe-section'].classList.contains('hidden'), false);
 
   // Leaving rss_urls blank omits rss_urls from PUT payload so backend keeps encrypted URLs
+  // AND preserves non-form policy fields (allow_single_iso, pending_fallback_rounds, etc.)
   elements['sc-crss-f-mode'].value = 'quality_wash';
   ctx.PTCustomRSS.syncModeVisibility();
   await ctx.PTCustomRSS.saveTask();
@@ -258,6 +290,23 @@ test('PTCustomRSS loads tasks, toggles mode fields, preserves masked RSS URLs, r
   assert.ok(putCall, 'expected PUT /pt/rss-tasks/11');
   assert.equal(putCall.headers['X-CSRF-Token'], 'test_csrf_tok');
   assert.equal('rss_urls' in putCall.body, false);
+  assert.equal(putCall.body.policy.allow_single_iso, true);
+  assert.equal(putCall.body.policy.pending_fallback_rounds, 5);
+  assert.equal(putCall.body.policy.pending_max_candidates, 6);
+  assert.equal(putCall.body.policy.pending_max_item_keys, 96);
+
+  // 2b) deleteTask prefers global.showConfirm over native confirm and respects cancel/confirm
+  showConfirmReturn = false;
+  await ctx.PTCustomRSS.deleteTask(sampleTasks[0]);
+  assert.equal(showConfirmCalls.length, 1);
+  assert.equal(nativeConfirmCalls, 0);
+  assert.equal(apiCalls.some(c => c.url.endsWith('/pt/rss-tasks/11') && c.method === 'DELETE'), false);
+
+  showConfirmReturn = true;
+  await ctx.PTCustomRSS.deleteTask(sampleTasks[0]);
+  assert.equal(showConfirmCalls.length, 2);
+  assert.equal(nativeConfirmCalls, 0);
+  assert.equal(apiCalls.some(c => c.url.endsWith('/pt/rss-tasks/11') && c.method === 'DELETE'), true);
 
   // 3) Dry run renders decision banner
   await ctx.PTCustomRSS.runTask(11, true);
@@ -285,7 +334,7 @@ test('CSS class audit: every .sc-crss-* class in pt-custom-rss.js exists in subs
 
   // Verify subscriptions.html only added #sc-pt-custom-rss-root and pt-custom-rss.js script
   assert.match(htmlSource, /<div id="sc-pt-custom-rss-root"><\/div>/);
-  assert.match(htmlSource, /<script src="\/static\/js\/pt-custom-rss\.js\?v=1"><\/script>/);
+  assert.match(htmlSource, /<script src="\/static\/js\/pt-custom-rss\.js\?v=\{\{\s*asset_version\s*\}\}-crss-v1"><\/script>/);
 
   // Extract every sc-crss-* class referenced inside class="..." attributes in JS (plus dynamic tone pills)
   const used = new Set();

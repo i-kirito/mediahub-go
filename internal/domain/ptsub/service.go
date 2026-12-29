@@ -46,6 +46,7 @@ type Service struct {
 	schedMu           sync.Mutex
 	schedCancel       context.CancelFunc
 	schedDone         chan struct{}
+	schedWG           sync.WaitGroup
 	customTaskMu      sync.Mutex
 	customTaskRunning map[int64]bool
 	customTaskLastMin map[int64]string
@@ -1369,11 +1370,15 @@ func (s *Service) StartScheduler(ctx context.Context) {
 		return
 	}
 	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
 	s.schedCancel = cancel
-	s.schedDone = make(chan struct{})
+	s.schedDone = done
 	go func() {
-		defer close(s.schedDone)
-		ticker := time.NewTicker(1 * time.Minute)
+		defer func() {
+			s.schedWG.Wait()
+			close(done)
+		}()
+		ticker := time.NewTicker(20 * time.Second)
 		defer ticker.Stop()
 		var lastRunAt time.Time
 		for {
@@ -1404,8 +1409,23 @@ func (s *Service) StopScheduler() {
 }
 
 func (s *Service) tickRSSScheduler(ctx context.Context, now time.Time, lastRunAt *time.Time) {
-	// Dispatch independently enabled custom RSS & quality-wash tasks on their 5-field Asia/Shanghai cron.
-	s.TickCustomRSSScheduler(ctx, now)
+	// Dispatch independently enabled custom RSS & quality-wash tasks asynchronously on their 5-field Asia/Shanghai cron.
+	for _, task := range s.collectDueCustomRSSTasks(ctx, now) {
+		t := task
+		s.schedWG.Add(1)
+		go func() {
+			defer s.schedWG.Done()
+			runCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+			defer cancel()
+			dry := false
+			if _, err := s.RunCustomRSSTask(runCtx, t.ID, CustomRSSRunRequest{
+				DryRun:      &dry,
+				TriggerMode: "scheduled",
+			}); err != nil && !errors.Is(err, ErrRSSRunInProgress) && s.logger != nil {
+				s.logger.Warn("scheduled custom RSS task failed", "task_id", t.ID, "name", t.Name, "error", err.Error())
+			}
+		}()
+	}
 
 	cfg, err := s.store.GetConfig(ctx)
 	if err != nil || cfg == nil || !cfg.RSSEnabled {

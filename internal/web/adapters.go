@@ -4247,6 +4247,11 @@ func (a *PTLibraryBaselineAdapter) InspectLibraryMedia(ctx context.Context, medi
 		if err != nil {
 			return nil, err
 		}
+		seasonSet := make(map[int]map[int]struct{})
+		const (
+			episodePageSize = 500
+			maxEpisodePages = 10
+		)
 		for _, ser := range seriesItems {
 			if strings.EqualFold(ser.LocationType, "Virtual") || extractEmbyTMDBID(ser.ProviderIDs) != wantID {
 				continue
@@ -4255,39 +4260,44 @@ func (a *PTLibraryBaselineAdapter) InspectLibraryMedia(ctx context.Context, medi
 			if inv.Title == "" {
 				inv.Title = ser.Name
 			}
-			eps, epErr := a.client.QueryItems(queryCtx, emby.ItemQueryOptions{
-				ParentID:     ser.ID,
-				IncludeTypes: []string{"Episode"},
-				Recursive:    true,
-				Limit:        500,
-				Fields:       "Path,MediaSources,MediaStreams",
-			})
-			if epErr != nil {
-				continue
-			}
-			seasonSet := make(map[int]map[int]struct{})
-			for _, ep := range eps {
-				if strings.EqualFold(ep.LocationType, "Virtual") {
-					continue
+			for page := 0; page < maxEpisodePages; page++ {
+				eps, epErr := a.client.QueryItems(queryCtx, emby.ItemQueryOptions{
+					ParentID:     ser.ID,
+					IncludeTypes: []string{"Episode"},
+					Recursive:    true,
+					StartIndex:   page * episodePageSize,
+					Limit:        episodePageSize,
+					Fields:       "Path,MediaSources,MediaStreams",
+				})
+				if epErr != nil {
+					break
 				}
-				sn := ep.ParentIndexNumber
-				en := ep.IndexNumber
-				if sn > 0 && en > 0 {
-					if seasonSet[sn] == nil {
-						seasonSet[sn] = make(map[int]struct{})
+				for _, ep := range eps {
+					if strings.EqualFold(ep.LocationType, "Virtual") {
+						continue
 					}
-					seasonSet[sn][en] = struct{}{}
+					sn := ep.ParentIndexNumber
+					en := ep.IndexNumber
+					if sn > 0 && en > 0 {
+						if seasonSet[sn] == nil {
+							seasonSet[sn] = make(map[int]struct{})
+						}
+						seasonSet[sn][en] = struct{}{}
+					}
+					inv.Files = append(inv.Files, embyItemToBaselineFiles(ep, sn, en)...)
 				}
-				inv.Files = append(inv.Files, embyItemToBaselineFile(ep, sn, en))
-			}
-			for sn, epMap := range seasonSet {
-				list := make([]int, 0, len(epMap))
-				for en := range epMap {
-					list = append(list, en)
+				if len(eps) < episodePageSize {
+					break
 				}
-				sort.Ints(list)
-				inv.SeasonEpisodes[sn] = list
 			}
+		}
+		for sn, epMap := range seasonSet {
+			list := make([]int, 0, len(epMap))
+			for en := range epMap {
+				list = append(list, en)
+			}
+			sort.Ints(list)
+			inv.SeasonEpisodes[sn] = list
 		}
 		return inv, nil
 	}
@@ -4310,23 +4320,41 @@ func (a *PTLibraryBaselineAdapter) InspectLibraryMedia(ctx context.Context, medi
 		if inv.Title == "" {
 			inv.Title = mv.Name
 		}
-		inv.Files = append(inv.Files, embyItemToBaselineFile(mv, 0, 0))
+		inv.Files = append(inv.Files, embyItemToBaselineFiles(mv, 0, 0)...)
 	}
 	return inv, nil
 }
 
-func embyItemToBaselineFile(item emby.MediaItem, season, episode int) ptsub.LibraryMediaFile {
-	rawPath := strings.TrimSpace(item.Path)
-	var sizeBytes int64
+func embyItemToBaselineFiles(item emby.MediaItem, season, episode int) []ptsub.LibraryMediaFile {
 	if len(item.MediaSources) > 0 {
-		if rawPath == "" {
-			rawPath = strings.TrimSpace(item.MediaSources[0].Path)
+		files := make([]ptsub.LibraryMediaFile, 0, len(item.MediaSources))
+		for _, src := range item.MediaSources {
+			rawPath := strings.TrimSpace(src.Path)
+			if rawPath == "" && len(item.MediaSources) == 1 {
+				rawPath = strings.TrimSpace(item.Path)
+			}
+			fallbackName := strings.TrimSpace(src.Name)
+			if fallbackName == "" {
+				fallbackName = strings.TrimSpace(item.Name)
+			}
+			streams := src.MediaStreams
+			if len(streams) == 0 && len(item.MediaSources) == 1 {
+				streams = item.MediaStreams
+			}
+			files = append(files, buildBaselineFile(rawPath, fallbackName, src.Size, streams, season, episode))
 		}
-		sizeBytes = item.MediaSources[0].Size
+		return files
 	}
+	return []ptsub.LibraryMediaFile{
+		buildBaselineFile(strings.TrimSpace(item.Path), strings.TrimSpace(item.Name), 0, item.MediaStreams, season, episode),
+	}
+}
+
+func buildBaselineFile(rawPath, fallbackName string, sizeBytes int64, streams []emby.MediaStream, season, episode int) ptsub.LibraryMediaFile {
+	rawPath = strings.TrimSpace(rawPath)
 	baseName := strings.TrimSpace(filepath.Base(rawPath))
-	if baseName == "" || baseName == "." || baseName == "/" {
-		baseName = strings.TrimSpace(item.Name)
+	if rawPath == "" || baseName == "" || baseName == "." || baseName == "/" {
+		baseName = strings.TrimSpace(fallbackName)
 	}
 	isSTRM := strings.HasSuffix(strings.ToLower(rawPath), ".strm") || strings.HasSuffix(strings.ToLower(baseName), ".strm")
 
@@ -4335,19 +4363,13 @@ func embyItemToBaselineFile(item emby.MediaItem, season, episode int) ptsub.Libr
 		parts = append(parts, baseName)
 	}
 	if isSTRM && rawPath != "" {
-		if data, err := os.ReadFile(rawPath); err == nil {
-			if firstLine := strings.TrimSpace(strings.SplitN(string(data), "\n", 2)[0]); firstLine != "" {
-				if extracted := extractSTRMTargetFileName(firstLine); extracted != "" {
-					parts = append(parts, extracted)
-				}
+		if firstLine := readFirstLineBounded(rawPath, 8192); firstLine != "" {
+			if extracted := extractSTRMTargetFileName(firstLine); extracted != "" {
+				parts = append(parts, extracted)
 			}
 		}
 	}
 	// Supplement stream metadata when filename alone lacks resolution/HDR hints.
-	streams := item.MediaStreams
-	if len(streams) == 0 && len(item.MediaSources) > 0 {
-		streams = item.MediaSources[0].MediaStreams
-	}
 	for _, st := range streams {
 		if strings.EqualFold(st.Type, "Video") {
 			if st.Width >= 3800 || st.Height >= 2100 {
@@ -4375,6 +4397,23 @@ func embyItemToBaselineFile(item emby.MediaItem, season, episode int) ptsub.Libr
 		Season:    season,
 		Episode:   episode,
 	}
+}
+
+func readFirstLineBounded(rawPath string, limit int64) string {
+	f, err := os.Open(rawPath)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(strings.SplitN(string(data), "\n", 2)[0])
 }
 
 func extractSTRMTargetFileName(target string) string {

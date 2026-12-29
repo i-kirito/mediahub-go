@@ -450,17 +450,19 @@ func (st *Store) encodePendingJSON(p *PendingPool) (string, error) {
 	cp.Candidates = make([]PendingCandidateSnapshot, len(p.Candidates))
 	for i, c := range p.Candidates {
 		sc := c
-		if st.cipher.hasKey {
-			if sc.Enclosure != "" && !strings.HasPrefix(sc.Enclosure, encPrefix) {
-				if enc, err := st.cipher.encrypt(sc.Enclosure); err == nil {
-					sc.Enclosure = enc
-				}
+		if sc.Enclosure != "" && !strings.HasPrefix(sc.Enclosure, encPrefix) {
+			enc, err := st.cipher.encrypt(sc.Enclosure)
+			if err != nil {
+				return "", err
 			}
-			if sc.Link != "" && !strings.HasPrefix(sc.Link, encPrefix) {
-				if enc, err := st.cipher.encrypt(sc.Link); err == nil {
-					sc.Link = enc
-				}
+			sc.Enclosure = enc
+		}
+		if sc.Link != "" && !strings.HasPrefix(sc.Link, encPrefix) {
+			enc, err := st.cipher.encrypt(sc.Link)
+			if err != nil {
+				return "", err
 			}
+			sc.Link = enc
 		}
 		cp.Candidates[i] = sc
 	}
@@ -487,15 +489,71 @@ func (st *Store) decodePendingJSON(raw string) *PendingPool {
 		if strings.HasPrefix(p.Candidates[i].Enclosure, encPrefix) {
 			if plain, ok := st.cipher.decrypt(p.Candidates[i].Enclosure); ok {
 				p.Candidates[i].Enclosure = plain
+			} else {
+				p.Candidates[i].Enclosure = ""
 			}
 		}
 		if strings.HasPrefix(p.Candidates[i].Link, encPrefix) {
 			if plain, ok := st.cipher.decrypt(p.Candidates[i].Link); ok {
 				p.Candidates[i].Link = plain
+			} else {
+				p.Candidates[i].Link = ""
 			}
 		}
 	}
 	return &p
+}
+
+func isSensitiveRecordKey(key string) bool {
+	lk := strings.ToLower(strings.TrimSpace(key))
+	if lk == "" {
+		return false
+	}
+	for _, needle := range []string{"enclosure", "link", "url", "passkey", "rsskey", "cookie", "token", "secret", "auth"} {
+		if strings.Contains(lk, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func sanitizeRecordValue(key string, v any) any {
+	switch val := v.(type) {
+	case string:
+		trimmed := strings.TrimSpace(val)
+		if trimmed == "" {
+			return val
+		}
+		lower := strings.ToLower(trimmed)
+		if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "magnet:") {
+			return maskRSSURL(val)
+		}
+		if isSensitiveRecordKey(key) {
+			return maskSecret(val)
+		}
+		return val
+	case map[string]any:
+		return sanitizeRecordExtra(val)
+	case []any:
+		out := make([]any, len(val))
+		for i, elem := range val {
+			out[i] = sanitizeRecordValue(key, elem)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+func sanitizeRecordExtra(in map[string]any) map[string]any {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = sanitizeRecordValue(k, v)
+	}
+	return out
 }
 
 // ---------------- Records CRUD ----------------
@@ -611,16 +669,9 @@ func (st *Store) UpsertCustomRSSRecord(ctx context.Context, rec CustomRSSRecord)
 	if err != nil {
 		return err
 	}
-	extra := make(map[string]any, len(rec.Extra)+4)
-	for k, v := range rec.Extra {
-		// Never persist plaintext enclosure passkeys inside record_json.
-		if strings.EqualFold(k, "best_enclosure") {
-			if s, ok := v.(string); ok && s != "" {
-				extra[k] = maskRSSURL(s)
-				continue
-			}
-		}
-		extra[k] = v
+	extra := sanitizeRecordExtra(rec.Extra)
+	if extra == nil {
+		extra = make(map[string]any, 4)
 	}
 	extra["hit_count"] = rec.HitCount
 	extra["download_count"] = rec.DownloadCount
@@ -854,6 +905,25 @@ func (st *Store) DeleteCustomRSSHistory(ctx context.Context, taskID, historyID i
 	return nil
 }
 
+func (st *Store) PruneCustomRSSDryRunHistory(ctx context.Context, taskID int64, limit int) error {
+	if err := st.EnsureCustomRSSSchema(ctx); err != nil {
+		return err
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	_, err := st.writer.ExecContext(ctx, `
+		DELETE FROM pt_custom_rss_history
+		WHERE task_id = ? AND dry_run = 1 AND id NOT IN (
+			SELECT id FROM pt_custom_rss_history
+			WHERE task_id = ? AND dry_run = 1
+			ORDER BY created_at DESC, id DESC
+			LIMIT ?
+		)
+	`, taskID, taskID, limit)
+	return err
+}
+
 func (st *Store) PruneCustomRSSHistory(ctx context.Context, taskID int64, limit int) error {
 	if err := st.EnsureCustomRSSSchema(ctx); err != nil {
 		return err
@@ -863,7 +933,7 @@ func (st *Store) PruneCustomRSSHistory(ctx context.Context, taskID int64, limit 
 	}
 	// Never keep download_failed rows in history (1:1 parity with RssQualitySubscribe).
 	_, _ = st.writer.ExecContext(ctx, `DELETE FROM pt_custom_rss_history WHERE task_id = ? AND action = 'download_failed'`, taskID)
-	_, err := st.writer.ExecContext(ctx, `
+	if _, err := st.writer.ExecContext(ctx, `
 		DELETE FROM pt_custom_rss_history
 		WHERE task_id = ? AND dry_run = 0 AND id NOT IN (
 			SELECT id FROM pt_custom_rss_history
@@ -871,8 +941,14 @@ func (st *Store) PruneCustomRSSHistory(ctx context.Context, taskID int64, limit 
 			ORDER BY created_at DESC, id DESC
 			LIMIT ?
 		)
-	`, taskID, taskID, limit)
-	return err
+	`, taskID, taskID, limit); err != nil {
+		return err
+	}
+	dryLimit := 100
+	if limit < dryLimit {
+		dryLimit = limit
+	}
+	return st.PruneCustomRSSDryRunHistory(ctx, taskID, dryLimit)
 }
 
 func anyToInt(v any, def int) int {

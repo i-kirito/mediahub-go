@@ -55,6 +55,32 @@ func hasAlphaNumBoundedMatch(re *regexp.Regexp, text string) bool {
 	return false
 }
 
+// findAlphaNumBoundedSubmatch returns the first submatch of re in text whose full match has
+// neither an ASCII [a-zA-Z0-9] immediately before nor immediately after it.
+func findAlphaNumBoundedSubmatch(re *regexp.Regexp, text string) []string {
+	if re == nil || text == "" {
+		return nil
+	}
+	spans := re.FindAllStringSubmatchIndex(text, -1)
+	for _, span := range spans {
+		start, end := span[0], span[1]
+		if start > 0 && isASCIIAlphaNum(text[start-1]) {
+			continue
+		}
+		if end < len(text) && isASCIIAlphaNum(text[end]) {
+			continue
+		}
+		out := make([]string, len(span)/2)
+		for i := 0; i < len(span); i += 2 {
+			if span[i] >= 0 && span[i+1] >= 0 {
+				out[i/2] = text[span[i]:span[i+1]]
+			}
+		}
+		return out
+	}
+	return nil
+}
+
 // hasLeftAlphaNumBoundedMatch returns true if re matches text with no ASCII [a-zA-Z0-9] before it.
 func hasLeftAlphaNumBoundedMatch(re *regexp.Regexp, text string) bool {
 	if re == nil || text == "" {

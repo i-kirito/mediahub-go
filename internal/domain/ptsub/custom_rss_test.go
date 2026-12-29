@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -749,5 +752,574 @@ func TestCustomRSSRoutesRedactionImportMPStateAndScheduler(t *testing.T) {
 	svc.TickCustomRSSScheduler(ctx, t2)
 	if feedHits.Load() != 1 {
 		t.Fatalf("expected scheduler to run exactly once for minute 10:30, got %d hits", feedHits.Load())
+	}
+}
+
+// ---------------- 6. P1-2 Security: Pending Encryption Fail-Closed, Key Change Clear & MP Extra Sanitization ----------------
+
+func TestCustomRSSPendingEncryptionFailClosedAndDecryptFailureClear(t *testing.T) {
+	ctx := context.Background()
+	mgr, _ := openTestDB(t)
+
+	// 1) Without encryption key, saving pending pool with Enclosure/Link must fail closed with ErrEncryptionKeyRequired.
+	noKeyStore := NewStore(mgr.MediaHub.Reader, mgr.MediaHub.Writer, nil, nil)
+	if err := noKeyStore.EnsureCustomRSSSchema(ctx); err != nil {
+		t.Fatalf("EnsureCustomRSSSchema: %v", err)
+	}
+	err := noKeyStore.UpsertCustomRSSRecord(ctx, CustomRSSRecord{
+		TaskID:   1,
+		MediaKey: "movie:tmdb:100:4k",
+		Title:    "NoKey Test",
+		Pending: &PendingPool{
+			SchemaVersion: PendingSchemaVersion,
+			MediaKey:      "movie:tmdb:100:4k",
+			State:         "waiting",
+			Candidates: []PendingCandidateSnapshot{
+				{
+					TorrentTitle: "NoKey.2024.2160p.WEB-DL",
+					Enclosure:    "https://pt.example.com/dl?passkey=NEVER_PLAINTEXT",
+				},
+			},
+		},
+	})
+	if !errors.Is(err, ErrEncryptionKeyRequired) {
+		t.Fatalf("expected ErrEncryptionKeyRequired without key, got %v", err)
+	}
+
+	// 2) Encrypt with key A, then decrypt with key B -> Enclosure & Link must be cleared to "" (never return enc:v1:...).
+	storeA := NewStore(mgr.MediaHub.Reader, mgr.MediaHub.Writer, []byte("key-A-secret-material-32bytes!!!"), nil)
+	rotTask, err := storeA.CreateCustomRSSTask(ctx, CustomRSSTask{
+		Name:     "KeyRotate Task",
+		Mode:     CustomRSSModeQualityWash,
+		Action:   CustomRSSActionDownload,
+		CronExpr: DefaultCustomRSSCron,
+	})
+	if err != nil {
+		t.Fatalf("CreateCustomRSSTask for key rotation: %v", err)
+	}
+	err = storeA.UpsertCustomRSSRecord(ctx, CustomRSSRecord{
+		TaskID:   rotTask.ID,
+		MediaKey: "movie:tmdb:200:4k",
+		Title:    "KeyRotate Test",
+		Pending: &PendingPool{
+			SchemaVersion: PendingSchemaVersion,
+			MediaKey:      "movie:tmdb:200:4k",
+			State:         "waiting",
+			Candidates: []PendingCandidateSnapshot{
+				{
+					TorrentTitle: "Rotate.2024.2160p.WEB-DL",
+					Enclosure:    "https://pt.example.com/dl?passkey=KEY_A_SECRET",
+					Link:         "https://pt.example.com/details?id=1&token=LINK_SECRET",
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpsertCustomRSSRecord with key A: %v", err)
+	}
+
+	storeB := NewStore(mgr.MediaHub.Reader, mgr.MediaHub.Writer, []byte("key-B-different-material-32bytes"), nil)
+	recs, err := storeB.LoadAllCustomRSSRecordsMap(ctx, rotTask.ID)
+	if err != nil {
+		t.Fatalf("LoadAllCustomRSSRecordsMap with key B: %v", err)
+	}
+	rec, ok := recs["movie:tmdb:200:4k"]
+	if !ok || rec.Pending == nil || len(rec.Pending.Candidates) != 1 {
+		t.Fatalf("expected pending record loaded, got %+v", rec)
+	}
+	if rec.Pending.Candidates[0].Enclosure != "" || rec.Pending.Candidates[0].Link != "" {
+		t.Fatalf("expected failed decryption to clear Enclosure and Link, got enc=%q link=%q",
+			rec.Pending.Candidates[0].Enclosure, rec.Pending.Candidates[0].Link)
+	}
+}
+
+func TestCustomRSSMPImportSanitizesExtraInDBAndAPI(t *testing.T) {
+	ctx := context.Background()
+	mgr, subSvc := openTestDB(t)
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, []byte("test-secret-key-32-bytes-long!!!")),
+		WithSubscriptionService(subSvc),
+	)
+	_ = svc.EnsureSchema(ctx)
+
+	r := chi.NewRouter()
+	svc.MountRoutes(r)
+
+	task, err := svc.CreateCustomRSSTask(ctx, CustomRSSTaskUpsertRequest{
+		Name: "Sanitize Import Test",
+		Mode: CustomRSSModeQualityWash,
+	})
+	if err != nil {
+		t.Fatalf("CreateCustomRSSTask: %v", err)
+	}
+
+	mpPayload := `{
+		"records": {
+			"电影:555:4k": {
+				"media_key": "电影:555:4k",
+				"title": "密文脱敏测试",
+				"type": "电影",
+				"tmdbid": 555,
+				"last_action": "first_download",
+				"enclosure": "https://pt.example.com/dl?passkey=LEAK_ENCLOSURE_KEY",
+				"best_link": "https://pt.example.com/details?rsskey=LEAK_BEST_LINK_KEY",
+				"download_url": "https://pt.example.com/get?token=LEAK_DL_URL_TOK",
+				"auth_cookie": "uid=1; pass=LEAK_COOKIE_VAL",
+				"nested_meta": {
+					"raw_url": "https://pt.example.com/rss?passkey=LEAK_NESTED_KEY"
+				}
+			}
+		}
+	}`
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/subscription-center/pt/rss-tasks/%d/import-mp-state", task.ID), strings.NewReader(mpPayload)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("import-mp-state expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Verify DB record_json contains zero plaintext secrets
+	var rawRecordJSON string
+	if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT record_json FROM pt_custom_rss_records WHERE task_id = ? AND media_key = ?`, task.ID, "movie:tmdb:555:4k").Scan(&rawRecordJSON); err != nil {
+		t.Fatalf("query record_json: %v", err)
+	}
+	for _, secret := range []string{"LEAK_ENCLOSURE_KEY", "LEAK_BEST_LINK_KEY", "LEAK_DL_URL_TOK", "LEAK_COOKIE_VAL", "LEAK_NESTED_KEY"} {
+		if strings.Contains(rawRecordJSON, secret) {
+			t.Fatalf("plaintext secret %q persisted in DB record_json: %s", secret, rawRecordJSON)
+		}
+	}
+
+	// Verify GET /records response also contains zero plaintext secrets
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/subscription-center/pt/rss-tasks/%d/records", task.ID), nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /records expected 200, got %d", rec.Code)
+	}
+	apiBody := rec.Body.String()
+	for _, secret := range []string{"LEAK_ENCLOSURE_KEY", "LEAK_BEST_LINK_KEY", "LEAK_DL_URL_TOK", "LEAK_COOKIE_VAL", "LEAK_NESTED_KEY"} {
+		if strings.Contains(apiBody, secret) {
+			t.Fatalf("plaintext secret %q leaked in GET /records response: %s", secret, apiBody)
+		}
+	}
+}
+
+// ---------------- 7. P1-3 Scheduler Async Dispatch & Graceful Stop ----------------
+
+func TestCustomRSSSchedulerAsyncDispatchAndGracefulStop(t *testing.T) {
+	ctx := context.Background()
+	mgr, subSvc := openTestDB(t)
+
+	var inFlight atomic.Int32
+	var maxInFlight atomic.Int32
+	startedCh := make(chan struct{}, 2)
+	releaseCh := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseCh) }) }
+	t.Cleanup(release)
+
+	rssSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cur := inFlight.Add(1)
+		for {
+			prev := maxInFlight.Load()
+			if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		defer inFlight.Add(-1)
+		startedCh <- struct{}{}
+		select {
+		case <-releaseCh:
+		case <-r.Context().Done():
+		}
+		_, _ = w.Write([]byte(buildRSSXML()))
+	}))
+	t.Cleanup(rssSrv.Close)
+
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, []byte("test-secret-key-32-bytes-long!!!")),
+		WithSubscriptionService(subSvc),
+	)
+	_ = svc.EnsureSchema(ctx)
+
+	enabled := true
+	cronExpr := "5 9,19 * * *"
+	u1 := rssSrv.URL + "/feed1"
+	u2 := rssSrv.URL + "/feed2"
+	if _, err := svc.CreateCustomRSSTask(ctx, CustomRSSTaskUpsertRequest{Name: "Task-1", Mode: CustomRSSModeQualityWash, Enabled: &enabled, CronExpr: &cronExpr, RSSURLs: &u1}); err != nil {
+		t.Fatalf("create task 1: %v", err)
+	}
+	if _, err := svc.CreateCustomRSSTask(ctx, CustomRSSTaskUpsertRequest{Name: "Task-2", Mode: CustomRSSModeQualityWash, Enabled: &enabled, CronExpr: &cronExpr, RSSURLs: &u2}); err != nil {
+		t.Fatalf("create task 2: %v", err)
+	}
+
+	svc.StartScheduler(ctx)
+	var lastRunAt time.Time
+	matchTime := time.Date(2026, 12, 29, 9, 5, 10, 0, ShanghaiLocation)
+
+	// tickRSSScheduler must return immediately while both tasks run concurrently in background goroutines.
+	tickDone := make(chan struct{})
+	go func() {
+		svc.tickRSSScheduler(ctx, matchTime, &lastRunAt)
+		close(tickDone)
+	}()
+
+	select {
+	case <-tickDone:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("tickRSSScheduler blocked on slow custom RSS tasks")
+	}
+
+	// Wait for both tasks to enter the mock RSS server concurrently.
+	for i := 0; i < 2; i++ {
+		select {
+		case <-startedCh:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("expected 2 concurrent tasks to reach RSS server, only got %d", i)
+		}
+	}
+	if maxInFlight.Load() < 2 {
+		t.Fatalf("expected maxInFlight >= 2 for concurrent dispatch, got %d", maxInFlight.Load())
+	}
+
+	// StopScheduler must wait for schedWG before returning.
+	stopDone := make(chan struct{})
+	go func() {
+		svc.StopScheduler()
+		close(stopDone)
+	}()
+
+	select {
+	case <-stopDone:
+		t.Fatalf("StopScheduler returned before in-flight custom RSS goroutines completed")
+	case <-time.After(80 * time.Millisecond):
+	}
+
+	release()
+	select {
+	case <-stopDone:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("StopScheduler did not exit after releasing in-flight tasks")
+	}
+}
+
+// ---------------- 8. P1-4 HitCount No Premature Fallback & Pure Magnet Pending Rebuild ----------------
+
+func TestCustomRSSPendingHitCountNoPrematureFallbackAndPureMagnetRebuild(t *testing.T) {
+	ctx := context.Background()
+	mgr, subSvc := openTestDB(t)
+
+	var qbFail atomic.Bool
+	var qbAdded atomic.Int32
+	var mu sync.Mutex
+	var addedMagnetBodies []string
+	qbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/auth/login":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("Ok."))
+		case "/api/v2/torrents/add":
+			if qbFail.Load() {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte("boom"))
+				return
+			}
+			body, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			addedMagnetBodies = append(addedMagnetBodies, string(body))
+			mu.Unlock()
+			qbAdded.Add(1)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("Ok."))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(qbSrv.Close)
+
+	var currentXML atomic.Value
+	rssSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/dl/") {
+			_, _ = w.Write(sampleBencodeTorrent(r.URL.Path))
+			return
+		}
+		_, _ = w.Write([]byte(currentXML.Load().(string)))
+	}))
+	t.Cleanup(rssSrv.Close)
+
+	recog := &fakeRecognizer{
+		byQuery: map[string]*RecognizedMedia{
+			"severance":    {TMDBID: 95396, MediaType: "tv", Title: "人生切割术", Year: 2022},
+			"magnet movie": {TMDBID: 44444, MediaType: "movie", Title: "磁力电影", Year: 2024},
+		},
+	}
+	libInsp := &fakeLibraryInspector{
+		inv: map[string]*LibraryInventory{
+			"tv:95396": {Exists: false, SeasonEpisodes: map[int][]int{}},
+		},
+	}
+
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, []byte("test-secret-key-32-bytes-long!!!")),
+		WithSubscriptionService(subSvc),
+		WithMediaRecognizer(recog),
+		WithLibraryBaselineInspector(libInsp),
+		WithDownloadClientProvider(&staticClientsProvider{
+			clients: []DownloadClientInfo{{ID: 1, Name: "qb", ClientType: "qbittorrent", BaseURL: qbSrv.URL, Enabled: true, IsDefault: true}},
+		}),
+	)
+	_ = svc.EnsureSchema(ctx)
+
+	feedURL := rssSrv.URL + "/feed"
+	useFilter := false
+	pol := DefaultQualityWashPolicy()
+	task, err := svc.CreateCustomRSSTask(ctx, CustomRSSTaskUpsertRequest{
+		Name:      "P1-4 Test",
+		Mode:      CustomRSSModeQualityWash,
+		RSSURLs:   &feedURL,
+		UseFilter: &useFilter,
+		Policy:    &pol,
+	})
+	if err != nil {
+		t.Fatalf("CreateCustomRSSTask: %v", err)
+	}
+	dryFalse := false
+
+	// (a) 2 rounds of skip_prior_season -> HitCount becomes 2
+	sevItem := rssItemXML("Severance.S02E01.2160p.ATVP.WEB-DL.HEVC-NTb", "", rssSrv.URL+"/dl/sev1", 4<<30, "guid-sev-1")
+	currentXML.Store(buildRSSXML(sevItem))
+	if _, err := svc.RunCustomRSSTask(ctx, task.ID, CustomRSSRunRequest{DryRun: &dryFalse}); err != nil {
+		t.Fatalf("prior skip round 1: %v", err)
+	}
+	if _, err := svc.RunCustomRSSTask(ctx, task.ID, CustomRSSRunRequest{DryRun: &dryFalse}); err != nil {
+		t.Fatalf("prior skip round 2: %v", err)
+	}
+
+	// Now S01 exists in library -> enters native v2 pending pool (1st pending round)
+	libInsp.inv["tv:95396"] = &LibraryInventory{Exists: true, SeasonEpisodes: map[int][]int{1: {1, 2}}}
+	rPend1, err := svc.RunCustomRSSTask(ctx, task.ID, CustomRSSRunRequest{DryRun: &dryFalse})
+	if err != nil {
+		t.Fatalf("pending round 1: %v", err)
+	}
+	if rPend1.DeferredCount != 1 || rPend1.DownloadedCount != 0 || qbAdded.Load() != 0 {
+		t.Fatalf("expected 1 deferred and 0 downloaded on first pending hit, got %+v", rPend1)
+	}
+
+	// Next poll has empty RSS -> MUST NOT prematurely trigger fallback!
+	currentXML.Store(buildRSSXML())
+	rEmpty, err := svc.RunCustomRSSTask(ctx, task.ID, CustomRSSRunRequest{DryRun: &dryFalse})
+	if err != nil {
+		t.Fatalf("empty round: %v", err)
+	}
+	if rEmpty.DownloadedCount != 0 || qbAdded.Load() != 0 {
+		t.Fatalf("empty round must NOT prematurely download after prior skip_prior_season hits, got %+v", rEmpty)
+	}
+
+	// 2nd hit of same release in pending -> still deferred (missed=1 < 2)
+	currentXML.Store(buildRSSXML(sevItem))
+	rPend2, err := svc.RunCustomRSSTask(ctx, task.ID, CustomRSSRunRequest{DryRun: &dryFalse})
+	if err != nil {
+		t.Fatalf("pending round 2: %v", err)
+	}
+	if rPend2.DeferredCount != 1 || rPend2.DownloadedCount != 0 || qbAdded.Load() != 0 {
+		t.Fatalf("expected 2nd hit in pending still deferred, got %+v", rPend2)
+	}
+
+	// 3rd hit of same release in pending -> now triggers 3rd-round fallback download!
+	rPend3, err := svc.RunCustomRSSTask(ctx, task.ID, CustomRSSRunRequest{DryRun: &dryFalse})
+	if err != nil {
+		t.Fatalf("pending round 3: %v", err)
+	}
+	if rPend3.DownloadedCount != 1 || qbAdded.Load() != 1 {
+		t.Fatalf("expected 3rd hit in pending to download via fallback, got %+v (qb=%d)", rPend3, qbAdded.Load())
+	}
+
+	// (b) Pure magnet RSS source enters pending pool, fails once on qB, then rebuilds and pushes magnet on empty RSS retry!
+	magnet1 := "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Magnet.Movie.2024.2160p.WEB-DL-GrpA&tr=https://tr.example/announce?passkey=MAG_SECRET_1"
+	magnet2 := "magnet:?xt=urn:btih:fedcba9876543210fedcba9876543210fedcba98&dn=Magnet.Movie.2024.2160p.UHD.BluRay.REMUX-FraMeSToR&tr=https://tr.example/announce?passkey=MAG_SECRET_2"
+	magItem1 := fmt.Sprintf(`<item><title>Magnet.Movie.2024.2160p.WEB-DL-GrpA</title><link>%s</link><guid>mag-g1</guid></item>`, strings.ReplaceAll(magnet1, "&", "&amp;"))
+	magItem2 := fmt.Sprintf(`<item><title>Magnet.Movie.2024.2160p.UHD.BluRay.REMUX-FraMeSToR</title><link>%s</link><guid>mag-g2</guid></item>`, strings.ReplaceAll(magnet2, "&", "&amp;"))
+
+	currentXML.Store(buildRSSXML(magItem1))
+	rm1, err := svc.RunCustomRSSTask(ctx, task.ID, CustomRSSRunRequest{DryRun: &dryFalse})
+	if err != nil || rm1.DeferredCount != 1 {
+		t.Fatalf("magnet round 1 expected 1 deferred, got %+v (err=%v)", rm1, err)
+	}
+
+	// Round 2: 2nd magnet arrives while qB fails -> stays ready in pending pool
+	qbFail.Store(true)
+	currentXML.Store(buildRSSXML(magItem2))
+	rm2, err := svc.RunCustomRSSTask(ctx, task.ID, CustomRSSRunRequest{DryRun: &dryFalse})
+	if err != nil || rm2.FailedCount != 1 {
+		t.Fatalf("magnet round 2 expected 1 failed push, got %+v (err=%v)", rm2, err)
+	}
+
+	// Round 3: qB recovers, RSS is empty -> rebuildFromPending reconstructs MagnetURL and pushes to qB!
+	qbFail.Store(false)
+	currentXML.Store(buildRSSXML())
+	rm3, err := svc.RunCustomRSSTask(ctx, task.ID, CustomRSSRunRequest{DryRun: &dryFalse})
+	if err != nil || rm3.DownloadedCount != 1 || qbAdded.Load() != 2 {
+		t.Fatalf("magnet round 3 expected rebuilt magnet push (downloaded=1, qb=2), got %+v (err=%v, qb=%d)", rm3, err, qbAdded.Load())
+	}
+	mu.Lock()
+	lastBody := addedMagnetBodies[len(addedMagnetBodies)-1]
+	mu.Unlock()
+	vals, parseErr := url.ParseQuery(lastBody)
+	if parseErr != nil || !strings.Contains(vals.Get("urls"), "magnet:?xt=urn:btih:fedcba9876543210fedcba9876543210fedcba98") {
+		t.Fatalf("expected rebuilt magnet URI pushed to qB, got body: %s (err=%v)", lastBody, parseErr)
+	}
+}
+
+// ---------------- 9. P1-5 ReleaseMeta Parsing & inspectLibraryState Fixes ----------------
+
+func TestParseReleaseMetaYearSeasonEpisodesBoundariesAndMultiYear(t *testing.T) {
+	// 1) S2025E03 & S2025E04 parse distinct Episodes and produce distinct media keys after NormalizeYearSeason
+	m3 := ParseReleaseMeta("Variety.Show.S2025E03.1080p.WEB-DL.H265", "")
+	m4 := ParseReleaseMeta("Variety.Show.S2025E04.1080p.WEB-DL.H265", "")
+	if m3.RawYearSeason != 2025 || len(m3.Episodes) != 1 || m3.Episodes[0] != 3 {
+		t.Fatalf("expected S2025E03 -> RawYearSeason=2025 Episodes=[3], got %+v", m3)
+	}
+	if m4.RawYearSeason != 2025 || len(m4.Episodes) != 1 || m4.Episodes[0] != 4 {
+		t.Fatalf("expected S2025E04 -> RawYearSeason=2025 Episodes=[4], got %+v", m4)
+	}
+	rec := &RecognizedMedia{
+		TMDBID:          999,
+		MediaType:       "tv",
+		Title:           "Variety Show",
+		Year:            2025,
+		NumberOfSeasons: 1,
+		Seasons:         []RecognizedSeason{{SeasonNumber: 1, Name: "Season 1", AirDate: "2025-03-01"}},
+	}
+	NormalizeYearSeason(m3.RawTitle, &m3, rec)
+	NormalizeYearSeason(m4.RawTitle, &m4, rec)
+	mk3 := buildCustomMediaKey("tv", 999, rec.Title, m3.BeginSeason, m3.Episodes, true, "")
+	mk4 := buildCustomMediaKey("tv", 999, rec.Title, m4.BeginSeason, m4.Episodes, true, "")
+	if mk3 != "tv:tmdb:999:S01:E03" || mk4 != "tv:tmdb:999:S01:E04" {
+		t.Fatalf("expected independent media keys S01:E03 and S01:E04, got %q and %q", mk3, mk4)
+	}
+
+	// Range S2025E03-E05
+	mRange := ParseReleaseMeta("Variety.Show.S2025E03-E05.1080p.WEB-DL", "")
+	if len(mRange.Episodes) != 3 || mRange.Episodes[0] != 3 || mRange.Episodes[2] != 5 {
+		t.Fatalf("expected S2025E03-E05 -> Episodes=[3,4,5], got %+v", mRange.Episodes)
+	}
+
+	// 2) PS5.Doc.S01.1080p.WEB-DL must extract season 1 (not S5!)
+	mPS5 := ParseReleaseMeta("PS5.Doc.S01.1080p.WEB-DL", "")
+	if mPS5.MediaType != "tv" || mPS5.BeginSeason != 1 {
+		t.Fatalf("expected PS5.Doc.S01 -> tv season 1, got type=%q season=%d", mPS5.MediaType, mPS5.BeginSeason)
+	}
+
+	// 3) Multi-year titles pick the last non-year-season candidate and cut QueryTitle at LastIndex
+	m2001 := ParseReleaseMeta("2001.A.Space.Odyssey.1968.2160p.UHD.BluRay", "")
+	if m2001.Year != 1968 || m2001.QueryTitle != "2001 A Space Odyssey" {
+		t.Fatalf("expected 2001 A Space Odyssey (1968), got year=%d query=%q", m2001.Year, m2001.QueryTitle)
+	}
+	m2012 := ParseReleaseMeta("2012.2009.2160p.BluRay", "")
+	if m2012.Year != 2009 || m2012.QueryTitle != "2012" {
+		t.Fatalf("expected 2012 (2009), got year=%d query=%q", m2012.Year, m2012.QueryTitle)
+	}
+}
+
+func TestInspectLibraryStateZeroRuleBaselineAndSeasonEpisodesFallback(t *testing.T) {
+	ctx := context.Background()
+	libInsp := &fakeLibraryInspector{
+		inv: map[string]*LibraryInventory{
+			// TV 101: Ep1 has score 0 (plain filename), Ep2 has score 1200 (2160p WEB-DL) -> minRule must stay 0!
+			"tv:101": {
+				Exists: true,
+				Files: []LibraryMediaFile{
+					{Name: "Show.S01E01.mkv", Label: "Show.S01E01.mkv", Season: 1, Episode: 1},
+					{Name: "Show.S01E02.2160p.WEB-DL.mkv", Label: "Show.S01E02.2160p.WEB-DL.mkv", Season: 1, Episode: 2},
+				},
+			},
+			// TV 102: No files in inv.Files, only SeasonEpisodes map populated
+			"tv:102": {
+				Exists:         true,
+				SeasonEpisodes: map[int][]int{1: {1, 2, 3}},
+			},
+		},
+	}
+	svc := NewService(WithLibraryBaselineInspector(libInsp))
+	pol := DefaultQualityWashPolicy()
+
+	// Run multiple iterations to eliminate Go map iteration order luck
+	for i := 0; i < 20; i++ {
+		st := svc.inspectLibraryState(ctx, "tv", 101, 1, []int{1, 2}, "", pol, nil, false, map[string]*LibraryInventory{}, map[string]*libraryState{}, "tv:tmdb:101:S01:E01-E02")
+		if !st.Exists || st.Priority == nil || *st.Priority != 0 {
+			t.Fatalf("iter %d: expected zero rule baseline preserved (Priority=0), got exists=%v pri=%v", i, st.Exists, st.Priority)
+		}
+	}
+
+	// Only SeasonEpisodes contains target episodes [1, 2] -> Exists=true
+	stExist := svc.inspectLibraryState(ctx, "tv", 102, 1, []int{1, 2}, "", pol, nil, false, map[string]*LibraryInventory{}, map[string]*libraryState{}, "tv:tmdb:102:S01:E01-E02")
+	if !stExist.Exists {
+		t.Fatalf("expected Exists=true when SeasonEpisodes covers all target episodes [1,2]")
+	}
+	// Target episodes [1, 4] not all in SeasonEpisodes -> Exists=false
+	stMissing := svc.inspectLibraryState(ctx, "tv", 102, 1, []int{1, 4}, "", pol, nil, false, map[string]*LibraryInventory{}, map[string]*libraryState{}, "tv:tmdb:102:S01:E01-E04")
+	if stMissing.Exists {
+		t.Fatalf("expected Exists=false when SeasonEpisodes misses episode 4")
+	}
+}
+
+// ---------------- 10. P2-3 Dry-Run & Custom Subscribe History Pruning ----------------
+
+func TestCustomRSSHistoryDryRunPruning(t *testing.T) {
+	ctx := context.Background()
+	mgr, _ := openTestDB(t)
+	st := NewStore(mgr.MediaHub.Reader, mgr.MediaHub.Writer, []byte("test-secret-key-32-bytes-long!!!"), nil)
+	if err := st.EnsureCustomRSSSchema(ctx); err != nil {
+		t.Fatalf("EnsureCustomRSSSchema: %v", err)
+	}
+
+	task, err := st.CreateCustomRSSTask(ctx, CustomRSSTask{Name: "Prune Test", Mode: CustomRSSModeQualityWash, Action: CustomRSSActionDownload, CronExpr: DefaultCustomRSSCron})
+	if err != nil {
+		t.Fatalf("CreateCustomRSSTask: %v", err)
+	}
+
+	for i := 0; i < 125; i++ {
+		_, err := st.InsertCustomRSSHistory(ctx, CustomRSSHistoryItem{
+			TaskID:       task.ID,
+			ItemKey:      fmt.Sprintf("dry-%d", i),
+			Title:        "Dry Item",
+			TorrentTitle: fmt.Sprintf("Dry.%d", i),
+			Action:       CustomActionFirstDownload,
+			DryRun:       true,
+		})
+		if err != nil {
+			t.Fatalf("insert dry history %d: %v", i, err)
+		}
+	}
+	for i := 0; i < 45; i++ {
+		_, err := st.InsertCustomRSSHistory(ctx, CustomRSSHistoryItem{
+			TaskID:       task.ID,
+			ItemKey:      fmt.Sprintf("real-%d", i),
+			Title:        "Real Item",
+			TorrentTitle: fmt.Sprintf("Real.%d", i),
+			Action:       CustomActionFirstDownload,
+			DryRun:       false,
+		})
+		if err != nil {
+			t.Fatalf("insert real history %d: %v", i, err)
+		}
+	}
+
+	if err := st.PruneCustomRSSDryRunHistory(ctx, task.ID, 100); err != nil {
+		t.Fatalf("PruneCustomRSSDryRunHistory: %v", err)
+	}
+	dryTrue := true
+	dryFalse := false
+	dryRes, _ := st.ListCustomRSSHistory(ctx, task.ID, CustomRSSHistoryFilter{DryRun: &dryTrue, PageSize: 200})
+	realRes, _ := st.ListCustomRSSHistory(ctx, task.ID, CustomRSSHistoryFilter{DryRun: &dryFalse, PageSize: 200})
+	if dryRes.Total != 100 || realRes.Total != 45 {
+		t.Fatalf("expected 100 dry and 45 real after PruneCustomRSSDryRunHistory, got dry=%d real=%d", dryRes.Total, realRes.Total)
+	}
+
+	if err := st.PruneCustomRSSHistory(ctx, task.ID, 30); err != nil {
+		t.Fatalf("PruneCustomRSSHistory: %v", err)
+	}
+	dryRes, _ = st.ListCustomRSSHistory(ctx, task.ID, CustomRSSHistoryFilter{DryRun: &dryTrue, PageSize: 200})
+	realRes, _ = st.ListCustomRSSHistory(ctx, task.ID, CustomRSSHistoryFilter{DryRun: &dryFalse, PageSize: 200})
+	if dryRes.Total != 30 || realRes.Total != 30 {
+		t.Fatalf("expected 30 dry and 30 real after PruneCustomRSSHistory(30), got dry=%d real=%d", dryRes.Total, realRes.Total)
 	}
 }

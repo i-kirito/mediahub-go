@@ -426,18 +426,7 @@ func (r CustomRSSRecord) SanitizedForAPI() CustomRSSRecord {
 		out.ShortQuality = ShortQualityLabel(out.BestTorrentTitle, out.BestSizeBytes)
 	}
 	if len(r.Extra) > 0 {
-		clean := make(map[string]any, len(r.Extra))
-		for k, v := range r.Extra {
-			lk := strings.ToLower(k)
-			if lk == "best_enclosure" || lk == "enclosure" || lk == "link" {
-				if s, ok := v.(string); ok && s != "" {
-					clean[k] = maskRSSURL(s)
-					continue
-				}
-			}
-			clean[k] = v
-		}
-		out.Extra = clean
+		out.Extra = sanitizeRecordExtra(r.Extra)
 	}
 	return out
 }

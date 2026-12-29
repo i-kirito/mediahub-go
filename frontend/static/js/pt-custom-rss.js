@@ -77,6 +77,23 @@
         }
     }
 
+    async function confirmAction(options) {
+        const opts = Object.assign({
+            type: 'danger',
+            title: '确认操作',
+            message: '',
+            confirmText: '确认删除',
+            cancelText: '取消',
+        }, options || {});
+        if (typeof global.showConfirm === 'function') {
+            return Boolean(await global.showConfirm(opts));
+        }
+        if (typeof global.confirm === 'function') {
+            return Boolean(global.confirm(opts.message || opts.title));
+        }
+        return true;
+    }
+
     function readCSRFCookie() {
         try {
             const cookie = global.document && global.document.cookie ? String(global.document.cookie) : '';
@@ -623,6 +640,10 @@
         const mode = val('sc-crss-f-mode') || 'quality_wash';
         const siteRaw = val('sc-crss-f-site');
         const clientRaw = val('sc-crss-f-client');
+        const existingTask = state.editingTaskId > 0
+            ? state.tasks.find(t => Number(t.id) === Number(state.editingTaskId))
+            : null;
+        const basePolicy = Object.assign({}, DEFAULT_POLICY, (existingTask && existingTask.policy) || {});
         const payload = {
             name: val('sc-crss-f-name'),
             mode,
@@ -639,8 +660,8 @@
             notify_enabled: chk('sc-crss-f-notify'),
             use_filter: chk('sc-crss-f-use-filter'),
             action: mode === 'custom_subscribe' ? (val('sc-crss-f-action') || 'download') : 'download',
-            policy: {
-                min_upgrade_delta: Math.max(1, num('sc-crss-p-delta', 1)),
+            policy: Object.assign({}, basePolicy, {
+                min_upgrade_delta: Math.max(1, num('sc-crss-p-delta', basePolicy.min_upgrade_delta || 1)),
                 skip_exists: chk('sc-crss-p-skip-exists'),
                 wait_next_hit: chk('sc-crss-p-wait-next'),
                 same_release_fallback: chk('sc-crss-p-same-fallback'),
@@ -650,12 +671,9 @@
                 strict_no_downgrade: chk('sc-crss-p-no-downgrade'),
                 strict_wash_policy: chk('sc-crss-p-strict-wash'),
                 prior_season_gate: chk('sc-crss-p-prior-season'),
-                history_limit: Math.max(30, num('sc-crss-p-hist-limit', 300)),
-                pending_fallback_rounds: 3,
-                pending_max_candidates: 4,
-                pending_max_item_keys: 64,
-                label: val('sc-crss-p-label') || 'RSS择优洗版',
-            },
+                history_limit: Math.max(30, num('sc-crss-p-hist-limit', basePolicy.history_limit || 300)),
+                label: val('sc-crss-p-label') || basePolicy.label || 'RSS择优洗版',
+            }),
         };
         const urlsRaw = val('sc-crss-f-urls');
         if (chk('sc-crss-f-clear-urls')) {
@@ -723,7 +741,14 @@
 
     async function deleteTask(task) {
         if (!task) return;
-        if (typeof global.confirm === 'function' && !global.confirm('确认删除任务「' + task.name + '」及其全部基线记录与历史？')) {
+        const confirmed = await confirmAction({
+            type: 'danger',
+            title: '删除自定义 RSS 任务',
+            message: '确认删除任务「' + task.name + '」及其全部基线记录与历史？',
+            confirmText: '确认删除',
+            cancelText: '取消',
+        });
+        if (!confirmed) {
             return;
         }
         try {
@@ -1098,11 +1123,12 @@
         root.innerHTML = buildShellHTML();
 
         let modalHost = root;
-        if (global.document && global.document.body && typeof global.document.createElement === 'function') {
+        const hostContainer = byId('ep-zoom-shell') || (global.document && global.document.body);
+        if (global.document && hostContainer && typeof hostContainer.appendChild === 'function' && typeof global.document.createElement === 'function') {
             const wrap = global.document.createElement('div');
             wrap.id = 'sc-pt-custom-rss-modals';
             wrap.innerHTML = buildModalsHTML();
-            global.document.body.appendChild(wrap);
+            hostContainer.appendChild(wrap);
             modalHost = wrap;
         } else {
             root.innerHTML += buildModalsHTML();
@@ -1120,6 +1146,7 @@
         collectEditPayload,
         saveTask,
         runTask,
+        deleteTask,
         openRecordsModal,
         openHistoryModal,
         syncModeVisibility,
