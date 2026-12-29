@@ -234,9 +234,16 @@ func (s *Service) inspectSubscription(ctx context.Context, sub ContentSubscripti
 	}
 	defer tx.Rollback()
 	_, err = tx.ExecContext(ctx, `UPDATE content_subscriptions
-		SET downloaded_episodes_json = ?, total_episodes = CASE WHEN ? > 0 THEN ? ELSE total_episodes END
+		SET downloaded_episodes_json = ?,
+			total_episodes = CASE WHEN ? > 0 THEN ? ELSE total_episodes END,
+			updated_at = CASE
+				WHEN downloaded_episodes_json != ? OR (? > 0 AND total_episodes != ?) THEN ?
+				ELSE updated_at
+			END
 		WHERE id = ? AND media_type = 'tv' AND tmdb_id = ? AND season = ?`,
-		string(episodes), inv.Total, inv.Total, sub.ID, sub.TMDBID, sub.Season)
+		string(episodes), inv.Total, inv.Total,
+		string(episodes), inv.Total, inv.Total, s.store.nowText(),
+		sub.ID, sub.TMDBID, sub.Season)
 	if err != nil {
 		return result, err
 	}
@@ -375,11 +382,13 @@ func (s *Service) runContentOnce(ctx context.Context, id int64, cfg AutoRunnerCo
 	next := now.Add(time.Duration(cfg.CooldownMinutes) * time.Minute)
 	_, recordErr := s.store.writer.ExecContext(writeCtx, `UPDATE content_subscriptions SET
 		last_checked_at = ?, next_check_at = ?, last_error = ?,
-		updated_at = ?, match_count = match_count + ?,
+		updated_at = CASE WHEN ? THEN ? ELSE updated_at END,
+		match_count = match_count + ?,
 		last_matched_at = CASE WHEN ? THEN ? ELSE last_matched_at END,
 		last_provider = CASE WHEN ? THEN ? ELSE last_provider END
 		WHERE id = ? AND status = 'active'`, now.Format(time.RFC3339Nano), next.Format(time.RFC3339Nano), detail,
-		now.Format(time.RFC3339Nano), boolAsInt(matched), matched, now.Format(time.RFC3339Nano), matched, provider, id)
+		matched, now.Format(time.RFC3339Nano),
+		boolAsInt(matched), matched, now.Format(time.RFC3339Nano), matched, provider, id)
 	return errors.Join(err, recordErr)
 }
 

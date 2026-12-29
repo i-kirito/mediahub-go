@@ -457,6 +457,15 @@ html.dark .sc-kpi-icon--violet {
     flex: 1 1 auto;
 }
 
+.sc-filter-grid > .ra-select {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 .sc-search-wrap {
     position: relative;
     min-width: 0;
@@ -491,7 +500,7 @@ html.dark .sc-kpi-icon--violet {
 
 @container sc-tb (min-width: 760px) {
     .sc-filter-grid {
-        grid-template-columns: minmax(200px, 2fr) repeat(3, minmax(112px, 1fr));
+        grid-template-columns: minmax(180px, 2fr) repeat(4, minmax(104px, 1fr));
     }
     .sc-filter-search-cell {
         grid-column: auto;

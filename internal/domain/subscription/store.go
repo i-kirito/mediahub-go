@@ -563,6 +563,23 @@ func findDuplicateContentWithQueryer(ctx context.Context, q sqlQueryer, mediaTyp
 	return nil, rows.Err()
 }
 
+func contentOrderByClause(sortKey string) string {
+	switch NormalizeContentSort(sortKey) {
+	case SortUpdatedAsc:
+		return " ORDER BY c.updated_at ASC, c.id DESC"
+	case SortCreatedDesc:
+		return " ORDER BY c.created_at DESC, c.id DESC"
+	case SortCreatedAsc:
+		return " ORDER BY c.created_at ASC, c.id DESC"
+	case SortMatchedDesc:
+		return " ORDER BY c.last_matched_at DESC, c.updated_at DESC, c.id DESC"
+	case SortTitleAsc:
+		return " ORDER BY c.title COLLATE NOCASE ASC, c.id DESC"
+	default:
+		return " ORDER BY c.updated_at DESC, c.id DESC"
+	}
+}
+
 func (st *Store) ListContents(ctx context.Context, f ContentFilter) (*ContentListResult, error) {
 	if f.Page <= 0 {
 		f.Page = 1
@@ -616,6 +633,8 @@ func (st *Store) ListContents(ctx context.Context, f ContentFilter) (*ContentLis
 		return nil, err
 	}
 
+	sortKey := NormalizeContentSort(f.Sort)
+	orderBySQL := contentOrderByClause(sortKey)
 	offset := (f.Page - 1) * f.PageSize
 	queryArgs := append(append([]any(nil), args...), f.PageSize, offset)
 	rows, err := st.reader.QueryContext(ctx, `
@@ -626,7 +645,7 @@ func (st *Store) ListContents(ctx context.Context, f ContentFilter) (*ContentLis
 			c.last_checked_at, c.last_matched_at, c.last_error, c.match_count, c.fail_count, c.created_at, c.updated_at
 		FROM content_subscriptions c
 		LEFT JOIN subscription_rule_templates t ON t.id = c.rule_template_id
-	`+whereSQL+` ORDER BY c.updated_at DESC, c.id DESC LIMIT ? OFFSET ?`, queryArgs...)
+	`+whereSQL+orderBySQL+` LIMIT ? OFFSET ?`, queryArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -649,6 +668,7 @@ func (st *Store) ListContents(ctx context.Context, f ContentFilter) (*ContentLis
 		Total:    total,
 		Page:     f.Page,
 		PageSize: f.PageSize,
+		Sort:     sortKey,
 		Stats:    stats,
 	}, nil
 }
@@ -848,9 +868,9 @@ func (st *Store) RecordSearchOutcome(ctx context.Context, id int64, matchedCount
 	if lastErr != "" {
 		_, err := st.writer.ExecContext(ctx, `
 			UPDATE content_subscriptions
-			SET last_checked_at = ?, last_error = ?, fail_count = fail_count + 1, updated_at = ?
+			SET last_checked_at = ?, last_error = ?, fail_count = fail_count + 1
 			WHERE id = ?
-		`, now, lastErr, now, id)
+		`, now, lastErr, id)
 		return err
 	}
 	if matchedCount > 0 {
@@ -863,9 +883,9 @@ func (st *Store) RecordSearchOutcome(ctx context.Context, id int64, matchedCount
 	}
 	_, err := st.writer.ExecContext(ctx, `
 		UPDATE content_subscriptions
-		SET last_checked_at = ?, last_error = '', updated_at = ?
+		SET last_checked_at = ?, last_error = ''
 		WHERE id = ?
-	`, now, now, id)
+	`, now, id)
 	return err
 }
 

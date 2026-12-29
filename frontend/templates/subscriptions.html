@@ -5,7 +5,7 @@
 
 {% block head %}
 <link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261223-full">
-<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v2">
+<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v3">
 {% endblock %}
 
 {% block content %}
@@ -66,7 +66,7 @@
         <!-- 5-Column Container-Aware Bento KPI Strip (Click to filter / reset) -->
         <div class="sc-kpi-shell">
             <section class="ra-kpi-grid sc-kpi-grid" aria-label="内容订阅概览">
-                <button type="button" class="ra-kpi-card sc-kpi-card sc-kpi-card--indigo is-active" data-sc-kpi="all">
+                <button type="button" class="ra-kpi-card sc-kpi-card sc-kpi-card--indigo" data-sc-kpi="all">
                     <div class="ra-kpi-top">
                         <span class="ra-kpi-label">总订阅数</span>
                         <span class="ra-kpi-icon ra-kpi-icon--indigo"><i class="fa-solid fa-layer-group"></i></span>
@@ -76,7 +76,7 @@
                         <span class="ra-kpi-sub">点击重置筛选</span>
                     </div>
                 </button>
-                <button type="button" class="ra-kpi-card sc-kpi-card sc-kpi-card--emerald" data-sc-kpi="active">
+                <button type="button" class="ra-kpi-card sc-kpi-card sc-kpi-card--emerald is-active" data-sc-kpi="active">
                     <div class="ra-kpi-top">
                         <span class="ra-kpi-label">追更启用中</span>
                         <span class="ra-kpi-icon ra-kpi-icon--emerald"><i class="fa-solid fa-bolt"></i></span>
@@ -134,7 +134,7 @@
                     </select>
                     <select id="sc-filter-status" class="ra-select" aria-label="按订阅状态筛选">
                         <option value="">全部状态</option>
-                        <option value="active">追更中 (active)</option>
+                        <option value="active" selected>追更中 (active)</option>
                         <option value="paused">已暂停 (paused)</option>
                         <option value="wash_pending">待洗版 (wash_pending)</option>
                         <option value="completed">已完成 (completed)</option>
@@ -146,6 +146,14 @@
                         <option value="popular">榜单</option>
                         <option value="mp_import">MP 导入</option>
                         <option value="gap_autofill">缺集补齐</option>
+                    </select>
+                    <select id="sc-filter-sort" class="ra-select" aria-label="按排序方式排列">
+                        <option value="updated_desc" selected>最新更新</option>
+                        <option value="updated_asc">最早更新</option>
+                        <option value="created_desc">最新添加</option>
+                        <option value="created_asc">最早添加</option>
+                        <option value="matched_desc">最近命中</option>
+                        <option value="title_asc">按名称 A-Z</option>
                     </select>
                 </div>
             </div>
@@ -1991,6 +1999,6 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v2"></script>
+<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v3"></script>
 <script src="/static/js/pt-custom-rss.js?v={{ asset_version }}-crss-v1"></script>
 {% endblock %}

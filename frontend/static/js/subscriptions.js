@@ -5,6 +5,10 @@
     const VIEW_MODE_STORAGE_KEY = 'mh_subs_view_mode_v1';
     const ACTIVE_TAB_STORAGE_KEY = 'mh_subs_active_tab_v1';
     const VALID_TABS = new Set(['contents', 'templates', 'popular', 'pt', 'providers', 'gaps']);
+    const DEFAULT_CONTENT_STATUS = 'active';
+    const DEFAULT_CONTENT_SORT = 'updated_desc';
+    const VALID_CONTENT_STATUSES = new Set(['active', 'paused', 'wash_pending', 'completed']);
+    const VALID_CONTENT_SORTS = new Set(['updated_desc', 'updated_asc', 'created_desc', 'created_asc', 'matched_desc', 'title_asc']);
     const PT_LAST_SEARCH_STORAGE_KEY = 'mh_subs_pt_last_search_v1';
     const PT_LAST_SEARCH_TTL_MS = 24 * 60 * 60 * 1000;
     const PT_LAST_SEARCH_MAX_CANDIDATES = 500;
@@ -69,6 +73,8 @@
     const state = {
         activeTab: 'contents',
         viewMode: loadSavedViewMode(),
+        contentStatus: DEFAULT_CONTENT_STATUS,
+        contentSort: DEFAULT_CONTENT_SORT,
         page: 1,
         pageSize: 24,
         total: 0,
@@ -343,12 +349,41 @@
         return false;
     }
 
+    function resolveInitialContentFilters(search) {
+        let status = DEFAULT_CONTENT_STATUS;
+        let sort = DEFAULT_CONTENT_SORT;
+        let hasExplicitContentFilter = false;
+        try {
+            if (typeof search === 'string' && search) {
+                const params = new URLSearchParams(search);
+                if (params.has('status')) {
+                    hasExplicitContentFilter = true;
+                    const rawStatus = String(params.get('status') || '').trim().toLowerCase();
+                    if (rawStatus === '' || rawStatus === 'all') {
+                        status = '';
+                    } else if (VALID_CONTENT_STATUSES.has(rawStatus)) {
+                        status = rawStatus;
+                    }
+                }
+                if (params.has('sort')) {
+                    hasExplicitContentFilter = true;
+                    const rawSort = String(params.get('sort') || '').trim().toLowerCase();
+                    if (VALID_CONTENT_SORTS.has(rawSort)) {
+                        sort = rawSort;
+                    }
+                }
+            }
+        } catch (_) {}
+        return { status, sort, hasExplicitContentFilter };
+    }
+
     function syncKPIActiveState() {
         const doc = global.document;
         if (!doc || typeof doc.querySelectorAll !== 'function') return;
         const q = byId('sc-filter-q') ? byId('sc-filter-q').value.trim() : '';
         const mt = byId('sc-filter-media-type') ? byId('sc-filter-media-type').value : '';
-        const status = byId('sc-filter-status') ? byId('sc-filter-status').value : '';
+        const stEl = byId('sc-filter-status');
+        const status = stEl ? stEl.value : state.contentStatus;
         const src = byId('sc-filter-source') ? byId('sc-filter-source').value : '';
         const isAll = !q && !mt && !status && !src;
         doc.querySelectorAll('[data-sc-kpi]').forEach(btn => {
@@ -373,10 +408,17 @@
             if (mtEl) mtEl.value = '';
             if (stEl) stEl.value = '';
             if (srcEl) srcEl.value = '';
+            state.contentStatus = '';
         } else if (kind === 'active') {
-            if (stEl) stEl.value = stEl.value === 'active' ? '' : 'active';
+            const cur = stEl ? stEl.value : state.contentStatus;
+            const next = cur === 'active' ? '' : 'active';
+            if (stEl) stEl.value = next;
+            state.contentStatus = next;
         } else if (kind === 'wash_pending') {
-            if (stEl) stEl.value = stEl.value === 'wash_pending' ? '' : 'wash_pending';
+            const cur = stEl ? stEl.value : state.contentStatus;
+            const next = cur === 'wash_pending' ? '' : 'wash_pending';
+            if (stEl) stEl.value = next;
+            state.contentStatus = next;
         } else if (kind === 'movie') {
             if (mtEl) mtEl.value = mtEl.value === 'movie' ? '' : 'movie';
         } else if (kind === 'tv') {
@@ -574,8 +616,14 @@
         const opts = options && typeof options === 'object' ? options : {};
         const q = byId('sc-filter-q') ? byId('sc-filter-q').value.trim() : '';
         const mt = byId('sc-filter-media-type') ? byId('sc-filter-media-type').value : '';
-        const status = byId('sc-filter-status') ? byId('sc-filter-status').value : '';
+        const stEl = byId('sc-filter-status');
+        const status = stEl ? stEl.value : state.contentStatus;
         const src = byId('sc-filter-source') ? byId('sc-filter-source').value : '';
+        const sortEl = byId('sc-filter-sort');
+        const rawSort = sortEl ? sortEl.value : state.contentSort;
+        const sort = VALID_CONTENT_SORTS.has(rawSort) ? rawSort : DEFAULT_CONTENT_SORT;
+        state.contentStatus = status;
+        state.contentSort = sort;
         const params = new URLSearchParams();
         params.set('page', String(state.page));
         params.set('page_size', String(state.pageSize));
@@ -583,6 +631,7 @@
         if (mt) params.set('media_type', mt);
         if (status) params.set('status', status);
         if (src) params.set('source_tag', src);
+        params.set('sort', sort);
 
         try {
             const res = await apiFetch('/contents?' + params.toString());
@@ -2024,7 +2073,12 @@
                 else state.mpSelectedKeys.delete(k);
                 return;
             }
-            if (t.id === 'sc-filter-media-type' || t.id === 'sc-filter-status' || t.id === 'sc-filter-source') {
+            if (t.id === 'sc-filter-media-type' || t.id === 'sc-filter-status' || t.id === 'sc-filter-source' || t.id === 'sc-filter-sort') {
+                if (t.id === 'sc-filter-status') {
+                    state.contentStatus = t.value;
+                } else if (t.id === 'sc-filter-sort') {
+                    state.contentSort = VALID_CONTENT_SORTS.has(t.value) ? t.value : DEFAULT_CONTENT_SORT;
+                }
                 state.page = 1;
                 syncKPIActiveState();
                 loadContents();
@@ -6217,12 +6271,22 @@
         setViewMode(state.viewMode, false);
         applyNavPermissionsUI();
         const access = getNavAccess();
+        const searchStr = global.location && typeof global.location.search === 'string' ? global.location.search : '';
+        const initialContentFilters = resolveInitialContentFilters(searchStr);
+        state.contentStatus = initialContentFilters.status;
+        state.contentSort = initialContentFilters.sort;
+        const statusEl = byId('sc-filter-status');
+        if (statusEl) statusEl.value = initialContentFilters.status;
+        const sortEl = byId('sc-filter-sort');
+        if (sortEl) sortEl.value = initialContentFilters.sort;
+        syncKPIActiveState();
+
         let initialTab = '';
         let initialSearch = '';
         let initialFilter = '';
         try {
-            if (global.location && typeof global.location.search === 'string' && global.location.search) {
-                const params = new URLSearchParams(global.location.search);
+            if (searchStr) {
+                const params = new URLSearchParams(searchStr);
                 initialTab = String(params.get('tab') || '').trim().toLowerCase();
                 initialSearch = String(params.get('search') || '').trim();
                 initialFilter = String(params.get('filter') || '').trim();
@@ -6251,7 +6315,7 @@
             return;
         }
         let savedTab = '';
-        if (!initialTab) {
+        if (!initialTab && !initialContentFilters.hasExplicitContentFilter) {
             try {
                 if (global.sessionStorage && typeof global.sessionStorage.getItem === 'function') {
                     savedTab = String(global.sessionStorage.getItem(ACTIVE_TAB_STORAGE_KEY) || '').trim();
@@ -6295,6 +6359,7 @@
         closeModal,
         closeTopModal,
         applyKPIFilter,
+        resolveInitialContentFilters,
         switchTab,
         switchMPMode,
         switchPTMPMode,

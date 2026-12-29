@@ -18,6 +18,37 @@ const (
 	StatusCompleted   = "completed"
 )
 
+// Content subscription sort keys (strictly whitelisted in store.go).
+const (
+	SortUpdatedDesc = "updated_desc"
+	SortUpdatedAsc  = "updated_asc"
+	SortCreatedDesc = "created_desc"
+	SortCreatedAsc  = "created_asc"
+	SortMatchedDesc = "matched_desc"
+	SortTitleAsc    = "title_asc"
+)
+
+// NormalizeContentSort maps raw sort input to a whitelisted sort key,
+// falling back to SortUpdatedDesc for empty or unrecognized values.
+func NormalizeContentSort(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", SortUpdatedDesc:
+		return SortUpdatedDesc
+	case SortUpdatedAsc:
+		return SortUpdatedAsc
+	case SortCreatedDesc:
+		return SortCreatedDesc
+	case SortCreatedAsc:
+		return SortCreatedAsc
+	case SortMatchedDesc:
+		return SortMatchedDesc
+	case SortTitleAsc:
+		return SortTitleAsc
+	default:
+		return SortUpdatedDesc
+	}
+}
+
 // IsValidContentStatus reports whether status is a recognized content subscription status.
 func IsValidContentStatus(status string) bool {
 	switch strings.ToLower(strings.TrimSpace(status)) {
@@ -189,6 +220,7 @@ type ContentFilter struct {
 	Enabled   *bool
 	SourceTag string
 	Keyword   string
+	Sort      string
 	Page      int
 	PageSize  int
 }
@@ -199,6 +231,7 @@ type ContentListResult struct {
 	Total    int                   `json:"total"`
 	Page     int                   `json:"page"`
 	PageSize int                   `json:"page_size"`
+	Sort     string                `json:"sort,omitempty"`
 	Stats    ContentStats          `json:"stats"`
 }
 
