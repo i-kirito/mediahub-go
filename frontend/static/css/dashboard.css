@@ -200,6 +200,12 @@ html.dark .dash-bento-title { color: #f4f6fb; }
     white-space: nowrap;
     flex-shrink: 0;
 }
+#subs-gap-pill {
+    flex-shrink: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
 .dash-bento-pill::before {
     content: '';
     width: 6px;
@@ -900,6 +906,7 @@ html.dark .dash-dl-progress-track { background: rgba(255, 255, 255, 0.1); }
     }
     .dash-dl-chips::-webkit-scrollbar { display: none; }
     .dash-status-chip { height: 20px; padding: 0 6.5px; font-size: 9.5px; }
+    #subs-gap-pill { max-width: 112px; padding: 0 6px; font-size: 9.5px; }
 }
 @container dash-bento (max-width: 459px) {
     .dash-dl-size-tag { display: none; }

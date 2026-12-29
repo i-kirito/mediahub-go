@@ -126,14 +126,20 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 				}
 				item.PointsCost, known = symediaHDHiveUnlockCost(data)
 				item.Unlocked = false // Ingest decides whether to unlock the resource.
-				if !s.symediaGapUnlockPointsAllowed(ctx, item.PointsCost, known) {
+				if q.MaxUnlockPoints == nil && !s.symediaGapUnlockPointsAllowed(ctx, item.PointsCost, known) {
 					blocked = true
 					continue
 				}
 			}
-		} else if q.Automatic && !hasDirect115 && !s.gapUnlockPointsAllowed(ctx, known, item.PointsCost) {
+		} else if q.Automatic && !hasDirect115 && q.MaxUnlockPoints == nil && !s.gapUnlockPointsAllowed(ctx, known, item.PointsCost) {
 			blocked = true
 			continue
+		}
+		if q.MaxUnlockPoints != nil && !hasDirect115 && (!item.Unlocked || q.Automatic) {
+			if !known || item.PointsCost < 0 || item.PointsCost > *q.MaxUnlockPoints {
+				blocked = true
+				continue
+			}
 		}
 		data["unlock_points_known"] = known
 		data["unlock_points"], data["is_unlocked"] = item.PointsCost, item.Unlocked

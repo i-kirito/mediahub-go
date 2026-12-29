@@ -642,8 +642,10 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 		path string
 		want int
 	}{
-		{"/gaps", http.StatusOK},
-		{"/requests_admin", http.StatusOK},
+		{"/gaps", http.StatusFound},
+		{"/gaps?legacy=1", http.StatusOK},
+		{"/requests_admin", http.StatusFound},
+		{"/requests_admin?legacy=1", http.StatusOK},
 		{"/content", http.StatusOK},
 		{"/insight", http.StatusFound},
 		{"/refine", http.StatusOK},
@@ -785,7 +787,7 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 		`"config":{"enabled":false,"mapping_id":"intake","debounce_seconds":5,"min_interval_seconds":30}`) {
 		t.Fatalf("organizer config did not survive restart: %d %s", restartedConfig.Code, restartedConfig.Body)
 	}
-	pageReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:10307/requests_admin", nil)
+	pageReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:10307/requests_admin?legacy=1", nil)
 	pageReq.RemoteAddr = "127.0.0.1:50000"
 	pageReq.Header.Set("Accept", "text/html")
 	pageReq.AddCookie(adminCookie)

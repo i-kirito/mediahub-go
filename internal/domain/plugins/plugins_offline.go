@@ -96,6 +96,7 @@ func (s *Service) TransferCloud115Offline(ctx context.Context, req Cloud115Offli
 	if s.cloud115 == nil || !s.cloud115.Configured() {
 		return nil, ErrDependencyNotConfigured
 	}
+	var createdAnchorParent, createdAnchorCID string
 	if usedDefaultTarget {
 		if req.MediaType != "" {
 			if targetCID == "" || targetCID == "0" {
@@ -104,7 +105,14 @@ func (s *Service) TransferCloud115Offline(ctx context.Context, req Cloud115Offli
 			targetCID, _ = s.ResolveCloud115CategoryCID(ctx, targetCID, req.MediaType)
 		}
 		if req.TMDBID > 0 && strings.TrimSpace(req.Title) != "" && targetCID != "" && targetCID != "0" {
-			targetCID, _ = s.ResolveCloud115TMDBFolderCID(ctx, targetCID, req.Title, req.Year, req.TMDBID)
+			parentCID := targetCID
+			nextCID, folderName, created := s.ResolveCloud115TMDBFolderCIDWithCreated(ctx, parentCID, req.Title, req.Year, req.TMDBID)
+			if folderName != "" && nextCID != "" {
+				targetCID = nextCID
+				if created {
+					createdAnchorParent, createdAnchorCID = parentCID, nextCID
+				}
+			}
 		}
 	}
 	res, err := s.createCloud115OfflineTask(ctx, offlineURL, targetCID, req.httpTimeout)
@@ -115,6 +123,9 @@ func (s *Service) TransferCloud115Offline(ctx context.Context, req Cloud115Offli
 			relayRes, relayErr := s.runCloud115RelayOffline(ctx, relayCfg, offlineURL, targetCID, req, dryRun)
 			if relayErr != nil {
 				s.store.appendLog(ctx, "cloud115", "error", fmt.Sprintf("relay offline fallback failed cid=%s: %v", targetCID, relayErr))
+				if createdAnchorCID != "" && IsDefinitePreSubmitTransferError(relayErr) {
+					s.CleanupEmptyCloud115Folder(ctx, createdAnchorParent, createdAnchorCID)
+				}
 				return nil, relayErr
 			}
 			res = relayRes
@@ -122,6 +133,9 @@ func (s *Service) TransferCloud115Offline(ctx context.Context, req Cloud115Offli
 		}
 	}
 	if err != nil {
+		if createdAnchorCID != "" && IsDefinitePreSubmitTransferError(err) {
+			s.CleanupEmptyCloud115Folder(ctx, createdAnchorParent, createdAnchorCID)
+		}
 		return nil, err
 	}
 	if res["dry_run"] == true {

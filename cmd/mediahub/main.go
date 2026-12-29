@@ -51,7 +51,7 @@ import (
 )
 
 var (
-	version   = "2.1.26"
+	version   = "2.1.27"
 	commit    = "dev"
 	buildTime = "unknown"
 )
@@ -60,6 +60,13 @@ func main() {
 	if len(os.Args) >= 2 && os.Args[1] == "backup-db" {
 		if err := runBackupDBCommand(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "mediahub-go backup-db fatal: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) >= 2 && os.Args[1] == "custom-rss" {
+		if err := runCustomRSSCommand(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "mediahub-go custom-rss fatal: %v\n", err)
 			os.Exit(1)
 		}
 		return
@@ -902,13 +909,8 @@ func run() error {
 	librarySvc.AttachTGGapSource(pluginsSvc.TGGapSource, pluginsSvc.TransferTGGap)
 	librarySvc.AttachHHKanGapSource(pluginsSvc.HHKanGapSource, pluginsSvc.TransferHHKanGap, communitySvc.NotifyCloud115TransferSuccess)
 	notifySvc.AttachGapEpisodeAdded(librarySvc.GapEpisodeAdded)
-	librarySvc.StartGapAutoFillWorker(ctx)
-	defer librarySvc.StopGapAutoFillWorker()
 	librarySvc.StartRefinerAutoRescan(ctx)
 	defer librarySvc.StopRefinerAutoRescan()
-	pluginsSvc.SetTGGapProcessor(librarySvc.ProcessTGMonitorGap)
-	pluginsSvc.StartTGChannelMonitor(ctx)
-	defer pluginsSvc.StopTGChannelMonitor()
 	librarySvc.AttachRequestPendingMarker(communitySvc.MarkRequestWaitingLibrary)
 	librarySvc.AttachManualHDHiveTransfer(pluginsSvc.TransferHDHiveManualWithMediaType)
 	librarySvc.AttachHHKanMagnetByID(web.NewHHKanMagnetByIDResolver(pluginsSvc))
@@ -1074,6 +1076,14 @@ func run() error {
 	unifiedPipeline := web.NewUnifiedResourcePipeline(
 		resourceRouter, resourceHubSvc, pluginsSvc, librarySvc, dbMgr.MediaHub.Reader,
 	)
+	librarySvc.AttachGapResourcePipeline(web.NewGapResourcePipeline(
+		resourceRouter, resourceHubSvc, pluginsSvc, librarySvc, dbMgr.MediaHub.Reader,
+	))
+	librarySvc.StartGapAutoFillWorker(ctx)
+	defer librarySvc.StopGapAutoFillWorker()
+	pluginsSvc.SetTGGapProcessor(librarySvc.ProcessTGMonitorGap)
+	pluginsSvc.StartTGChannelMonitor(ctx)
+	defer pluginsSvc.StopTGChannelMonitor()
 	subscriptionSvc.AttachUnifiedResourcePipeline(unifiedPipeline)
 	resourceHubSvc.AttachUnifiedTransferer(unifiedPipeline.Transfer)
 	communitySvc.AttachSubscriptionRequests(subscriptionSvc)
@@ -1089,6 +1099,7 @@ func run() error {
 	communitySvc.StartAutoDispatcher(ctx)
 	defer communitySvc.StopAutoDispatcher()
 	subscriptionSvc.StartContentAutoScheduler(ctx, subscription.AutoRunnerHandlers{
+		WithRunSlot:     librarySvc.WithGapRunSlot,
 		MovieInLibrary:  web.NewSubscriptionLibraryAdapter(embyCommunityChecker).MovieInLibrary,
 		SeasonInventory: web.NewSubscriptionSeasonInventory(web.NewTMDBSeasonCounterAdapter(tmdbClient), embyClient),
 		SyncRequests:    communitySvc.BridgeExistingSubscriptionRequests,

@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"time"
 
+	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/gateway/cloud115"
 )
 
@@ -21,6 +23,51 @@ type Cloud115FolderCreator interface {
 // used when ListFolders' 115-item window doesn't include an older category folder.
 type Cloud115FolderSearcher interface {
 	SearchFolder(ctx context.Context, name, parentCID string) (string, error)
+}
+
+// Cloud115FolderDeleter is an optional capability interface on Cloud115Client
+// used to safely roll back a newly created empty anchor/season folder when a
+// transfer definitely failed before any file was received or enqueued.
+type Cloud115FolderDeleter interface {
+	DeleteFiles(ctx context.Context, parentCID string, fileIDs []string) error
+}
+
+// Cloud115StrictEmptyDirChecker is an optional capability interface on Cloud115Client
+// that verifies a directory is strictly empty directly against raw 115 API responses
+// (state == true && count == 0 && len(data) == 0, zero decode errors).
+type Cloud115StrictEmptyDirChecker interface {
+	IsDirStrictlyEmpty(ctx context.Context, cid string) (bool, error)
+}
+
+// IsDefinitePreSubmitTransferError reports whether err is a deterministic
+// pre-submission/pre-receive failure where 115 could not have accepted files.
+// Timeouts, context cancellations, and ambiguous/unknown receipts ALWAYS return false.
+func IsDefinitePreSubmitTransferError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return false
+	}
+	if errors.Is(err, resources.ErrTransferNotStarted) ||
+		errors.Is(err, resources.ErrTransferRejected) ||
+		errors.Is(err, cloud115.ErrOfflineRequestNotSent) ||
+		errors.Is(err, cloud115.ErrOfflineNotSubmitted) ||
+		errors.Is(err, cloud115.ErrNotConfigured) ||
+		errors.Is(err, cloud115.ErrDryRun) ||
+		errors.Is(err, cloud115.ErrInvalidArgument) ||
+		errors.Is(err, ErrPluginDisabled) ||
+		errors.Is(err, ErrDependencyNotConfigured) ||
+		errors.Is(err, ErrInvalidArgument) ||
+		errors.Is(err, ErrShareMissingTargetEpisodes) {
+		return true
+	}
+	reason := resources.Reason(err)
+	return reason == resources.PointsExceeded || reason == resources.InsufficientPoints
 }
 
 type cloud115CatEntry struct {
@@ -171,30 +218,35 @@ func (s *Service) findCategoryFolder(ctx context.Context, baseCID, leaf string) 
 }
 
 func (s *Service) lookupOrCreateCategoryFolder(ctx context.Context, baseCID, leaf string) (string, string) {
+	cid, name, _ := s.lookupOrCreateCategoryFolderDetailed(ctx, baseCID, leaf)
+	return cid, name
+}
+
+func (s *Service) lookupOrCreateCategoryFolderDetailed(ctx context.Context, baseCID, leaf string) (string, string, bool) {
 	cid, abort := s.findCategoryFolder(ctx, baseCID, leaf)
 	if cid != "" {
-		return cid, leaf
+		return cid, leaf, false
 	}
 	if abort {
-		return baseCID, ""
+		return baseCID, "", false
 	}
 	if creator, ok := s.cloud115.(Cloud115FolderCreator); ok {
 		if ctx.Err() != nil || s.isCloud115CircuitOpen() {
-			return baseCID, ""
+			return baseCID, "", false
 		}
 		createdCID, cErr := creator.CreateFolder(ctx, leaf, baseCID)
 		if cErr == nil && strings.TrimSpace(createdCID) != "" {
-			return strings.TrimSpace(createdCID), leaf
+			return strings.TrimSpace(createdCID), leaf, true
 		}
 		if s.shouldAbortCloud115FolderOp(ctx, cErr) {
-			return baseCID, ""
+			return baseCID, "", false
 		}
 		// Re-check in case another process/client created the folder concurrently.
 		if cid, _ := s.findCategoryFolder(ctx, baseCID, leaf); cid != "" {
-			return cid, leaf
+			return cid, leaf, false
 		}
 	}
-	return baseCID, ""
+	return baseCID, "", false
 }
 
 // FormatCloud115TMDBFolderName builds a safe MoviePilot/Emby-recognized anchor
@@ -320,17 +372,53 @@ func isNumericCloud115CID(s string) bool {
 // subfolder under parentCID. Falls back safely to parentCID if tmdbID <= 0 or if
 // folder creation fails so transfers are never blocked.
 func (s *Service) ResolveCloud115TMDBFolderCID(ctx context.Context, parentCID, title, year string, tmdbID int64) (string, string) {
+	cid, name, _ := s.ResolveCloud115TMDBFolderCIDWithCreated(ctx, parentCID, title, year, tmdbID)
+	return cid, name
+}
+
+// ResolveCloud115TMDBFolderCIDWithCreated resolves or creates the TMDB anchor
+// subfolder and reports whether this call newly created the folder.
+func (s *Service) ResolveCloud115TMDBFolderCIDWithCreated(ctx context.Context, parentCID, title, year string, tmdbID int64) (string, string, bool) {
 	parentCID = strings.TrimSpace(parentCID)
 	folderName := FormatCloud115TMDBFolderName(title, year, tmdbID)
 	if parentCID == "" || parentCID == "0" || folderName == "" || s.cloud115 == nil || !s.cloud115.Configured() ||
 		ctx.Err() != nil || s.isCloud115CircuitOpen() {
-		return parentCID, ""
+		return parentCID, "", false
 	}
-	resolvedCID, resolvedName := s.lookupOrCreateCategoryFolder(ctx, parentCID, folderName)
+	resolvedCID, resolvedName, created := s.lookupOrCreateCategoryFolderDetailed(ctx, parentCID, folderName)
 	if resolvedName != "" && resolvedCID != "" {
-		return resolvedCID, resolvedName
+		return resolvedCID, resolvedName, created
 	}
-	return parentCID, ""
+	return parentCID, "", false
+}
+
+// CleanupEmptyCloud115Folder safely removes a folder that was newly created
+// during the current operation ONLY when ctx is not canceled, the caller
+// confirmed a definite pre-submit failure, AND IsDirStrictlyEmpty confirms
+// (true, nil). Pre-existing, non-empty, or unverifiable folders are never removed.
+func (s *Service) CleanupEmptyCloud115Folder(ctx context.Context, parentCID, folderCID string) {
+	if ctx == nil || ctx.Err() != nil {
+		return
+	}
+	parentCID = strings.TrimSpace(parentCID)
+	folderCID = strings.TrimSpace(folderCID)
+	if s == nil || s.cloud115 == nil || !s.cloud115.Configured() || s.dryRun ||
+		parentCID == "" || folderCID == "" || folderCID == "0" || folderCID == parentCID {
+		return
+	}
+	deleter, ok := s.cloud115.(Cloud115FolderDeleter)
+	if !ok {
+		return
+	}
+	checker, ok := s.cloud115.(Cloud115StrictEmptyDirChecker)
+	if !ok {
+		return
+	}
+	empty, err := checker.IsDirStrictlyEmpty(ctx, folderCID)
+	if err != nil || !empty || ctx.Err() != nil {
+		return
+	}
+	_ = deleter.DeleteFiles(ctx, parentCID, []string{folderCID})
 }
 
 // Cloud115CallbackTarget uses the plugin's default CID or its sole named

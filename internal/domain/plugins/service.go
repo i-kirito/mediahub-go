@@ -241,6 +241,7 @@ type Service struct {
 	tgWorkerDone           <-chan struct{}
 	tgGapProcessor         func(context.Context, resources.TGRelease, bool) (resources.TGGapStatus, error)
 	gapUnlockMu            sync.Mutex
+	gapUnlockInFlight      map[string]struct{}
 	hdhivePointsMu         sync.Mutex
 	hdhivePaidBlockedUntil time.Time
 	hdhive                 HDHiveClient

@@ -125,14 +125,20 @@ test('fetchSubscriptionsOverview removes Dry-Run/RSS模拟 pill text and shows o
   const elements = {};
   for (const id of [
     'subs-overview-list', 'subs-kpi-active', 'subs-kpi-total',
-    'subs-kpi-split', 'subs-kpi-sites', 'subs-kpi-sites-tile', 'subs-pt-pill',
+    'subs-kpi-split', 'subs-kpi-sites', 'subs-kpi-sites-tile', 'subs-pt-pill', 'subs-gap-pill',
   ]) {
+    const classes = new Set();
     elements[id] = {
       id,
       textContent: '',
       innerHTML: '',
       className: '',
-      classList: { toggle() {} },
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        contains(c) { return classes.has(c); },
+        toggle(c, force) { if (force === undefined) { classes.has(c) ? classes.delete(c) : classes.add(c); } else if (force) classes.add(c); else classes.delete(c); },
+      },
     };
   }
 
@@ -149,6 +155,7 @@ test('fetchSubscriptionsOverview removes Dry-Run/RSS模拟 pill text and shows o
     active: 2, total: 3, movies: 1, tv: 2,
     pt_sites_enabled: 1, pt_sites_total: 2,
     pt_rss_enabled: true, pt_dry_run: true,
+    gap_series_count: 12, gap_missing_episodes: 48, gap_autofill_enabled: true,
     subscriptions: [], pt_pushes: [],
   };
   const testCtx = {
@@ -184,11 +191,14 @@ test('fetchSubscriptionsOverview removes Dry-Run/RSS模拟 pill text and shows o
   await testCtx.fetchSubscriptionsOverview();
   assert.equal(elements['subs-pt-pill'].textContent, 'RSS 运行中');
   assert.equal(elements['subs-pt-pill'].className, 'dash-bento-pill is-emerald');
+  assert.equal(elements['subs-gap-pill'].textContent, '缺集 12 部/48 集 · 自动补');
+  assert.equal(elements['subs-gap-pill'].classList.contains('hidden'), false);
 
-  mockData = { ...mockData, pt_rss_enabled: false, pt_dry_run: true };
+  mockData = { ...mockData, pt_rss_enabled: false, pt_dry_run: true, gap_series_count: 0, gap_missing_episodes: 0, gap_autofill_enabled: false };
   await testCtx.fetchSubscriptionsOverview();
   assert.equal(elements['subs-pt-pill'].textContent, 'RSS 待开启');
   assert.equal(elements['subs-pt-pill'].className, 'dash-bento-pill is-neutral');
+  assert.equal(elements['subs-gap-pill'].classList.contains('hidden'), true);
 });
 
 function extractContainerBlock(cssText, queryHeader) {

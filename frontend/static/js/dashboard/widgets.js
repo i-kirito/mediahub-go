@@ -271,6 +271,23 @@ async function fetchSubscriptionsOverview() {
             }
         }
 
+        const gapPill = document.getElementById('subs-gap-pill');
+        if (gapPill) {
+            const gapSeries = Number(d.gap_series_count) || 0;
+            const gapEpisodes = Number(d.gap_missing_episodes) || 0;
+            const gapAuto = Boolean(d.gap_autofill_enabled);
+            if (gapSeries > 0 || gapAuto) {
+                gapPill.textContent = gapSeries > 0
+                    ? `缺集 ${gapSeries} 部/${gapEpisodes} 集${gapAuto ? ' · 自动补' : ''}`
+                    : '自动补集已开';
+                gapPill.className = `dash-bento-pill ${gapSeries > 0 ? 'is-amber' : 'is-emerald'}`;
+                gapPill.classList.remove('hidden');
+            } else {
+                gapPill.textContent = '';
+                gapPill.classList.add('hidden');
+            }
+        }
+
         const subs = Array.isArray(d.subscriptions) ? d.subscriptions : [];
         const pushes = Array.isArray(d.pt_pushes) ? d.pt_pushes : [];
 
@@ -1642,7 +1659,7 @@ async function fetchAttention() {
     const container = document.getElementById('attention-container');
     const totalEl = document.getElementById('attention-total');
     if (!container) return;
-    const destinations = {requests: '/requests_admin', automation: '/requests_admin', notifications: '/notify'};
+    const destinations = {requests: '/subscriptions?tab=requests', automation: '/subscriptions?tab=requests', notifications: '/notify'};
     const icons = {requests: 'fa-clapperboard', automation: 'fa-wand-magic-sparkles', notifications: 'fa-bell'};
     try {
         const json = await fetchJSON('/api/dashboard/attention', {noCache: true, signal: getDashboardSignal()});

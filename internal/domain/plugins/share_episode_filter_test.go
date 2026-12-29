@@ -24,7 +24,33 @@ type fakeSelectiveCloud115 struct {
 	lastTargetCID   string
 	lastFileIDs     []string
 	foldersByParent map[string][]Cloud115Folder
+	filesByParent   map[string][]cloud115.FileEntry
 	createdFolders  []string
+	deletedFolders  []string
+	transferErr     error
+}
+
+func (f *fakeSelectiveCloud115) ListFiles(_ context.Context, cid string, limit int) ([]cloud115.FileEntry, error) {
+	entries := slices.Clone(f.filesByParent[cid])
+	for _, sub := range f.foldersByParent[cid] {
+		entries = append(entries, cloud115.FileEntry{FileID: sub.CID, ParentCID: cid, Name: sub.Name, IsDir: true})
+	}
+	if limit > 0 && len(entries) > limit {
+		entries = entries[:limit]
+	}
+	return entries, nil
+}
+
+func (f *fakeSelectiveCloud115) IsDirStrictlyEmpty(ctx context.Context, cid string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return len(f.filesByParent[cid]) == 0 && len(f.foldersByParent[cid]) == 0, nil
+}
+
+func (f *fakeSelectiveCloud115) DeleteFiles(_ context.Context, _ string, fileIDs []string) error {
+	f.deletedFolders = append(f.deletedFolders, fileIDs...)
+	return nil
 }
 
 func (f *fakeSelectiveCloud115) ListFolders(_ context.Context, parentCID string) ([]Cloud115Folder, error) {
@@ -84,6 +110,9 @@ func (f *fakeSelectiveCloud115) TransferShareFiles(_ context.Context, shareURL, 
 	f.lastPasscode = passcode
 	f.lastTargetCID = targetCID
 	f.lastFileIDs = slices.Clone(fileIDs)
+	if f.transferErr != nil {
+		return nil, f.transferErr
+	}
 	return &Cloud115TransferResult{Success: true, SavePath: targetCID}, nil
 }
 
@@ -423,5 +452,166 @@ func TestHDHiveGapRepeatUnlockPreventionAllowsFutureNewlyAiredEpisodes(t *testin
 	}
 	if !slices.Equal(drive.lastFileIDs, []string{"fid_15", "fid_16"}) {
 		t.Fatalf("step 3 transferred %v, want [fid_15 fid_16]", drive.lastFileIDs)
+	}
+}
+
+func TestTransferCloud115LinkPreChecksBeforeAnchorAndCleansUpNewlyCreatedEmptyAnchorOnFailure(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Pre-check failure (RequireTargetEpisodes misses E09) MUST NOT create TMDB anchor folder.
+	snaps := map[string][]cloud115.ShareSnapItem{
+		"swanchor:0": {
+			{Name: "Show.S01E01.mkv", FileID: "fid_01"},
+		},
+	}
+	drive := &fakeSelectiveCloud115{
+		snaps: snaps,
+		foldersByParent: map[string][]Cloud115Folder{
+			"123": {{CID: "123/剧集", ParentCID: "123", Name: "剧集"}},
+		},
+	}
+	s := newShareFilterTestService(t, &fakeHDHive{}, drive)
+	rebuild := false
+	_, err := s.TransferCloud115Link(ctx, Cloud115TransferRequest{
+		ShareURL:              "https://115.com/s/swanchor",
+		TargetCID:             "123",
+		MediaType:             "tv",
+		TMDBID:                55501,
+		Title:                 "测试剧",
+		Year:                  "2026",
+		TargetSeason:          1,
+		TargetEpisodes:        []int{9},
+		RequireTargetEpisodes: true,
+		RebuildSTRM:           &rebuild,
+	})
+	if !errors.Is(err, ErrShareMissingTargetEpisodes) {
+		t.Fatalf("expected ErrShareMissingTargetEpisodes, got %v", err)
+	}
+	if len(drive.createdFolders) != 0 {
+		t.Fatalf("must not create TMDB anchor folder when pre-check fails, created=%v", drive.createdFolders)
+	}
+
+	// 2. Timeout or uncertain receipt error MUST NOT delete newly created folder (P1-4).
+	for _, uncertainErr := range []error{context.DeadlineExceeded, errors.New("115 share receive uncertain timeout")} {
+		uDrive := &fakeSelectiveCloud115{
+			snaps: snaps,
+			foldersByParent: map[string][]Cloud115Folder{
+				"123": {{CID: "123/剧集", ParentCID: "123", Name: "剧集"}},
+			},
+			transferErr: uncertainErr,
+		}
+		uSvc := newShareFilterTestService(t, &fakeHDHive{}, uDrive)
+		_, err = uSvc.TransferCloud115Link(ctx, Cloud115TransferRequest{
+			ShareURL:              "https://115.com/s/swanchor",
+			TargetCID:             "123",
+			MediaType:             "tv",
+			TMDBID:                55501,
+			Title:                 "测试剧",
+			Year:                  "2026",
+			TargetSeason:          1,
+			TargetEpisodes:        []int{1},
+			RequireTargetEpisodes: true,
+			RebuildSTRM:           &rebuild,
+		})
+		if err == nil {
+			t.Fatalf("expected error for %v", uncertainErr)
+		}
+		if len(uDrive.deletedFolders) != 0 {
+			t.Fatalf("timeout/uncertain error %v MUST NOT delete folder, deleted=%v", uncertainErr, uDrive.deletedFolders)
+		}
+	}
+
+	// 3. Folder containing a file (with zero subdirectories) MUST NEVER be deleted even on definite pre-submit error.
+	wantAnchor := "123/测试剧 (2026) {tmdbid=55501}"
+	fileDrive := &fakeSelectiveCloud115{
+		snaps: snaps,
+		foldersByParent: map[string][]Cloud115Folder{
+			"123": {{CID: "123/剧集", ParentCID: "123", Name: "剧集"}},
+		},
+		filesByParent: map[string][]cloud115.FileEntry{
+			wantAnchor: {{FileID: "existing-file-1", ParentCID: wantAnchor, Name: "Show.S01E01.mkv", IsDir: false}},
+		},
+		transferErr: resources.ErrTransferRejected,
+	}
+	fileSvc := newShareFilterTestService(t, &fakeHDHive{}, fileDrive)
+	_, err = fileSvc.TransferCloud115Link(ctx, Cloud115TransferRequest{
+		ShareURL:              "https://115.com/s/swanchor",
+		TargetCID:             "123",
+		MediaType:             "tv",
+		TMDBID:                55501,
+		Title:                 "测试剧",
+		Year:                  "2026",
+		TargetSeason:          1,
+		TargetEpisodes:        []int{1},
+		RequireTargetEpisodes: true,
+		RebuildSTRM:           &rebuild,
+	})
+	if err == nil {
+		t.Fatalf("expected definite rejection error")
+	}
+	if len(fileDrive.deletedFolders) != 0 {
+		t.Fatalf("folder with files (even 0 subdirs) MUST NEVER be deleted, deleted=%v", fileDrive.deletedFolders)
+	}
+
+	// 4. Definite pre-submit error (ErrTransferRejected) on newly created & verified-empty (0 files, 0 subdirs) folder safely cleans it up.
+	drive.transferErr = resources.ErrTransferRejected
+	_, err = s.TransferCloud115Link(ctx, Cloud115TransferRequest{
+		ShareURL:              "https://115.com/s/swanchor",
+		TargetCID:             "123",
+		MediaType:             "tv",
+		TMDBID:                55501,
+		Title:                 "测试剧",
+		Year:                  "2026",
+		TargetSeason:          1,
+		TargetEpisodes:        []int{1},
+		RequireTargetEpisodes: true,
+		RebuildSTRM:           &rebuild,
+	})
+	if err == nil {
+		t.Fatalf("expected transfer failure")
+	}
+	if !slices.Contains(drive.createdFolders, wantAnchor) {
+		t.Fatalf("expected anchor %q created, got %v", wantAnchor, drive.createdFolders)
+	}
+	if !slices.Contains(drive.deletedFolders, wantAnchor) {
+		t.Fatalf("expected newly created empty anchor %q deleted on definite pre-submit failure, deleted=%v", wantAnchor, drive.deletedFolders)
+	}
+
+	// 5. Pre-existing TMDB anchor folder MUST NEVER be deleted even on definite pre-submit failure.
+	existingDrive := &fakeSelectiveCloud115{
+		snaps: snaps,
+		foldersByParent: map[string][]Cloud115Folder{
+			"123": {{CID: "pre-existing-anchor", ParentCID: "123", Name: "测试剧 (2026) {tmdbid=55501}"}},
+		},
+		transferErr: resources.ErrTransferRejected,
+	}
+	s2 := newShareFilterTestService(t, &fakeHDHive{}, existingDrive)
+	_, err = s2.TransferCloud115Link(ctx, Cloud115TransferRequest{
+		ShareURL:              "https://115.com/s/swanchor",
+		TargetCID:             "123",
+		MediaType:             "tv",
+		TMDBID:                55501,
+		Title:                 "测试剧",
+		Year:                  "2026",
+		TargetSeason:          1,
+		TargetEpisodes:        []int{1},
+		RequireTargetEpisodes: true,
+		RebuildSTRM:           &rebuild,
+	})
+	if err == nil {
+		t.Fatalf("expected transfer failure on pre-existing anchor")
+	}
+	if len(existingDrive.deletedFolders) != 0 {
+		t.Fatalf("pre-existing anchor folder must NEVER be deleted on failure, deleted=%v", existingDrive.deletedFolders)
+	}
+
+	// 6. P1-4: Canceled parent context MUST NEVER call DeleteFiles (does not detach ctx).
+	cancelDrive := &fakeSelectiveCloud115{}
+	cancelSvc := newShareFilterTestService(t, &fakeHDHive{}, cancelDrive)
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	cancelSvc.CleanupEmptyCloud115Folder(canceledCtx, "123", "123/new-empty-anchor")
+	if len(cancelDrive.deletedFolders) != 0 {
+		t.Fatalf("canceled ctx MUST NEVER delete folder, deleted=%v", cancelDrive.deletedFolders)
 	}
 }

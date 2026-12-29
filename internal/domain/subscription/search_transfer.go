@@ -28,12 +28,18 @@ type ResourceSearchFunc func(ctx context.Context, q resources.Query) resources.R
 
 // TransferRequest carries a chosen search candidate to existing 115 transfer/offline capabilities.
 type TransferRequest struct {
+	GapSeriesID     string
 	Subscription    ContentSubscription
 	Candidate       SearchCandidate
 	TargetPath      string
 	DryRun          bool
 	Automatic       bool
 	ProviderConsole bool
+}
+
+// CandidateFromResource normalizes rows from the shared resource pipeline.
+func CandidateFromResource(row map[string]any) SearchCandidate {
+	return normalizeSearchCandidate(row)
 }
 
 // ResourceTransferFunc invokes MediaHub's existing 115 transfer/offline pipeline.
