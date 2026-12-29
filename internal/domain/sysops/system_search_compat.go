@@ -367,7 +367,7 @@ func (s *Service) handleGlobalSearch(w http.ResponseWriter, r *http.Request) {
 		{Title: "系统设置", Path: "/settings", Type: "page"},
 		{Title: "订阅中心", Path: "/subscriptions", Type: "page", Keywords: "内容订阅 追更 资源源 PT 榜单"},
 		{Title: "库内缺集（订阅中心）", Path: "/subscriptions?tab=gaps", Type: "page", Keywords: "缺集管理 缺失管理 缺集扫描 自动补集 /gaps"},
-		{Title: "求片工单（订阅中心）", Path: "/subscriptions?tab=requests", Type: "page", Keywords: "工单大厅 求片管理 求片审批 /requests_admin"},
+		{Title: "工单大厅", Path: "/requests_admin", Type: "page", Keywords: "求片管理 求片工单 求片审批 /requests_admin"},
 		{Title: "重复媒体去重", Path: "/dedupe", Type: "page"},
 		{Title: "画质与洗版", Path: "/refine", Type: "page", Keywords: "媒体库画质洞察 质量盘点 画质盘点 洗版管理 洗版中心 /refiner /insight"},
 		{Title: "插件中心", Path: "/plugins", Type: "page"},

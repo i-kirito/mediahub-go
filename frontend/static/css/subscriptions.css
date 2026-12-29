@@ -4473,7 +4473,7 @@ html.dark .sc-page table[data-app-table] thead th {
     }
 }
 
-/* ==================== Phase 2: Gaps Tab & Requests Quick Management ==================== */
+/* ==================== Phase 2: Gaps Tab ==================== */
 .sc-tab-badge {
     display: inline-flex;
     align-items: center;
@@ -4495,31 +4495,17 @@ html.dark .sc-tab-badge {
     color: #fde68a;
 }
 
-.sc-contents-mode-bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-}
-
-.sc-gaps-toolbar,
-.sc-req-toolbar {
+.sc-gaps-toolbar {
     display: flex;
     flex-direction: column;
     gap: 10px;
 }
 
-.sc-gaps-filter-row,
-.sc-req-filter-row {
+.sc-gaps-filter-row {
     display: grid;
-    grid-template-columns: minmax(200px, 1.8fr) minmax(140px, 1fr) auto;
+    grid-template-columns: minmax(200px, 2fr) minmax(150px, 1fr);
     gap: 10px;
     align-items: center;
-}
-
-.sc-gaps-filter-row {
-    grid-template-columns: minmax(200px, 2fr) minmax(150px, 1fr);
 }
 
 .sc-gaps-action-row {
@@ -4553,8 +4539,7 @@ html.dark .sc-gaps-source-banner {
     align-items: end;
 }
 
-.sc-gaps-row-actions,
-.sc-req-row-actions {
+.sc-gaps-row-actions {
     display: inline-flex;
     flex-wrap: wrap;
     justify-content: flex-end;
@@ -4641,8 +4626,7 @@ html.dark .sc-chip-info {
 }
 
 @media (max-width: 767px) {
-    .sc-gaps-filter-row,
-    .sc-req-filter-row {
+    .sc-gaps-filter-row {
         grid-template-columns: 1fr;
     }
 }

@@ -132,7 +132,6 @@
         rhActiveSnapshot: null,
         openModalStack: [],
         contentsLoaded: false,
-        contentsMode: 'subs',
         gapsLoaded: false,
         gapsPage: 1,
         gapsPageSize: 24,
@@ -140,12 +139,6 @@
         gapsIgnoredItems: [],
         gapsConfig: null,
         gapsAutoConfig: null,
-        requestsLoaded: false,
-        requestsPage: 1,
-        requestsPageSize: 24,
-        requestsTotal: 0,
-        requestsItems: [],
-        requestsCounts: {},
     };
 
     const MODAL_IDS = [
@@ -435,8 +428,7 @@
         const hasPerm = key => isAdmin || perms.includes('all') || perms.includes(key) || perms.some(p => String(p).indexOf(key + ':') === 0);
         const hasSubscriptions = isAdmin;
         const hasGaps = hasSubscriptions || hasPerm('gaps');
-        const hasRequests = hasSubscriptions || hasPerm('requests_admin') || hasPerm('requests_approve');
-        return { isAdmin, hasSubscriptions, hasGaps, hasRequests };
+        return { isAdmin, hasSubscriptions, hasGaps };
     }
 
     function applyNavPermissionsUI() {
@@ -444,32 +436,22 @@
         if (access.hasSubscriptions || !global.document || typeof global.document.querySelectorAll !== 'function') {
             return;
         }
-        const adminTabs = new Set(['templates', 'popular', 'pt', 'providers']);
+        const adminTabs = new Set(['contents', 'templates', 'popular', 'pt', 'providers']);
         global.document.querySelectorAll('[data-sc-tab]').forEach(btn => {
             const tab = btn.getAttribute('data-sc-tab');
             if (adminTabs.has(tab)) btn.classList.add('hidden');
-            if (tab === 'contents' && !access.hasRequests) btn.classList.add('hidden');
             if (tab === 'gaps' && !access.hasGaps) btn.classList.add('hidden');
         });
         global.document.querySelectorAll('[data-sc-jump-tab="providers"]').forEach(btn => btn.classList.add('hidden'));
-        global.document.querySelectorAll('[data-sc-contents-mode="subs"]').forEach(btn => btn.classList.add('hidden'));
-        const subsBody = byId('sc-subs-view-body');
-        if (subsBody) subsBody.classList.add('hidden');
+        const contentsPanel = byId('sc-panel-contents');
+        if (contentsPanel) contentsPanel.classList.add('hidden');
     }
 
     function switchTab(tab) {
         const access = getNavAccess();
-        if (tab === 'requests') {
-            if (!access.hasRequests) return;
-            switchTab('contents');
-            setContentsMode('requests');
-            return;
-        }
         const resolvedTab = tab === 'mp-import' ? 'templates' : tab;
         if (!access.hasSubscriptions) {
-            if (resolvedTab === 'gaps' && !access.hasGaps) return;
-            if (resolvedTab === 'contents' && !access.hasRequests) return;
-            if (resolvedTab !== 'gaps' && resolvedTab !== 'contents') return;
+            if (resolvedTab !== 'gaps' || !access.hasGaps) return;
         }
         state.activeTab = resolvedTab;
         try {
@@ -489,9 +471,7 @@
                 btn.setAttribute('aria-selected', active ? 'true' : 'false');
             });
         }
-        if (resolvedTab === 'contents' && !access.hasSubscriptions && access.hasRequests) {
-            setContentsMode('requests');
-        } else if (resolvedTab === 'contents' && state.contentsMode === 'subs' && !state.contentsLoaded && access.hasSubscriptions) {
+        if (resolvedTab === 'contents' && !state.contentsLoaded && access.hasSubscriptions) {
             loadContents();
         }
         if (resolvedTab === 'templates' && !state.autoConfig && access.hasSubscriptions) {
@@ -1714,9 +1694,6 @@
             const jumpTabBtn = ev.target.closest ? ev.target.closest('[data-sc-jump-tab]') : null;
             if (jumpTabBtn) { switchTab(jumpTabBtn.getAttribute('data-sc-jump-tab')); return; }
 
-            const contentsModeBtn = ev.target.closest ? ev.target.closest('[data-sc-contents-mode]') : null;
-            if (contentsModeBtn) { setContentsMode(contentsModeBtn.getAttribute('data-sc-contents-mode')); return; }
-
             const gapActBtn = ev.target.closest ? ev.target.closest('[data-sc-gap-action]') : null;
             if (gapActBtn) {
                 const action = gapActBtn.getAttribute('data-sc-gap-action');
@@ -1733,19 +1710,6 @@
                     const igType = gapActBtn.getAttribute('data-sc-gap-ignore-type') || 'record';
                     unignoreGapItem(igID, igTarget, title, igType, seriesID);
                 }
-                return;
-            }
-
-            const reqActBtn = ev.target.closest ? ev.target.closest('[data-sc-req-action]') : null;
-            if (reqActBtn) {
-                const action = reqActBtn.getAttribute('data-sc-req-action');
-                const id = Number(reqActBtn.getAttribute('data-sc-req-id') || 0);
-                const tmdbID = Number(reqActBtn.getAttribute('data-sc-req-tmdb') || 0);
-                const season = Number(reqActBtn.getAttribute('data-sc-req-season') || 0);
-                const title = reqActBtn.getAttribute('data-sc-req-title') || '';
-                const quickID = Number(reqActBtn.getAttribute('data-sc-req-quick-id') || 0);
-                if (action === 'delete') deleteRequestTicket(id, tmdbID, season, title);
-                else updateRequestTicketStatus(id, Number(action), title, { tmdbID, season, quickSubmissionID: quickID });
                 return;
             }
 
@@ -2198,11 +2162,6 @@
                 toggleGapAutoFillEnabled(Boolean(t.checked));
                 return;
             }
-            if (t.id === 'sc-req-filter-status') {
-                state.requestsPage = 1;
-                loadRequestsTab();
-                return;
-            }
         });
 
         const gapsSearchInput = byId('sc-gaps-filter-q');
@@ -2213,14 +2172,6 @@
                 gapsTimer = setTimeout(() => { state.gapsPage = 1; renderGapsTable(); }, 200);
             });
         }
-        const reqSearchInput = byId('sc-req-filter-q');
-        if (reqSearchInput && typeof reqSearchInput.addEventListener === 'function') {
-            let reqTimer = null;
-            reqSearchInput.addEventListener('input', () => {
-                clearTimeout(reqTimer);
-                reqTimer = setTimeout(() => { state.requestsPage = 1; loadRequestsTab(); }, 250);
-            });
-        }
 
         const onClick = (id, fn) => { const el = byId(id); if (el) el.addEventListener('click', fn); };
         onClick('sc-btn-gaps-refresh', () => loadGapsTab({ force: true, toast: true }));
@@ -2229,9 +2180,6 @@
         onClick('sc-btn-gaps-save-policy', saveGapPolicy);
         onClick('sc-gaps-page-prev', () => { if (state.gapsPage > 1) { state.gapsPage--; renderGapsTable(); } });
         onClick('sc-gaps-page-next', () => { state.gapsPage++; renderGapsTable(); });
-        onClick('sc-btn-req-refresh', () => loadRequestsTab({ toast: true }));
-        onClick('sc-req-page-prev', () => { if (state.requestsPage > 1) { state.requestsPage--; loadRequestsTab(); } });
-        onClick('sc-req-page-next', () => { if (state.requestsPage * state.requestsPageSize < state.requestsTotal) { state.requestsPage++; loadRequestsTab(); } });
         onClick('sc-btn-refresh-contents', refreshContentsFromButton);
         onClick('sc-btn-add-content', () => openContentModal(null));
         onClick('sc-btn-save-content', saveContentFromModal);
@@ -6069,203 +6017,6 @@
         }
     }
 
-    function setContentsMode(mode) {
-        const access = getNavAccess();
-        const next = (!access.hasSubscriptions && access.hasRequests) ? 'requests' : (mode === 'requests' ? 'requests' : 'subs');
-        state.contentsMode = next;
-        const subsBody = byId('sc-subs-view-body');
-        const reqBody = byId('sc-requests-view-body');
-        if (subsBody) subsBody.classList.toggle('hidden', next !== 'subs');
-        if (reqBody) reqBody.classList.toggle('hidden', next !== 'requests');
-        if (global.document && typeof global.document.querySelectorAll === 'function') {
-            global.document.querySelectorAll('[data-sc-contents-mode]').forEach(btn => {
-                const active = btn.getAttribute('data-sc-contents-mode') === next;
-                btn.classList.toggle('is-active', active);
-                btn.setAttribute('aria-selected', active ? 'true' : 'false');
-            });
-        }
-        if (next === 'requests' && !state.requestsLoaded) {
-            loadRequestsTab();
-        } else if (next === 'subs' && !state.contentsLoaded && access.hasSubscriptions) {
-            loadContents();
-        }
-    }
-
-    function requestTicketStatusMeta(status) {
-        switch (Number(status)) {
-            case 0: return { label: '待审批', cls: 'sc-chip-amber' };
-            case 1: return { label: '已批准 / 检索中', cls: 'sc-chip-primary' };
-            case 2: return { label: '已完成', cls: 'sc-chip-success' };
-            case 3: return { label: '已拒绝', cls: 'sc-chip-danger' };
-            case 4: return { label: '已转人工', cls: 'sc-chip-info' };
-            case 7: return { label: '等待入库', cls: 'sc-chip-success' };
-            case 8: return { label: '追更中', cls: 'sc-chip-primary' };
-            default: return { label: '未知状态', cls: 'sc-chip-neutral' };
-        }
-    }
-
-    async function loadRequestsTab(opts) {
-        const tbody = byId('sc-requests-tbody');
-        if (tbody && !state.requestsLoaded) {
-            tbody.innerHTML = '<tr><td colspan="4" class="text-center py-8 sc-muted">正在加载求片工单...</td></tr>';
-        }
-        const statusFilter = String((byId('sc-req-filter-status') && byId('sc-req-filter-status').value) || 'all');
-        const q = String((byId('sc-req-filter-q') && byId('sc-req-filter-q').value) || '').trim();
-        const params = new URLSearchParams();
-        params.set('page', String(state.requestsPage));
-        params.set('page_size', String(state.requestsPageSize));
-        if (statusFilter && statusFilter !== 'all') params.set('status_filter', statusFilter);
-        if (q) params.set('search', q);
-
-        try {
-            const res = await rawFetch('/api/manage/requests?' + params.toString());
-            state.requestsLoaded = true;
-            state.requestsItems = Array.isArray(res.data) ? res.data : (Array.isArray(res.items) ? res.items : []);
-            state.requestsTotal = Number(res.total) || state.requestsItems.length;
-            state.requestsCounts = res.counts || {};
-            if (state.requestsPage > 1 && state.requestsItems.length === 0 && state.requestsTotal > 0 && !(opts && opts._clamped)) {
-                state.requestsPage = Math.max(1, Math.ceil(state.requestsTotal / state.requestsPageSize));
-                return loadRequestsTab(Object.assign({}, opts || {}, { _clamped: true }));
-            }
-            const attentionCount = (Number(state.requestsCounts['0']) || 0) + (Number(state.requestsCounts['4']) || 0);
-            const badge = byId('sc-requests-tab-badge');
-            if (badge) {
-                if (attentionCount > 0) {
-                    badge.textContent = String(attentionCount);
-                    badge.classList.remove('hidden');
-                } else {
-                    badge.classList.add('hidden');
-                }
-            }
-            renderRequestsTable();
-            if (opts && opts.toast) notify('success', '求片工单已刷新', '共 ' + state.requestsTotal + ' 条');
-        } catch (err) {
-            if (tbody) tbody.innerHTML = '<tr><td colspan="4" class="text-center py-8 sc-muted">' + escapeHTML(err.message || '加载求片工单失败') + '</td></tr>';
-            notify('error', '加载求片工单失败', err.message);
-        }
-    }
-
-    function renderRequestsTable() {
-        const tbody = byId('sc-requests-tbody');
-        if (!tbody) return;
-        const total = state.requestsTotal;
-        const totalPages = Math.max(1, Math.ceil(total / state.requestsPageSize));
-        const displayPage = Math.min(state.requestsPage, totalPages);
-        if (byId('sc-req-count-pill')) byId('sc-req-count-pill').textContent = '共 ' + total + ' 条';
-        if (byId('sc-req-page-info')) byId('sc-req-page-info').textContent = '第 ' + displayPage + ' / ' + totalPages + ' 页 · 共 ' + total + ' 条';
-        if (byId('sc-req-page-prev')) byId('sc-req-page-prev').disabled = displayPage <= 1;
-        if (byId('sc-req-page-next')) byId('sc-req-page-next').disabled = displayPage >= totalPages;
-
-        if (!state.requestsItems.length) {
-            tbody.innerHTML = '<tr><td colspan="4" class="text-center py-8 sc-muted">当前筛选条件下暂无求片工单</td></tr>';
-            return;
-        }
-        tbody.innerHTML = state.requestsItems.map(item => {
-            const st = requestTicketStatusMeta(item.status);
-            const isTV = String(item.media_type || '').toLowerCase() === 'tv';
-            const typeTag = isTV ? ('剧集' + (Number(item.season) > 0 ? (' S' + String(item.season).padStart(2, '0')) : '')) : '电影';
-            const requester = item.requested_by_name || item.requester_name || item.username || '用户';
-            const created = String(item.created_at || '').slice(0, 16).replace('T', ' ');
-            const epInfo = item.episodes ? ('集数：' + item.episodes) : '';
-            const metaLine = [typeTag, item.year ? String(item.year) : '', item.tmdb_id ? ('TMDB ' + item.tmdb_id) : '', epInfo].filter(Boolean).join(' · ');
-            const reqID = Number(item.id) || 0;
-            const tmdbID = Number(item.tmdb_id) || 0;
-            const season = Number(item.season) || 0;
-            const quickID = (item.is_quick_import && Number(item.quick_submission_id) > 0) ? Number(item.quick_submission_id) : 0;
-            const titleText = String(item.title || ('TMDB-' + tmdbID));
-            return '<tr>'
-                + '<td><div class="font-bold text-xs">' + escapeHTML(titleText) + (quickID > 0 ? ' <span class="sc-chip sc-chip-info ml-1.5">115 秒传</span>' : '') + '</div>'
-                + '<div class="text-xs sc-muted mt-1">' + escapeHTML(metaLine) + '</div></td>'
-                + '<td><div class="text-xs font-bold">' + escapeHTML(requester) + '</div>'
-                + '<div class="text-xs sc-muted font-mono mt-1">' + escapeHTML(created) + '</div></td>'
-                + '<td><span class="sc-chip ' + st.cls + '">' + escapeHTML(st.label) + '</span>'
-                + (item.reject_reason ? '<div class="text-xs sc-muted mt-1">' + escapeHTML(item.reject_reason) + '</div>' : '')
-                + '</td>'
-                + '<td class="text-right"><div class="sc-req-row-actions">'
-                + '<button type="button" class="ra-act-btn ra-act-btn--emerald" data-sc-req-action="1" data-sc-req-id="' + escapeHTML(reqID) + '" data-sc-req-tmdb="' + escapeHTML(tmdbID) + '" data-sc-req-season="' + escapeHTML(season) + '"' + (quickID > 0 ? (' data-sc-req-quick-id="' + escapeHTML(quickID) + '"') : '') + ' data-sc-req-title="' + escapeHTML(titleText) + '">' + (quickID > 0 ? '批准秒传' : '批准') + '</button>'
-                + '<button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-req-action="4" data-sc-req-id="' + escapeHTML(reqID) + '" data-sc-req-title="' + escapeHTML(titleText) + '">转人工</button>'
-                + '<button type="button" class="ra-act-btn ra-act-btn--violet" data-sc-req-action="2" data-sc-req-id="' + escapeHTML(reqID) + '" data-sc-req-title="' + escapeHTML(titleText) + '">人工完结</button>'
-                + '<button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-req-action="0" data-sc-req-id="' + escapeHTML(reqID) + '" data-sc-req-title="' + escapeHTML(titleText) + '">重置待审</button>'
-                + '<button type="button" class="ra-act-btn ra-act-btn--rose" data-sc-req-action="3" data-sc-req-id="' + escapeHTML(reqID) + '" data-sc-req-title="' + escapeHTML(titleText) + '">拒绝</button>'
-                + '<button type="button" class="ra-act-btn ra-act-btn--rose" data-sc-req-action="delete" data-sc-req-id="' + escapeHTML(reqID) + '" data-sc-req-tmdb="' + escapeHTML(tmdbID) + '" data-sc-req-season="' + escapeHTML(season) + '" data-sc-req-title="' + escapeHTML(titleText) + '">删除</button>'
-                + '</div></td>'
-                + '</tr>';
-        }).join('');
-    }
-
-    async function updateRequestTicketStatus(id, targetStatus, title, meta) {
-        if (!id) return;
-        const found = (state.requestsItems || []).find(it => Number(it.id) === Number(id));
-        const tmdbID = Number((meta && meta.tmdbID) || (found && found.tmdb_id) || 0);
-        const season = Number((meta && meta.season) || (found && found.season) || 0);
-        const quickID = Number((meta && meta.quickSubmissionID) || (found && found.is_quick_import && found.quick_submission_id) || 0);
-        const isQuickApprove = Number(targetStatus) === 1 && quickID > 0 && tmdbID > 0;
-        const metaMap = {
-            1: isQuickApprove
-                ? { title: '批准 115 秒传工单', msg: '确认批准「' + (title || id) + '」的 115 秒传分享并执行转存入库？', confirmText: '确认批准秒传', type: 'warning' }
-                : { title: '批准求片工单', msg: '批准「' + (title || id) + '」将桥接至订阅中心并立即唤醒 115 检索，确认执行？', confirmText: '确认批准', type: 'warning' },
-            3: { title: '拒绝求片工单', msg: '确认拒绝「' + (title || id) + '」吗？', confirmText: '确认拒绝', type: 'danger' },
-            4: { title: '转为人工处理', msg: '将「' + (title || id) + '」转为人工处理（status=4）将解除订阅中心自动托管，确认执行？', confirmText: '确认转人工', type: 'warning' },
-            2: { title: '标记人工完结', msg: '将「' + (title || id) + '」标记为已完成（status=2）将解除自动托管，确认执行？', confirmText: '确认完结', type: 'warning' },
-            0: { title: '重置为待审批', msg: '将「' + (title || id) + '」重置为待审批（status=0）将解除自动托管，确认执行？', confirmText: '确认重置', type: 'warning' },
-        };
-        const cfg = metaMap[targetStatus] || { title: '更新工单状态', msg: '确认更新工单状态？', confirmText: '确定', type: 'warning' };
-        const ok = await confirmAction({
-            type: cfg.type,
-            title: cfg.title,
-            message: cfg.msg,
-            confirmText: cfg.confirmText,
-        });
-        if (!ok) return;
-        try {
-            if (isQuickApprove) {
-                await rawFetch('/api/manage/requests/' + encodeURIComponent(tmdbID) + '/' + encodeURIComponent(season || 0) + '/quick-import-approve', {
-                    method: 'POST',
-                    body: { event_id: quickID },
-                });
-            } else {
-                await rawFetch('/api/manage/requests/' + encodeURIComponent(id) + '/status', {
-                    method: 'POST',
-                    body: { status: Number(targetStatus) },
-                });
-            }
-            notify('success', cfg.title + '成功', title || '');
-            await loadRequestsTab();
-            if (getNavAccess().hasSubscriptions && (Number(targetStatus) === 1 || Number(targetStatus) === 4 || Number(targetStatus) === 2 || Number(targetStatus) === 0)) {
-                loadContents();
-            }
-        } catch (err) {
-            notify('error', cfg.title + '失败', err.message);
-        }
-    }
-
-    async function deleteRequestTicket(id, tmdbID, season, title) {
-        const ok = await confirmAction({
-            type: 'danger',
-            title: '删除求片工单',
-            message: '确认永久删除求片工单「' + (title || id) + '」吗？',
-            confirmText: '确认删除',
-        });
-        if (!ok) return;
-        try {
-            const res = await rawFetch('/api/manage/requests/batch', {
-                method: 'POST',
-                body: { action: 'delete', items: [{ id: Number(id) || 0, tmdb_id: Number(tmdbID) || 0, season: Number(season) || 0 }] },
-            });
-            const deletedCount = res && res.deleted !== undefined
-                ? Number(res.deleted)
-                : (res && res.data && res.data.deleted !== undefined ? Number(res.data.deleted) : null);
-            if (deletedCount !== null && deletedCount <= 0) {
-                notify('warning', '未删除任何求片工单', (res && res.message) || '目标工单可能已不存在或无权删除');
-            } else {
-                notify('success', '求片工单已删除', title || '');
-            }
-            await loadRequestsTab();
-        } catch (err) {
-            notify('error', '删除工单失败', err.message);
-        }
-    }
-
     async function init() {
         bindEvents();
         setViewMode(state.viewMode, false);
@@ -6283,34 +6034,17 @@
 
         let initialTab = '';
         let initialSearch = '';
-        let initialFilter = '';
         try {
             if (searchStr) {
                 const params = new URLSearchParams(searchStr);
                 initialTab = String(params.get('tab') || '').trim().toLowerCase();
                 initialSearch = String(params.get('search') || '').trim();
-                initialFilter = String(params.get('filter') || '').trim();
             }
         } catch (_) {}
         if (!access.hasSubscriptions) {
-            if (initialTab === 'gaps' && access.hasGaps) {
-                if (initialSearch && byId('sc-gaps-filter-q')) byId('sc-gaps-filter-q').value = initialSearch;
-                switchTab('gaps');
-                return;
-            }
-            if (initialTab === 'requests' && access.hasRequests) {
-                if (initialSearch && byId('sc-req-filter-q')) byId('sc-req-filter-q').value = initialSearch;
-                if (initialFilter && byId('sc-req-filter-status')) byId('sc-req-filter-status').value = initialFilter;
-                switchTab('requests');
-                return;
-            }
             if (access.hasGaps) {
                 if (initialSearch && byId('sc-gaps-filter-q')) byId('sc-gaps-filter-q').value = initialSearch;
                 switchTab('gaps');
-            } else if (access.hasRequests) {
-                if (initialSearch && byId('sc-req-filter-q')) byId('sc-req-filter-q').value = initialSearch;
-                if (initialFilter && byId('sc-req-filter-status')) byId('sc-req-filter-status').value = initialFilter;
-                switchTab('requests');
             }
             return;
         }
@@ -6326,13 +6060,6 @@
         if (targetTab === 'gaps') {
             if (initialSearch && byId('sc-gaps-filter-q')) byId('sc-gaps-filter-q').value = initialSearch;
             switchTab('gaps');
-            await Promise.all([loadTemplates(), loadAutoRunner()]);
-            return;
-        }
-        if (targetTab === 'requests') {
-            if (initialSearch && byId('sc-req-filter-q')) byId('sc-req-filter-q').value = initialSearch;
-            if (initialFilter && byId('sc-req-filter-status')) byId('sc-req-filter-status').value = initialFilter;
-            switchTab('requests');
             await Promise.all([loadTemplates(), loadAutoRunner()]);
             return;
         }
@@ -6467,11 +6194,6 @@
         unignoreGapItem,
         toggleGapAutoFillEnabled,
         saveGapPolicy,
-        setContentsMode,
-        loadRequestsTab,
-        renderRequestsTable,
-        updateRequestTicketStatus,
-        deleteRequestTicket,
         init,
     };
 

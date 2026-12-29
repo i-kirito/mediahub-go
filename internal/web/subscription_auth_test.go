@@ -318,13 +318,66 @@ func TestSubscriptionCenterAuthAndPortalIsolation(t *testing.T) {
 		t.Fatal("missing sub_admin session cookie")
 	}
 
-	// Sub-admin with ["all"] may open /subscriptions?tab=gaps|requests, but ALL /api/subscription-center/* APIs remain strictly 403.
+	// Sub-admin with ["all"] may open /subscriptions?tab=gaps (and ?tab=requests redirects 302 -> /requests_admin),
+	// while ALL /api/subscription-center/* APIs remain strictly 403.
 	subPageReq := httptest.NewRequest(http.MethodGet, "http://mediahub.local/subscriptions?tab=gaps", nil)
 	subPageReq.AddCookie(subCookie)
 	subPageRec := httptest.NewRecorder()
 	mainHandler.ServeHTTP(subPageRec, subPageReq)
 	if subPageRec.Code != http.StatusOK {
 		t.Fatalf("sub_admin(all) GET /subscriptions?tab=gaps = %d want 200", subPageRec.Code)
+	}
+	subReqTabReq := httptest.NewRequest(http.MethodGet, "http://mediahub.local/subscriptions?tab=requests", nil)
+	subReqTabReq.AddCookie(subCookie)
+	subReqTabRec := httptest.NewRecorder()
+	mainHandler.ServeHTTP(subReqTabRec, subReqTabReq)
+	if subReqTabRec.Code != http.StatusFound || subReqTabRec.Header().Get("Location") != "/requests_admin" {
+		t.Fatalf("sub_admin(all) GET /subscriptions?tab=requests = %d loc=%q want 302 /requests_admin", subReqTabRec.Code, subReqTabRec.Header().Get("Location"))
+	}
+	// Sub-admin with ONLY requests_admin MUST get 200 on /requests_admin, 302 -> /requests_admin on ?tab=requests,
+	// and 403 on /subscriptions and /subscriptions?tab=gaps|providers.
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx,
+		`INSERT INTO local_users (id, username, password_hash, role, is_enabled, permissions) VALUES (9, 'reqsub', ?, 'sub_admin', 1, '["requests_admin"]')`,
+		string(subHash)); err != nil {
+		t.Fatalf("seed reqsub local_user: %v", err)
+	}
+	reqSubLoginBody, _ := json.Marshal(map[string]string{"username": "reqsub", "password": "subadmin-pass-123"})
+	reqSubLoginReq := httptest.NewRequest(http.MethodPost, "http://mediahub.local/api/login", bytes.NewReader(reqSubLoginBody))
+	reqSubLoginReq.Header.Set("Content-Type", "application/json")
+	reqSubLoginRec := httptest.NewRecorder()
+	mainHandler.ServeHTTP(reqSubLoginRec, reqSubLoginReq)
+	var reqSubCookie *http.Cookie
+	for _, c := range reqSubLoginRec.Result().Cookies() {
+		if c.Name == auth.DefaultSessionCookieName {
+			reqSubCookie = c
+			break
+		}
+	}
+	if reqSubCookie == nil {
+		t.Fatal("missing reqsub session cookie")
+	}
+	for _, path := range []string{"/subscriptions", "/subscriptions?tab=gaps", "/subscriptions?tab=providers"} {
+		reqSubDenied := httptest.NewRequest(http.MethodGet, "http://mediahub.local"+path, nil)
+		reqSubDenied.AddCookie(reqSubCookie)
+		reqSubDeniedRec := httptest.NewRecorder()
+		mainHandler.ServeHTTP(reqSubDeniedRec, reqSubDenied)
+		if reqSubDeniedRec.Code != http.StatusForbidden {
+			t.Fatalf("sub_admin(requests_admin) GET %s = %d want 403", path, reqSubDeniedRec.Code)
+		}
+	}
+	reqSubBookmark := httptest.NewRequest(http.MethodGet, "http://mediahub.local/subscriptions?tab=requests", nil)
+	reqSubBookmark.AddCookie(reqSubCookie)
+	reqSubBookmarkRec := httptest.NewRecorder()
+	mainHandler.ServeHTTP(reqSubBookmarkRec, reqSubBookmark)
+	if reqSubBookmarkRec.Code != http.StatusFound || reqSubBookmarkRec.Header().Get("Location") != "/requests_admin" {
+		t.Fatalf("sub_admin(requests_admin) GET /subscriptions?tab=requests = %d loc=%q want 302 /requests_admin", reqSubBookmarkRec.Code, reqSubBookmarkRec.Header().Get("Location"))
+	}
+	reqSubStandalone := httptest.NewRequest(http.MethodGet, "http://mediahub.local/requests_admin", nil)
+	reqSubStandalone.AddCookie(reqSubCookie)
+	reqSubStandaloneRec := httptest.NewRecorder()
+	mainHandler.ServeHTTP(reqSubStandaloneRec, reqSubStandalone)
+	if reqSubStandaloneRec.Code != http.StatusOK {
+		t.Fatalf("sub_admin(requests_admin) GET /requests_admin = %d want 200", reqSubStandaloneRec.Code)
 	}
 	// Sub-admin without subscriptions/gaps/requests permissions MUST get 403 on /subscriptions and its tabs.
 	if _, err := mgr.MediaHub.Writer.ExecContext(ctx,
