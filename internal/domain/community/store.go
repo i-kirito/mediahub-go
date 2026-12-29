@@ -777,10 +777,10 @@ func (s *Store) ListRequests(ctx context.Context, f RequestFilter) ([]MediaReque
 			if f.Status != nil && r.Status != *f.Status {
 				continue
 			}
-			if f.RequestType == "update" && !strings.EqualFold(r.RequestType, "update") {
+			if f.RequestType == "update" && !strings.EqualFold(strings.TrimSpace(r.RequestType), "update") {
 				continue
 			}
-			if f.RequestType == "new" && strings.EqualFold(r.RequestType, "update") {
+			if f.RequestType == "new" && strings.EqualFold(strings.TrimSpace(r.RequestType), "update") {
 				continue
 			}
 			if mediaType != "" && mediaType != "all" && !strings.EqualFold(r.MediaType, mediaType) {
@@ -811,9 +811,9 @@ func (s *Store) ListRequests(ctx context.Context, f RequestFilter) ([]MediaReque
 		args = append(args, *f.Status)
 	}
 	if f.RequestType == "update" {
-		clauses = append(clauses, "COALESCE(request_type, 'new') = 'update'")
+		clauses = append(clauses, "LOWER(TRIM(COALESCE(request_type, 'new'))) = 'update'")
 	} else if f.RequestType == "new" {
-		clauses = append(clauses, "COALESCE(request_type, 'new') != 'update'")
+		clauses = append(clauses, "LOWER(TRIM(COALESCE(request_type, 'new'))) != 'update'")
 	}
 	if f.Overdue {
 		sla := f.SLAHours
@@ -882,7 +882,15 @@ func (s *Store) ListRequests(ctx context.Context, f RequestFilter) ([]MediaReque
 			return nil, 0, err
 		}
 		r.StatusLabel = RequestStatusLabel(r.Status)
-		r.IsUpdate = strings.EqualFold(r.RequestType, "update")
+		trimmedType := strings.TrimSpace(r.RequestType)
+		if trimmedType == "" {
+			r.RequestType = "new"
+		} else if strings.EqualFold(trimmedType, "update") {
+			r.RequestType = "update"
+		} else {
+			r.RequestType = trimmedType
+		}
+		r.IsUpdate = r.RequestType == "update"
 		out = append(out, r)
 	}
 	if err := rows.Err(); err != nil {

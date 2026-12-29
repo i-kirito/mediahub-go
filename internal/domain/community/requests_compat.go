@@ -199,16 +199,16 @@ func (s *Service) requestStatusCounts(ctx context.Context, slaHours int) (map[st
 		nowRef := s.nowFn().UTC()
 		err := s.store.reader.QueryRowContext(ctx, `
 			SELECT COUNT(*) AS total,
-			       COALESCE(SUM(CASE WHEN status = 0 AND COALESCE(request_type, 'new') != 'update' THEN 1 ELSE 0 END), 0) AS new_count,
-			       COALESCE(SUM(CASE WHEN status = 0 AND request_type = 'update' THEN 1 ELSE 0 END), 0) AS update_count,
-			       COALESCE(SUM(CASE WHEN status = 0 THEN 1 ELSE 0 END), 0) AS status_0,
-			       COALESCE(SUM(CASE WHEN status = 1 THEN 1 ELSE 0 END), 0) AS status_1,
-			       COALESCE(SUM(CASE WHEN status = 2 THEN 1 ELSE 0 END), 0) AS status_2,
-			       COALESCE(SUM(CASE WHEN status = 3 THEN 1 ELSE 0 END), 0) AS status_3,
-			       COALESCE(SUM(CASE WHEN status = 4 THEN 1 ELSE 0 END), 0) AS status_4,
-			       COALESCE(SUM(CASE WHEN status = 7 THEN 1 ELSE 0 END), 0) AS status_7,
-			       COALESCE(SUM(CASE WHEN status = 8 THEN 1 ELSE 0 END), 0) AS status_8,
-			       COALESCE(SUM(CASE WHEN status IN (0, 1, 4, 7)
+			       COALESCE(SUM(CASE WHEN LOWER(TRIM(COALESCE(request_type, 'new'))) != 'update' THEN 1 ELSE 0 END), 0) AS new_count,
+			       COALESCE(SUM(CASE WHEN LOWER(TRIM(COALESCE(request_type, 'new'))) = 'update' THEN 1 ELSE 0 END), 0) AS update_count,
+			       COALESCE(SUM(CASE WHEN COALESCE(status, 0) = 0 THEN 1 ELSE 0 END), 0) AS status_0,
+			       COALESCE(SUM(CASE WHEN COALESCE(status, 0) = 1 THEN 1 ELSE 0 END), 0) AS status_1,
+			       COALESCE(SUM(CASE WHEN COALESCE(status, 0) = 2 THEN 1 ELSE 0 END), 0) AS status_2,
+			       COALESCE(SUM(CASE WHEN COALESCE(status, 0) = 3 THEN 1 ELSE 0 END), 0) AS status_3,
+			       COALESCE(SUM(CASE WHEN COALESCE(status, 0) = 4 THEN 1 ELSE 0 END), 0) AS status_4,
+			       COALESCE(SUM(CASE WHEN COALESCE(status, 0) = 7 THEN 1 ELSE 0 END), 0) AS status_7,
+			       COALESCE(SUM(CASE WHEN COALESCE(status, 0) = 8 THEN 1 ELSE 0 END), 0) AS status_8,
+			       COALESCE(SUM(CASE WHEN COALESCE(status, 0) IN (0, 1, 4, 7)
 			                         AND datetime(CASE WHEN COALESCE(sla_due_at, '') <> '' THEN sla_due_at ELSE datetime(created_at, ?) END) < ?
 			                        THEN 1 ELSE 0 END), 0) AS overdue_count
 			FROM media_requests`, fmt.Sprintf("+%d hours", slaHours), formatSQLiteClock(nowRef)).Scan(
@@ -242,16 +242,16 @@ func (s *Service) requestStatusCounts(ctx context.Context, slaHours int) (map[st
 	counts["all"] = len(all)
 	now := s.nowFn().UTC()
 	for _, it := range all {
-		isUpdate := strings.EqualFold(it.RequestType, "update")
+		isUpdate := strings.EqualFold(strings.TrimSpace(it.RequestType), "update")
+		if isUpdate {
+			counts["update"]++
+		} else {
+			counts["new"]++
+		}
 		counts[strconv.Itoa(it.Status)]++
 		switch it.Status {
 		case 0:
 			counts["pending"]++
-			if isUpdate {
-				counts["update"]++
-			} else {
-				counts["new"]++
-			}
 		case 1:
 			counts["approved"]++
 		case 2:
