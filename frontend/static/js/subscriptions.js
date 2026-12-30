@@ -5927,7 +5927,9 @@
             const creds = [];
             if (p.has_cookie) creds.push('Cookie ' + escapeHTML(p.cookie_masked || '****'));
             if (p.has_password) creds.push('密码已配');
-            if (p.has_api_id || p.has_api_key) creds.push('Dev API 已配');
+            if (p.has_api_id && p.has_api_key) creds.push('Dev API 已配');
+            else if (p.has_api_key) creds.push('个人 API Key 已配');
+            else if (p.has_api_id) creds.push('API ID 已配');
             if (p.has_app_token) creds.push('Token 已配');
             const credHTML = source.legacy
                 ? '<a href="/plugins" class="sc-chip sc-chip-indigo sc-rh-plugin-link">在插件中心配置</a>'

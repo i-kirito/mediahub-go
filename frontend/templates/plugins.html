@@ -73,31 +73,667 @@
     .plugin-archive-card {
         opacity: 0.78;
     }
+
+    /* ======================================================
+       Plugin Center — Compact Apple Bento Layout (.pc-*)
+       ====================================================== */
+    .pc-page {
+        min-width: 0;
+        container-type: inline-size;
+    }
+    .pc-header {
+        background: #ffffff;
+        border: 1px solid rgba(15, 23, 42, 0.07);
+        border-radius: 22px;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -16px rgba(15, 23, 42, 0.14);
+        padding: 16px 20px;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        min-width: 0;
+    }
+    .dark .pc-header {
+        background: #1c1c1e;
+        border-color: rgba(255, 255, 255, 0.08);
+        box-shadow: 0 10px 28px -18px rgba(0, 0, 0, 0.65);
+    }
+    @container (min-width: 780px) {
+        .pc-header {
+            flex-direction: row;
+            align-items: center;
+            justify-content: space-between;
+            padding: 16px 22px;
+            gap: 18px;
+        }
+    }
+    .pc-header-brand {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        min-width: 0;
+    }
+    .pc-brand-icon {
+        width: 44px;
+        height: 44px;
+        border-radius: 14px;
+        background: linear-gradient(135deg, #8b5cf6 0%, #6d28d9 100%);
+        color: #ffffff;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 19px;
+        flex-shrink: 0;
+        box-shadow: 0 8px 18px -6px rgba(124, 58, 237, 0.5);
+    }
+    .pc-header-title {
+        font-size: 19px;
+        line-height: 1.25;
+        font-weight: 700;
+        letter-spacing: -0.015em;
+        color: #0f172a;
+    }
+    .dark .pc-header-title {
+        color: #f8fafc;
+    }
+    .pc-header-subtitle {
+        margin-top: 2px;
+        font-size: 12px;
+        font-weight: 500;
+        color: #64748b;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+    .dark .pc-header-subtitle {
+        color: #94a3b8;
+    }
+    .pc-controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+    }
+    @container (min-width: 780px) {
+        .pc-controls {
+            flex-wrap: nowrap;
+            justify-content: flex-end;
+            flex-shrink: 0;
+        }
+    }
+    .pc-filter-group {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        padding: 3px;
+        border-radius: 9999px;
+        background: rgba(15, 23, 42, 0.05);
+        border: 1px solid rgba(15, 23, 42, 0.05);
+        max-width: 100%;
+    }
+    .dark .pc-filter-group {
+        background: rgba(255, 255, 255, 0.06);
+        border-color: rgba(255, 255, 255, 0.08);
+    }
+    .pc-filter-pill {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        height: 30px;
+        padding: 0 12px;
+        border-radius: 9999px;
+        font-size: 12px;
+        font-weight: 600;
+        color: #64748b;
+        white-space: nowrap;
+        cursor: pointer;
+        border: 1px solid transparent;
+        background: transparent;
+        transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+    }
+    .pc-filter-pill:hover {
+        color: #0f172a;
+    }
+    .dark .pc-filter-pill {
+        color: #94a3b8;
+    }
+    .dark .pc-filter-pill:hover {
+        color: #f8fafc;
+    }
+    .pc-filter-active {
+        background: #ffffff;
+        color: #0f172a;
+        border-color: rgba(15, 23, 42, 0.06);
+        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+    }
+    .dark .pc-filter-active {
+        background: #2c2c2e;
+        color: #ffffff;
+        border-color: rgba(255, 255, 255, 0.1);
+        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+    }
+    .pc-filter-count {
+        font-size: 11px;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+        opacity: 0.72;
+    }
+    .pc-filter-active .pc-filter-count {
+        color: #0071e3;
+        opacity: 1;
+    }
+    .dark .pc-filter-active .pc-filter-count {
+        color: #60a5fa;
+    }
+    .pc-search-wrap {
+        position: relative;
+        display: flex;
+        align-items: center;
+        width: 224px;
+        max-width: 100%;
+        min-width: 0;
+    }
+    .pc-search-icon {
+        position: absolute;
+        left: 12px;
+        font-size: 12px;
+        color: #94a3b8;
+        pointer-events: none;
+    }
+    .pc-search-input {
+        width: 100%;
+        height: 36px;
+        border-radius: 9999px;
+        padding: 0 32px 0 34px;
+        font-size: 12.5px;
+        font-weight: 500;
+        color: #0f172a;
+        background: rgba(15, 23, 42, 0.045);
+        border: 1px solid rgba(15, 23, 42, 0.08);
+        outline: none;
+        transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+    }
+    .pc-search-input::placeholder {
+        color: #94a3b8;
+    }
+    .pc-search-input:focus {
+        background: #ffffff;
+        border-color: #0071e3;
+        box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.14);
+    }
+    .dark .pc-search-input {
+        color: #f8fafc;
+        background: rgba(255, 255, 255, 0.06);
+        border-color: rgba(255, 255, 255, 0.09);
+    }
+    .dark .pc-search-input::placeholder {
+        color: #64748b;
+    }
+    .dark .pc-search-input:focus {
+        background: #252529;
+        border-color: #3b82f6;
+        box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.22);
+    }
+    .pc-search-clear {
+        position: absolute;
+        right: 7px;
+        width: 22px;
+        height: 22px;
+        border-radius: 9999px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 11px;
+        color: #64748b;
+        background: rgba(15, 23, 42, 0.07);
+        cursor: pointer;
+        transition: background-color 0.15s ease, color 0.15s ease;
+    }
+    .pc-search-clear.hidden {
+        display: none;
+    }
+    .pc-search-clear:hover {
+        background: rgba(15, 23, 42, 0.13);
+        color: #0f172a;
+    }
+    .dark .pc-search-clear {
+        color: #cbd5e1;
+        background: rgba(255, 255, 255, 0.1);
+    }
+    .dark .pc-search-clear:hover {
+        background: rgba(255, 255, 255, 0.18);
+        color: #ffffff;
+    }
+    .pc-grid {
+        align-items: stretch;
+        min-width: 0;
+    }
+    @media (min-width: 1536px) {
+        .pc-grid {
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+        }
+    }
+    .pc-card {
+        background: #ffffff;
+        border: 1px solid rgba(15, 23, 42, 0.07);
+        border-radius: 20px;
+        padding: 18px;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03), 0 6px 18px -14px rgba(15, 23, 42, 0.14);
+        min-width: 0;
+        position: relative;
+        overflow: hidden;
+        transition: border-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease, background-color 0.18s ease;
+    }
+    .pc-card:hover {
+        border-color: rgba(15, 23, 42, 0.13);
+        box-shadow: 0 4px 12px -4px rgba(15, 23, 42, 0.08), 0 14px 28px -18px rgba(15, 23, 42, 0.16);
+    }
+    .dark .pc-card {
+        background: #1c1c1e;
+        border-color: rgba(255, 255, 255, 0.08);
+        box-shadow: 0 8px 24px -18px rgba(0, 0, 0, 0.65);
+    }
+    .dark .pc-card:hover {
+        border-color: rgba(255, 255, 255, 0.15);
+        background: #202023;
+    }
+    .pc-card-disabled {
+        background: #f8fafc;
+        border-color: rgba(15, 23, 42, 0.06);
+        box-shadow: none;
+    }
+    .dark .pc-card-disabled {
+        background: #161618;
+        border-color: rgba(255, 255, 255, 0.06);
+        box-shadow: none;
+    }
+    .pc-card-disabled .pc-card-icon {
+        filter: saturate(0.45);
+        opacity: 0.78;
+    }
+    .pc-card-disabled .pc-card-title {
+        color: #475569;
+    }
+    .dark .pc-card-disabled .pc-card-title {
+        color: #cbd5e1;
+    }
+    .pc-card-head {
+        display: flex;
+        align-items: flex-start;
+        gap: 12px;
+        min-width: 0;
+    }
+    .pc-card-icon {
+        width: 44px;
+        height: 44px;
+        border-radius: 14px;
+        box-shadow: 0 8px 16px -6px rgba(15, 23, 42, 0.25);
+        transition: filter 0.18s ease, opacity 0.18s ease;
+    }
+    .pc-card-meta {
+        flex: 1 1 0%;
+        min-width: 0;
+        padding-top: 1px;
+    }
+    .pc-card-title {
+        font-size: 14.5px;
+        line-height: 1.3;
+        font-weight: 700;
+        letter-spacing: -0.01em;
+        color: #0f172a;
+    }
+    .dark .pc-card-title {
+        color: #f8fafc;
+    }
+    .pc-card-badges {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-top: 5px;
+    }
+    .pc-status-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 9999px;
+        flex-shrink: 0;
+    }
+    .pc-status-dot-on {
+        background: #10b981;
+        box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.16);
+    }
+    .pc-status-dot-off {
+        background: #94a3b8;
+    }
+    .dark .pc-status-dot-off {
+        background: #64748b;
+    }
+    .pc-version-badge {
+        display: inline-flex;
+        align-items: center;
+        font-size: 10.5px;
+        line-height: 1.2;
+        font-weight: 600;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        color: #64748b;
+        background: rgba(15, 23, 42, 0.055);
+        padding: 2px 7px;
+        border-radius: 9999px;
+    }
+    .dark .pc-version-badge {
+        color: #94a3b8;
+        background: rgba(255, 255, 255, 0.08);
+    }
+    .pc-toggle {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        cursor: pointer;
+        padding-top: 2px;
+    }
+    .pc-toggle-track {
+        position: relative;
+        display: inline-block;
+        width: 40px;
+        height: 22px;
+        border-radius: 9999px;
+        background: #cbd5e1;
+        transition: background-color 0.18s ease, box-shadow 0.18s ease;
+    }
+    .dark .pc-toggle-track {
+        background: #3a3a3f;
+    }
+    .pc-toggle-track::after {
+        content: "";
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 18px;
+        height: 18px;
+        border-radius: 9999px;
+        background: #ffffff;
+        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.24);
+        transition: transform 0.18s ease;
+    }
+    .pc-toggle-input:checked + .pc-toggle-track {
+        background: #0071e3;
+    }
+    .pc-toggle-input:checked + .pc-toggle-track::after {
+        transform: translateX(18px);
+    }
+    .pc-toggle-input:focus-visible + .pc-toggle-track {
+        box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.28);
+    }
+    .pc-card-desc {
+        margin-top: 12px;
+        margin-bottom: 14px;
+        font-size: 12.5px;
+        line-height: 1.55;
+        min-height: 2.42rem;
+        color: #64748b;
+    }
+    .dark .pc-card-desc {
+        color: #9ca3af;
+    }
+    .pc-card-footer {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+        min-width: 0;
+    }
+    .pc-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        height: 30px;
+        padding: 0 11px;
+        border-radius: 9999px;
+        font-size: 12px;
+        font-weight: 600;
+        white-space: nowrap;
+        max-width: 100%;
+        cursor: pointer;
+        border: 1px solid transparent;
+        transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.12s ease;
+    }
+    .pc-btn:active {
+        transform: scale(0.97);
+    }
+    .pc-btn-primary {
+        background: rgba(0, 113, 227, 0.1);
+        color: #0066cc;
+        border-color: rgba(0, 113, 227, 0.18);
+    }
+    .pc-btn-primary:hover {
+        background: rgba(0, 113, 227, 0.16);
+        border-color: rgba(0, 113, 227, 0.28);
+        color: #0055b3;
+    }
+    .dark .pc-btn-primary {
+        background: rgba(56, 152, 255, 0.16);
+        color: #7cc0ff;
+        border-color: rgba(56, 152, 255, 0.26);
+    }
+    .dark .pc-btn-primary:hover {
+        background: rgba(56, 152, 255, 0.24);
+        border-color: rgba(96, 165, 250, 0.42);
+        color: #bae0ff;
+    }
+    .pc-btn-secondary {
+        background: rgba(15, 23, 42, 0.045);
+        color: #475569;
+        border-color: rgba(15, 23, 42, 0.06);
+    }
+    .pc-btn-secondary:hover {
+        background: rgba(15, 23, 42, 0.085);
+        color: #0f172a;
+        border-color: rgba(15, 23, 42, 0.11);
+    }
+    .dark .pc-btn-secondary {
+        background: rgba(255, 255, 255, 0.06);
+        color: #cbd5e1;
+        border-color: rgba(255, 255, 255, 0.08);
+    }
+    .dark .pc-btn-secondary:hover {
+        background: rgba(255, 255, 255, 0.12);
+        color: #ffffff;
+        border-color: rgba(255, 255, 255, 0.15);
+    }
+    .pc-btn.pc-btn-active,
+    .pc-btn.pc-btn-active:hover {
+        background: rgba(0, 113, 227, 0.1);
+        color: #0066cc;
+        border-color: rgba(0, 113, 227, 0.24);
+    }
+    .dark .pc-btn.pc-btn-active,
+    .dark .pc-btn.pc-btn-active:hover {
+        background: rgba(56, 152, 255, 0.16);
+        color: #93c5fd;
+        border-color: rgba(96, 165, 250, 0.34);
+    }
+    .pc-error-badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 1px 6px;
+        border-radius: 9999px;
+        font-size: 10.5px;
+        line-height: 1.3;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+        background: #ffe4e6;
+        color: #be123c;
+        border: 1px solid rgba(225, 29, 72, 0.18);
+    }
+    .dark .pc-error-badge {
+        background: rgba(244, 63, 94, 0.18);
+        color: #fda4af;
+        border-color: rgba(244, 63, 94, 0.32);
+    }
+    .pc-log-drawer {
+        margin-top: 12px;
+        padding: 10px 12px;
+        border-radius: 14px;
+        background: #f8fafc;
+        border: 1px solid rgba(15, 23, 42, 0.06);
+    }
+    .pc-log-drawer.hidden {
+        display: none;
+    }
+    .dark .pc-log-drawer {
+        background: rgba(0, 0, 0, 0.26);
+        border-color: rgba(255, 255, 255, 0.07);
+    }
+    .pc-log-toolbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 8px;
+    }
+    .pc-log-title {
+        font-size: 11px;
+        font-weight: 700;
+        color: #64748b;
+    }
+    .dark .pc-log-title {
+        color: #94a3b8;
+    }
+    .pc-log-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+    .pc-log-action {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 11px;
+        font-weight: 600;
+        color: #64748b;
+        cursor: pointer;
+        transition: color 0.15s ease;
+    }
+    .pc-log-action:hover {
+        color: #0071e3;
+    }
+    .dark .pc-log-action {
+        color: #94a3b8;
+    }
+    .dark .pc-log-action:hover {
+        color: #60a5fa;
+    }
+    .pc-log-action-danger:hover,
+    .dark .pc-log-action-danger:hover {
+        color: #ef4444;
+    }
+    .pc-log-body {
+        max-height: 192px;
+        overflow-y: auto;
+    }
+    .pc-empty-state {
+        background: #ffffff;
+        border: 1px dashed rgba(15, 23, 42, 0.12);
+        border-radius: 20px;
+        padding: 40px 20px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        gap: 8px;
+    }
+    .dark .pc-empty-state {
+        background: #1c1c1e;
+        border-color: rgba(255, 255, 255, 0.12);
+    }
+    .pc-empty-icon {
+        width: 48px;
+        height: 48px;
+        border-radius: 16px;
+        background: rgba(15, 23, 42, 0.05);
+        color: #94a3b8;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 19px;
+        margin-bottom: 4px;
+    }
+    .dark .pc-empty-icon {
+        background: rgba(255, 255, 255, 0.06);
+        color: #64748b;
+    }
+    @media (max-width: 640px) {
+        .pc-header {
+            padding: 14px 16px;
+            border-radius: 18px;
+        }
+        .pc-controls {
+            width: 100%;
+        }
+        .pc-filter-group {
+            width: 100%;
+            justify-content: space-between;
+        }
+        .pc-filter-pill {
+            flex: 1 1 0%;
+            padding: 0 8px;
+        }
+        .pc-search-wrap {
+            width: 100%;
+        }
+        .pc-card {
+            padding: 16px;
+            border-radius: 18px;
+        }
+    }
 </style>
 {% endblock %}
 {% block content %}
-<div class="w-full py-2 pb-32 px-2 sm:px-4 md:px-8 flex flex-col gap-6 md:gap-8">
-    <div class="bg-white dark:bg-[#1C1C1E] rounded-3xl shadow-sm border border-gray-100 dark:border-white/5 flex flex-col md:flex-row md:items-center justify-between gap-6 w-full p-5 md:p-6 shrink-0">
-        <div class="flex items-center gap-4 pl-1 shrink-0">
-            <div class="w-12 h-12 rounded-[14px] bg-gradient-to-br from-violet-500 to-purple-600 text-white flex items-center justify-center text-[22px] shadow-lg shadow-violet-500/30 shrink-0">
+<div class="pc-page w-full py-2 pb-32 px-2 sm:px-4 md:px-8 flex flex-col gap-5">
+    <div class="pc-header w-full shrink-0">
+        <div class="pc-header-brand">
+            <div class="pc-brand-icon">
                 <i class="fa-solid fa-puzzle-piece"></i>
             </div>
-            <div>
-                <h2 class="text-xl md:text-[22px] font-bold tracking-tight text-gray-900 dark:text-white">插件中心</h2>
-                <div class="text-[12px] text-gray-500 mt-1 font-medium flex items-center gap-1.5">
-                    <i class="fa-solid fa-cube opacity-70"></i> <span>扩展你的 MediaHub 能力边界</span>
+            <div class="min-w-0">
+                <h2 class="pc-header-title">插件中心</h2>
+                <div class="pc-header-subtitle">
+                    <i class="fa-solid fa-cube opacity-70"></i>
+                    <span>扩展你的 MediaHub 能力边界</span>
                 </div>
+            </div>
+        </div>
+        <div class="pc-controls">
+            <div class="pc-filter-group" role="group" aria-label="插件状态筛选">
+                <button type="button" class="pc-filter-pill pc-filter-active" data-pc-filter="all" aria-pressed="true">
+                    <span>全部</span><span class="pc-filter-count" id="pc-count-all">0</span>
+                </button>
+                <button type="button" class="pc-filter-pill" data-pc-filter="enabled" aria-pressed="false">
+                    <span>已启用</span><span class="pc-filter-count" id="pc-count-enabled">0</span>
+                </button>
+                <button type="button" class="pc-filter-pill" data-pc-filter="disabled" aria-pressed="false">
+                    <span>未启用</span><span class="pc-filter-count" id="pc-count-disabled">0</span>
+                </button>
+            </div>
+            <div class="pc-search-wrap">
+                <i class="fa-solid fa-magnifying-glass pc-search-icon" aria-hidden="true"></i>
+                <input type="text" id="plugin-search-input" class="pc-search-input" placeholder="搜索插件..." autocomplete="off" aria-label="搜索插件">
+                <button type="button" id="plugin-search-clear" class="pc-search-clear hidden" data-action-tone="neutral" aria-label="重置搜索" title="重置搜索">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
             </div>
         </div>
     </div>
 
-    <div id="plugins-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 md:gap-6">
+    <div id="plugins-grid" class="pc-grid grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-4">
         <div class="col-span-full flex justify-center py-16"><i class="fa-solid fa-spinner fa-spin text-gray-300 text-xl"></i></div>
     </div>
 </div>
 
 <!-- 插件配置弹窗 -->
-<div id="plugin-config-modal" class="fixed inset-0 z-[200] hidden items-center justify-center p-4 backdrop-blur-sm transition-opacity duration-300 opacity-0" onclick="if(event.target===this) closePluginConfig()">
+<div id="plugin-config-modal" class="fixed inset-0 z-[200] hidden items-center justify-center p-4 bg-black/45 transition-opacity duration-300 opacity-0" onclick="if(event.target===this) closePluginConfig()">
     <div class="bg-white dark:bg-apple-cardDark w-full max-w-md rounded-2xl shadow-2xl flex flex-col transform transition-transform duration-300 scale-95 border border-gray-100 dark:border-white/10" id="plugin-config-content">
         <div class="px-6 py-4 border-b border-gray-100 dark:border-white/5 flex justify-between items-center bg-gray-50/50 dark:bg-black/20 rounded-t-2xl shrink-0">
             <h3 class="text-[16px] font-black text-gray-800 dark:text-gray-100" id="plugin-config-title">插件配置</h3>

@@ -766,6 +766,15 @@ func TestAdapterJuyingZeroHardcodedCredsLegacyRejectionAndNoRetry(t *testing.T) 
 		t.Fatalf("juying search failed: %+v err=%v", sr, err)
 	}
 
+	// Switch to App-only credentials before verifying App API checkin token rotation + CSRF + 502 no-retry,
+	// since Dev API credentials now take priority over App API for checkin.
+	if _, err := svc.UpdateProvider(ctx, "juying", ProviderConfigUpdateRequest{
+		ClearAPIID:  true,
+		ClearAPIKey: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
 	chk, err := svc.CheckinProvider(ctx, "juying")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
