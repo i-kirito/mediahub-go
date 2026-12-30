@@ -279,15 +279,29 @@ type Service struct {
 	cloud115RelayDigest  string
 	cloud115RelayClient  cloud115.RelayWorkerClient
 	cloud115RelayFactory func(cookie string) cloud115.RelayWorkerClient
+
+	relayBgMu               sync.Mutex
+	relayBgStopped          bool
+	relayBgActive           map[string]struct{}
+	relayBgCtx              context.Context
+	relayBgCancel           context.CancelFunc
+	relayBgWG               sync.WaitGroup
+	relayBgVerifyInterval   time.Duration
+	relayBgVerifyTimeout    time.Duration
+	relaySyncVerifyInterval time.Duration
+	relaySyncVerifyTimeout  time.Duration
+	relayShareSettleDelay   time.Duration
 }
 
 // NewService constructs a plugins Service. Zero-argument NewService() works in memory with safe DryRun defaults.
 func NewService(opts ...Option) *Service {
 	s := &Service{
-		nowFn:       func() time.Time { return time.Now().UTC() },
-		registryMap: make(map[string]PluginDefinition),
-		hhkanNative: hhkan.NewNative(30 * time.Second),
+		nowFn:         func() time.Time { return time.Now().UTC() },
+		registryMap:   make(map[string]PluginDefinition),
+		hhkanNative:   hhkan.NewNative(30 * time.Second),
+		relayBgActive: make(map[string]struct{}),
 	}
+	s.relayBgCtx, s.relayBgCancel = context.WithCancel(context.Background())
 	s.aiying.lifetime, s.aiying.stop = context.WithCancel(context.Background())
 	s.aiying.engine = aiying.NewEngine(s.aiying.connections.Open)
 	for _, opt := range opts {

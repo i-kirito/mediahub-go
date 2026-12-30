@@ -441,3 +441,50 @@ test('filterPluginsList and interactive UI controls accurately filter by status,
   await new Promise(r => setImmediate(r));
   assert.ok(logRequests.some(r => r.url === '/api/plugins/tg_channel_monitor/logs/clear' && r.method === 'POST'));
 });
+
+test('formatPluginLogTime formats timestamps in Asia/Shanghai (Beijing Time) and safely falls back on invalid input', async () => {
+  const { ctx, registerEl } = loadPluginCenterSandbox({
+    fetch: async (url) => {
+      if (url.endsWith('/logs')) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              status: 'success',
+              data: [
+                { level: 'info', created_at: '2026-12-30T00:58:45.491529410Z', message: 'synced' },
+                { level: 'warn', created_at: '<script>bad</script>', message: 'fallback' },
+              ],
+            };
+          },
+        };
+      }
+      return { ok: true, status: 200, async json() { return { status: 'success', data: [] }; } };
+    },
+  });
+
+  // UTC Z with nanoseconds
+  assert.equal(ctx.formatPluginLogTime('2026-12-30T00:58:45.491529410Z'), '2026-12-30 08:58:45');
+  // Cross-day rollover into Beijing Time (including midnight hour 00)
+  assert.equal(ctx.formatPluginLogTime('2026-12-29T16:55:01.677Z'), '2026-12-30 00:55:01');
+  assert.equal(ctx.formatPluginLogTime('2026-12-29T16:00:00Z'), '2026-12-30 00:00:00');
+  // Non-UTC timezone offset string (+09:00 -> Asia/Shanghai UTC+8)
+  assert.equal(ctx.formatPluginLogTime('2026-12-30T09:58:45+09:00'), '2026-12-30 08:58:45');
+  // Space-separated UTC string
+  assert.equal(ctx.formatPluginLogTime('2026-12-30 00:58:45'), '2026-12-30 08:58:45');
+  // Empty and invalid inputs gracefully fall back without throwing
+  assert.equal(ctx.formatPluginLogTime(''), '');
+  assert.equal(ctx.formatPluginLogTime('   '), '');
+  assert.equal(ctx.formatPluginLogTime(null), '');
+  assert.equal(ctx.formatPluginLogTime(undefined), '');
+  assert.equal(ctx.formatPluginLogTime('  not-a-timestamp  '), 'not-a-timestamp');
+  assert.equal(ctx.formatPluginLogTime('2026-99-99T99:99:99Z'), '2026-99-99T99:99:99Z');
+
+  // Verify refreshPluginLogs renders formatted CST time and preserves escapeHtml protection
+  const logsContent = registerEl('plugin-logs-content-cloud115');
+  await ctx.refreshPluginLogs('cloud115');
+  assert.match(logsContent.innerHTML, /2026-12-30 08:58:45/);
+  assert.match(logsContent.innerHTML, /&lt;script&gt;bad&lt;\/script&gt;/);
+  assert.doesNotMatch(logsContent.innerHTML, /<script>bad<\/script>/);
+});

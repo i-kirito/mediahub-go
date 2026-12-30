@@ -34,6 +34,7 @@ const (
 	errnoShareSnapshotPending         = 4100021
 	relayPendingMessage               = "中转小号离线下载进行中，暂未完成，未清理临时目录"
 	relaySuccessMessage               = "主号离线配额不足，已通过备用中转小号完成离线并转存至主号目标目录"
+	relayDeferredReceiveMessage       = "主号已受理中转分享（115 异步落盘中），后台将继续核验并自动清理中转目录"
 )
 
 // ErrRelayReceiveUnverified indicates primary /share/receive returned HTTP 200
@@ -86,6 +87,88 @@ var (
 	_ RelayWorkerClient  = (*HTTPClient)(nil)
 )
 
+// RelayDeferredCleanup captures the state needed to verify a slow asynchronous
+// primary /share/receive transfer in the background and clean up the temporary
+// share link and owned relay task folder only after materialization is confirmed.
+type RelayDeferredCleanup struct {
+	PrimaryClient  RelayPrimaryClient
+	RelayClient    RelayWorkerClient
+	TargetCID      string
+	ShareCode      string
+	OwnsTaskFolder bool
+	TaskFolderCID  string
+	TempRootCID    string
+	PreCount       int
+	PreKeys        map[string]struct{}
+	ExpectedNames  []string
+}
+
+func revokeRelayShareSafe(ctx context.Context, relayClient RelayWorkerClient, shareCode string, logger *logx.Logger) {
+	if relayClient == nil {
+		return
+	}
+	shareCode = strings.TrimSpace(shareCode)
+	if shareCode == "" {
+		return
+	}
+	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	if cErr := relayClient.CancelShareLink(cleanCtx, shareCode); cErr != nil && logger != nil {
+		logger.Warn("cloud115 relay: revoke temporary share failed", "share_code", shareCode, "error", cErr.Error())
+	}
+}
+
+func deleteRelayTempFolderSafe(ctx context.Context, relayClient RelayWorkerClient, tempRootCID, folderCID, reason string, logger *logx.Logger) {
+	if relayClient == nil {
+		return
+	}
+	tempRootCID = strings.TrimSpace(tempRootCID)
+	folderCID = strings.TrimSpace(folderCID)
+	if folderCID == "" || folderCID == "0" || tempRootCID == "" || tempRootCID == "0" || folderCID == tempRootCID {
+		return
+	}
+	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	if dErr := relayClient.DeleteFiles(cleanCtx, tempRootCID, []string{folderCID}); dErr != nil && logger != nil {
+		logger.Warn("cloud115 relay: delete temp folder failed",
+			"reason", reason,
+			"temp_root_cid", tempRootCID,
+			"task_folder_cid", folderCID,
+			"error", dErr.Error(),
+		)
+	}
+}
+
+// Run polls the primary target directory until the asynchronous /share/receive
+// transfer materializes or timeout/cancellation occurs. Only when verified is true
+// does it revoke the temporary share and delete the owned relay task folder.
+func (d *RelayDeferredCleanup) Run(ctx context.Context, interval, timeout time.Duration, logger *logx.Logger) (verified bool, err error) {
+	if d == nil || d.PrimaryClient == nil || d.RelayClient == nil {
+		return false, ErrInvalidArgument
+	}
+	targetCID := strings.TrimSpace(d.TargetCID)
+	if targetCID == "" {
+		return false, ErrInvalidArgument
+	}
+	if interval <= 0 {
+		interval = defaultRelayReceiveVerifyInterval
+	}
+	if timeout <= 0 {
+		timeout = defaultRelayReceiveVerifyTimeout
+	}
+	verified, err = waitPrimaryReceiveMaterialized(ctx, d.PrimaryClient, targetCID, d.PreCount, d.PreKeys, d.ExpectedNames, interval, timeout)
+	if !verified {
+		return false, err
+	}
+	revokeRelayShareSafe(ctx, d.RelayClient, d.ShareCode, logger)
+	taskFolderCID := strings.TrimSpace(d.TaskFolderCID)
+	tempRootCID := strings.TrimSpace(d.TempRootCID)
+	if d.OwnsTaskFolder && taskFolderCID != "" && taskFolderCID != "0" && taskFolderCID != tempRootCID {
+		deleteRelayTempFolderSafe(ctx, d.RelayClient, tempRootCID, taskFolderCID, "relay_deferred_completed", logger)
+	}
+	return true, nil
+}
+
 // RelayOfflineRequest configures RelayOfflineToPrimary.
 type RelayOfflineRequest struct {
 	PrimaryClient              RelayPrimaryClient
@@ -100,6 +183,7 @@ type RelayOfflineRequest struct {
 	ReceiveSnapshotRetryDelays []time.Duration // Optional backoff delays for transient errno=4100021 retries (defaults to 3s, 5s, 8s, 10s, 15s, 15s).
 	ReceiveVerifyInterval      time.Duration   // Optional poll interval to confirm copied entries materialized in PrimaryTargetCID (defaults to 3s when zero; <0 disables).
 	ReceiveVerifyTimeout       time.Duration   // Optional max wait for entries to materialize in PrimaryTargetCID after ReceiveShare (defaults to 45s when zero).
+	OnDeferredCleanup          func(*RelayDeferredCleanup)
 	DryRun                     bool
 	NowFunc                    func() time.Time
 	Logger                     *logx.Logger
@@ -773,20 +857,7 @@ func RelayOfflineToPrimary(ctx context.Context, req RelayOfflineRequest) (*Offli
 	}
 
 	deleteRelayTempFolder := func(folderCID, reason string) {
-		folderCID = strings.TrimSpace(folderCID)
-		if folderCID == "" || folderCID == "0" || tempRootCID == "" || tempRootCID == "0" || folderCID == tempRootCID {
-			return
-		}
-		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-		defer cancel()
-		if dErr := req.RelayClient.DeleteFiles(cleanCtx, tempRootCID, []string{folderCID}); dErr != nil && req.Logger != nil {
-			req.Logger.Warn("cloud115 relay: delete temp folder failed",
-				"reason", reason,
-				"temp_root_cid", tempRootCID,
-				"task_folder_cid", folderCID,
-				"error", dErr.Error(),
-			)
-		}
+		deleteRelayTempFolderSafe(ctx, req.RelayClient, tempRootCID, folderCID, reason, req.Logger)
 	}
 
 	ownsTaskFolder := true
@@ -1041,11 +1112,7 @@ func RelayOfflineToPrimary(ctx context.Context, req RelayOfflineRequest) (*Offli
 			return
 		}
 		shareRevoked = true
-		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-		defer cancel()
-		if cErr := req.RelayClient.CancelShareLink(cleanCtx, share.ShareCode); cErr != nil && req.Logger != nil {
-			req.Logger.Warn("cloud115 relay: revoke temporary share failed", "share_code", share.ShareCode, "error", cErr.Error())
-		}
+		revokeRelayShareSafe(ctx, req.RelayClient, share.ShareCode, req.Logger)
 	}
 	defer func() {
 		if !keepShareOnExit {
@@ -1139,6 +1206,41 @@ func RelayOfflineToPrimary(ctx context.Context, req RelayOfflineRequest) (*Offli
 		verified, vErr := waitPrimaryReceiveMaterialized(ctx, req.PrimaryClient, primaryTargetCID, preCount, preKeys, expectedNames, verifyInterval, verifyTimeout)
 		if !verified {
 			keepShareOnExit = true
+			if req.OnDeferredCleanup != nil && recvRes.Confirmed && (vErr == nil || errors.Is(vErr, context.DeadlineExceeded)) {
+				clonedPreKeys := make(map[string]struct{}, len(preKeys))
+				for k := range preKeys {
+					clonedPreKeys[k] = struct{}{}
+				}
+				clonedExpectedNames := append([]string(nil), expectedNames...)
+				if req.Logger != nil {
+					req.Logger.Info("cloud115 relay: primary receive accepted asynchronously; deferring verification and cleanup to background",
+						"target_cid", primaryTargetCID,
+						"pre_count", preCount,
+						"sync_timeout", verifyTimeout.String(),
+					)
+				}
+				req.OnDeferredCleanup(&RelayDeferredCleanup{
+					PrimaryClient:  req.PrimaryClient,
+					RelayClient:    req.RelayClient,
+					TargetCID:      primaryTargetCID,
+					ShareCode:      strings.TrimSpace(share.ShareCode),
+					OwnsTaskFolder: ownsTaskFolder,
+					TaskFolderCID:  strings.TrimSpace(taskFolderCID),
+					TempRootCID:    strings.TrimSpace(tempRootCID),
+					PreCount:       preCount,
+					PreKeys:        clonedPreKeys,
+					ExpectedNames:  clonedExpectedNames,
+				})
+				return &OfflineTaskResult{
+					OK:        true,
+					DryRun:    false,
+					Relayed:   true,
+					Pending:   true,
+					URL:       magnetURL,
+					TargetCID: primaryTargetCID,
+					Message:   relayDeferredReceiveMessage,
+				}, nil
+			}
 			if req.Logger != nil {
 				req.Logger.Warn("cloud115 relay: primary receive not yet materialized before timeout; preserving share and relay temp folder",
 					"target_cid", primaryTargetCID,

@@ -20,10 +20,13 @@ import (
 )
 
 const (
-	defaultCloud115RelayTempDir        = "/临时离线中转"
-	defaultCloud115RelayPollTimeoutSec = 90
-	minCloud115RelayPollTimeoutSec     = 15
-	maxCloud115RelayPollTimeoutSec     = 300
+	defaultCloud115RelayTempDir          = "/临时离线中转"
+	defaultCloud115RelayPollTimeoutSec   = 90
+	minCloud115RelayPollTimeoutSec       = 15
+	maxCloud115RelayPollTimeoutSec       = 300
+	defaultCloud115RelayBgVerifyInterval = 30 * time.Second
+	defaultCloud115RelayBgVerifyTimeout  = 45 * time.Minute
+	maxCloud115RelayBgVerifiers          = 16
 )
 
 // Cloud115RelayConfig holds runtime settings for the backup 115 VIP relay-offline fallback.
@@ -522,6 +525,140 @@ func (a *primaryPluginRelayAdapter) TransferShare(ctx context.Context, req cloud
 	}, nil
 }
 
+func formatRelayVerifyDuration(d time.Duration) string {
+	if d >= time.Minute && d%time.Minute == 0 {
+		return fmt.Sprintf("%dm", int(d/time.Minute))
+	}
+	return d.String()
+}
+
+// StopCloud115RelayVerifiers cancels any active deferred relay verification
+// goroutines and waits for them to exit cleanly without deleting unverified shares.
+func (s *Service) StopCloud115RelayVerifiers() {
+	if s == nil {
+		return
+	}
+	s.relayBgMu.Lock()
+	s.relayBgStopped = true
+	if s.relayBgCancel != nil {
+		s.relayBgCancel()
+	}
+	s.relayBgMu.Unlock()
+	s.relayBgWG.Wait()
+}
+
+func (s *Service) scheduleCloud115DeferredCleanup(task *cloud115.RelayDeferredCleanup) {
+	if s == nil || task == nil {
+		return
+	}
+	shareCode := strings.TrimSpace(task.ShareCode)
+	if shareCode == "" {
+		return
+	}
+
+	s.relayBgMu.Lock()
+	baseCtx := s.relayBgCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	if s.relayBgStopped || baseCtx.Err() != nil {
+		s.relayBgMu.Unlock()
+		return
+	}
+	if s.relayBgActive == nil {
+		s.relayBgActive = make(map[string]struct{})
+	}
+	if _, exists := s.relayBgActive[shareCode]; exists {
+		s.relayBgMu.Unlock()
+		return
+	}
+	if len(s.relayBgActive) >= maxCloud115RelayBgVerifiers {
+		s.relayBgMu.Unlock()
+		if s.store != nil {
+			logCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			s.store.appendLog(logCtx, "cloud115", "warn", fmt.Sprintf("relay async receive verifier limit reached (%d); share and relay temp folder preserved cid=%s", maxCloud115RelayBgVerifiers, task.TargetCID))
+			cancel()
+		}
+		if s.logger != nil {
+			s.logger.Warn("cloud115 relay: deferred verifier concurrency limit reached; preserving share and relay temp folder",
+				"limit", maxCloud115RelayBgVerifiers,
+				"target_cid", task.TargetCID,
+			)
+		}
+		return
+	}
+	s.relayBgActive[shareCode] = struct{}{}
+	interval := s.relayBgVerifyInterval
+	if interval <= 0 {
+		interval = defaultCloud115RelayBgVerifyInterval
+	}
+	timeout := s.relayBgVerifyTimeout
+	if timeout <= 0 {
+		timeout = defaultCloud115RelayBgVerifyTimeout
+	}
+	s.relayBgWG.Add(1)
+	s.relayBgMu.Unlock()
+
+	go func() {
+		defer s.relayBgWG.Done()
+		defer func() {
+			s.relayBgMu.Lock()
+			delete(s.relayBgActive, shareCode)
+			s.relayBgMu.Unlock()
+		}()
+
+		verifyCtx, cancel := context.WithTimeout(baseCtx, timeout)
+		defer cancel()
+
+		verified, err := task.Run(verifyCtx, interval, timeout, s.logger)
+
+		logCtx, logCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer logCancel()
+
+		if verified {
+			if s.store != nil {
+				s.store.appendLog(logCtx, "cloud115", "info", fmt.Sprintf("relay async receive verified; share revoked and relay temp folder cleaned cid=%s", task.TargetCID))
+			}
+			if s.logger != nil {
+				s.logger.Info("cloud115 relay: deferred async receive verified; share revoked and relay temp folder cleaned",
+					"target_cid", task.TargetCID,
+				)
+			}
+			return
+		}
+
+		if baseCtx.Err() != nil {
+			if s.store != nil {
+				s.store.appendLog(logCtx, "cloud115", "warn", fmt.Sprintf("relay async receive verifier stopped before completion; share and relay temp folder preserved cid=%s", task.TargetCID))
+			}
+			if s.logger != nil {
+				s.logger.Warn("cloud115 relay: deferred async receive verifier stopped before completion; share and relay temp folder preserved",
+					"target_cid", task.TargetCID,
+					"reason", "stopped",
+					"error", err,
+				)
+			}
+			return
+		}
+
+		durLabel := formatRelayVerifyDuration(timeout)
+		if s.store != nil {
+			if err != nil && !errors.Is(err, context.DeadlineExceeded) {
+				s.store.appendLog(logCtx, "cloud115", "warn", fmt.Sprintf("relay async receive unverified after %s (%v); share and relay temp folder preserved cid=%s", durLabel, err, task.TargetCID))
+			} else {
+				s.store.appendLog(logCtx, "cloud115", "warn", fmt.Sprintf("relay async receive unverified after %s; share and relay temp folder preserved cid=%s", durLabel, task.TargetCID))
+			}
+		}
+		if s.logger != nil {
+			s.logger.Warn("cloud115 relay: deferred async receive unverified; share and relay temp folder preserved",
+				"target_cid", task.TargetCID,
+				"timeout", durLabel,
+				"error", err,
+			)
+		}
+	}()
+}
+
 func (s *Service) runCloud115RelayOffline(
 	ctx context.Context,
 	relayCfg Cloud115RelayConfig,
@@ -541,17 +678,26 @@ func (s *Service) runCloud115RelayOffline(
 		client: s.cloud115,
 		dryRun: dryRun,
 	}
+	s.relayBgMu.Lock()
+	shareSettle := s.relayShareSettleDelay
+	syncVerifyInterval := s.relaySyncVerifyInterval
+	syncVerifyTimeout := s.relaySyncVerifyTimeout
+	s.relayBgMu.Unlock()
 	res, err := cloud115.RelayOfflineToPrimary(ctx, cloud115.RelayOfflineRequest{
-		PrimaryClient:    primaryAdapter,
-		RelayClient:      relayClient,
-		MagnetURL:        offlineURL,
-		PrimaryTargetCID: targetCID,
-		TaskLabel:        label,
-		TempDirName:      relayCfg.TempDir,
-		PollTimeout:      relayCfg.PollTimeout,
-		DryRun:           dryRun,
-		NowFunc:          s.nowFn,
-		Logger:           s.logger,
+		PrimaryClient:         primaryAdapter,
+		RelayClient:           relayClient,
+		MagnetURL:             offlineURL,
+		PrimaryTargetCID:      targetCID,
+		TaskLabel:             label,
+		TempDirName:           relayCfg.TempDir,
+		PollTimeout:           relayCfg.PollTimeout,
+		ShareSettleDelay:      shareSettle,
+		ReceiveVerifyInterval: syncVerifyInterval,
+		ReceiveVerifyTimeout:  syncVerifyTimeout,
+		OnDeferredCleanup:     s.scheduleCloud115DeferredCleanup,
+		DryRun:                dryRun,
+		NowFunc:               s.nowFn,
+		Logger:                s.logger,
 	})
 	if err != nil {
 		return nil, err

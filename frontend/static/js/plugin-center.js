@@ -1337,6 +1337,60 @@
         }
     }
 
+    let pluginLogTimeFormatter = null;
+
+    function formatPluginLogTime(raw) {
+        if (raw == null) return '';
+        const trimmed = String(raw).trim();
+        if (!trimmed) return '';
+
+        let normalized = trimmed;
+        const match = trimmed.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d+))?(?:\s*(Z|z|[+-]\d{2}:?\d{2}))?$/);
+        if (match) {
+            const frac = match[3] ? `.${match[3].slice(0, 3).padEnd(3, '0')}` : '';
+            let tz = match[4] ? match[4].toUpperCase() : 'Z';
+            if (/^[+-]\d{4}$/.test(tz)) {
+                tz = `${tz.slice(0, 3)}:${tz.slice(3)}`;
+            }
+            normalized = `${match[1]}T${match[2]}${frac}${tz}`;
+        } else if (!/^\d{4}-\d{2}-\d{2}T/.test(trimmed)) {
+            return trimmed;
+        }
+
+        const date = new Date(normalized);
+        if (Number.isNaN(date.getTime())) {
+            return trimmed;
+        }
+
+        try {
+            if (!pluginLogTimeFormatter) {
+                pluginLogTimeFormatter = new Intl.DateTimeFormat('zh-CN', {
+                    timeZone: 'Asia/Shanghai',
+                    year: 'numeric',
+                    month: '2-digit',
+                    day: '2-digit',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                    hour12: false
+                });
+            }
+            const parts = Object.create(null);
+            for (const part of pluginLogTimeFormatter.formatToParts(date)) {
+                if (part.type !== 'literal') {
+                    parts[part.type] = part.value;
+                }
+            }
+            const hour = parts.hour === '24' ? '00' : parts.hour;
+            if (parts.year && parts.month && parts.day && hour && parts.minute && parts.second) {
+                return `${parts.year}-${parts.month}-${parts.day} ${hour}:${parts.minute}:${parts.second}`;
+            }
+            return pluginLogTimeFormatter.format(date).replace(/\//g, '-').replace(/ 24:/, ' 00:');
+        } catch (_) {
+            return trimmed;
+        }
+    }
+
     async function refreshPluginLogs(pluginId) {
         const contentEl = document.getElementById(`plugin-logs-content-${pluginId}`);
         if (!contentEl) return;
@@ -1362,7 +1416,7 @@
                     }[log.level] || 'ℹ️';
 
                     return `<div class="flex items-start gap-2 py-1 border-b border-gray-100 dark:border-white/5 last:border-0">
-                        <span class="text-gray-400 shrink-0">${escapeHtml(log.created_at || '')}</span>
+                        <span class="text-gray-400 shrink-0">${escapeHtml(formatPluginLogTime(log.created_at || ''))}</span>
                         <span class="${levelColor}">${levelIcon} ${escapeHtml(log.message || '')}</span>
                     </div>`;
                 }).join('');

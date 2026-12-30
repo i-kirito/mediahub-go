@@ -148,7 +148,11 @@ func (s *Service) TransferCloud115Offline(ctx context.Context, req Cloud115Offli
 	pending, _ := res["pending"].(bool)
 	if relayed {
 		if pending {
-			s.store.appendLog(ctx, "cloud115", "info", fmt.Sprintf("relay offline task pending (still downloading) cid=%s", targetCID))
+			if msg, ok := res["message"].(string); ok && strings.TrimSpace(msg) != "" {
+				s.store.appendLog(ctx, "cloud115", "info", fmt.Sprintf("relay offline task pending/async receiving cid=%s msg=%s", targetCID, strings.TrimSpace(msg)))
+			} else {
+				s.store.appendLog(ctx, "cloud115", "info", fmt.Sprintf("relay offline task pending (still downloading) cid=%s", targetCID))
+			}
 		} else {
 			s.store.appendLog(ctx, "cloud115", "info", fmt.Sprintf("relay offline task transferred to primary cid=%s", targetCID))
 		}

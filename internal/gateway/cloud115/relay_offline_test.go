@@ -2185,3 +2185,352 @@ func TestWaitOfflineTask_FailedStatusTakesPrecedenceOverPercentDone100(t *testin
 		t.Fatalf("expected failed task snapshot returned, got %+v", task)
 	}
 }
+
+func TestRelayOfflineToPrimary_DeferredCleanupMaterializesThenCleansUp(t *testing.T) {
+	var received atomic.Bool
+	var allowMaterialize atomic.Bool
+	relay := &fakeRelayWorker{
+		configured:    true,
+		waitCompleted: true,
+		filesFn: func(cid string, _ int) ([]FileEntry, error) {
+			return []FileEntry{{FileID: "f-async-1", Name: "Slow.Async.Movie.2160p.mkv"}}, nil
+		},
+	}
+
+	preExisting := []FileEntry{{FileID: "pre-existing-1", CID: "9950", Name: "Old.mkv"}}
+	primary := &fakeRelayPrimary{
+		configured: true,
+		listFn: func(_ context.Context, cid string, _ int) ([]FileEntry, error) {
+			if !received.Load() || !allowMaterialize.Load() {
+				return append([]FileEntry(nil), preExisting...), nil
+			}
+			out := append([]FileEntry(nil), preExisting...)
+			out = append(out, FileEntry{FileID: "prim-async-1", CID: cid, Name: "Slow.Async.Movie.2160p.mkv"})
+			return out, nil
+		},
+	}
+	wrappedPrimary := &relayVerifyTrackingPrimary{
+		fakeRelayPrimary: primary,
+		onTransfer:       func() { received.Store(true) },
+	}
+
+	// 1. Without OnDeferredCleanup: preserves existing ErrRelayReceiveUnverified behavior.
+	_, err := RelayOfflineToPrimary(context.Background(), RelayOfflineRequest{
+		PrimaryClient:         wrappedPrimary,
+		RelayClient:           relay,
+		MagnetURL:             "magnet:?xt=urn:btih:aa11223344556677889900aabbccddeeff001122",
+		PrimaryTargetCID:      "9950",
+		PollTimeout:           2 * time.Second,
+		SettleDelay:           -1,
+		ShareSettleDelay:      -1,
+		ReceiveVerifyInterval: time.Millisecond,
+		ReceiveVerifyTimeout:  15 * time.Millisecond,
+	})
+	if !errors.Is(err, ErrRelayReceiveUnverified) {
+		t.Fatalf("OnDeferredCleanup==nil must preserve ErrRelayReceiveUnverified, got %v", err)
+	}
+	if relay.shareCanceled || relay.deleted {
+		t.Fatalf("OnDeferredCleanup==nil timeout must preserve share and temp folder")
+	}
+
+	// 2. With OnDeferredCleanup: returns Pending=true OK=true Relayed=true, preserves share & folder on exit,
+	// clones PreKeys/ExpectedNames, and cleans up ONLY after file appears in deferred.Run.
+	received.Store(false)
+	relay = &fakeRelayWorker{
+		configured:    true,
+		waitCompleted: true,
+		filesFn: func(cid string, _ int) ([]FileEntry, error) {
+			return []FileEntry{{FileID: "f-async-2", Name: "Slow.Async.Movie.2160p.mkv"}}, nil
+		},
+	}
+
+	var deferred *RelayDeferredCleanup
+	res, err := RelayOfflineToPrimary(context.Background(), RelayOfflineRequest{
+		PrimaryClient:         wrappedPrimary,
+		RelayClient:           relay,
+		MagnetURL:             "magnet:?xt=urn:btih:bb11223344556677889900aabbccddeeff001122",
+		PrimaryTargetCID:      "9950",
+		PollTimeout:           2 * time.Second,
+		SettleDelay:           -1,
+		ShareSettleDelay:      -1,
+		ReceiveVerifyInterval: time.Millisecond,
+		ReceiveVerifyTimeout:  15 * time.Millisecond,
+		OnDeferredCleanup: func(d *RelayDeferredCleanup) {
+			deferred = d
+		},
+	})
+	if err != nil {
+		t.Fatalf("OnDeferredCleanup!=nil returned unexpected error: %v", err)
+	}
+	if res == nil || !res.OK || !res.Relayed || !res.Pending || res.DryRun {
+		t.Fatalf("expected OK=true Relayed=true Pending=true DryRun=false, got %+v", res)
+	}
+	if res.Message != relayDeferredReceiveMessage {
+		t.Fatalf("unexpected deferred message: %q", res.Message)
+	}
+	if relay.shareCanceled || relay.deleted {
+		t.Fatalf("share and temp folder MUST stay intact when handing off to deferred cleanup")
+	}
+	if deferred == nil {
+		t.Fatalf("expected OnDeferredCleanup callback to receive task")
+	}
+	if deferred.TargetCID != "9950" || deferred.ShareCode != "sw3x" || !deferred.OwnsTaskFolder || deferred.TaskFolderCID != "9002" || deferred.TempRootCID != "9001" {
+		t.Fatalf("unexpected RelayDeferredCleanup fields: %+v", deferred)
+	}
+	if deferred.PreCount != 1 {
+		t.Fatalf("PreCount = %d, want 1", deferred.PreCount)
+	}
+	if _, ok := deferred.PreKeys["fid:pre-existing-1"]; !ok {
+		t.Fatalf("PreKeys missing pre-existing entry: %+v", deferred.PreKeys)
+	}
+	if len(deferred.ExpectedNames) != 1 || deferred.ExpectedNames[0] != "Slow.Async.Movie.2160p.mkv" {
+		t.Fatalf("ExpectedNames = %v, want [Slow.Async.Movie.2160p.mkv]", deferred.ExpectedNames)
+	}
+
+	// Simulate file materializing in background during deferred.Run.
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		allowMaterialize.Store(true)
+	}()
+
+	verified, runErr := deferred.Run(context.Background(), 2*time.Millisecond, 500*time.Millisecond, nil)
+	if runErr != nil || !verified {
+		t.Fatalf("deferred.Run = (%v, %v), want (true, nil)", verified, runErr)
+	}
+	if !relay.shareCanceled {
+		t.Fatalf("expected deferred.Run to revoke temporary share once verified")
+	}
+	if !relay.deleted || len(relay.deletedIDs) != 1 || relay.deletedIDs[0] != "9002" {
+		t.Fatalf("expected deferred.Run to delete owned task folder 9002, got deleted=%v ids=%v", relay.deleted, relay.deletedIDs)
+	}
+}
+
+func TestRelayDeferredCleanup_TimeoutAndCancelPreserveShareAndFolder(t *testing.T) {
+	t.Run("timeout_preserves_share_and_folder", func(t *testing.T) {
+		relay := &fakeRelayWorker{configured: true}
+		primary := &fakeRelayPrimary{
+			configured: true,
+			listFn: func(_ context.Context, _ string, _ int) ([]FileEntry, error) {
+				return nil, nil
+			},
+		}
+		d := &RelayDeferredCleanup{
+			PrimaryClient:  primary,
+			RelayClient:    relay,
+			TargetCID:      "9951",
+			ShareCode:      "sw3timeout",
+			OwnsTaskFolder: true,
+			TaskFolderCID:  "9002",
+			TempRootCID:    "9001",
+			PreCount:       0,
+			PreKeys:        map[string]struct{}{},
+			ExpectedNames:  []string{"NeverAppears.mkv"},
+		}
+
+		verified, err := d.Run(context.Background(), 2*time.Millisecond, 15*time.Millisecond, nil)
+		if verified || err != nil {
+			t.Fatalf("timeout deferred.Run = (%v, %v), want (false, nil)", verified, err)
+		}
+		if relay.shareCanceled || relay.deleted {
+			t.Fatalf("timeout MUST preserve share and relay temp folder (shareCanceled=%v deleted=%v)", relay.shareCanceled, relay.deleted)
+		}
+	})
+
+	t.Run("non_owned_folder_revokes_share_without_deleting_folder", func(t *testing.T) {
+		relay := &fakeRelayWorker{configured: true}
+		primary := &fakeRelayPrimary{
+			configured: true,
+			listFn: func(_ context.Context, cid string, _ int) ([]FileEntry, error) {
+				return []FileEntry{{FileID: "prim-new-1", CID: cid, Name: "Appeared.mkv"}}, nil
+			},
+		}
+		d := &RelayDeferredCleanup{
+			PrimaryClient:  primary,
+			RelayClient:    relay,
+			TargetCID:      "9952",
+			ShareCode:      "sw3nonowned",
+			OwnsTaskFolder: false,
+			TaskFolderCID:  "9002",
+			TempRootCID:    "9001",
+			PreCount:       0,
+			PreKeys:        map[string]struct{}{},
+			ExpectedNames:  []string{"Appeared.mkv"},
+		}
+
+		verified, err := d.Run(context.Background(), 2*time.Millisecond, 100*time.Millisecond, nil)
+		if !verified || err != nil {
+			t.Fatalf("deferred.Run = (%v, %v), want (true, nil)", verified, err)
+		}
+		if !relay.shareCanceled {
+			t.Fatalf("expected share revoked when verified")
+		}
+		if relay.deleted {
+			t.Fatalf("non-owned folder MUST NOT be deleted")
+		}
+	})
+
+	t.Run("empty_or_blank_target_cid_returns_invalid_argument", func(t *testing.T) {
+		for _, rawCID := range []string{"", "   ", "\t\n "} {
+			var listCalls atomic.Int32
+			relay := &fakeRelayWorker{configured: true}
+			primary := &fakeRelayPrimary{
+				configured: true,
+				listFn: func(_ context.Context, _ string, _ int) ([]FileEntry, error) {
+					listCalls.Add(1)
+					return []FileEntry{{FileID: "root-file-1", CID: "0", Name: "RootFile.mkv"}}, nil
+				},
+			}
+			d := &RelayDeferredCleanup{
+				PrimaryClient:  primary,
+				RelayClient:    relay,
+				TargetCID:      rawCID,
+				ShareCode:      "sw3emptycid",
+				OwnsTaskFolder: true,
+				TaskFolderCID:  "9002",
+				TempRootCID:    "9001",
+				PreCount:       0,
+				PreKeys:        map[string]struct{}{},
+				ExpectedNames:  []string{"RootFile.mkv"},
+			}
+
+			verified, err := d.Run(context.Background(), time.Millisecond, 50*time.Millisecond, nil)
+			if verified || !errors.Is(err, ErrInvalidArgument) {
+				t.Fatalf("TargetCID=%q: deferred.Run = (%v, %v), want (false, ErrInvalidArgument)", rawCID, verified, err)
+			}
+			if listCalls.Load() != 0 {
+				t.Fatalf("TargetCID=%q: must not call PrimaryClient.ListFiles, got %d calls", rawCID, listCalls.Load())
+			}
+			if relay.shareCanceled || relay.deleted {
+				t.Fatalf("TargetCID=%q: must not revoke share or delete folder", rawCID)
+			}
+		}
+	})
+}
+
+func TestRelayOfflineToPrimary_DeferredCleanupOnCallerDeadlineExceeded(t *testing.T) {
+	t.Run("caller_deadline_exceeded_hands_off_to_deferred_cleanup", func(t *testing.T) {
+		var received atomic.Bool
+		var allowMaterialize atomic.Bool
+		relay := &fakeRelayWorker{
+			configured:    true,
+			waitCompleted: true,
+			filesFn: func(cid string, _ int) ([]FileEntry, error) {
+				return []FileEntry{{FileID: "f-deadline-1", Name: "CallerDeadline.Movie.mkv"}}, nil
+			},
+		}
+
+		primary := &fakeRelayPrimary{
+			configured: true,
+			listFn: func(_ context.Context, cid string, _ int) ([]FileEntry, error) {
+				if !received.Load() || !allowMaterialize.Load() {
+					return nil, nil
+				}
+				return []FileEntry{{FileID: "prim-deadline-1", CID: cid, Name: "CallerDeadline.Movie.mkv"}}, nil
+			},
+		}
+		wrappedPrimary := &relayVerifyTrackingPrimary{
+			fakeRelayPrimary: primary,
+			onTransfer:       func() { received.Store(true) },
+		}
+
+		callCtx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		defer cancel()
+
+		var deferred *RelayDeferredCleanup
+		res, err := RelayOfflineToPrimary(callCtx, RelayOfflineRequest{
+			PrimaryClient:         wrappedPrimary,
+			RelayClient:           relay,
+			MagnetURL:             "magnet:?xt=urn:btih:cc11223344556677889900aabbccddeeff001122",
+			PrimaryTargetCID:      "9960",
+			PollTimeout:           2 * time.Second,
+			SettleDelay:           -1,
+			ShareSettleDelay:      -1,
+			ReceiveVerifyInterval: 2 * time.Millisecond,
+			ReceiveVerifyTimeout:  2 * time.Second, // Longer than caller ctx deadline
+			OnDeferredCleanup: func(d *RelayDeferredCleanup) {
+				deferred = d
+			},
+		})
+		if err != nil {
+			t.Fatalf("expected nil error on caller DeadlineExceeded handoff, got %v", err)
+		}
+		if !errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+			t.Fatalf("expected caller ctx to have hit DeadlineExceeded during sync verify, got %v", callCtx.Err())
+		}
+		if res == nil || !res.OK || !res.Relayed || !res.Pending || res.DryRun {
+			t.Fatalf("expected OK=true Relayed=true Pending=true DryRun=false, got %+v", res)
+		}
+		if deferred == nil {
+			t.Fatalf("expected OnDeferredCleanup to be invoked on caller DeadlineExceeded")
+		}
+		if relay.shareCanceled || relay.deleted {
+			t.Fatalf("share and temp folder MUST stay preserved at handoff time (shareCanceled=%v deleted=%v)", relay.shareCanceled, relay.deleted)
+		}
+
+		// File later materializes; deferred.Run completes revoke & folder cleanup.
+		allowMaterialize.Store(true)
+		verified, runErr := deferred.Run(context.Background(), 2*time.Millisecond, 500*time.Millisecond, nil)
+		if runErr != nil || !verified {
+			t.Fatalf("deferred.Run = (%v, %v), want (true, nil)", verified, runErr)
+		}
+		if !relay.shareCanceled {
+			t.Fatalf("expected deferred.Run to revoke temporary share after materialization")
+		}
+		if !relay.deleted || len(relay.deletedIDs) != 1 || relay.deletedIDs[0] != "9002" {
+			t.Fatalf("expected deferred.Run to delete owned task folder 9002, got deleted=%v ids=%v", relay.deleted, relay.deletedIDs)
+		}
+	})
+
+	t.Run("explicit_caller_cancel_still_returns_unverified", func(t *testing.T) {
+		var received atomic.Bool
+		callCtx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		relay := &fakeRelayWorker{
+			configured:    true,
+			waitCompleted: true,
+			filesFn: func(cid string, _ int) ([]FileEntry, error) {
+				return []FileEntry{{FileID: "f-cancel-1", Name: "CallerCancel.Movie.mkv"}}, nil
+			},
+		}
+		primary := &fakeRelayPrimary{
+			configured: true,
+			listFn: func(_ context.Context, _ string, _ int) ([]FileEntry, error) {
+				if received.Load() {
+					cancel()
+					return nil, context.Canceled
+				}
+				return nil, nil
+			},
+		}
+		wrappedPrimary := &relayVerifyTrackingPrimary{
+			fakeRelayPrimary: primary,
+			onTransfer:       func() { received.Store(true) },
+		}
+
+		var deferredCalled bool
+		_, err := RelayOfflineToPrimary(callCtx, RelayOfflineRequest{
+			PrimaryClient:         wrappedPrimary,
+			RelayClient:           relay,
+			MagnetURL:             "magnet:?xt=urn:btih:dd11223344556677889900aabbccddeeff001122",
+			PrimaryTargetCID:      "9961",
+			PollTimeout:           2 * time.Second,
+			SettleDelay:           -1,
+			ShareSettleDelay:      -1,
+			ReceiveVerifyInterval: 2 * time.Millisecond,
+			ReceiveVerifyTimeout:  2 * time.Second,
+			OnDeferredCleanup: func(_ *RelayDeferredCleanup) {
+				deferredCalled = true
+			},
+		})
+		if !errors.Is(err, ErrRelayReceiveUnverified) {
+			t.Fatalf("explicit context.Canceled must still return ErrRelayReceiveUnverified, got %v", err)
+		}
+		if deferredCalled {
+			t.Fatalf("explicit context.Canceled must NOT hand off to OnDeferredCleanup")
+		}
+		if relay.shareCanceled || relay.deleted {
+			t.Fatalf("explicit cancel must still preserve share and temp folder")
+		}
+	})
+}
