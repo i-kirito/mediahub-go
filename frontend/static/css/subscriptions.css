@@ -10,7 +10,9 @@
 .sc-modal-backdrop.hidden,
 .sc-drawer-backdrop.hidden,
 .sc-page .hidden,
-[id^="sc-"].hidden {
+.sc-page [hidden],
+[id^="sc-"].hidden,
+[id^="sc-"][hidden] {
     display: none !important;
 }
 
@@ -5835,6 +5837,15 @@ html.dark .pt-mp-stat-v--down {
     border-color: rgba(139, 92, 246, 0.18);
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
+}
+
+#sc-wash-card.hidden,
+#sc-wash-card[hidden],
+.sc-card.sc-wash-card.hidden,
+.sc-card.sc-wash-card[hidden],
+.sc-wash-card.hidden,
+.sc-wash-card[hidden] {
+    display: none !important;
 }
 
 html.dark .sc-card.sc-wash-card {

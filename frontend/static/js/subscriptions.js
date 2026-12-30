@@ -463,7 +463,7 @@
             else if (kind === 'tv') active = mt === 'tv';
             btn.classList.toggle('is-active', active);
         });
-        syncWashCardFocus(false);
+        syncWashCardVisibility(false);
     }
 
     function applyKPIFilter(kind) {
@@ -495,7 +495,7 @@
         state.page = 1;
         syncKPIActiveState();
         if (kind === 'wash_pending' && state.contentStatus === 'wash_pending') {
-            syncWashCardFocus(true);
+            syncWashCardVisibility(true);
         } else if (state.washPanelOpen) {
             setWashPanelOpen(false);
         }
@@ -691,18 +691,48 @@
         }
     }
 
-    function syncWashCardFocus(autoExpand) {
+    function syncWashCardVisibility(autoExpand) {
         const card = byId('sc-wash-card');
-        if (!card) return;
         const stEl = byId('sc-filter-status');
         const curStatus = stEl ? stEl.value : state.contentStatus;
         const isWashView = curStatus === 'wash_pending';
-        if (card.classList) {
-            card.classList.toggle('is-highlighted', isWashView);
+        if (card) {
+            if (card.classList) {
+                card.classList.toggle('hidden', !isWashView);
+                card.classList.toggle('is-highlighted', isWashView);
+            }
+            card.hidden = !isWashView;
+            if (isWashView) {
+                if (typeof card.removeAttribute === 'function') {
+                    card.removeAttribute('hidden');
+                }
+                if (typeof card.setAttribute === 'function') {
+                    card.setAttribute('aria-hidden', 'false');
+                }
+            } else {
+                if (typeof card.setAttribute === 'function') {
+                    card.setAttribute('hidden', '');
+                    card.setAttribute('aria-hidden', 'true');
+                }
+            }
         }
-        if (autoExpand && isWashView && !state.washPanelOpen) {
+        if (!isWashView) {
+            const body = byId('sc-wash-body');
+            const bodyVisible = Boolean(body && body.classList && !body.classList.contains('hidden'));
+            if (state.washPanelOpen || bodyVisible) {
+                setWashPanelOpen(false);
+            } else {
+                const toggleBtn = byId('sc-wash-toggle-btn');
+                if (toggleBtn && typeof toggleBtn.setAttribute === 'function') {
+                    toggleBtn.setAttribute('aria-expanded', 'false');
+                }
+            }
+            return false;
+        }
+        if (autoExpand && !state.washPanelOpen) {
             setWashPanelOpen(true);
         }
+        return true;
     }
 
     function selectWashSource(source) {
@@ -2818,7 +2848,7 @@
                 state.page = 1;
                 syncKPIActiveState();
                 if (t.id === 'sc-filter-status' && t.value === 'wash_pending') {
-                    syncWashCardFocus(true);
+                    syncWashCardVisibility(true);
                 } else if (state.washPanelOpen) {
                     setWashPanelOpen(false);
                 }
@@ -2947,6 +2977,15 @@
                 return;
             }
         });
+
+        if (typeof global.addEventListener === 'function') {
+            global.addEventListener('popstate', () => {
+                const access = getNavAccess();
+                if (!access.hasSubscriptions) return;
+                const searchStr = global.location && typeof global.location.search === 'string' ? global.location.search : '';
+                applyURLFiltersAndSync(searchStr, { reload: true });
+            });
+        }
 
         const onClick = (id, fn) => { const el = byId(id); if (el) el.addEventListener('click', fn); };
         onClick('sc-btn-refresh-contents', refreshContentsFromButton);
@@ -6740,23 +6779,31 @@
     }
 
 
+    function applyURLFiltersAndSync(searchStr, options) {
+        const opts = options && typeof options === 'object' ? options : {};
+        const filters = resolveInitialContentFilters(searchStr);
+        state.contentStatus = filters.status;
+        state.contentSort = filters.sort;
+        const statusEl = byId('sc-filter-status');
+        if (statusEl) statusEl.value = filters.status;
+        const sortEl = byId('sc-filter-sort');
+        if (sortEl) sortEl.value = filters.sort;
+        syncKPIActiveState();
+        syncWashCardVisibility(filters.status === 'wash_pending');
+        if (opts.reload) {
+            state.page = 1;
+            loadContents();
+        }
+        return filters;
+    }
+
     async function init() {
         bindEvents();
         setViewMode(state.viewMode, false);
         applyNavPermissionsUI();
         const access = getNavAccess();
         const searchStr = global.location && typeof global.location.search === 'string' ? global.location.search : '';
-        const initialContentFilters = resolveInitialContentFilters(searchStr);
-        state.contentStatus = initialContentFilters.status;
-        state.contentSort = initialContentFilters.sort;
-        const statusEl = byId('sc-filter-status');
-        if (statusEl) statusEl.value = initialContentFilters.status;
-        const sortEl = byId('sc-filter-sort');
-        if (sortEl) sortEl.value = initialContentFilters.sort;
-        syncKPIActiveState();
-        if (state.contentStatus === 'wash_pending') {
-            syncWashCardFocus(true);
-        }
+        const initialContentFilters = applyURLFiltersAndSync(searchStr, { reload: false });
 
         if (!access.hasSubscriptions) {
             return;
@@ -6813,6 +6860,7 @@
         saveWashConfig,
         selectWashSource,
         setWashPanelOpen,
+        syncWashCardVisibility,
         runWashBatch,
         runWashForSubscription,
         markSubscriptionCompleted,
