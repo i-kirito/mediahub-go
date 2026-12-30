@@ -390,6 +390,8 @@ func buildSafeHTTPClient(opts httpClientOptions) (*http.Client, error) {
 	if opts.UseCookieJar {
 		jar, _ := cookiejar.New(nil)
 		hc.Jar = jar
+	} else {
+		hc.Jar = nil
 	}
 	if opts.NoRedirect {
 		hc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
