@@ -5,7 +5,7 @@
 
 {% block head %}
 <link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261223-full">
-<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v8">
+<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v9">
 {% endblock %}
 
 {% block content %}
@@ -309,50 +309,25 @@
         <!-- 115 Auto Patrol Card (Moved from 内容订阅) -->
         <div class="apple-card sc-card sc-auto-patrol-card">
             <div class="sc-auto-patrol-head">
-                <label class="sc-auto-switch">
+                <div class="sc-card-title-wrap">
                     <span class="sc-card-icon sc-card-icon--emerald"><i class="fa-solid fa-satellite-dish" aria-hidden="true"></i></span>
-                    <span class="sc-auto-switch-copy">
-                        <span class="sc-card-title-row">
-                            <span class="sc-card-title">115 自动巡检</span>
+                    <div class="min-w-0">
+                        <div class="sc-card-title-row">
+                            <h2 class="sc-card-title">115 自动追更</h2>
                             <span id="sc-auto-status-badge" class="sc-chip sc-chip-neutral">手动触发</span>
-                        </span>
-                    </span>
-                    <input id="sc-auto-enabled" type="checkbox" role="switch" disabled>
-                </label>
+                        </div>
+                        <p class="sc-card-sub">定时从 115 资源源自动搜索并转存追更中的缺集与影片</p>
+                    </div>
+                </div>
                 <div class="sc-auto-patrol-actions">
+                    <label class="sc-auto-switch" for="sc-auto-enabled" title="开启或关闭 115 自动追更">
+                        <input id="sc-auto-enabled" type="checkbox" role="switch" aria-label="开启或关闭 115 自动追更" disabled>
+                    </label>
                     <button type="button" id="sc-auto-run" class="ra-head-btn ra-btn-sm">
-                        <i class="fa-solid fa-play text-xs" aria-hidden="true"></i><span>立即巡检</span>
+                        <i class="fa-solid fa-play text-xs" aria-hidden="true"></i><span>立即执行</span>
                     </button>
                 </div>
             </div>
-
-            <details class="sc-advanced-fold">
-                <summary class="sc-advanced-fold-summary">
-                    <span>高级巡检参数（默认 30 分钟 / 10 条 / 冷却 120 分钟）</span>
-                    <i class="fa-solid fa-chevron-down sc-advanced-fold-chevron" aria-hidden="true"></i>
-                </summary>
-                <div class="sc-advanced-fold-body">
-                    <div class="sc-auto-fields">
-                        <label class="sc-auto-field">
-                            <span class="sc-field-label">间隔（分钟）</span>
-                            <input id="sc-auto-interval" type="number" min="1" max="1440" class="sc-input sc-input--sm" value="30">
-                        </label>
-                        <label class="sc-auto-field">
-                            <span class="sc-field-label">单轮上限</span>
-                            <input id="sc-auto-limit" type="number" min="1" max="100" class="sc-input sc-input--sm" value="10">
-                        </label>
-                        <label class="sc-auto-field">
-                            <span class="sc-field-label">冷却（分钟）</span>
-                            <input id="sc-auto-cooldown" type="number" min="1" max="10080" class="sc-input sc-input--sm" value="120">
-                        </label>
-                        <div class="sc-auto-fields-action">
-                            <button type="button" id="sc-auto-save" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
-                                <i class="fa-solid fa-floppy-disk text-xs" aria-hidden="true"></i><span>保存设置</span>
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            </details>
         </div>
 
         <!-- Rule Templates Library (Full-width Adaptive Bento Grid) -->
@@ -1915,6 +1890,6 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v9"></script>
+<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v10"></script>
 <script src="/static/js/pt-custom-rss.js?v={{ asset_version }}-crss-v1"></script>
 {% endblock %}

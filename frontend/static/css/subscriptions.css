@@ -1758,6 +1758,7 @@ html.dark .ra-act-btn--rose:hover:not(:disabled) {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
     align-content: start;
+    align-items: start;
 }
 
 @container sc-wall (min-width: 420px) {
@@ -3675,9 +3676,7 @@ html.dark .sc-table-thumb-fallback.is-tv {
 
 /* 115 Auto Patrol Bento Card (Moved to Tab 2: 规则与导入) */
 .sc-card.sc-auto-patrol-card {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
+    display: block;
     padding: 14px 16px;
     background: linear-gradient(155deg, rgba(16, 185, 129, 0.055) 0%, var(--ra-card) 58%);
     border-color: rgba(16, 185, 129, 0.16);
@@ -3705,20 +3704,24 @@ html.dark .sc-card.sc-auto-patrol-card:has(#sc-auto-enabled:checked) {
     min-width: 0;
 }
 
-.sc-auto-switch {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 11px;
-    flex: 1 1 320px;
+.sc-auto-patrol-head .sc-card-title-wrap {
+    flex: 1 1 240px;
     min-width: 0;
-    padding: 9px 12px 9px 10px;
-    border-radius: 14px;
+}
+
+.sc-auto-switch {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 32px;
+    padding: 0 5px;
+    border-radius: 9999px;
     background-color: var(--ra-subtle);
     border: 1px solid var(--ra-border);
     color: var(--ra-text-1);
     cursor: pointer;
     user-select: none;
+    flex-shrink: 0;
     transition: background-color 0.16s ease, border-color 0.16s ease;
 }
 
@@ -3728,25 +3731,13 @@ html.dark .sc-card.sc-auto-patrol-card:has(#sc-auto-enabled:checked) {
 }
 
 .sc-auto-switch:has(input:checked) {
-    background-color: rgba(16, 185, 129, 0.075);
-    border-color: rgba(16, 185, 129, 0.3);
+    background-color: rgba(16, 185, 129, 0.09);
+    border-color: rgba(16, 185, 129, 0.32);
 }
 
 html.dark .sc-auto-switch:has(input:checked) {
-    background-color: rgba(16, 185, 129, 0.14);
-    border-color: rgba(52, 211, 153, 0.34);
-}
-
-.sc-auto-switch-copy {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    flex: 1 1 auto;
-}
-
-.sc-auto-switch-copy .sc-card-title,
-.sc-auto-switch-copy .sc-card-sub {
-    display: block;
+    background-color: rgba(16, 185, 129, 0.16);
+    border-color: rgba(52, 211, 153, 0.36);
 }
 
 .sc-auto-switch input[type="checkbox"] {
@@ -3808,109 +3799,13 @@ html.dark .sc-auto-switch input[type="checkbox"]:checked {
 
 .sc-auto-patrol-actions {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
     justify-content: flex-end;
-    gap: 8px;
+    gap: 10px;
     flex-shrink: 0;
-}
-
-.sc-auto-settings {
-    border-radius: 14px;
-    background-color: var(--ra-subtle);
-    border: 1px solid var(--ra-border);
-    padding: 9px 12px;
-    transition: border-color 0.15s ease;
-}
-
-.sc-auto-settings:hover {
-    border-color: var(--ra-border-strong);
-}
-
-.sc-auto-settings-summary {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    cursor: pointer;
-    list-style: none;
-    color: var(--ra-text-1);
-}
-
-.sc-auto-settings-summary::-webkit-details-marker {
-    display: none;
-}
-
-.sc-auto-settings-title {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    font-size: 12px;
-    font-weight: 700;
-    color: var(--ra-text-2);
-}
-
-.sc-auto-settings-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    height: 22px;
-    padding: 0 9px;
-    border-radius: 9999px;
-    background-color: var(--ra-card);
-    border: 1px solid var(--ra-border);
-    font-size: 10.5px;
-    font-weight: 700;
-    color: var(--ra-text-3);
-    flex-shrink: 0;
-}
-
-.sc-auto-settings-chevron {
-    font-size: 9px;
-    transition: transform 0.16s ease;
-}
-
-.sc-auto-settings[open] .sc-auto-settings-chevron {
-    transform: rotate(180deg);
-}
-
-.sc-auto-fields {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 10px 12px;
-    align-items: end;
-    margin-top: 10px;
-    padding-top: 10px;
-    border-top: 1px solid var(--ra-divider);
-}
-
-@media (min-width: 560px) {
-    .sc-auto-fields {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-}
-
-@media (min-width: 768px) {
-    .sc-auto-fields {
-        grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
-    }
-}
-
-.sc-auto-field {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-}
-
-.sc-auto-fields input {
-    background-color: var(--ra-card);
-    font-variant-numeric: tabular-nums;
-}
-
-.sc-auto-fields-action {
-    display: flex;
-    align-items: flex-end;
-    justify-content: flex-end;
+    margin-left: auto;
+    max-width: 100%;
 }
 
 .sc-library-progress {
@@ -4679,15 +4574,12 @@ html.dark .sc-page table[data-app-table] thead th {
         width: 100%;
         justify-content: flex-start;
     }
+    .sc-auto-patrol-head {
+        gap: 10px 12px;
+    }
     .sc-auto-patrol-actions {
         margin-left: 0;
         width: 100%;
-        justify-content: flex-start;
-    }
-    .sc-auto-switch {
-        flex-basis: 100%;
-    }
-    .sc-auto-fields-action {
         justify-content: flex-start;
     }
     .sc-drawer-root {
@@ -4744,8 +4636,6 @@ html.dark .sc-page table[data-app-table] thead th {
     .sc-auto-switch,
     .sc-auto-switch input[type="checkbox"],
     .sc-auto-switch input[type="checkbox"]::after,
-    .sc-auto-settings,
-    .sc-auto-settings-chevron,
     .sc-rh-status-toggle,
     .sc-site-chip-check,
     .sc-site-pill,
@@ -6469,12 +6359,6 @@ html.dark .sc-advanced-fold-summary:hover {
     padding: 12px;
     border-top: 1px solid var(--ra-divider);
     min-width: 0;
-}
-
-.sc-advanced-fold-body > .sc-auto-fields {
-    margin-top: 0;
-    padding-top: 0;
-    border-top: none;
 }
 
 .sc-pop-head-toggle {

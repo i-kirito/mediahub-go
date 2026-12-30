@@ -601,7 +601,7 @@
         const badge = byId('sc-auto-status-badge');
         if (!badge) return;
         const on = Boolean(cfg && cfg.enabled);
-        badge.textContent = on ? '自动巡检中' : '手动触发';
+        badge.textContent = on ? '自动追更中' : '手动触发';
         if (badge.classList) {
             badge.classList.toggle('sc-chip-success', on);
             badge.classList.toggle('sc-chip-neutral', !on);
@@ -624,7 +624,7 @@
             if (limitEl) limitEl.value = state.autoConfig.max_per_run;
             if (cooldownEl) cooldownEl.value = state.autoConfig.cooldown_minutes;
         } catch (err) {
-            notify('error', '加载巡检设置失败', err.message);
+            notify('error', '加载追更设置失败', err.message);
         }
     }
 
@@ -634,21 +634,24 @@
         if (!state.autoConfig || !enabled || enabled.disabled) return;
         enabled.disabled = true;
         if (save) save.disabled = true;
+        const intervalEl = byId('sc-auto-interval');
+        const limitEl = byId('sc-auto-limit');
+        const cooldownEl = byId('sc-auto-cooldown');
         const body = toggleOnly ? { enabled: enabled.checked } : {
             enabled: enabled.checked,
-            interval_minutes: Number(byId('sc-auto-interval') ? byId('sc-auto-interval').value : state.autoConfig.interval_minutes),
-            max_per_run: Number(byId('sc-auto-limit') ? byId('sc-auto-limit').value : state.autoConfig.max_per_run),
-            cooldown_minutes: Number(byId('sc-auto-cooldown') ? byId('sc-auto-cooldown').value : state.autoConfig.cooldown_minutes),
+            interval_minutes: Number(intervalEl ? intervalEl.value : (state.autoConfig.interval_minutes || 30)),
+            max_per_run: Number(limitEl ? limitEl.value : (state.autoConfig.max_per_run || 10)),
+            cooldown_minutes: Number(cooldownEl ? cooldownEl.value : (state.autoConfig.cooldown_minutes || 120)),
         };
         try {
             const res = await apiFetch('/auto-runner/config', { method: 'PUT', body });
             state.autoConfig = res.data;
             syncAutoRunnerBadge(state.autoConfig);
-            notify('success', '巡检设置已保存', '');
+            notify('success', '追更设置已保存', '');
         } catch (err) {
             enabled.checked = Boolean(state.autoConfig.enabled);
             syncAutoRunnerBadge(state.autoConfig);
-            notify('error', '保存巡检设置失败', err.message);
+            notify('error', '保存追更设置失败', err.message);
         } finally {
             enabled.disabled = false;
             if (save) save.disabled = false;
@@ -660,16 +663,16 @@
         if (!button || button.disabled) return;
         const label = button.querySelector('span');
         button.disabled = true;
-        if (label) label.textContent = '巡检中…';
+        if (label) label.textContent = '执行中…';
         try {
             await apiFetch('/auto-runner/run', { method: 'POST' });
-            notify('success', '已启动后台巡检', '');
+            notify('success', '已启动 115 自动追更', '');
         } catch (err) {
-            notify('error', '巡检未完成', err.message);
+            notify('error', '自动追更执行失败', err.message);
         } finally {
             await loadContents();
             button.disabled = false;
-            if (label) label.textContent = '立即巡检';
+            if (label) label.textContent = '立即执行';
         }
     }
 
@@ -1063,7 +1066,7 @@
             if (hasEpProgress) {
                 progressHTML = '<div class="sc-poster-progress" role="progressbar" aria-label="已入库集数" aria-valuemax="' + escapeHTML(totalEps) + '" aria-valuenow="' + escapeHTML(Math.min(dlEps, totalEps)) + '"><span class="sc-poster-progress-bar' + (isDone ? ' is-done' : '') + '" style="width:' + pct + '%"></span></div>';
             }
-            const washActionsHTML = isWashPending
+            const washActionsHTML = (isWashPending && state.contentStatus === 'wash_pending')
                 ? '<div class="sc-poster-wash-actions">'
                     + '<button type="button" class="sc-poster-wash-btn sc-poster-wash-btn--primary" data-sc-action="wash-now" data-sc-id="' + escapeHTML(item.id) + '" title="立即洗版"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i><span>立即洗版</span></button>'
                     + '<button type="button" class="sc-poster-wash-btn sc-poster-wash-btn--done" data-sc-action="mark-completed" data-sc-id="' + escapeHTML(item.id) + '" title="标记已完成" aria-label="标记已完成"><i class="fa-solid fa-check" aria-hidden="true"></i><span>完成</span></button>'
