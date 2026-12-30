@@ -687,9 +687,9 @@ test('Apple Bento rewrite regression: CSS load order, zero missing CSS classes, 
 
   // 1. requests-admin.css MUST be loaded BEFORE subscriptions.css
   const raIdx = tpl.indexOf('/static/css/requests-admin.css?v={{ asset_version }}-20261223-full');
-  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-v10');
+  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-v11');
   assert.ok(raIdx !== -1, 'requests-admin.css link must exist');
-  assert.ok(subIdx !== -1, 'subscriptions.css bento-v10 link must exist');
+  assert.ok(subIdx !== -1, 'subscriptions.css bento-v11 link must exist');
   assert.ok(raIdx < subIdx, 'requests-admin.css must be loaded before subscriptions.css');
 
   // 2. Zero missing Tailwind/CSS classes across subscriptions.html and subscriptions.js
@@ -1913,7 +1913,7 @@ test('Poster wall grid fill & zero backdrop-filter regression: @container sc-wal
   const wallBlock = css.slice(wallSectionStart, wallSectionEnd);
   const colMatches = [...wallBlock.matchAll(/grid-template-columns\s*:\s*repeat\((\d+),\s*minmax\(0,\s*1fr\)\)/g)];
   const cols = colMatches.map(m => Number(m[1]));
-  assert.deepEqual(cols, [2, 3, 4, 6, 8], 'poster wall breakpoints must use exact divisors of 24: [2, 3, 4, 6, 8]');
+  assert.deepEqual(cols, [2, 3, 4, 6, 8, 12], 'poster wall breakpoints must use exact divisors of 24: [2, 3, 4, 6, 8, 12]');
   for (const n of cols) {
     assert.equal(24 % n, 0, `column count ${n} must divide pageSize 24 evenly`);
   }

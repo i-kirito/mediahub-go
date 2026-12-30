@@ -78,6 +78,25 @@ input, textarea { -webkit-user-select: auto; user-select: auto; }
 .hide-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
 
 /* 4. 影视海报卡片交互 */
+.request-poster-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+@media (min-width: 640px) {
+    .request-poster-grid {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+}
+@media (min-width: 768px) {
+    .request-poster-grid {
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+    }
+}
+@media (min-width: 1024px) {
+    .request-poster-grid {
+        grid-template-columns: repeat(7, minmax(0, 1fr));
+    }
+}
 .poster-card { 
     transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.3s; 
 }
