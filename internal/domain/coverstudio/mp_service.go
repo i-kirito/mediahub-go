@@ -42,16 +42,25 @@ func validateSafeID(id string) (string, error) {
 
 // ---------------- MP Settings & Persisted State ----------------
 
-func (s *Service) GetMPSettings(ctx context.Context) MPSettings {
+func (s *Service) getMPSettingsLocked(ctx context.Context) MPSettings {
 	cfg := DefaultMPSettings()
 	if s == nil || s.store == nil {
 		return cfg
 	}
-	var saved MPSettings
+	saved := DefaultMPSettings()
 	if ok, err := s.store.GetMPState(ctx, mpStateKeySettings, &saved); err == nil && ok {
 		return NormalizeMPSettings(saved)
 	}
 	return cfg
+}
+
+func (s *Service) GetMPSettings(ctx context.Context) MPSettings {
+	if s == nil {
+		return DefaultMPSettings()
+	}
+	s.mpStateMu.Lock()
+	defer s.mpStateMu.Unlock()
+	return s.getMPSettingsLocked(ctx)
 }
 
 func (s *Service) SaveMPSettings(ctx context.Context, in MPSettings) (MPSettings, error) {
@@ -66,9 +75,24 @@ func (s *Service) SaveMPSettings(ctx context.Context, in MPSettings) (MPSettings
 			return MPSettings{}, fmt.Errorf("%w: %v", ErrInvalidArgument, err)
 		}
 	}
+	if err := validateCustomDirPath(cfg.CoversInput); err != nil {
+		return MPSettings{}, fmt.Errorf("%w: %v", ErrInvalidArgument, err)
+	}
+	if err := validateCustomDirPath(cfg.CoversOutput); err != nil {
+		return MPSettings{}, fmt.Errorf("%w: %v", ErrInvalidArgument, err)
+	}
+	if err := validateCustomFontPath(cfg.ZhFontCustom); err != nil {
+		return MPSettings{}, fmt.Errorf("%w: %v", ErrInvalidArgument, err)
+	}
+	if err := validateCustomFontPath(cfg.EnFontCustom); err != nil {
+		return MPSettings{}, fmt.Errorf("%w: %v", ErrInvalidArgument, err)
+	}
 	triggerNow := cfg.UpdateNow
 	cfg.UpdateNow = false
-	if err := s.store.SaveMPState(ctx, mpStateKeySettings, cfg); err != nil {
+	s.mpStateMu.Lock()
+	err := s.store.SaveMPState(ctx, mpStateKeySettings, cfg)
+	s.mpStateMu.Unlock()
+	if err != nil {
 		return MPSettings{}, err
 	}
 	s.reloadScheduler()
@@ -140,8 +164,15 @@ func (s *Service) SelectStyle(ctx context.Context, index int, libraryID string) 
 	if index < 1 || index > 8 {
 		return MPSettings{}, fmt.Errorf("%w: style index must be 1..8", ErrInvalidArgument)
 	}
-	cfg := s.GetMPSettings(ctx)
 	libID := strings.TrimSpace(libraryID)
+	if libID != "" {
+		if _, err := validateSafeID(libID); err != nil {
+			return MPSettings{}, err
+		}
+	}
+	s.mpStateMu.Lock()
+	defer s.mpStateMu.Unlock()
+	cfg := s.getMPSettingsLocked(ctx)
 	if libID == "" {
 		cfg.CoverStyleBase = fmt.Sprintf("static_%d", index)
 		cfg.CoverStyle = fmt.Sprintf("%s_%d", cfg.CoverStyleVariant, index)
@@ -149,9 +180,6 @@ func (s *Service) SelectStyle(ctx context.Context, index int, libraryID string) 
 			return MPSettings{}, err
 		}
 		return cfg, nil
-	}
-	if _, err := validateSafeID(libID); err != nil {
-		return MPSettings{}, err
 	}
 	styles := s.getLibraryStyles(ctx)
 	variant := cfg.CoverStyleVariant
@@ -170,8 +198,15 @@ func (s *Service) SetVariant(ctx context.Context, variant string, libraryID stri
 	if v != "animated" && v != "static" {
 		return MPSettings{}, fmt.Errorf("%w: variant must be animated or static", ErrInvalidArgument)
 	}
-	cfg := s.GetMPSettings(ctx)
 	libID := strings.TrimSpace(libraryID)
+	if libID != "" {
+		if _, err := validateSafeID(libID); err != nil {
+			return MPSettings{}, err
+		}
+	}
+	s.mpStateMu.Lock()
+	defer s.mpStateMu.Unlock()
+	cfg := s.getMPSettingsLocked(ctx)
 	if libID == "" {
 		cfg.CoverStyleVariant = v
 		cfg.CoverStyle = fmt.Sprintf("%s_%d", v, cfg.StyleIndex())
@@ -179,9 +214,6 @@ func (s *Service) SetVariant(ctx context.Context, variant string, libraryID stri
 			return MPSettings{}, err
 		}
 		return cfg, nil
-	}
-	if _, err := validateSafeID(libID); err != nil {
-		return MPSettings{}, err
 	}
 	styles := s.getLibraryStyles(ctx)
 	idx := cfg.StyleIndex()
@@ -200,9 +232,19 @@ func (s *Service) ClearLibraryStyle(ctx context.Context, libraryID string) error
 	if err != nil {
 		return err
 	}
+	s.mpStateMu.Lock()
+	defer s.mpStateMu.Unlock()
 	styles := s.getLibraryStyles(ctx)
 	delete(styles, libID)
 	return s.saveLibraryStyles(ctx, styles)
+}
+
+func (s *Service) updateLibraryStatus(libID string, st LibraryRunStatus) {
+	s.mpStateMu.Lock()
+	statuses := s.getLibraryStatuses(context.Background())
+	statuses[libID] = st
+	_ = s.saveLibraryStatuses(context.Background(), statuses)
+	s.mpStateMu.Unlock()
 }
 
 // ---------------- MP Generation Task & Stop ----------------
@@ -254,6 +296,7 @@ func (s *Service) StartMPGenerateNow(ctx context.Context, libraryID string, from
 		s.mpTaskMu.Unlock()
 		return snap, nil
 	}
+	s.mpTaskMu.Unlock()
 
 	cfg := s.GetMPSettings(ctx)
 	libs, _ := s.ListLibraries(ctx)
@@ -278,8 +321,20 @@ func (s *Service) StartMPGenerateNow(ctx context.Context, libraryID string, from
 		}
 	}
 	if len(targets) == 0 {
-		s.mpTaskMu.Unlock()
 		return nil, fmt.Errorf("%w: 没有可生成的媒体库", ErrInvalidArgument)
+	}
+
+	s.mpTaskMu.Lock()
+	if s.mpTaskRunning {
+		snap := map[string]any{
+			"running": true,
+			"total":   s.mpTaskTotal,
+			"done":    s.mpTaskDone,
+			"current": s.mpTaskCurrent,
+			"job_id":  s.mpTaskJobID,
+		}
+		s.mpTaskMu.Unlock()
+		return snap, nil
 	}
 
 	jobID := uuid.NewString()
@@ -290,6 +345,13 @@ func (s *Service) StartMPGenerateNow(ctx context.Context, libraryID string, from
 	s.mpTaskCurrent = targets[0].Name
 	s.mpTaskJobID = jobID
 	s.mpTaskCancel = cancel
+	snap := map[string]any{
+		"running": s.mpTaskRunning,
+		"total":   s.mpTaskTotal,
+		"done":    s.mpTaskDone,
+		"current": s.mpTaskCurrent,
+		"job_id":  s.mpTaskJobID,
+	}
 	s.mpTaskMu.Unlock()
 
 	s.jobsWG.Add(1)
@@ -306,7 +368,7 @@ func (s *Service) StartMPGenerateNow(ctx context.Context, libraryID string, from
 		s.runMPGenerateTask(taskCtx, jobID, cfg, targets, fromCron)
 	}()
 
-	return s.mpTaskSnapshot(), nil
+	return snap, nil
 }
 
 func (s *Service) StopMPTask() map[string]any {
@@ -320,19 +382,21 @@ func (s *Service) StopMPTask() map[string]any {
 }
 
 func (s *Service) runMPGenerateTask(ctx context.Context, jobID string, cfg MPSettings, targets []MediaLibrary, fromCron bool) {
+	s.mpStateMu.Lock()
 	libStyles := s.getLibraryStyles(ctx)
-	statuses := s.getLibraryStatuses(ctx)
-	lastRun := s.getLastRun(ctx)
-	titles, _ := ParseTitleConfig(cfg.TitleConfig)
-
 	effectiveCfg := cfg
+	rotateIdx := 0
 	if fromCron && cfg.RotateStyle {
-		nextIdx := (cfg.StyleIndex() % 8) + 1
+		latestCfg := s.getMPSettingsLocked(context.Background())
+		nextIdx := (latestCfg.StyleIndex() % 8) + 1
+		effectiveCfg = latestCfg
 		effectiveCfg.CoverStyleBase = fmt.Sprintf("static_%d", nextIdx)
 		effectiveCfg.CoverStyle = fmt.Sprintf("%s_%d", effectiveCfg.CoverStyleVariant, nextIdx)
 		_ = s.store.SaveMPState(context.Background(), mpStateKeySettings, effectiveCfg)
-		lastRun.RotateIndex = nextIdx
+		rotateIdx = nextIdx
 	}
+	s.mpStateMu.Unlock()
+	titles, _ := ParseTitleConfig(effectiveCfg.TitleConfig)
 
 	okCount := 0
 	failCount := 0
@@ -375,13 +439,12 @@ func (s *Service) runMPGenerateTask(ctx context.Context, jobID string, cfg MPSet
 				break
 			}
 			failCount++
-			statuses[lib.ID] = LibraryRunStatus{
+			s.updateLibraryStatus(lib.ID, LibraryRunStatus{
 				OK:      false,
 				Time:    nowDisplay,
 				Style:   StyleLabel(styleIdx, variant),
 				Message: err.Error(),
-			}
-			_ = s.saveLibraryStatuses(context.Background(), statuses)
+			})
 			continue
 		}
 
@@ -413,13 +476,12 @@ func (s *Service) runMPGenerateTask(ctx context.Context, jobID string, cfg MPSet
 					break
 				}
 				failCount++
-				statuses[lib.ID] = LibraryRunStatus{
+				s.updateLibraryStatus(lib.ID, LibraryRunStatus{
 					OK:      false,
 					Time:    nowDisplay,
 					Style:   StyleLabel(styleIdx, variant),
 					Message: uErr.Error(),
-				}
-				_ = s.saveLibraryStatuses(context.Background(), statuses)
+				})
 				continue
 			}
 			applied = true
@@ -432,7 +494,7 @@ func (s *Service) runMPGenerateTask(ctx context.Context, jobID string, cfg MPSet
 				ext = "jpg"
 			}
 			if hFn, wErr := s.store.WriteBlob("history", ext, res.Data); wErr == nil {
-				_, _ = s.store.InsertHistory(context.Background(), HistoryRecord{
+				_, _ = s.store.InsertHistoryPerLibrary(context.Background(), HistoryRecord{
 					ID:            uuid.NewString(),
 					JobID:         jobID,
 					LibraryID:     lib.ID,
@@ -447,8 +509,7 @@ func (s *Service) runMPGenerateTask(ctx context.Context, jobID string, cfg MPSet
 					Applied:       applied,
 					UploadTarget:  uploadTarget,
 					Filename:      hFn,
-				})
-				s.store.PruneHistoryPerLibrary(context.Background(), lib.ID, effectiveCfg.CoversHistoryLimitPerLibrary)
+				}, effectiveCfg.CoversHistoryLimitPerLibrary)
 			}
 			if effectiveCfg.CoversOutput != "" {
 				writeCustomCoverOutput(effectiveCfg.CoversOutput, lib.Name, ext, res.Data, s.nowFn().In(s.schedLoc))
@@ -456,12 +517,11 @@ func (s *Service) runMPGenerateTask(ctx context.Context, jobID string, cfg MPSet
 		}
 
 		okCount++
-		statuses[lib.ID] = LibraryRunStatus{
+		s.updateLibraryStatus(lib.ID, LibraryRunStatus{
 			OK:    true,
 			Time:  nowDisplay,
 			Style: StyleLabel(styleIdx, variant),
-		}
-		_ = s.saveLibraryStatuses(context.Background(), statuses)
+		})
 
 		s.mpTaskMu.Lock()
 		s.mpTaskDone = i + 1
@@ -469,15 +529,23 @@ func (s *Service) runMPGenerateTask(ctx context.Context, jobID string, cfg MPSet
 	}
 
 	nowDisplay := s.nowFn().In(s.schedLoc).Format("01-02 15:04")
-	lastRun.Time = nowDisplay
+	var resultMsg string
 	if cancelled {
-		lastRun.Result = fmt.Sprintf("已停止：已完成 %d 个，失败 %d 个", okCount, failCount)
+		resultMsg = fmt.Sprintf("已停止：已完成 %d 个，失败 %d 个", okCount, failCount)
 	} else if failCount == 0 {
-		lastRun.Result = fmt.Sprintf("上次结果：成功生成 %d 个媒体库封面", okCount)
+		resultMsg = fmt.Sprintf("上次结果：成功生成 %d 个媒体库封面", okCount)
 	} else {
-		lastRun.Result = fmt.Sprintf("上次结果：成功 %d 个，失败 %d 个", okCount, failCount)
+		resultMsg = fmt.Sprintf("上次结果：成功 %d 个，失败 %d 个", okCount, failCount)
 	}
+	s.mpStateMu.Lock()
+	lastRun := s.getLastRun(context.Background())
+	if rotateIdx > 0 {
+		lastRun.RotateIndex = rotateIdx
+	}
+	lastRun.Time = nowDisplay
+	lastRun.Result = resultMsg
 	_ = s.saveLastRun(context.Background(), lastRun)
+	s.mpStateMu.Unlock()
 }
 
 // ---------------- Local Library Preview (All 8 Styles) ----------------
@@ -567,7 +635,14 @@ func (s *Service) GenerateLocalPreview(ctx context.Context, libraryID string) (*
 				}
 				full, pErr := s.store.LocalPreviewPath(fmt.Sprintf("style_%d_%s.%s", spec.Index, variant, ext))
 				if pErr == nil {
-					_ = os.WriteFile(full, res.Data, 0o640)
+					if wErr := writeFileAtomic(full, res.Data, 0o640); wErr != nil {
+						errMu.Lock()
+						if firstErr == nil {
+							firstErr = wErr
+						}
+						errMu.Unlock()
+						return
+					}
 				}
 			}
 		}()
@@ -808,10 +883,12 @@ func (s *Service) CleanFonts(ctx context.Context) (map[string]any, error) {
 // ---------------- MP Page State (1:1 ui.py build_page ctx) ----------------
 
 func (s *Service) GetPageState(ctx context.Context) map[string]any {
-	cfg := s.GetMPSettings(ctx)
+	s.mpStateMu.Lock()
+	cfg := s.getMPSettingsLocked(ctx)
 	libStyles := s.getLibraryStyles(ctx)
 	libStatuses := s.getLibraryStatuses(ctx)
 	lastRun := s.getLastRun(ctx)
+	s.mpStateMu.Unlock()
 	localPreview := s.getLocalPreview(ctx)
 	libs, libErr := s.ListLibraries(ctx)
 	gatewayReady := s.gateway != nil && s.gateway.Configured()
@@ -1000,15 +1077,53 @@ func (s *Service) GetPageState(ctx context.Context) map[string]any {
 
 // ---------------- Safe Local Folder & File Helpers ----------------
 
+func writeFileAtomic(dst string, data []byte, perm os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpName, perm); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, dst); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
 func loadCustomFolderPosters(baseDir, libraryName string, limit int) [][]byte {
 	base := strings.TrimSpace(baseDir)
 	name := strings.TrimSpace(libraryName)
 	if base == "" || name == "" || strings.Contains(name, "..") || strings.ContainsAny(name, "/\\\x00") {
 		return nil
 	}
+	if err := validateCustomDirPath(base); err != nil {
+		return nil
+	}
 	cleanBase := filepath.Clean(base)
+	if fi, err := os.Lstat(cleanBase); err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return nil
+	}
 	subDir := filepath.Clean(filepath.Join(cleanBase, name))
 	if !strings.HasPrefix(subDir, cleanBase+string(os.PathSeparator)) {
+		return nil
+	}
+	if fi, err := os.Lstat(subDir); err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
 		return nil
 	}
 	entries, err := os.ReadDir(subDir)
@@ -1017,7 +1132,7 @@ func loadCustomFolderPosters(baseDir, libraryName string, limit int) [][]byte {
 	}
 	var paths []string
 	for _, e := range entries {
-		if e.IsDir() {
+		if e.IsDir() || e.Type()&os.ModeSymlink != 0 {
 			continue
 		}
 		ext := strings.ToLower(filepath.Ext(e.Name()))
@@ -1035,6 +1150,9 @@ func loadCustomFolderPosters(baseDir, libraryName string, limit int) [][]byte {
 		if len(out) >= limit {
 			break
 		}
+		if fi, err := os.Lstat(p); err != nil || fi.Mode()&os.ModeSymlink != 0 || fi.IsDir() {
+			continue
+		}
 		if raw, err := readFileBounded(p, MaxAssetUploadBytes); err == nil && len(raw) > 0 {
 			out = append(out, raw)
 		}
@@ -1047,8 +1165,19 @@ func writeCustomCoverOutput(baseDir, libraryName, ext string, data []byte, now t
 	if base == "" || len(data) == 0 {
 		return
 	}
+	if err := validateCustomDirPath(base); err != nil {
+		return
+	}
 	cleanBase := filepath.Clean(base)
+	if fi, err := os.Lstat(cleanBase); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+			return
+		}
+	}
 	if err := os.MkdirAll(cleanBase, 0o755); err != nil {
+		return
+	}
+	if fi, err := os.Lstat(cleanBase); err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
 		return
 	}
 	safeLib := sanitizeHeaderFilename(libraryName, "library")
@@ -1057,17 +1186,30 @@ func writeCustomCoverOutput(baseDir, libraryName, ext string, data []byte, now t
 	if !strings.HasPrefix(full, cleanBase+string(os.PathSeparator)) {
 		return
 	}
+	if fi, err := os.Lstat(full); err == nil && (fi.Mode()&os.ModeSymlink != 0 || fi.IsDir()) {
+		return
+	}
 	_ = os.WriteFile(full, data, 0o640)
 }
 
 func cleanCustomOutputDir(baseDir string) {
-	cleanBase := filepath.Clean(baseDir)
+	base := strings.TrimSpace(baseDir)
+	if base == "" {
+		return
+	}
+	if err := validateCustomDirPath(base); err != nil {
+		return
+	}
+	cleanBase := filepath.Clean(base)
+	if fi, err := os.Lstat(cleanBase); err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return
+	}
 	entries, err := os.ReadDir(cleanBase)
 	if err != nil {
 		return
 	}
 	for _, e := range entries {
-		if e.IsDir() {
+		if e.IsDir() || e.Type()&os.ModeSymlink != 0 {
 			continue
 		}
 		// Only remove files generated by this plugin (mcg_* prefix).
@@ -1076,6 +1218,9 @@ func cleanCustomOutputDir(baseDir string) {
 		}
 		full := filepath.Clean(filepath.Join(cleanBase, e.Name()))
 		if strings.HasPrefix(full, cleanBase+string(os.PathSeparator)) {
+			if fi, err := os.Lstat(full); err != nil || fi.Mode()&os.ModeSymlink != 0 || fi.IsDir() {
+				continue
+			}
 			_ = os.Remove(full)
 		}
 	}

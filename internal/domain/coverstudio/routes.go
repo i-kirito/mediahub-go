@@ -3,6 +3,7 @@ package coverstudio
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -527,7 +528,7 @@ func (s *Service) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handlePutSettings(w http.ResponseWriter, r *http.Request) {
-	var in MPSettings
+	in := s.GetMPSettings(r.Context())
 	if err := decodeJSON(w, r, &in, maxJSONBodyBytes); err != nil {
 		writeErr(w, err)
 		return
@@ -599,7 +600,10 @@ func (s *Service) handleGenerateNow(w http.ResponseWriter, r *http.Request) {
 		LibraryID string `json:"library_id"`
 	}
 	if r.Body != nil && r.ContentLength != 0 {
-		_ = decodeJSON(w, r, &req, maxJSONBodyBytes)
+		if err := decodeJSON(w, r, &req, maxJSONBodyBytes); err != nil && !errors.Is(err, io.EOF) {
+			writeErr(w, err)
+			return
+		}
 	}
 	task, err := s.StartMPGenerateNow(r.Context(), req.LibraryID, false)
 	if err != nil {
@@ -882,6 +886,9 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any, maxBytes int64)
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
 			return ErrPayloadTooLarge
+		}
+		if errors.Is(err, io.EOF) {
+			return fmt.Errorf("%w: %w", ErrInvalidArgument, io.EOF)
 		}
 		return ErrInvalidArgument
 	}

@@ -350,3 +350,257 @@ test('cover-studio.js registers with PluginPanelLoader, escapes XSS, sends CSRF,
   assert.ok(putCall, 'expected PUT /settings');
   assert.equal(putCall.opts.headers['X-CSRF-Token'], 'test_csrf_token_v5');
 });
+
+test('cover_studio.html initial static Hero buttons include data-mcg-action attributes', () => {
+  const html = fs.readFileSync(HTML_PATH, 'utf8');
+  assert.match(html, /id="mcg-generate-all-btn"[^>]*data-mcg-action="generate-all"/);
+  assert.match(html, /id="mcg-refresh-btn"[^>]*data-mcg-action="refresh"/);
+});
+
+test('form view preserves unsaved edits during polling and typography presets, and generate-preview restores disabled button on error', async () => {
+  const js = fs.readFileSync(JS_PATH, 'utf8');
+  const elements = {};
+  const makeEl = (id, extra = {}) => {
+    const classes = new Set();
+    const listeners = new Map();
+    const attrs = new Map();
+    const el = {
+      id,
+      value: '',
+      checked: false,
+      disabled: false,
+      tagName: 'DIV',
+      src: '',
+      innerHTML: '',
+      textContent: '',
+      title: '',
+      style: {},
+      dataset: {},
+      scrollTop: 0,
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        contains(c) { return classes.has(c); },
+        toggle(c, force) {
+          if (force === undefined) classes.has(c) ? classes.delete(c) : classes.add(c);
+          else if (force) classes.add(c);
+          else classes.delete(c);
+        },
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      addEventListener(ev, fn) {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push(fn);
+      },
+      async trigger(ev, eventObj) {
+        for (const fn of (listeners.get(ev) || [])) {
+          await fn(eventObj);
+        }
+      },
+      querySelectorAll: () => [],
+      querySelector: () => null,
+      closest: () => null,
+      ...extra,
+    };
+    elements[id] = el;
+    return el;
+  };
+
+  const modal = makeEl('cover-studio-modal');
+  modal.classList.add('hidden');
+  for (const id of [
+    'mcg-scroll-body', 'mcg-page-view', 'mcg-form-view', 'mcg-settings-fab', 'mcg-modal-crumb',
+    'mcg-toast', 'mcg-toast-text', 'mcg-toast-close', 'mcg-close-btn',
+    'mcg-hero-art', 'mcg-hero-actions', 'mcg-stat-status', 'mcg-stat-style', 'mcg-stat-libs', 'mcg-stat-lastrun',
+    'mcg-progress', 'mcg-progress-bar', 'mcg-progress-note',
+    'mcg-panel-style', 'mcg-warnings', 'mcg-warnings-text', 'mcg-style-heading-note',
+    'mcg-targets', 'mcg-target-bar', 'mcg-local-bar', 'mcg-style-gallery',
+    'mcg-libs-container', 'mcg-history-container', 'mcg-history-heading-note',
+    'mcg-checks-list', 'mcg-cache-images-chip', 'mcg-cache-fonts-chip',
+    'mcg-clean-images-actions', 'mcg-clean-fonts-actions',
+    'mcg-back-to-page-btn', 'mcg-footer-back-btn', 'mcg-save-settings-btn', 'mcg-footer-save-btn',
+    'mcg-f-enabled', 'mcg-f-transfer-monitor', 'mcg-f-notify', 'mcg-f-update-now',
+    'mcg-f-delay', 'mcg-f-cron', 'mcg-f-rotate-style', 'mcg-f-sort-by',
+    'mcg-f-servers', 'mcg-f-include-libraries', 'mcg-form-style-picker',
+    'mcg-f-resolution', 'mcg-f-bg-color-mode', 'mcg-f-color-ratio', 'mcg-f-custom-bg-color',
+    'mcg-f-custom-bg-color-native', 'mcg-custom-color-row', 'mcg-f-title-config',
+    'mcg-title-from-libs-btn', 'mcg-title-example-btn', 'mcg-typography-picker',
+    'mcg-f-zh-font-preset', 'mcg-f-en-font-preset', 'mcg-f-zh-font-custom', 'mcg-f-en-font-custom',
+    'mcg-f-title-scale', 'mcg-f-zh-font-size', 'mcg-f-en-font-size',
+    'mcg-f-zh-letter-spacing', 'mcg-f-en-letter-spacing', 'mcg-f-title-spacing',
+    'mcg-f-en-line-spacing', 'mcg-f-zh-font-offset', 'mcg-f-blur-size',
+    'mcg-f-anim-res', 'mcg-f-anim-colors', 'mcg-f-anim-count', 'mcg-f-anim-duration', 'mcg-f-anim-fps',
+    'mcg-f-covers-input', 'mcg-f-save-recent', 'mcg-f-history-limit', 'mcg-f-page-history-limit', 'mcg-f-covers-output',
+  ]) {
+    makeEl(id);
+  }
+
+  const mockSettings = {
+    enabled: true,
+    update_now: false,
+    transfer_monitor: true,
+    notify: false,
+    cron: '',
+    rotate_style: false,
+    delay: 60,
+    selected_servers: ['fbz'],
+    include_libraries: ['lib-1'],
+    sort_by: 'Random',
+    title_config: '初始配置:\n  - 电影\n',
+    cover_style: 'animated_1',
+    cover_style_base: 'static_1',
+    cover_style_variant: 'animated',
+    zh_font_preset: 'glowbold',
+    en_font_preset: 'intersemi',
+    zh_font_custom: '',
+    en_font_custom: '',
+    zh_font_size: 210,
+    en_font_size: 62,
+    zh_font_offset: -8,
+    title_spacing: 28,
+    en_line_spacing: 14,
+    zh_letter_spacing: 5,
+    en_letter_spacing: 3,
+    blur_size: 50,
+    color_ratio: 0.8,
+    title_scale: 1.3,
+    use_primary: 'auto',
+    resolution: '720p',
+    bg_color_mode: 'auto',
+    custom_bg_color: '',
+    animation_duration: 12,
+    animation_fps: 15,
+    animation_resolution: '400x225',
+    animation_reduce_colors: 'medium',
+    animation_image_count: 6,
+    save_recent_covers: true,
+    covers_history_limit_per_library: 10,
+    covers_page_history_limit: 50,
+    covers_input: '',
+    covers_output: '',
+  };
+
+  const mockPageState = {
+    enabled: true,
+    style_index: 1,
+    style_variant: 'animated',
+    style_label: '序幕 · 动态',
+    hero_image: '/api/plugins/cover_studio/fbz-previews/fbz_prologue?variant=static',
+    warnings: [],
+    task: { running: false, total: 0, done: 0, current: '' },
+    last_run_text: '',
+    last_result: '',
+    library_active: 1,
+    libraries: [{ id: 'lib-1', key: 'lib-1', name: '电影', server: 'FBZ', active: true, own_style: false, thumb: '/api/plugins/cover_studio/libraries/lib-1/thumb' }],
+    styles: [{ index: 1, id: 'fbz_prologue', name: '序幕', desc: '满屏竖幅画廊', motion: '画幅舒展换位', preview_static: '/s', preview_animated: '/a' }],
+    local_preview: null,
+    history: [],
+    history_total: 0,
+    history_limit: 10,
+    checks: [],
+    cache_images: '0 B',
+    cache_fonts: '0 B',
+    title_from_libraries: '',
+    title_example: '',
+    typography_presets: [
+      { key: 'auto', name: '跟随风格', desc: '跟随风格', recommended: true, zh_font_preset: 'auto', en_font_preset: 'auto' },
+      { key: 'cinema', name: '影院', desc: '思源宋体', zh_font_preset: 'serifblack', en_font_preset: 'dmserif' },
+    ],
+    font_items: [
+      { title: '跟随风格', value: 'auto', cjk: true },
+      { title: '思源宋体 Black', value: 'serifblack', cjk: true },
+      { title: 'DM Serif Display（仅英文）', value: 'dmserif', cjk: false },
+    ],
+    server_items: [{ title: 'FBZ 媒体服务器', value: 'fbz' }],
+    settings: mockSettings,
+  };
+
+  let registeredLifecycle = null;
+  const ctx = {
+    console,
+    setTimeout: () => 0,
+    clearTimeout() {},
+    PluginPanelLoader: {
+      register(_id, lifecycle) {
+        registeredLifecycle = lifecycle;
+      },
+    },
+    document: {
+      cookie: 'csrftoken=test_csrf_token_v5',
+      body: { classList: { add() {}, remove() {} } },
+      getElementById: id => elements[id] || null,
+      querySelector: sel => sel === 'meta[name="csrf-token"]' ? { content: 'test_csrf_token_v5' } : null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    async fetch(url, opts = {}) {
+      if (url.endsWith('/generate-preview')) {
+        return { ok: false, status: 500, async json() { return { status: 'error', message: 'boom' }; } };
+      }
+      if (url.endsWith('/page-state')) {
+        return { ok: true, status: 200, async json() { return { status: 'success', success: true, data: mockPageState }; } };
+      }
+      if (url.endsWith('/settings') && (!opts.method || opts.method === 'GET')) {
+        return { ok: true, status: 200, async json() { return { status: 'success', success: true, data: mockSettings }; } };
+      }
+      return { ok: true, status: 200, async json() { return { status: 'success', success: true, data: mockPageState }; } };
+    },
+  };
+  ctx.window = ctx;
+
+  vm.runInNewContext(js, ctx);
+  await registeredLifecycle.open();
+
+  // Switch to form view and enter unsaved title_config edits.
+  ctx.window.CoverStudioPanel.setView('form');
+  await new Promise(r => setTimeout(r, 10));
+  const unsavedYaml = '未保存媒体库:\n  - 主标题\n  - SUBTITLE\n';
+  elements['mcg-f-title-config'].value = unsavedYaml;
+
+  // (a) Background polling refreshPageState(false) in form view must NOT overwrite unsaved DOM edits.
+  await ctx.window.CoverStudioPanel.refreshPageState(false);
+  assert.equal(elements['mcg-f-title-config'].value, unsavedYaml);
+
+  // (b) Clicking typography preset 'cinema' preserves unsaved title_config and updates font presets.
+  const cinemaBtn = { dataset: { mcgTypoPreset: 'cinema' } };
+  await modal.trigger('click', {
+    target: {
+      closest: sel => (sel === '[data-mcg-typo-preset]' ? cinemaBtn : null),
+    },
+  });
+  assert.equal(elements['mcg-f-title-config'].value, unsavedYaml);
+  assert.equal(elements['mcg-f-zh-font-preset'].value, 'serifblack');
+  assert.equal(elements['mcg-f-en-font-preset'].value, 'dmserif');
+  assert.deepEqual(Array.from(ctx.window.CoverStudioPanel.state.form.selected_servers), ['fbz']);
+  assert.deepEqual(Array.from(ctx.window.CoverStudioPanel.state.form.include_libraries), ['lib-1']);
+
+  // Clicking typography preset 'auto' preserves unsaved title_config AND resets numeric override fields.
+  const autoBtn = { dataset: { mcgTypoPreset: 'auto' } };
+  await modal.trigger('click', {
+    target: {
+      closest: sel => (sel === '[data-mcg-typo-preset]' ? autoBtn : null),
+    },
+  });
+  assert.equal(elements['mcg-f-title-config'].value, unsavedYaml);
+  assert.equal(elements['mcg-f-zh-font-preset'].value, 'auto');
+  assert.equal(elements['mcg-f-en-font-preset'].value, 'auto');
+  assert.equal(elements['mcg-f-title-scale'].value, '1');
+  assert.equal(elements['mcg-f-zh-font-size'].value, '');
+  assert.equal(elements['mcg-f-en-font-size'].value, '');
+  assert.equal(elements['mcg-f-zh-font-offset'].value, '');
+  assert.equal(elements['mcg-f-title-spacing'].value, '');
+  assert.equal(elements['mcg-f-en-line-spacing'].value, '');
+  assert.equal(elements['mcg-f-zh-letter-spacing'].value, '');
+  assert.equal(elements['mcg-f-en-letter-spacing'].value, '');
+
+  // (d) generate-preview restores actBtn.disabled = false when the request fails.
+  const previewBtn = { disabled: false, dataset: { mcgAction: 'generate-preview', mcgLib: 'lib-1' } };
+  await modal.trigger('click', {
+    target: {
+      closest: sel => (sel === '[data-mcg-action]' ? previewBtn : null),
+    },
+  });
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(previewBtn.disabled, false);
+});

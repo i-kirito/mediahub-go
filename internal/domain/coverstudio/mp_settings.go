@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image/color"
 	"math"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -532,4 +533,87 @@ func ParseMPColor(raw string) (color.NRGBA, bool) {
 		return col, true
 	}
 	return color.NRGBA{}, false
+}
+
+var blockedCustomDirRoots = []string{
+	"/", "/etc", "/proc", "/sys", "/dev", "/bin", "/sbin",
+	"/usr", "/lib", "/lib64", "/boot", "/root", "/run", "/app",
+}
+
+var blockedCustomFontRoots = []string{
+	"/etc", "/proc", "/sys", "/dev", "/root", "/app",
+}
+
+func hasDotDotPathSegment(raw string) bool {
+	for _, seg := range strings.FieldsFunc(raw, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func isUnderBlockedRoot(clean string, blocked []string) bool {
+	for _, root := range blocked {
+		if root == "/" {
+			if clean == "/" {
+				return true
+			}
+			continue
+		}
+		if clean == root || strings.HasPrefix(clean, root+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+func validateCustomDirPath(raw string) error {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return nil
+	}
+	if strings.ContainsRune(p, 0) {
+		return fmt.Errorf("目录路径包含非法空字节")
+	}
+	if hasDotDotPathSegment(p) {
+		return fmt.Errorf("目录路径不能包含 .. 路径段")
+	}
+	if !filepath.IsAbs(p) {
+		return fmt.Errorf("目录路径必须是绝对路径")
+	}
+	clean := filepath.Clean(p)
+	if isUnderBlockedRoot(clean, blockedCustomDirRoots) {
+		return fmt.Errorf("目录路径不允许指向系统或应用根目录: %s", clean)
+	}
+	return nil
+}
+
+func validateCustomFontPath(raw string) error {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return nil
+	}
+	lower := strings.ToLower(p)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		return nil
+	}
+	if strings.ContainsRune(p, 0) {
+		return fmt.Errorf("字体路径包含非法空字节")
+	}
+	if hasDotDotPathSegment(p) {
+		return fmt.Errorf("字体路径不能包含 .. 路径段")
+	}
+	if !filepath.IsAbs(p) {
+		return fmt.Errorf("本地字体路径必须是绝对路径")
+	}
+	clean := filepath.Clean(p)
+	ext := strings.ToLower(filepath.Ext(clean))
+	if ext != ".ttf" && ext != ".otf" && ext != ".ttc" && ext != ".otc" {
+		return fmt.Errorf("仅支持 .ttf/.otf/.ttc/.otc 字体文件")
+	}
+	if isUnderBlockedRoot(clean, blockedCustomFontRoots) {
+		return fmt.Errorf("字体路径不允许位于敏感系统或应用目录: %s", clean)
+	}
+	return nil
 }

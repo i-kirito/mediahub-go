@@ -1112,7 +1112,10 @@ func newFBZFrameCache(spec FBZStyleSpec, d DesignSchema, w, h int, posters []*im
 	} else if d.Background.Blur > 0 {
 		blurSetting = float64(d.Background.Blur)
 	}
-	blurRad := max(int(math.Round(math.Max(2.0, blurSetting*0.9*s))), 2)
+	blurRad := 0
+	if blurSetting > 0 {
+		blurRad = max(int(math.Round(blurSetting*0.9*s)), 1)
+	}
 	bgBright := clampFloat(d.Background.Brightness, 0.25, 1.8)
 
 	switch spec.ID {
@@ -1715,6 +1718,9 @@ func (c *fbzFrameCache) prepareTrailerLayers(
 	marginX := float64(w) * 0.05
 	_, subSize, _, _, _, _, subTrackRatio := mpAppliedTypeSpec("fbz_trailer", d, s)
 	subFont := resolveMPSubFont("fbz_trailer", d)
+	if customKey := fm.RegisterLocalFontPath(d.EnFontCustom); customKey != "" {
+		subFont = customKey
+	}
 	subTrackPx := subTrackRatio * subSize
 
 	// Top-left slanted mint ribbon.

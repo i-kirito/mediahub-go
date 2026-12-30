@@ -123,9 +123,6 @@
             state.form = JSON.parse(JSON.stringify(data.settings));
         }
         renderPage();
-        if (state.view === 'form') {
-            renderFormView();
-        }
         schedulePollIfRunning();
         return data;
     }
@@ -732,10 +729,10 @@
     }
 
     function applyTypographyPreset(key) {
-        const f = state.form;
         const presets = (state.pageState && state.pageState.typography_presets) || [];
         const p = presets.find(x => x.key === key);
-        if (!f || !p) return;
+        if (!state.form || !p) return;
+        const f = collectFormFromDOM();
         f.zh_font_preset = p.zh_font_preset;
         f.en_font_preset = p.en_font_preset;
         f.zh_font_custom = '';
@@ -779,17 +776,23 @@
         f.rotate_style = Boolean($('mcg-f-rotate-style') && $('mcg-f-rotate-style').checked);
         f.sort_by = ($('mcg-f-sort-by') && $('mcg-f-sort-by').value) || 'Random';
 
-        const servers = [];
-        document.querySelectorAll('#mcg-f-servers input[data-mcg-server-opt]:checked').forEach(el => {
-            servers.push(el.dataset.mcgServerOpt);
-        });
-        f.selected_servers = servers;
+        const serverInputs = document.querySelectorAll('#mcg-f-servers input[data-mcg-server-opt]');
+        if (serverInputs.length > 0) {
+            const servers = [];
+            serverInputs.forEach(el => {
+                if (el.checked) servers.push(el.dataset.mcgServerOpt);
+            });
+            f.selected_servers = servers;
+        }
 
-        const includes = [];
-        document.querySelectorAll('#mcg-f-include-libraries input[data-mcg-include-lib]:checked').forEach(el => {
-            includes.push(el.dataset.mcgIncludeLib);
-        });
-        f.include_libraries = includes;
+        const includeInputs = document.querySelectorAll('#mcg-f-include-libraries input[data-mcg-include-lib]');
+        if (includeInputs.length > 0) {
+            const includes = [];
+            includeInputs.forEach(el => {
+                if (el.checked) includes.push(el.dataset.mcgIncludeLib);
+            });
+            f.include_libraries = includes;
+        }
 
         const variant = f.cover_style_variant === 'static' ? 'static' : 'animated';
         const base = f.cover_style_base || 'static_1';
@@ -921,6 +924,7 @@
         // Settings form variant toggle
         const formVarBtn = target.closest('[data-mcg-form-variant]');
         if (formVarBtn && state.form) {
+            collectFormFromDOM();
             state.form.cover_style_variant = formVarBtn.dataset.mcgFormVariant;
             renderFormView();
             return;
@@ -937,6 +941,7 @@
         // Settings form use_primary toggle
         const upBtn = target.closest('[data-mcg-use-primary]');
         if (upBtn && state.form) {
+            collectFormFromDOM();
             const v = upBtn.dataset.mcgUsePrimary;
             state.form.use_primary = v === 'true' ? true : (v === 'false' ? false : 'auto');
             renderFormView();
@@ -990,11 +995,15 @@
             } else if (action === 'generate-preview') {
                 const libId = actBtn.dataset.mcgLib || '';
                 actBtn.disabled = true;
-                showToast('正在用媒体库图片生成 8 款预览…');
-                const res = await apiFetch('/generate-preview', { method: 'POST', body: JSON.stringify({ library_id: libId }) });
-                if (res && res.state) state.pageState = res.state;
-                renderPage();
-                showToast('媒体库本地预览已生成');
+                try {
+                    showToast('正在用媒体库图片生成 8 款预览…');
+                    const res = await apiFetch('/generate-preview', { method: 'POST', body: JSON.stringify({ library_id: libId }) });
+                    if (res && res.state) state.pageState = res.state;
+                    renderPage();
+                    showToast('媒体库本地预览已生成');
+                } finally {
+                    actBtn.disabled = false;
+                }
             } else if (action === 'clear-preview') {
                 const data = await apiFetch('/clear-preview', { method: 'POST', body: JSON.stringify({}) });
                 state.pageState = data;

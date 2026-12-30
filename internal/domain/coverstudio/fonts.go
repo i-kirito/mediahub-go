@@ -640,6 +640,8 @@ func (fm *FontManager) RemoveUserFontByFilename(id, filename string) {
 	fm.mu.Unlock()
 }
 
+const maxLocalRegisteredFonts = 32
+
 // RegisterLocalFontPath safely loads a local font file (.ttf/.otf/.ttc) into memory
 // and returns a stable key usable in DrawText/MeasureTextWidth. Returns "" if invalid.
 func (fm *FontManager) RegisterLocalFontPath(rawPath string) string {
@@ -650,20 +652,29 @@ func (fm *FontManager) RegisterLocalFontPath(rawPath string) string {
 	if p == "" || strings.HasPrefix(strings.ToLower(p), "http://") || strings.HasPrefix(strings.ToLower(p), "https://") {
 		return ""
 	}
-	clean := filepath.Clean(p)
-	ext := strings.ToLower(filepath.Ext(clean))
-	if ext != ".ttf" && ext != ".otf" && ext != ".ttc" && ext != ".otc" {
+	if err := validateCustomFontPath(p); err != nil {
 		return ""
 	}
+	clean := filepath.Clean(p)
+	ext := strings.ToLower(filepath.Ext(clean))
 	key := "local:" + clean
 	fm.mu.RLock()
-	_, exists := fm.userFonts[key]
-	fm.mu.RUnlock()
-	if exists {
+	if _, exists := fm.userFonts[key]; exists {
+		fm.mu.RUnlock()
 		return key
 	}
-	fi, err := os.Stat(clean)
-	if err != nil || fi.IsDir() || fi.Size() <= 0 || fi.Size() > MaxFontUploadBytes {
+	localCount := 0
+	for k := range fm.userFonts {
+		if strings.HasPrefix(k, "local:") {
+			localCount++
+		}
+	}
+	fm.mu.RUnlock()
+	if localCount >= maxLocalRegisteredFonts {
+		return ""
+	}
+	fi, err := os.Lstat(clean)
+	if err != nil || fi.Mode()&os.ModeSymlink != 0 || fi.IsDir() || fi.Size() <= 0 || fi.Size() > MaxFontUploadBytes {
 		return ""
 	}
 	raw, err := os.ReadFile(clean)
@@ -675,6 +686,20 @@ func (fm *FontManager) RegisterLocalFontPath(rawPath string) string {
 		return ""
 	}
 	fm.mu.Lock()
+	if _, exists := fm.userFonts[key]; exists {
+		fm.mu.Unlock()
+		return key
+	}
+	localCount = 0
+	for k := range fm.userFonts {
+		if strings.HasPrefix(k, "local:") {
+			localCount++
+		}
+	}
+	if localCount >= maxLocalRegisteredFonts {
+		fm.mu.Unlock()
+		return ""
+	}
 	fm.userFonts[key] = &loadedFont{
 		Record: FontRecord{
 			ID:        key,

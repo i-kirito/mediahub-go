@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -1006,6 +1007,45 @@ func (s *Store) InsertHistory(ctx context.Context, h HistoryRecord) (HistoryReco
 	return h, err
 }
 
+// InsertHistoryPerLibrary inserts a history record without applying the legacy
+// 80-row global cap, pruning per library to keepPerLib and enforcing a high global safety cap.
+func (s *Store) InsertHistoryPerLibrary(ctx context.Context, h HistoryRecord, keepPerLib int) (HistoryRecord, error) {
+	if strings.TrimSpace(h.ID) == "" {
+		h.ID = uuid.NewString()
+	}
+	if h.CreatedAt == "" {
+		h.CreatedAt = s.nowStr()
+	}
+	if s.writer == nil {
+		s.memMu.Lock()
+		s.memHistory[h.ID] = h
+		s.memMu.Unlock()
+		if keepPerLib > 0 {
+			s.PruneHistoryPerLibrary(ctx, h.LibraryID, keepPerLib)
+		}
+		return h, nil
+	}
+	applied := 0
+	if h.Applied {
+		applied = 1
+	}
+	_, err := s.writer.ExecContext(ctx, `
+		INSERT INTO cover_studio_history (
+			id, job_id, library_id, library_name, mode, style_or_layout,
+			format, mime_type, width, height, size_bytes, applied, upload_target, filename, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		h.ID, h.JobID, h.LibraryID, h.LibraryName, h.Mode, h.StyleOrLayout,
+		h.Format, h.MimeType, h.Width, h.Height, h.SizeBytes, applied, h.UploadTarget, h.Filename, h.CreatedAt)
+	if err == nil {
+		if keepPerLib > 0 {
+			s.PruneHistoryPerLibrary(ctx, h.LibraryID, keepPerLib)
+		}
+		safetyCap := max(500, keepPerLib*50)
+		s.pruneHistory(ctx, safetyCap)
+	}
+	return h, err
+}
+
 func (s *Store) GetHistory(ctx context.Context, id string) (*HistoryRecord, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -1039,22 +1079,31 @@ func (s *Store) GetHistory(ctx context.Context, id string) (*HistoryRecord, erro
 }
 
 func (s *Store) ListHistory(ctx context.Context, limit int) ([]HistoryRecord, error) {
-	if limit <= 0 || limit > 200 {
+	if limit <= 0 {
 		limit = 50
+	}
+	if limit > 500 {
+		limit = 500
 	}
 	if s.reader == nil {
 		s.memMu.RLock()
-		defer s.memMu.RUnlock()
 		out := make([]HistoryRecord, 0, len(s.memHistory))
 		for _, h := range s.memHistory {
 			out = append(out, h)
+		}
+		s.memMu.RUnlock()
+		sort.SliceStable(out, func(i, j int) bool {
+			return out[i].CreatedAt > out[j].CreatedAt
+		})
+		if len(out) > limit {
+			out = out[:limit]
 		}
 		return out, nil
 	}
 	rows, err := s.reader.QueryContext(ctx, `
 		SELECT id, job_id, library_id, library_name, mode, style_or_layout,
 		       format, mime_type, width, height, size_bytes, applied, upload_target, filename, created_at
-		FROM cover_studio_history ORDER BY created_at DESC LIMIT ?`, limit)
+		FROM cover_studio_history ORDER BY created_at DESC, rowid DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1077,7 +1126,7 @@ func (s *Store) pruneHistory(ctx context.Context, keep int) {
 	if s.writer == nil || keep <= 0 {
 		return
 	}
-	rows, err := s.reader.QueryContext(ctx, `SELECT id, filename FROM cover_studio_history ORDER BY created_at DESC LIMIT -1 OFFSET ?`, keep)
+	rows, err := s.reader.QueryContext(ctx, `SELECT id, filename FROM cover_studio_history ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?`, keep)
 	if err != nil {
 		return
 	}
@@ -1323,7 +1372,7 @@ func (s *Store) PruneHistoryPerLibrary(ctx context.Context, libraryID string, ke
 		s.memMu.Unlock()
 		return
 	}
-	rows, err := s.reader.QueryContext(ctx, `SELECT id, filename FROM cover_studio_history WHERE library_id = ? ORDER BY created_at DESC LIMIT -1 OFFSET ?`, libID, keep)
+	rows, err := s.reader.QueryContext(ctx, `SELECT id, filename FROM cover_studio_history WHERE library_id = ? ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?`, libID, keep)
 	if err != nil {
 		return
 	}

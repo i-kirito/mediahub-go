@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"image"
 	"image/color"
 	"image/gif"
 	"image/jpeg"
@@ -471,5 +473,240 @@ func TestMPLegacySubXDBFallbackCompatibility(t *testing.T) {
 	}
 	if templates[0].Design.Mode != "fbz" || templates[0].Design.FBZStyle != "fbz_imax" {
 		t.Fatalf("expected legacy SubX template upgraded to (fbz, fbz_imax), got (%q, %q)", templates[0].Design.Mode, templates[0].Design.FBZStyle)
+	}
+}
+
+func TestMPPathValidationAndSymlinkProtection(t *testing.T) {
+	t.Parallel()
+	svc, _ := openTestService(t, newFakeGateway(true))
+	ctx := context.Background()
+
+	// Directory path validation.
+	for _, bad := range []string{"relative/dir", "../escape", "/tmp/../etc", "/etc", "/etc/nginx", "/app", "/app/data", "/", "/tmp/bad\x00dir"} {
+		if err := validateCustomDirPath(bad); err == nil {
+			t.Fatalf("validateCustomDirPath(%q) expected error, got nil", bad)
+		}
+	}
+	tmpDir := t.TempDir()
+	for _, good := range []string{"", tmpDir, "/mnt/media/covers", "/data/covers"} {
+		if err := validateCustomDirPath(good); err != nil {
+			t.Fatalf("validateCustomDirPath(%q) unexpected error: %v", good, err)
+		}
+	}
+
+	// Font path validation.
+	for _, bad := range []string{"relative.ttf", "/tmp/../etc/a.ttf", "/etc/a.ttf", "/app/font.otf", "/tmp/not-a-font.txt", "/tmp/bad\x00.ttf"} {
+		if err := validateCustomFontPath(bad); err == nil {
+			t.Fatalf("validateCustomFontPath(%q) expected error, got nil", bad)
+		}
+	}
+	realFontPath := filepath.Join(tmpDir, "valid.ttf")
+	if err := os.WriteFile(realFontPath, buildMinimalCJKTestTTF([]rune{'影', '剧'}), 0o644); err != nil {
+		t.Fatalf("write valid font: %v", err)
+	}
+	for _, good := range []string{"", "https://example.com/font.ttf", realFontPath, "/usr/share/fonts/test.otf"} {
+		if err := validateCustomFontPath(good); err != nil {
+			t.Fatalf("validateCustomFontPath(%q) unexpected error: %v", good, err)
+		}
+	}
+
+	// SaveMPSettings rejects invalid custom paths.
+	badCfg := DefaultMPSettings()
+	badCfg.CoversInput = "/etc"
+	if _, err := svc.SaveMPSettings(ctx, badCfg); err == nil {
+		t.Fatalf("SaveMPSettings should reject CoversInput=/etc")
+	}
+	badCfg = DefaultMPSettings()
+	badCfg.ZhFontCustom = "/app/secret.ttf"
+	if _, err := svc.SaveMPSettings(ctx, badCfg); err == nil {
+		t.Fatalf("SaveMPSettings should reject ZhFontCustom=/app/secret.ttf")
+	}
+
+	// Symlink protection in loadCustomFolderPosters, cleanCustomOutputDir, and RegisterLocalFontPath.
+	libDir := filepath.Join(tmpDir, "Movies")
+	if err := os.MkdirAll(libDir, 0o755); err != nil {
+		t.Fatalf("mkdir libDir: %v", err)
+	}
+	posterPNG := makeSyntheticPNG(64, 64, color.RGBA{40, 80, 120, 255})
+	realPoster := filepath.Join(libDir, "01_real.png")
+	if err := os.WriteFile(realPoster, posterPNG, 0o644); err != nil {
+		t.Fatalf("write realPoster: %v", err)
+	}
+	outsideSecret := filepath.Join(tmpDir, "outside.png")
+	if err := os.WriteFile(outsideSecret, posterPNG, 0o644); err != nil {
+		t.Fatalf("write outsideSecret: %v", err)
+	}
+	linkPoster := filepath.Join(libDir, "02_link.png")
+	if err := os.Symlink(outsideSecret, linkPoster); err != nil {
+		t.Fatalf("symlink poster: %v", err)
+	}
+	loaded := loadCustomFolderPosters(tmpDir, "Movies", 8)
+	if len(loaded) != 1 {
+		t.Fatalf("expected symlinked poster skipped and 1 real poster loaded, got %d", len(loaded))
+	}
+
+	linkDir := filepath.Join(tmpDir, "link_base")
+	if err := os.Symlink(tmpDir, linkDir); err != nil {
+		t.Fatalf("symlink dir: %v", err)
+	}
+	if got := loadCustomFolderPosters(linkDir, "Movies", 8); len(got) != 0 {
+		t.Fatalf("expected symlinked baseDir rejected, got %d posters", len(got))
+	}
+
+	linkMcg := filepath.Join(tmpDir, "mcg_symlink_test.jpg")
+	if err := os.Symlink(outsideSecret, linkMcg); err != nil {
+		t.Fatalf("symlink mcg file: %v", err)
+	}
+	cleanCustomOutputDir(tmpDir)
+	if _, err := os.Lstat(linkMcg); err != nil {
+		t.Fatalf("cleanCustomOutputDir must skip symlinked mcg_* entries: %v", err)
+	}
+
+	linkFont := filepath.Join(tmpDir, "link.ttf")
+	if err := os.Symlink(realFontPath, linkFont); err != nil {
+		t.Fatalf("symlink font: %v", err)
+	}
+	fm := newFontManagerWithoutSystemFonts(filepath.Join(tmpDir, "fonts"))
+	if key := fm.RegisterLocalFontPath(linkFont); key != "" {
+		t.Fatalf("RegisterLocalFontPath must reject symlink font, got %q", key)
+	}
+	if key := fm.RegisterLocalFontPath(realFontPath); key == "" {
+		t.Fatalf("RegisterLocalFontPath should allow real font in temp dir")
+	}
+}
+
+func TestMPHistoryLimitOver200AndPerLibraryRetention(t *testing.T) {
+	t.Parallel()
+	svc, _ := openTestService(t, newFakeGateway(true))
+	ctx := context.Background()
+
+	// Insert 210 records across 5 libraries (42 each) with keepPerLib=50.
+	baseTime := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < 210; i++ {
+		libID := fmt.Sprintf("lib-%d", i%5)
+		_, err := svc.store.InsertHistoryPerLibrary(ctx, HistoryRecord{
+			LibraryID:     libID,
+			LibraryName:   libID,
+			Mode:          "fbz",
+			StyleOrLayout: "fbz_prologue",
+			Format:        "jpeg",
+			MimeType:      "image/jpeg",
+			Width:         400,
+			Height:        225,
+			SizeBytes:     123,
+			Filename:      fmt.Sprintf("hist-%03d.jpg", i),
+			CreatedAt:     baseTime.Add(time.Duration(i) * time.Second).Format(SQLiteTimeLayout),
+		}, 50)
+		if err != nil {
+			t.Fatalf("InsertHistoryPerLibrary(%d): %v", i, err)
+		}
+	}
+
+	items, err := svc.store.ListHistory(ctx, 250)
+	if err != nil {
+		t.Fatalf("ListHistory(250): %v", err)
+	}
+	if len(items) != 210 {
+		t.Fatalf("expected all 210 records returned with limit=250 (not clamped to 50 or 80), got %d", len(items))
+	}
+	if items[0].CreatedAt < items[len(items)-1].CreatedAt {
+		t.Fatalf("expected descending CreatedAt order, got first=%s last=%s", items[0].CreatedAt, items[len(items)-1].CreatedAt)
+	}
+}
+
+func TestMPInvalidatePosterCacheNewKeyFormat(t *testing.T) {
+	t.Parallel()
+	svc, _ := openTestService(t, newFakeGateway(true))
+
+	svc.posterCacheMu.Lock()
+	svc.posterCache["lib-a|auto_backdrop|Random|8"] = cachedLibraryPosters{posters: [][]byte{{1}}, fetchedAt: time.Now()}
+	svc.posterCache["lib-a|poster|DateCreated|12"] = cachedLibraryPosters{posters: [][]byte{{2}}, fetchedAt: time.Now()}
+	svc.posterCache["lib-b|auto_backdrop|Random|8"] = cachedLibraryPosters{posters: [][]byte{{3}}, fetchedAt: time.Now()}
+	svc.posterCacheMu.Unlock()
+
+	svc.invalidatePosterCache("lib-a")
+
+	svc.posterCacheMu.Lock()
+	defer svc.posterCacheMu.Unlock()
+	if _, ok := svc.posterCache["lib-a|auto_backdrop|Random|8"]; ok {
+		t.Fatalf("expected lib-a|auto_backdrop|Random|8 to be invalidated")
+	}
+	if _, ok := svc.posterCache["lib-a|poster|DateCreated|12"]; ok {
+		t.Fatalf("expected lib-a|poster|DateCreated|12 to be invalidated")
+	}
+	if _, ok := svc.posterCache["lib-b|auto_backdrop|Random|8"]; !ok {
+		t.Fatalf("expected unrelated lib-b cache entry to remain intact")
+	}
+}
+
+func TestMPBlurSizeZeroDoesNotForceBlur(t *testing.T) {
+	t.Parallel()
+	// Create a high-contrast checkerboard poster so blur vs no-blur is unmistakably distinct.
+	img := image.NewRGBA(image.Rect(0, 0, 240, 160))
+	for y := 0; y < 160; y++ {
+		for x := 0; x < 240; x++ {
+			if ((x / 8) + (y / 8))%2 == 0 {
+				img.SetRGBA(x, y, color.RGBA{250, 40, 40, 255})
+			} else {
+				img.SetRGBA(x, y, color.RGBA{20, 220, 250, 255})
+			}
+		}
+	}
+
+	spec := StyleInfoByIndex(6) // fbz_depth uses blurBackdrop
+	zero := 0.0
+	dZero := DefaultDesign()
+	dZero.Mode = "fbz"
+	dZero.FBZStyle = spec.ID
+	dZero.BlurSize = &zero
+	cZero := newFBZFrameCache(spec, dZero, 320, 180, []*image.RGBA{img}, 1, false)
+
+	fifty := 50.0
+	dFifty := dZero
+	dFifty.BlurSize = &fifty
+	cFifty := newFBZFrameCache(spec, dFifty, 320, 180, []*image.RGBA{img}, 1, false)
+
+	if len(cZero.blurBackdrop) == 0 || len(cFifty.blurBackdrop) == 0 {
+		t.Fatalf("expected blurBackdrop generated for fbz_depth")
+	}
+	if bytes.Equal(cZero.blurBackdrop[0].Pix, cFifty.blurBackdrop[0].Pix) {
+		t.Fatalf("expected blur_size=0 backdrop to differ from blur_size=50 backdrop")
+	}
+
+	// Verify blur_size=0 matches unblurred SmartCrop + AdjustBrightness.
+	expected := SmartCrop(img, 320, 180, false)
+	AdjustBrightness(expected, 0.34*clampFloat(dZero.Background.Brightness, 0.25, 1.8))
+	if !bytes.Equal(cZero.blurBackdrop[0].Pix, expected.Pix) {
+		t.Fatalf("expected blur_size=0 to skip blur completely (blurRad=0)")
+	}
+}
+
+func TestMPGenerateNowInvalidJSONAndPartialSettingsPut(t *testing.T) {
+	t.Parallel()
+	svc, _ := openTestService(t, newFakeGateway(true))
+	r := svc.Routes()
+
+	// Malformed JSON on POST /generate-now must return 400.
+	badReq := httptest.NewRequest(http.MethodPost, "/api/plugins/cover_studio/generate-now", strings.NewReader("{bad-json"))
+	badReq.Header.Set("Content-Type", "application/json")
+	badRec := httptest.NewRecorder()
+	r.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("malformed JSON on generate-now status=%d, want 400", badRec.Code)
+	}
+
+	// Partial PUT /settings should preserve unspecified fields from existing settings.
+	putRec := doMPReq(t, r, http.MethodPut, "/api/plugins/cover_studio/settings", map[string]any{
+		"resolution": "1080p",
+	})
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("partial PUT /settings status=%d body=%s", putRec.Code, putRec.Body.String())
+	}
+	saved := svc.GetMPSettings(context.Background())
+	if saved.Resolution != "1080p" {
+		t.Fatalf("expected resolution=1080p, got %q", saved.Resolution)
+	}
+	if !saved.Enabled || !saved.TransferMonitor || !saved.SaveRecentCovers || saved.BlurSize != 50 {
+		t.Fatalf("expected unspecified fields preserved from baseline defaults, got %+v", saved)
 	}
 }

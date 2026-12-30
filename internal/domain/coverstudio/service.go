@@ -92,6 +92,8 @@ type Service struct {
 	typoPreviewCache  map[string][]byte
 	typoPreviewFlight map[string]*fbzPreviewCall
 
+	mpStateMu sync.Mutex
+
 	mpTaskMu      sync.Mutex
 	mpTaskRunning bool
 	mpTaskTotal   int
@@ -547,9 +549,12 @@ func (s *Service) invalidatePosterCache(libraryID string) {
 	if key == "" {
 		clear(s.posterCache)
 	} else {
-		delete(s.posterCache, key+"|backdrop")
-		delete(s.posterCache, key+"|primary")
-		delete(s.posterCache, key)
+		prefix := key + "|"
+		for k := range s.posterCache {
+			if k == key || strings.HasPrefix(k, prefix) {
+				delete(s.posterCache, k)
+			}
+		}
 	}
 	s.posterCacheMu.Unlock()
 }

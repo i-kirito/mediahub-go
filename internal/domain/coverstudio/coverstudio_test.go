@@ -1257,6 +1257,7 @@ func TestHeaderFilenameSanitizationAndUploadErrorCodes(t *testing.T) {
 func TestFBZImaxRespectsCustomFontSelection(t *testing.T) {
 	fm := NewFontManager("")
 	poster := makeSyntheticPNG(200, 300, color.RGBA{50, 90, 180, 255})
+	imaxSpec := StyleInfoByIndex(2)
 
 	base := DefaultDesign()
 	base.Mode = "fbz"
@@ -1272,22 +1273,39 @@ func TestFBZImaxRespectsCustomFontSelection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RenderFBZ(auto): %v", err)
 	}
-	heavyDesign := base
-	heavyDesign.Title.Font = "heavy"
-	resHeavy, err := RenderFBZ(fm, RenderRequest{Design: heavyDesign, PosterBytes: [][]byte{poster}})
+	defaultLatinDesign := base
+	defaultLatinDesign.Title.Font = imaxSpec.Type.MainFontLatin
+	resDefaultLatin, err := RenderFBZ(fm, RenderRequest{Design: defaultLatinDesign, PosterBytes: [][]byte{poster}})
 	if err != nil {
-		t.Fatalf("RenderFBZ(heavy): %v", err)
+		t.Fatalf("RenderFBZ(%s): %v", imaxSpec.Type.MainFontLatin, err)
 	}
-	if !bytes.Equal(resAuto.Data, resHeavy.Data) {
-		t.Fatalf("expected fbz_imax 'auto' font to match default 'heavy' preset")
+	if !bytes.Equal(resAuto.Data, resDefaultLatin.Data) {
+		t.Fatalf("expected fbz_imax Latin 'auto' font to match default %q preset", imaxSpec.Type.MainFontLatin)
 	}
 
-	// Pick a distinct system font (e.g. serif or any font different from heavy's primary) and register as custom font.
-	heavyPrimary, _, _, _ := fm.resolveFontChain("heavy")
+	cjkAuto := base
+	cjkAuto.Title.Text = "电影合集"
+	cjkAuto.Title.Font = "auto"
+	resCJKAuto, err := RenderFBZ(fm, RenderRequest{Design: cjkAuto, PosterBytes: [][]byte{poster}})
+	if err != nil {
+		t.Fatalf("RenderFBZ(cjk auto): %v", err)
+	}
+	cjkDefault := cjkAuto
+	cjkDefault.Title.Font = imaxSpec.Type.MainFont
+	resCJKDefault, err := RenderFBZ(fm, RenderRequest{Design: cjkDefault, PosterBytes: [][]byte{poster}})
+	if err != nil {
+		t.Fatalf("RenderFBZ(cjk %s): %v", imaxSpec.Type.MainFont, err)
+	}
+	if !bytes.Equal(resCJKAuto.Data, resCJKDefault.Data) {
+		t.Fatalf("expected fbz_imax CJK 'auto' font to match default %q preset", imaxSpec.Type.MainFont)
+	}
+
+	// Pick a distinct system font different from dmserif's primary that supports 'I', and register as custom font.
+	defaultPrimary, _, _, _ := fm.resolveFontChain(imaxSpec.Type.MainFontLatin)
 	var altFont *loadedFont
 	fm.mu.RLock()
 	for _, lf := range fm.systemFonts {
-		if lf.Parsed != nil && lf.Parsed != heavyPrimary {
+		if lf.Parsed != nil && lf.Parsed != defaultPrimary && fontHasRune(lf.Parsed, 'I') {
 			altFont = lf
 			break
 		}
@@ -1304,8 +1322,8 @@ func TestFBZImaxRespectsCustomFontSelection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RenderFBZ(custom): %v", err)
 	}
-	if bytes.Equal(resHeavy.Data, resCustom.Data) {
-		t.Fatalf("expected fbz_imax to respect non-auto font selection instead of hardcoding 'heavy'")
+	if bytes.Equal(resAuto.Data, resCustom.Data) {
+		t.Fatalf("expected fbz_imax to respect non-auto font selection instead of ignoring custom font")
 	}
 }
 
