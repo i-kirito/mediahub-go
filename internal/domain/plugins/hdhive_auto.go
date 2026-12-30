@@ -111,7 +111,7 @@ func (s *Service) maybeRunHDHiveAutoCheckin(ctx context.Context) {
 }
 
 // AutoCheckinHDHive runs the daily check-in for all enabled accounts. When the
-// plugin reuses a CMS/Symedia-owned account and has no local account rows, it
+// plugin reuses an FBZ/Symedia-owned account and has no local account rows, it
 // checks in the primary/reused account.
 func (s *Service) AutoCheckinHDHive(ctx context.Context) ([]HDHiveCheckinRecord, error) {
 	def, err := s.GetPlugin(ctx, "hdhive")
@@ -132,7 +132,7 @@ func (s *Service) AutoCheckinHDHive(ctx context.Context) ([]HDHiveCheckinRecord,
 		_, _, username, password, _ := s.HDHiveSymediaSettings(ctx)
 		managedCheckins = username != "" && password != ""
 	}
-	if source != "direct" && !managedCheckins {
+	if source != "direct" && source != "fbz" && !managedCheckins {
 		accounts, _ = s.listHDHiveAccounts(ctx)
 	}
 	type target struct {

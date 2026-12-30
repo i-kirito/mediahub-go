@@ -192,6 +192,42 @@ type HDHive115Ingester interface {
 	IngestHDHive115(ctx context.Context, resourceURL string) error
 }
 
+// HDHiveFBZFulfillRequest carries parameters for FBZ native atomic unlock + transfer + ingest.
+type HDHiveFBZFulfillRequest struct {
+	Slug             string
+	Title            string
+	ResourceTitle    string
+	MediaType        string
+	TMDBID           int64
+	PanType          string
+	ExpectedPoints   *int
+	TargetCID        string
+	SubfolderName    string
+	TargetSeason     int
+	TargetEpisodes   []int
+	SelectedEpisodes []string
+}
+
+// HDHiveFBZFulfillOutcome reports the result of an FBZ native fulfill execution.
+type HDHiveFBZFulfillOutcome struct {
+	Success      bool   `json:"success"`
+	Summary      string `json:"summary,omitempty"`
+	JobID        string `json:"job_id,omitempty"`
+	DeliveryMode string `json:"delivery_mode,omitempty"`
+	AccountID    string `json:"account_id,omitempty"`
+	AccountName  string `json:"account_name,omitempty"`
+	LibraryID    string `json:"library_id,omitempty"`
+	LibraryName  string `json:"library_name,omitempty"`
+	PointsCost   int    `json:"points_cost"`
+	AlreadyOwned bool   `json:"already_owned,omitempty"`
+}
+
+// HDHiveFBZFulfiller is implemented by FBZ-backed HDHive clients that perform
+// atomic unlock, transfer, and media-library ingestion via FBZ resource-source APIs.
+type HDHiveFBZFulfiller interface {
+	FulfillHDHive(ctx context.Context, req HDHiveFBZFulfillRequest) (*HDHiveFBZFulfillOutcome, error)
+}
+
 // HDHiveAccountProvider returns a display-safe snapshot of the active RE0 account.
 type HDHiveAccountProvider interface {
 	AccountInfo(ctx context.Context) (map[string]any, error)

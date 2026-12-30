@@ -110,7 +110,8 @@ func (a *RefinerResourceAdapter) SearchRefinerResources(ctx context.Context, key
 	return out, nil
 }
 
-// TransferRefinerResource unlocks an 影巢 resource and transfers it to 115.
+// TransferRefinerResource unlocks an 影巢 resource and transfers it to 115 (or
+// fulfills directly through FBZ's native HDHive plugin when available).
 func (a *RefinerResourceAdapter) TransferRefinerResource(ctx context.Context, resourceID, planID string) (library.RefinerTransferResult, error) {
 	_ = planID
 	resourceID = strings.TrimSpace(resourceID)
@@ -119,6 +120,30 @@ func (a *RefinerResourceAdapter) TransferRefinerResource(ctx context.Context, re
 	}
 	if a == nil || a.hdhive == nil || !a.hdhive.Configured() {
 		return library.RefinerTransferResult{}, fmt.Errorf("影巢未配置，请先在插件中心启用影巢插件")
+	}
+	targetCID := a.targetCID
+	if a.targetProvider != nil {
+		if v := strings.TrimSpace(a.targetProvider()); v != "" {
+			targetCID = v
+		}
+	}
+	if fulfiller, ok := a.hdhive.(plugins.HDHiveFBZFulfiller); ok {
+		outcome, err := fulfiller.FulfillHDHive(ctx, plugins.HDHiveFBZFulfillRequest{
+			Slug:      resourceID,
+			TargetCID: targetCID,
+		})
+		if err != nil {
+			return library.RefinerTransferResult{}, fmt.Errorf("FBZ 影巢解锁入库失败: %w", err)
+		}
+		msg := "已通过 FBZ 影巢插件解锁并入库"
+		if outcome != nil && strings.TrimSpace(outcome.Summary) != "" {
+			msg = strings.TrimSpace(outcome.Summary)
+		}
+		return library.RefinerTransferResult{
+			Provider:  "hdhive",
+			TargetCID: targetCID,
+			Message:   msg,
+		}, nil
 	}
 	if a.cloud115 == nil || !a.cloud115.Configured() {
 		return library.RefinerTransferResult{}, fmt.Errorf("115 网盘未配置，无法转存")
@@ -132,12 +157,6 @@ func (a *RefinerResourceAdapter) TransferRefinerResource(ctx context.Context, re
 		return library.RefinerTransferResult{}, fmt.Errorf("影巢解锁未返回分享链接")
 	}
 
-	targetCID := a.targetCID
-	if a.targetProvider != nil {
-		if v := strings.TrimSpace(a.targetProvider()); v != "" {
-			targetCID = v
-		}
-	}
 	if targetCID == "" {
 		targetCID = "0"
 	}

@@ -426,3 +426,105 @@ func TestP1_1_TransferHDHiveSubscriptionMaxCreditZeroAndAlreadyUnlocked(t *testi
 		t.Fatalf("expected 0 credits deducted for already-unlocked item, got points=%d err=%v", spentPoints, err)
 	}
 }
+
+func TestHDHiveGapAndManualAnchoredViaFBZFulfiller(t *testing.T) {
+	ctx := context.Background()
+	mgr := openTestDB(t)
+	fulfiller := &stubFBZFulfillerHDHive{}
+	var notified []string
+	// Intentionally omit WithCloud115Client to verify FBZ fulfiller does NOT require local 115.
+	s := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithHDHiveClient(fulfiller),
+	)
+	s.SetHDHiveIngestSuccessObserver(func(src string) { notified = append(notified, src) })
+	if err := s.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SavePluginConfig(ctx, "cloud115", map[string]any{"dry_run": false}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SavePluginConfig(ctx, "hdhive", map[string]any{
+		"account_source":      "fbz",
+		"dry_run":             false,
+		"unlock_points_limit": 10,
+		"unlock_rate_count":   10,
+	}, "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Points limit still enforced before calling FulfillHDHive.
+	if _, err := s.TransferHDHiveGap(ctx, map[string]any{
+		"slug":                "too-expensive",
+		"title":               "Expensive Show",
+		"media_type":          "tv",
+		"tmdb_id":             95396,
+		"unlock_points":       25,
+		"unlock_points_known": true,
+	}); !errors.Is(err, resources.PointsExceeded) || fulfiller.calls != 0 {
+		t.Fatalf("expected PointsExceeded without calling fulfiller, got err=%v calls=%d", err, fulfiller.calls)
+	}
+
+	// 2. Gap transfer succeeds without local cloud115, passes episodes, records history + episodes + observer.
+	res, err := s.TransferHDHiveGap(ctx, map[string]any{
+		"slug":                "fbz-gap-tv",
+		"title":               "Severance S01E05",
+		"media_title":         "Severance",
+		"media_type":          "tv",
+		"tmdb_id":             95396,
+		"pan_type":            "115",
+		"unlock_points":       3,
+		"unlock_points_known": true,
+		"target_season":       1,
+		"target_episodes":     []int{5},
+	})
+	if err != nil || res["transferred"] != true || res["provider"] != "fbz_hdhive" || fulfiller.calls != 1 {
+		t.Fatalf("FBZ gap transfer failed: res=%+v err=%v calls=%d", res, err, fulfiller.calls)
+	}
+	if fulfiller.lastReq.TMDBID != 95396 || fulfiller.lastReq.TargetSeason != 1 || len(fulfiller.lastReq.TargetEpisodes) != 1 || fulfiller.lastReq.TargetEpisodes[0] != 5 {
+		t.Fatalf("unexpected FBZ gap fulfill req: %+v", fulfiller.lastReq)
+	}
+
+	// 3. Re-transferring the same already-recorded episode is skipped cleanly.
+	if _, err := s.TransferHDHiveGap(ctx, map[string]any{
+		"slug":                "fbz-gap-tv",
+		"title":               "Severance S01E05",
+		"media_type":          "tv",
+		"tmdb_id":             95396,
+		"unlock_points":       3,
+		"unlock_points_known": true,
+		"target_season":       1,
+		"target_episodes":     []int{5},
+	}); !errors.Is(err, resources.ErrTransferNotStarted) || fulfiller.calls != 1 {
+		t.Fatalf("duplicate episode should be skipped: err=%v calls=%d", err, fulfiller.calls)
+	}
+
+	// 4. Insufficient points triggers cooldown.
+	fulfiller.fulfillErr = resources.ErrHDHiveInsufficientPoints
+	if _, err := s.TransferHDHiveGap(ctx, map[string]any{
+		"slug":                "fbz-gap-paid",
+		"title":               "Paid Movie",
+		"media_type":          "movie",
+		"tmdb_id":             603,
+		"unlock_points":       5,
+		"unlock_points_known": true,
+	}); !errors.Is(err, resources.ErrHDHiveInsufficientPoints) {
+		t.Fatalf("expected ErrHDHiveInsufficientPoints, got %v", err)
+	}
+	if s.HDHiveInsufficientPointsCooldownUntil().IsZero() {
+		t.Fatal("expected cooldown to activate on FBZ insufficient points")
+	}
+
+	// 5. Manual anchored transfer bypasses local cloud115 and passes TMDB anchor SubfolderName.
+	fulfiller.fulfillErr = nil
+	manualRes, err := s.TransferHDHiveManualAnchored(ctx, "fbz-manual-1", "黑客帝国", "1999", "", "movie", 603, true, false)
+	if err != nil || manualRes["transferred"] != true || manualRes["provider"] != "hdhive" {
+		t.Fatalf("FBZ manual anchored transfer failed: res=%+v err=%v", manualRes, err)
+	}
+	if fulfiller.lastReq.SubfolderName != "黑客帝国 (1999) {tmdbid=603}" || fulfiller.lastReq.TMDBID != 603 || fulfiller.lastReq.MediaType != "movie" {
+		t.Fatalf("unexpected manual anchored fulfill req: %+v", fulfiller.lastReq)
+	}
+	if len(notified) != 2 || notified[0] != "fbz_hdhive" || notified[1] != "fbz_hdhive" {
+		t.Fatalf("expected 2 fbz_hdhive observer notifications, got %+v", notified)
+	}
+}

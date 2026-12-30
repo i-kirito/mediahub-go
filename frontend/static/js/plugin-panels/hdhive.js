@@ -292,16 +292,17 @@
     }
 
     function hdhiveSourceLabel(data, account) {
-        const source = data?.account_source || account?.source || 'cms';
+        const raw = data?.account_source || account?.source || 'fbz';
+        const source = raw === 'cms' ? 'fbz' : raw;
         if (source === 'symedia') return 'Symedia';
         if (source === 'direct' || source === 're0') return '本地直连';
-        return 'CMS';
+        return 'FBZ 插件';
     }
 
     function hdhiveVIPText(account) {
         if (account.is_forever_vip === true) return '永久 VIP';
         if (account.is_vip === true) return 'VIP';
-        if (account.is_vip === false || account.source === 'cms') return '普通用户';
+        if (account.is_vip === false || account.source === 'fbz' || account.source === 'cms') return '普通用户';
         return null;
     }
 
@@ -327,7 +328,7 @@
 
     function hdhiveTodayCheckin(account, successToday = 0) {
         if (account.checked_in_today === true || (account.source === 'direct' && successToday)) return '已签到';
-        if (account.checked_in_today === false || account.source === 'cms') return '尚未签到';
+        if (account.checked_in_today === false || account.source === 'fbz' || account.source === 'cms') return '尚未签到';
         return '暂无签到状态';
     }
 
@@ -419,7 +420,7 @@
         const username = cms.username ? `@${esc(cms.username)}` : esc(sourceLabel);
         const vipText = hdhiveVIPText(cms);
         const mode = data.settings?.checkin_mode === 'gambler' ? 'gambler' : 'normal';
-        const canCheckin = cms.authorized && (cms.source === 'direct' || cms.symedia_checkin_available);
+        const canCheckin = cms.authorized && (cms.source === 'fbz' || cms.source === 'direct' || cms.symedia_checkin_available);
         const badges = [
             vipText ? '<span class="px-2 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-500/20 text-amber-600 text-[9px] font-black">' + vipText + '</span>' : '',
             cms.authorized ? '<span class="px-2 py-0.5 rounded-lg bg-emerald-100 dark:bg-emerald-500/20 text-emerald-600 text-[9px] font-black">已授权</span>'
@@ -443,7 +444,7 @@
             </div>
             ${hdhiveAccountMetrics(cms, true)}
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3">${detailRows}</div>
-            <p class="mt-3 text-[10px] text-gray-400 leading-relaxed"><i class="fa-solid fa-circle-info mr-1"></i>更新账号凭据请前往 ${cms.source === 'direct' ? '影巢资源中心 → 设置' : cms.source === 'symedia' ? 'Symedia → 插件 → HDHive 配置' : 'CMS → 转存配置 → RE0 账号'}。</p>
+            <p class="mt-3 text-[10px] text-gray-400 leading-relaxed"><i class="fa-solid fa-circle-info mr-1"></i>更新账号凭据请前往 ${cms.source === 'direct' ? '影巢资源中心 → 设置' : cms.source === 'symedia' ? 'Symedia → 插件 → HDHive 配置' : 'FBZ → 插件中心 → HDHive (RE:0)'}。</p>
         </article>`;
     }
 
@@ -464,7 +465,7 @@
         if (subtitle) subtitle.textContent = direct ? '原生 RE0 凭据在“解锁设置”中配置，支持标准 OAuth 2.0 一键授权与自动续期。' : cms
             ? (data.account_source === 'symedia'
                 ? '影巢（RE0）账号由 Symedia 统一授权与托管，此处直接复用，无需重复绑定。'
-                : '影巢（RE0）账号由 CMS 统一授权与托管，此处直接复用，无需重复绑定。')
+                : '影巢（RE0）账号由 FBZ 插件统一授权与托管，此处直接复用，无需重复绑定。')
             : '主账号用于搜索、解锁和转存，其他账号可以独立签到。';
         let html = '';
         if (cms) {
@@ -525,7 +526,7 @@
         setCustomSelectValue('hdhive-expiry-interval', String(settings.expiry_reminder_interval_hours ?? 6));
         const sourceSelect = document.getElementById('hdhive-account-source');
         if (sourceSelect) sourceSelect.value = ['direct', 're0'].includes(settings.account_source) ? 'direct'
-            : settings.account_source === 'symedia' ? 'symedia' : 'cms';
+            : settings.account_source === 'symedia' ? 'symedia' : 'fbz';
         const directRelayUrl = document.getElementById('hdhive-direct-relay-url');
         if (directRelayUrl) directRelayUrl.value = settings.direct_relay_url || '';
         document.getElementById('hdhive-direct-base-url').value = settings.direct_base_url || 'https://re0.me';
@@ -576,13 +577,14 @@
     }
 
     function updateSettingsChips(settings = {}) {
-        const source = document.getElementById('hdhive-account-source')?.value || settings.account_source || 'cms';
+        const rawSource = document.getElementById('hdhive-account-source')?.value || settings.account_source || 'fbz';
+        const source = rawSource === 'cms' ? 'fbz' : rawSource;
         const auto = document.getElementById('hdhive-auto-checkin')?.checked ?? !!settings.auto_checkin;
         const rateCount = Number(document.getElementById('hdhive-rate-count')?.value || settings.unlock_rate_count || 3);
         const rateWindow = Number(document.getElementById('hdhive-rate-window')?.value || settings.unlock_rate_window_seconds || 60);
         const sourceLabel = hdhiveSourceLabel({account_source: source});
         const sourceChip = document.getElementById('hdhive-settings-source-chip');
-        if (sourceChip) sourceChip.innerHTML = `<i class="fa-solid fa-shuffle"></i>${sourceLabel}${source === 'direct' ? '' : ' 复用'}`;
+        if (sourceChip) sourceChip.innerHTML = `<i class="fa-solid fa-shuffle"></i>${sourceLabel}${source === 'symedia' ? ' 复用' : ''}`;
         const sourceBadge = document.getElementById('hdhive-settings-source-badge');
         if (sourceBadge) sourceBadge.textContent = sourceLabel;
         const autoChip = document.getElementById('hdhive-settings-auto-chip');
@@ -827,12 +829,14 @@
     }
 
     function hdhiveToggleSymediaFields() {
-        const source = document.getElementById('hdhive-account-source')?.value;
+        const rawSource = document.getElementById('hdhive-account-source')?.value || 'fbz';
+        const source = rawSource === 'cms' ? 'fbz' : rawSource;
         const isSymedia = source === 'symedia';
+        document.querySelectorAll('[data-hdhive-fbz-field]').forEach(field => field.classList.toggle('hidden', source !== 'fbz'));
         document.querySelectorAll('[data-hdhive-direct-field]').forEach(field => field.classList.toggle('hidden', source !== 'direct'));
         document.querySelectorAll('[data-hdhive-symedia-field]').forEach(field => field.classList.toggle('hidden', !isSymedia));
         const sourceField = document.getElementById('hdhive-account-source')?.closest('.hdhive-field');
-        if (sourceField) sourceField.style.gridColumn = source === 'cms' ? '1 / -1' : '';
+        if (sourceField) sourceField.style.gridColumn = source === 'fbz' ? '1 / -1' : '';
         updateSettingsChips();
     }
 
@@ -974,12 +978,15 @@
                 const size = item.size || raw.share_size || '';
                 const pts = item.points_cost ?? raw.unlock_points ?? 0;
                 const meta = [quality, size, `${pts} 积分`, item.source_group || raw.remark].filter(Boolean).join(' · ');
+                const mediaTypeVal = item.media_type || raw.media_type || '';
+                const tmdbIdVal = item.tmdb_id || raw.tmdb_id || '';
+                const panTypeVal = raw.pan_type || raw.website || '';
                 return `<div class="bg-white dark:bg-[#2C2C2E] rounded-xl border border-gray-100 dark:border-white/5 p-3 flex items-center justify-between gap-3">
                     <div class="min-w-0 flex-1">
                         <div class="text-[12px] font-bold text-gray-800 dark:text-gray-100 break-all">${esc(title)}</div>
                         <div class="text-[10px] text-gray-400 mt-0.5 truncate">${esc(meta)}</div>
                     </div>
-                    <button type="button" data-slug="${esc(item.slug || '')}" data-title="${esc(title)}" onclick="hdhiveTransferPreview(this)" class="hdhive-secondary-btn hdhive-transfer-btn shrink-0">
+                    <button type="button" data-slug="${esc(item.slug || '')}" data-title="${esc(title)}" data-media-type="${esc(mediaTypeVal)}" data-tmdb-id="${esc(tmdbIdVal)}" data-pan-type="${esc(panTypeVal)}" data-points="${esc(pts)}" onclick="hdhiveTransferPreview(this)" class="hdhive-secondary-btn hdhive-transfer-btn shrink-0">
                         <i class="fa-solid fa-cloud-arrow-down"></i>解锁转存
                     </button>
                 </div>`;
@@ -998,6 +1005,17 @@
         const slug = btn?.dataset?.slug || '';
         const title = btn?.dataset?.title || '';
         if (!slug) return;
+        const payload = { slug, title, require_transfer: true };
+        const mediaType = (btn?.dataset?.mediaType || '').trim();
+        const tmdbId = (btn?.dataset?.tmdbId || '').trim();
+        const panType = (btn?.dataset?.panType || '').trim();
+        const rawPoints = btn?.dataset?.points;
+        if (mediaType) payload.media_type = mediaType;
+        if (tmdbId) payload.tmdb_id = /^\d+$/.test(tmdbId) ? Number(tmdbId) : tmdbId;
+        if (panType) payload.pan_type = panType;
+        if (rawPoints !== undefined && rawPoints !== '' && Number.isFinite(Number(rawPoints))) {
+            payload.expected_points = Number(rawPoints);
+        }
         const orig = btn.innerHTML;
         btn.disabled = true;
         btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>处理中';
@@ -1005,7 +1023,7 @@
             const body = await request('/api/plugins/hdhive/transfer', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ slug, title, require_transfer: true })
+                body: JSON.stringify(payload)
             });
             toast('success', body.dry_run ? '演练预览完成' : '转存已受理', body.message || '已完成解锁与转存处理');
             btn.innerHTML = '<i class="fa-solid fa-check"></i>已处理';

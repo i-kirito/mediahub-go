@@ -114,8 +114,8 @@ func WithHDHiveClient(c HDHiveClient) Option {
 }
 
 // WithHDHiveSymediaClient injects the optional Symedia-owned HDHive client. When
-// the hdhive plugin's account_source is "symedia", this client replaces the CMS
-// gateway for account reuse, search and status checks.
+// the hdhive plugin's account_source is "symedia", this client replaces the FBZ
+// plugin for account reuse, search and status checks.
 func WithHDHiveSymediaClient(c HDHiveClient) Option {
 	return func(s *Service) { s.hdhiveSymedia = c }
 }
@@ -546,6 +546,9 @@ func (s *Service) GetPluginConfig(ctx context.Context, id string) (PluginConfigV
 	if def.ID == aiyingID {
 		config = s.aiyingConfigView(row.Config, def.Enabled)
 	}
+	if def.ID == "hdhive" {
+		normalizeHDHiveSanitizedConfig(config)
+	}
 	return PluginConfigView{
 		PluginID:  def.ID,
 		Enabled:   def.Enabled,
@@ -636,6 +639,9 @@ func (s *Service) SavePluginConfig(ctx context.Context, id string, incoming map[
 	}
 	s.store.appendLog(ctx, def.ID, "info", "configuration updated")
 	config := sanitizeConfigMap(saved.Config, s.cipher)
+	if def.ID == "hdhive" {
+		normalizeHDHiveSanitizedConfig(config)
+	}
 	return PluginConfigView{
 		PluginID:  def.ID,
 		Enabled:   def.Enabled,
@@ -702,15 +708,30 @@ func (s *Service) configString(ctx context.Context, pluginID, key, fallback stri
 }
 
 // HDHiveSource reports the configured HDHive credential/account reuse source:
-// "cms" (default), "symedia", or "direct".
+// "fbz" (default, including legacy "cms" or empty), "symedia", or "direct".
 func (s *Service) HDHiveSource(ctx context.Context) string {
-	switch strings.ToLower(s.configString(ctx, "hdhive", "account_source", "cms")) {
+	switch strings.ToLower(s.configString(ctx, "hdhive", "account_source", "fbz")) {
 	case "symedia":
 		return "symedia"
 	case "direct", "re0":
 		return "direct"
 	default:
-		return "cms"
+		return "fbz"
+	}
+}
+
+func normalizeHDHiveSanitizedConfig(config map[string]any) {
+	if config == nil {
+		return
+	}
+	raw, _ := config["account_source"].(string)
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "symedia":
+		config["account_source"] = "symedia"
+	case "direct", "re0":
+		config["account_source"] = "direct"
+	default:
+		config["account_source"] = "fbz"
 	}
 }
 

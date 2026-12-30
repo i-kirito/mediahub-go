@@ -488,3 +488,33 @@ test('formatPluginLogTime formats timestamps in Asia/Shanghai (Beijing Time) and
   assert.match(logsContent.innerHTML, /&lt;script&gt;bad&lt;\/script&gt;/);
   assert.doesNotMatch(logsContent.innerHTML, /<script>bad<\/script>/);
 });
+
+test('HDHive panel uses FBZ plugin as default source, falls back legacy cms -> fbz, enables FBZ checkin, and sends fulfill metadata', () => {
+  const hdhiveHtmlPath = path.join(ROOT, 'templates/plugin_panels/hdhive.html');
+  const hdhiveJsPath = path.join(ROOT, 'static/js/plugin-panels/hdhive.js');
+  const html = fs.readFileSync(hdhiveHtmlPath, 'utf8');
+  const js = fs.readFileSync(hdhiveJsPath, 'utf8');
+
+  // Template assertions
+  assert.match(html, /<option value="fbz">FBZ 插件（默认）<\/option>/);
+  assert.doesNotMatch(html, /<option\s+value="cms"/i, 'hdhive.html must not expose a legacy cms source option');
+  assert.match(html, /data-hdhive-fbz-field/);
+  assert.match(html, /FBZ → 插件中心 → HDHive \(RE:0\)/);
+  // Zero new backdrop-filter anywhere in hdhive template/script
+  assert.doesNotMatch(html, /(?:-webkit-)?backdrop-filter\s*:/i, 'hdhive.html must not contain backdrop-filter');
+  assert.doesNotMatch(js, /(?:-webkit-)?backdrop-filter\s*:/i, 'hdhive.js must not contain backdrop-filter');
+  assert.doesNotMatch(js, /\bbackdrop-blur(?:-[a-z0-9]+)?\b/i, 'hdhive.js must not contain backdrop-blur');
+
+  // Script assertions for FBZ fallback, checkin, and fulfill metadata forwarding
+  assert.match(js, /raw === 'cms' \? 'fbz' : raw/);
+  assert.match(js, /settings\.account_source === 'symedia' \? 'symedia' : 'fbz'/);
+  assert.match(js, /const canCheckin = cms\.authorized && \(cms\.source === 'fbz' \|\| cms\.source === 'direct' \|\| cms\.symedia_checkin_available\)/);
+  assert.match(js, /data-media-type=/);
+  assert.match(js, /data-tmdb-id=/);
+  assert.match(js, /data-pan-type=/);
+  assert.match(js, /data-points=/);
+  assert.match(js, /payload\.media_type\s*=/);
+  assert.match(js, /payload\.tmdb_id\s*=/);
+  assert.match(js, /payload\.pan_type\s*=/);
+  assert.match(js, /payload\.expected_points\s*=/);
+});
