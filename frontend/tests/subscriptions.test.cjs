@@ -574,7 +574,7 @@ test('Subscription Center template, CSS and layout sidebar entry exist with 5 ta
   assert.equal(js.includes(retiredApi), false, 'retired automation API must be absent from JS');
   assert.doesNotMatch(js, /['"`]\/automation\//);
 
-  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v9/);
+  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v10/);
   assert.doesNotMatch(tpl, /\/api\/download-center/);
   assert.match(css, /var\(--ra-card\)/);
   assert.match(css, /var\(--ra-subtle\)/);
@@ -687,9 +687,9 @@ test('Apple Bento rewrite regression: CSS load order, zero missing CSS classes, 
 
   // 1. requests-admin.css MUST be loaded BEFORE subscriptions.css
   const raIdx = tpl.indexOf('/static/css/requests-admin.css?v={{ asset_version }}-20261223-full');
-  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-v8');
+  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-v9');
   assert.ok(raIdx !== -1, 'requests-admin.css link must exist');
-  assert.ok(subIdx !== -1, 'subscriptions.css bento-v8 link must exist');
+  assert.ok(subIdx !== -1, 'subscriptions.css bento-v9 link must exist');
   assert.ok(raIdx < subIdx, 'requests-admin.css must be loaded before subscriptions.css');
 
   // 2. Zero missing Tailwind/CSS classes across subscriptions.html and subscriptions.js
@@ -2255,9 +2255,12 @@ test('PR #70 + PR #72 fusion regression: Tab 1 source filter, 115 auto-runner, p
   for (const val of ['request', 'manual', 'popular', 'mp_import', 'gap_autofill']) {
     assert.match(tpl, new RegExp(`<option value="${val}">`), `Expected #sc-filter-source option ${val}`);
   }
-  // Auto-runner IDs all present in Tab 2 (#sc-panel-templates)
-  for (const id of ['sc-auto-enabled', 'sc-auto-interval', 'sc-auto-limit', 'sc-auto-cooldown', 'sc-auto-save', 'sc-auto-run']) {
+  // Auto-runner streamlined IDs present in Tab 2 (#sc-panel-templates), removed advanced fields absent
+  for (const id of ['sc-auto-enabled', 'sc-auto-run', 'sc-auto-status-badge']) {
     assert.ok(tpl.includes(`id="${id}"`), `Expected #${id} in subscriptions.html`);
+  }
+  for (const removedId of ['sc-auto-interval', 'sc-auto-limit', 'sc-auto-cooldown', 'sc-auto-save']) {
+    assert.equal(tpl.includes(`id="${removedId}"`), false, `Removed #${removedId} must be absent from subscriptions.html`);
   }
 
   const makeInteractiveEl = (id, initial) => {
@@ -2281,10 +2284,7 @@ test('PR #70 + PR #72 fusion regression: Tab 1 source filter, 115 auto-runner, p
     'sc-batch-bar': makeElement('sc-batch-bar', { classes: ['hidden'] }),
     'sc-batch-count': makeElement('sc-batch-count'),
     'sc-auto-enabled': makeInteractiveEl('sc-auto-enabled', { disabled: true }),
-    'sc-auto-interval': makeElement('sc-auto-interval', { value: '30' }),
-    'sc-auto-limit': makeElement('sc-auto-limit', { value: '10' }),
-    'sc-auto-cooldown': makeElement('sc-auto-cooldown', { value: '120' }),
-    'sc-auto-save': makeInteractiveEl('sc-auto-save'),
+    'sc-auto-status-badge': makeElement('sc-auto-status-badge'),
     'sc-auto-run': makeInteractiveEl('sc-auto-run'),
     'sc-rh-providers-grid': makeElement('sc-rh-providers-grid'),
     'sc-rh-search-provider-chips': makeElement('sc-rh-search-provider-chips'),
@@ -2293,7 +2293,7 @@ test('PR #70 + PR #72 fusion regression: Tab 1 source filter, 115 auto-runner, p
     'sc-content-edit-summary': makeElement('sc-content-edit-summary', { classes: ['hidden'] }),
     'sc-content-modal-edit-actions': makeElement('sc-content-modal-edit-actions', { classes: ['hidden'] }),
   };
-  const runLabel = { textContent: '立即巡检' };
+  const runLabel = { textContent: '立即执行' };
   elements['sc-auto-run'].querySelector = sel => (sel === 'span' ? runLabel : null);
 
   const thirteenSources = [
@@ -2373,23 +2373,23 @@ test('PR #70 + PR #72 fusion regression: Tab 1 source filter, 115 auto-runner, p
   await new Promise(r => setImmediate(r));
   await new Promise(r => setImmediate(r));
 
-  // 2. Auto-runner hydrated on init, toggle + save + run hit exact endpoints
+  // 2. Auto-runner hydrated on init, toggle + fallback save + run hit exact endpoints without advanced DOM inputs
   assert.equal(elements['sc-auto-enabled'].checked, true);
   assert.equal(elements['sc-auto-enabled'].disabled, false);
-  assert.equal(elements['sc-auto-interval'].value, 45);
-  assert.equal(elements['sc-auto-limit'].value, 15);
-  assert.equal(elements['sc-auto-cooldown'].value, 90);
+  assert.equal(elements['sc-auto-status-badge'].textContent, '自动追更中');
 
-  elements['sc-auto-interval'].value = '60';
-  elements['sc-auto-save'].trigger('click');
+  elements['sc-auto-enabled'].checked = false;
+  elements['sc-auto-enabled'].trigger('change');
   await new Promise(r => setImmediate(r));
-  const autoSaveCall = apiCalls.find(c => c.url.endsWith('/auto-runner/config') && c.method === 'PUT');
-  assert.ok(autoSaveCall, 'clicking #sc-auto-save must PUT /auto-runner/config');
-  assert.equal(autoSaveCall.body.interval_minutes, 60);
+  const autoToggleCall = apiCalls.find(c => c.url.endsWith('/auto-runner/config') && c.method === 'PUT');
+  assert.ok(autoToggleCall, 'toggling #sc-auto-enabled must PUT /auto-runner/config');
+  assert.deepEqual(autoToggleCall.body, { enabled: false });
+  assert.equal(elements['sc-auto-status-badge'].textContent, '手动触发');
 
   elements['sc-auto-run'].trigger('click');
   await new Promise(r => setImmediate(r));
   assert.ok(apiCalls.some(c => c.url.endsWith('/auto-runner/run') && c.method === 'POST'), 'clicking #sc-auto-run must POST /auto-runner/run');
+  assert.equal(runLabel.textContent, '立即执行');
 
   // 3. Tab 1 poster cards render source badges (求片 / 缺集补齐) + progressbar & modal progress
   const sc = ctx.SubscriptionCenter;
@@ -2440,23 +2440,26 @@ test('115 auto patrol moved from #sc-panel-contents to #sc-panel-templates with 
 
   const patrolIds = [
     'sc-auto-enabled',
+    'sc-auto-status-badge',
+    'sc-auto-run',
+  ];
+  const removedPatrolIds = [
     'sc-auto-interval',
     'sc-auto-limit',
     'sc-auto-cooldown',
     'sc-auto-save',
-    'sc-auto-run',
   ];
 
   // 1. Tab 1 (#sc-panel-contents) MUST NOT contain .sc-auto-toolbar or any #sc-auto-* controls
   assert.doesNotMatch(contentsPanel, /sc-auto-toolbar/, '#sc-panel-contents must not contain .sc-auto-toolbar');
   assert.doesNotMatch(contentsPanel, /sc-auto-patrol-card/, '#sc-panel-contents must not contain .sc-auto-patrol-card');
-  for (const id of patrolIds) {
+  for (const id of [...patrolIds, ...removedPatrolIds]) {
     assert.equal(contentsPanel.includes(`id="${id}"`), false, `#sc-panel-contents must not contain #${id}`);
   }
   assert.match(contentsPanel, /class="sc-filter-grid"/, '#sc-panel-contents must keep filter grid');
   assert.match(contentsPanel, /id="sc-batch-bar"/, '#sc-panel-contents must keep batch bar');
 
-  // 2. Tab 2 (#sc-panel-templates) MUST place .sc-auto-patrol-card immediately after .sc-quick-actions-card and above #sc-templates-card
+  // 2. Tab 2 (#sc-panel-templates) MUST place single-line .sc-auto-patrol-card immediately after .sc-quick-actions-card and above #sc-templates-card
   const quickCardIdx = templatesPanel.indexOf('sc-quick-actions-card');
   const patrolCardIdx = templatesPanel.indexOf('sc-auto-patrol-card');
   const templatesCardIdx = templatesPanel.indexOf('id="sc-templates-card"');
@@ -2467,11 +2470,16 @@ test('115 auto patrol moved from #sc-panel-contents to #sc-panel-templates with 
   for (const id of patrolIds) {
     assert.equal(patrolBlock.includes(`id="${id}"`), true, `#sc-panel-templates must contain #${id} inside .sc-auto-patrol-card`);
   }
+  for (const id of removedPatrolIds) {
+    assert.equal(templatesPanel.includes(`id="${id}"`), false, `#sc-panel-templates must NOT contain removed #${id}`);
+  }
   assert.match(patrolBlock, /id="sc-auto-enabled"\s+type="checkbox"\s+role="switch"/);
-  assert.match(patrolBlock, /115 自动巡检/);
+  assert.match(patrolBlock, /115 自动追更/);
+  assert.match(patrolBlock, /定时从 115 资源源自动搜索并转存追更中的缺集与影片/);
   assert.match(patrolBlock, /id="sc-auto-status-badge"/);
-  assert.match(patrolBlock, /高级巡检参数/);
-  assert.match(patrolBlock, /立即巡检/);
+  assert.match(patrolBlock, /立即执行/);
+  assert.doesNotMatch(patrolBlock, /高级巡检参数/, '.sc-auto-patrol-card must not contain 高级巡检参数 fold');
+  assert.doesNotMatch(patrolBlock, /<details\b/, '.sc-auto-patrol-card must not contain any <details> fold');
 
   // 3. CSS Bento rules for .sc-auto-patrol-card & .sc-auto-switch have dark/focus/disabled/mobile rules and zero backdrop-filter
   const patrolCssStart = css.indexOf('.sc-card.sc-auto-patrol-card {');
@@ -2482,11 +2490,10 @@ test('115 auto patrol moved from #sc-panel-contents to #sc-panel-templates with 
   assert.match(patrolCssBlock, /html\.dark\s+\.sc-card\.sc-auto-patrol-card\s*\{/);
   assert.match(patrolCssBlock, /\.sc-auto-switch\s+input\[type="checkbox"\]:focus-visible/);
   assert.match(patrolCssBlock, /\.sc-auto-switch\s+input\[type="checkbox"\]:disabled/);
-  assert.match(patrolCssBlock, /\.sc-auto-settings\[open\]\s+\.sc-auto-settings-chevron/);
   const mobileCss = css.slice(css.indexOf('@media (max-width: 767px)'));
   assert.match(mobileCss, /\.sc-card\.sc-auto-patrol-card\s*\{[^}]*padding\s*:\s*13px\s+14px/);
 
-  // 4. Lifecycle: works without #sc-panel-contents, retries hydration when switching to Tab 2 if initial config fetch failed, and supports toggle/save/run
+  // 4. Lifecycle: works without #sc-panel-contents and removed advanced inputs, retries hydration on Tab 2 switch, and supports toggle/fallback-save/run
   const makeInteractiveEl = (id, initial) => {
     const el = makeElement(id, initial);
     const evts = {};
@@ -2502,23 +2509,21 @@ test('115 auto patrol moved from #sc-panel-contents to #sc-panel-templates with 
     'sc-root': makeElement('sc-root'),
     'sc-panel-templates': makeElement('sc-panel-templates', { classes: ['hidden'] }),
     'sc-auto-enabled': makeInteractiveEl('sc-auto-enabled', { disabled: true }),
-    'sc-auto-interval': makeElement('sc-auto-interval', { value: '30' }),
-    'sc-auto-limit': makeElement('sc-auto-limit', { value: '10' }),
-    'sc-auto-cooldown': makeElement('sc-auto-cooldown', { value: '120' }),
-    'sc-auto-save': makeInteractiveEl('sc-auto-save'),
+    'sc-auto-status-badge': makeElement('sc-auto-status-badge'),
     'sc-auto-run': makeInteractiveEl('sc-auto-run'),
   };
-  const runLabel = { textContent: '立即巡检' };
+  const runLabel = { textContent: '立即执行' };
   elements['sc-auto-run'].querySelector = sel => (sel === 'span' ? runLabel : null);
 
   let configFetchCount = 0;
   const apiCalls = [];
+  const toasts = [];
   const ctx = {
     URLSearchParams,
     console,
     setTimeout,
     clearTimeout,
-    showToast() {},
+    showToast(type, title, msg) { toasts.push({ type, title, msg }); },
     document: {
       readyState: 'complete',
       getElementById: id => elements[id] || null,
@@ -2554,39 +2559,38 @@ test('115 auto patrol moved from #sc-panel-contents to #sc-panel-templates with 
   assert.equal(ctx.SubscriptionCenter.state.autoConfig, null);
   assert.equal(elements['sc-auto-enabled'].disabled, true);
 
-  // Switching to Tab 2 (templates / 规则与导入) retries loadAutoRunner() and hydrates all fields
+  // Switching to Tab 2 (templates / 规则与导入) retries loadAutoRunner() and hydrates switch + badge without advanced inputs
   ctx.SubscriptionCenter.switchTab('templates');
   await new Promise(r => setImmediate(r));
   await new Promise(r => setImmediate(r));
   assert.equal(elements['sc-panel-templates'].classList.contains('hidden'), false);
   assert.equal(elements['sc-auto-enabled'].disabled, false);
   assert.equal(elements['sc-auto-enabled'].checked, false);
-  assert.equal(elements['sc-auto-interval'].value, 25);
-  assert.equal(elements['sc-auto-limit'].value, 8);
-  assert.equal(elements['sc-auto-cooldown'].value, 60);
+  assert.equal(elements['sc-auto-status-badge'].textContent, '手动触发');
 
-  // Toggle switch sends toggle-only PUT
+  // Toggle switch sends toggle-only PUT { enabled: true } and updates badge to 自动追更中
   elements['sc-auto-enabled'].checked = true;
   elements['sc-auto-enabled'].trigger('change');
   await new Promise(r => setImmediate(r));
   const toggleCall = apiCalls.find(c => c.url.endsWith('/auto-runner/config') && c.method === 'PUT');
   assert.deepEqual(toggleCall.body, { enabled: true });
+  assert.equal(elements['sc-auto-status-badge'].textContent, '自动追更中');
 
-  // Save settings sends full config PUT
-  elements['sc-auto-limit'].value = '12';
-  elements['sc-auto-save'].trigger('click');
-  await new Promise(r => setImmediate(r));
+  // Non-toggle saveAutoRunner(false) without DOM inputs falls back to state.autoConfig or defaults 30/10/120
+  ctx.SubscriptionCenter.state.autoConfig = { enabled: true };
+  await ctx.SubscriptionCenter.saveAutoRunner(false);
   const saveCalls = apiCalls.filter(c => c.url.endsWith('/auto-runner/config') && c.method === 'PUT');
   assert.equal(saveCalls.length, 2);
-  assert.deepEqual(saveCalls[1].body, { enabled: true, interval_minutes: 25, max_per_run: 12, cooldown_minutes: 60 });
+  assert.deepEqual(saveCalls[1].body, { enabled: true, interval_minutes: 30, max_per_run: 10, cooldown_minutes: 120 });
 
-  // Run now sends POST and restores button label
+  // Run now sends POST, toasts 已启动 115 自动追更, and restores 立即执行 button label
   elements['sc-auto-run'].trigger('click');
   await new Promise(r => setImmediate(r));
   await new Promise(r => setImmediate(r));
   assert.ok(apiCalls.some(c => c.url.endsWith('/auto-runner/run') && c.method === 'POST'));
+  assert.ok(toasts.some(t => t.type === 'success' && t.title === '已启动 115 自动追更'));
   assert.equal(elements['sc-auto-run'].disabled, false);
-  assert.equal(runLabel.textContent, '立即巡检');
+  assert.equal(runLabel.textContent, '立即执行');
 });
 
 test('Wash queue (待洗版) full alignment: 5-card KPI grid, dropdown bidirectional sync, poster/table badges, modal status switch, batch action, CSS completeness & zero active backdrop-filter', async () => {
@@ -5715,11 +5719,16 @@ test('Subscriptions Center full simplification: clean Chinese options, default-c
   assert.doesNotMatch(tab4, /\bsc-pt-push-opts\b/, 'Tab 4 must not reference deprecated .sc-pt-push-opts');
   assert.doesNotMatch(css, /\.sc-pt-push-opts\s*\{[^}]*padding\s*:/, 'subscriptions.css must not define padding on deprecated .sc-pt-push-opts');
 
-  // 6b. Tab 2 .sc-advanced-fold-body > .sc-auto-fields resets top margin, padding, and divider
+  // 6b. Dead .sc-advanced-fold-body > .sc-auto-fields removed & .sc-poster-wall prevents grid row stretch via align-items: start
+  assert.doesNotMatch(
+    css,
+    /\.sc-advanced-fold-body\s*>\s*\.sc-auto-fields\b/,
+    'subscriptions.css must clean up unused .sc-advanced-fold-body > .sc-auto-fields rule'
+  );
   assert.match(
     css,
-    /\.sc-advanced-fold-body\s*>\s*\.sc-auto-fields\s*\{[^}]*margin-top\s*:\s*0;[^}]*padding-top\s*:\s*0;[^}]*border-top\s*:\s*none;/,
-    'subscriptions.css must reset margin-top/padding-top/border-top on .sc-advanced-fold-body > .sc-auto-fields'
+    /\.sc-poster-wall\s*\{[^}]*align-items\s*:\s*start;/,
+    'subscriptions.css must set align-items: start on .sc-poster-wall'
   );
 
   // 7. All 4 target modals + MP PT import modal include closed .sc-advanced-fold and preserve every form field ID
@@ -5835,4 +5844,81 @@ test('JuYing personal API Key labels and provider card credential badges', async
   assert.match(elements['sc-rh-providers-grid'].innerHTML, /API ID 已配/);
   assert.doesNotMatch(elements['sc-rh-providers-grid'].innerHTML, /Dev API 已配/);
   assert.doesNotMatch(elements['sc-rh-providers-grid'].innerHTML, /个人 API Key 已配/);
+});
+
+test('Poster wall mixed view hides wash footer to prevent blank white boxes while wash_pending view and table view retain wash actions', async () => {
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../static/css/subscriptions.css'), 'utf8');
+
+  // CSS root-cause guard
+  assert.match(css, /\.sc-poster-wall\s*\{[^}]*align-items\s*:\s*start;/);
+
+  const elements = {
+    'sc-root': makeElement('sc-root'),
+    'sc-contents-grid': makeElement('sc-contents-grid'),
+    'sc-contents-tbody': makeElement('sc-contents-tbody'),
+    'sc-contents-page-info': makeElement('sc-contents-page-info'),
+    'sc-contents-count-pill': makeElement('sc-contents-count-pill'),
+    'sc-batch-bar': makeElement('sc-batch-bar', { classes: ['hidden'] }),
+    'sc-batch-count': makeElement('sc-batch-count'),
+    'sc-filter-status': makeElement('sc-filter-status', { value: '' }),
+  };
+
+  const mixedItems = [
+    { id: 901, title: '待洗版影片A', media_type: 'movie', year: 2024, status: 'wash_pending', enabled: false, source_tag: 'manual' },
+    { id: 902, title: '追更剧集B', media_type: 'tv', year: 2025, season: 1, total_episodes: 16, downloaded_episodes: [1, 2, 3], status: 'active', enabled: true, source_tag: 'manual' },
+    { id: 903, title: '待洗版剧集C', media_type: 'tv', year: 2023, season: 1, total_episodes: 12, downloaded_episodes: Array.from({ length: 12 }, (_, i) => i + 1), status: 'wash_pending', enabled: false, source_tag: 'mp_import' },
+  ];
+
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast() {},
+    document: {
+      readyState: 'complete',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    async fetch() {
+      return { ok: true, json: async () => ({ status: 'success', data: { items: [], total: 0, stats: {} } }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+  await new Promise(r => setImmediate(r));
+
+  const sc = ctx.SubscriptionCenter;
+  sc.state.contents = mixedItems;
+  sc.state.total = mixedItems.length;
+
+  // 1. Mixed views ('' = 全部, 'active' = 追更中): 0 .sc-poster-wash-actions in poster wall, badge & dot preserved, table keeps wash-now
+  for (const mixedStatus of ['', 'active']) {
+    sc.state.contentStatus = mixedStatus;
+    sc.renderContentsGrid();
+    sc.renderContentsTable();
+    const gridHtml = elements['sc-contents-grid'].innerHTML;
+    const tbodyHtml = elements['sc-contents-tbody'].innerHTML;
+    const washActionMatches = gridHtml.match(/sc-poster-wash-actions/g) || [];
+    assert.equal(washActionMatches.length, 0, `mixed status "${mixedStatus}" must render 0 .sc-poster-wash-actions in poster wall`);
+    assert.match(gridHtml, /sc-poster-status is-wash-pending">待洗版<\/span>/, `mixed status "${mixedStatus}" must preserve purple 待洗版 badge`);
+    assert.match(gridHtml, /sc-poster-dot is-wash-pending/, `mixed status "${mixedStatus}" must preserve purple wash_pending dot`);
+    assert.match(tbodyHtml, /data-sc-action="wash-now"/, `table view must still render wash-now button in status "${mixedStatus}"`);
+    assert.match(tbodyHtml, /data-sc-action="mark-completed"/, `table view must still render mark-completed button in status "${mixedStatus}"`);
+  }
+
+  // 2. Dedicated wash_pending view: renders .sc-poster-wash-actions (立即洗版 + 完成) for every wash_pending card
+  const washOnlyItems = mixedItems.filter(it => it.status === 'wash_pending');
+  sc.state.contents = washOnlyItems;
+  sc.state.total = washOnlyItems.length;
+  sc.state.contentStatus = 'wash_pending';
+  sc.renderContentsGrid();
+  sc.renderContentsTable();
+  const washGridHtml = elements['sc-contents-grid'].innerHTML;
+  const washFooterCount = (washGridHtml.match(/class="sc-poster-wash-actions"/g) || []).length;
+  assert.equal(washFooterCount, washOnlyItems.length, 'dedicated wash_pending view must render .sc-poster-wash-actions for every wash_pending card');
+  assert.match(washGridHtml, /data-sc-action="wash-now"[^>]*>[\s\S]*?<span>立即洗版<\/span>/);
+  assert.match(washGridHtml, /data-sc-action="mark-completed"[^>]*>[\s\S]*?<span>完成<\/span>/);
 });
