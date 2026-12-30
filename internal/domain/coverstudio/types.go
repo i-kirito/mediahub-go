@@ -243,10 +243,11 @@ type LibraryStyleOverride struct {
 
 // LibraryRunStatus stores the latest generation status for one library.
 type LibraryRunStatus struct {
-	OK      bool   `json:"ok"`
-	Time    string `json:"time"`
-	Style   string `json:"style"`
-	Message string `json:"message,omitempty"`
+	OK           bool   `json:"ok"`
+	Time         string `json:"time"`
+	Style        string `json:"style"`
+	Message      string `json:"message,omitempty"`
+	ThumbVersion string `json:"thumb_version,omitempty"`
 }
 
 // LocalPreviewState records metadata about the latest local library preview set.

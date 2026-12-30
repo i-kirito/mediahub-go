@@ -1,6 +1,7 @@
 package coverstudio
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -119,11 +120,17 @@ func (s *Service) handleGetLibraryCover(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, err)
 		return
 	}
-	w.Header().Set("Content-Type", mimeType)
-	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
-	w.Header().Set("Cache-Control", "private, max-age=60")
+	etag := computeETag(raw)
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "private, no-cache")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	if etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", mimeType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
 }
@@ -658,11 +665,21 @@ func (s *Service) handleGetLibraryThumb(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, err)
 		return
 	}
-	w.Header().Set("Content-Type", mime)
-	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
-	w.Header().Set("Cache-Control", "private, max-age=300")
+	etag := computeETag(raw)
+	w.Header().Set("ETag", etag)
+	if strings.TrimSpace(r.URL.Query().Get("v")) != "" && strings.TrimSpace(r.URL.Query().Get("rt")) == "" {
+		w.Header().Set("Cache-Control", "private, max-age=300")
+	} else {
+		w.Header().Set("Cache-Control", "private, no-cache")
+	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	if etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
 }
@@ -877,6 +894,36 @@ func (s *Service) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---------------- HTTP Helpers ----------------
+
+func computeETag(data []byte) string {
+	sum := sha256.Sum256(data)
+	return fmt.Sprintf("\"%x\"", sum[:8])
+}
+
+func etagMatches(ifNoneMatch, etag string) bool {
+	header := strings.TrimSpace(ifNoneMatch)
+	if header == "" || etag == "" {
+		return false
+	}
+	if header == "*" {
+		return true
+	}
+	norm := func(tag string) string {
+		t := strings.TrimSpace(tag)
+		if strings.HasPrefix(t, "W/") || strings.HasPrefix(t, "w/") {
+			t = strings.TrimSpace(t[2:])
+		}
+		return t
+	}
+	target := norm(etag)
+	for _, part := range strings.Split(header, ",") {
+		p := strings.TrimSpace(part)
+		if p == "*" || norm(p) == target {
+			return true
+		}
+	}
+	return false
+}
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any, maxBytes int64) error {
 	body := http.MaxBytesReader(w, r.Body, maxBytes)
