@@ -58,9 +58,10 @@ type Service struct {
 }
 
 type cachedCandidateURLs struct {
-	downloadURL string
-	magnetURL   string
-	expiresAt   time.Time
+	downloadURL    string
+	downloadMethod string
+	magnetURL      string
+	expiresAt      time.Time
 }
 
 // Option configures a ptsub Service.
@@ -769,6 +770,7 @@ func (s *Service) RunRSS(ctx context.Context, req RSSRunRequest) (*RSSRunResult,
 				TorrentID:      cand.TorrentID,
 				Title:          cand.Title,
 				DownloadURL:    cand.DownloadURL,
+				DownloadMethod: cand.DownloadMethod,
 				MagnetURL:      cand.MagnetURL,
 				GUID:           cand.GUID,
 				InfoHash:       cand.InfoHash,
@@ -993,7 +995,7 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (*SearchResult,
 			}
 			// Cache raw download/magnet URLs server-side before redacting for API response.
 			if cand.DownloadURL != "" || cand.MagnetURL != "" {
-				s.cacheCandidateURLs(cand.SiteID, cand.GUID, cand.DownloadURL, cand.MagnetURL)
+				s.cacheCandidateURLs(cand.SiteID, cand.GUID, cand.DownloadURL, cand.DownloadMethod, cand.MagnetURL)
 			}
 			if sub != nil {
 				sid := sub.ID
@@ -1190,6 +1192,7 @@ func (s *Service) dispatchCandidate(ctx context.Context, cfg *EngineConfig, site
 	// Resolve magnet vs HTTP .torrent download URL.
 	magnetURL := strings.TrimSpace(req.MagnetURL)
 	downloadURL := strings.TrimSpace(req.DownloadURL)
+	downloadMethod := strings.TrimSpace(req.DownloadMethod)
 	if strings.HasPrefix(strings.ToLower(downloadURL), "magnet:") {
 		if magnetURL == "" {
 			magnetURL = downloadURL
@@ -1208,6 +1211,9 @@ func (s *Service) dispatchCandidate(ctx context.Context, cfg *EngineConfig, site
 				} else {
 					downloadURL = cached.downloadURL
 				}
+			}
+			if downloadMethod == "" && cached.downloadMethod != "" && downloadURL != "" && downloadURL == cached.downloadURL {
+				downloadMethod = cached.downloadMethod
 			}
 			if cached.magnetURL != "" && (magnetURL == "" || hasMaskedSecret(magnetURL) || magnetURL == maskMagnetURL(cached.magnetURL)) {
 				magnetURL = cached.magnetURL
@@ -1244,7 +1250,7 @@ func (s *Service) dispatchCandidate(ctx context.Context, cfg *EngineConfig, site
 		if site != nil {
 			fetchSite = *site
 		}
-		torrentBytes, parsedHash, fErr := s.FetchTorrentFile(ctx, fetchSite, downloadURL)
+		torrentBytes, parsedHash, fErr := s.FetchTorrentFileWithMethod(ctx, fetchSite, downloadURL, downloadMethod)
 		if fErr != nil {
 			return s.recordFailedPush(ctx, site, req, siteIDPtr, siteName, guid, infoHash, savePath, category, &clientID, targetClient.Name, targetClient.Password, fErr)
 		}
@@ -1640,7 +1646,7 @@ func hasMaskedSecret(raw string) bool {
 		strings.Contains(lower, "%252a%252a%252a%252a")
 }
 
-func (s *Service) cacheCandidateURLs(siteID int64, guid, downloadURL, magnetURL string) {
+func (s *Service) cacheCandidateURLs(siteID int64, guid, downloadURL, downloadMethod, magnetURL string) {
 	if siteID <= 0 || guid == "" || (downloadURL == "" && magnetURL == "") {
 		return
 	}
@@ -1659,9 +1665,10 @@ func (s *Service) cacheCandidateURLs(siteID int64, guid, downloadURL, magnetURL 
 		}
 	}
 	s.dlCache[key] = cachedCandidateURLs{
-		downloadURL: downloadURL,
-		magnetURL:   magnetURL,
-		expiresAt:   now.Add(30 * time.Minute),
+		downloadURL:    downloadURL,
+		downloadMethod: strings.TrimSpace(downloadMethod),
+		magnetURL:      magnetURL,
+		expiresAt:      now.Add(30 * time.Minute),
 	}
 }
 

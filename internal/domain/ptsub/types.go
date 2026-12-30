@@ -447,6 +447,7 @@ type TorrentCandidate struct {
 	Title                    string   `json:"title"`
 	Subtitle                 string   `json:"subtitle,omitempty"`
 	DownloadURL              string   `json:"download_url,omitempty"`
+	DownloadMethod           string   `json:"download_method,omitempty"`
 	MagnetURL                string   `json:"magnet_url,omitempty"`
 	GUID                     string   `json:"guid,omitempty"`
 	InfoHash                 string   `json:"info_hash,omitempty"`
@@ -642,6 +643,7 @@ type PushRequest struct {
 	TorrentID      string `json:"torrent_id,omitempty"`
 	Title          string `json:"title"`
 	DownloadURL    string `json:"download_url,omitempty"`
+	DownloadMethod string `json:"download_method,omitempty"`
 	MagnetURL      string `json:"magnet_url,omitempty"`
 	GUID           string `json:"guid,omitempty"`
 	InfoHash       string `json:"info_hash,omitempty"`
