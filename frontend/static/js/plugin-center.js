@@ -229,62 +229,68 @@
         }
     }
 
+    function escapeAttr(text) {
+        return escapeHtml(text).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
     function renderActivePluginCard(p) {
         const iconGrad = normalizeIconGrad(p.icon_color);
-        const safeId = escapeHtml(p.id);
+        const safeIdAttr = escapeAttr(p.id);
         const safeName = escapeHtml(p.name || p.id || '');
+        const safeNameAttr = escapeAttr(p.name || p.id || '');
         const safeDesc = escapeHtml(p.description || '');
+        const safeDescAttr = escapeAttr(p.description || '');
         const safeVersion = escapeHtml(p.version || '1.0.0');
         const safeIcon = /^fa-[a-z0-9-]+$/.test(p.icon || '') ? p.icon : 'fa-puzzle-piece';
         const errorCount = Math.max(0, Number(p.runtime?.errors_24h || 0) || 0);
         const errorBadge = errorCount > 0
-            ? `<span class="pc-error-badge" data-plugin-error-badge="${safeId}">${errorCount} 异常</span>`
+            ? `<span class="pc-error-badge" data-plugin-error-badge="${safeIdAttr}">${errorCount} 异常</span>`
             : '';
         const panelIcon = /^fa-[a-z0-9-]+$/.test(p.panel?.button_icon || '') ? p.panel.button_icon : 'fa-window-maximize';
         const panelButton = (p.enabled || p.id === 'aiying') && p.panel ? `
-            <button type="button" data-plugin-panel="${safeId}" class="pc-btn pc-btn-primary">
+            <button type="button" data-plugin-panel="${safeIdAttr}" class="pc-btn pc-btn-primary">
                 <i class="fa-solid ${panelIcon}"></i><span>${escapeHtml(p.panel.button_text || '面板')}</span>
             </button>` : '';
         const configButton = p.panel?.hide_config ? '' : `
-            <button type="button" data-plugin-config="${safeId}" class="pc-btn pc-btn-secondary">
+            <button type="button" data-plugin-config="${safeIdAttr}" class="pc-btn pc-btn-secondary">
                 <i class="fa-solid fa-gear"></i><span>配置</span>
             </button>`;
         const enabled = Boolean(p.enabled);
         return `
-        <article class="plugin-lazy-card pc-card${enabled ? '' : ' pc-card-disabled'} h-full flex flex-col" data-plugin-card="${safeId}" data-plugin-enabled="${enabled ? 'true' : 'false'}">
+        <article class="plugin-lazy-card pc-card${enabled ? '' : ' pc-card-disabled'} h-full flex flex-col" data-plugin-card="${safeIdAttr}" data-plugin-enabled="${enabled ? 'true' : 'false'}">
             <div class="pc-card-head">
-                <div class="pc-card-icon rounded-[14px] bg-gradient-to-br ${escapeHtml(iconGrad)} flex items-center justify-center shrink-0">
+                <div class="pc-card-icon rounded-[14px] bg-gradient-to-br ${escapeAttr(iconGrad)} flex items-center justify-center shrink-0">
                     <i class="fa-solid ${safeIcon} text-white text-[17px]"></i>
                 </div>
                 <div class="pc-card-meta">
-                    <h3 class="pc-card-title truncate" title="${safeName}">${safeName}</h3>
+                    <h3 class="pc-card-title truncate" title="${safeNameAttr}">${safeName}</h3>
                     <div class="pc-card-badges">
                         <span class="pc-status-dot ${enabled ? 'pc-status-dot-on' : 'pc-status-dot-off'}" title="${enabled ? '已启用' : '未启用'}"></span>
                         <span class="pc-version-badge">v${safeVersion}</span>
                     </div>
                 </div>
                 <label class="pc-toggle shrink-0" title="${enabled ? '点击禁用插件' : '点击启用插件'}">
-                    <input type="checkbox" data-plugin-toggle="${safeId}" class="sr-only pc-toggle-input" aria-label="切换 ${safeName}" ${enabled ? 'checked' : ''}>
+                    <input type="checkbox" data-plugin-toggle="${safeIdAttr}" class="sr-only pc-toggle-input" aria-label="切换 ${safeNameAttr}" ${enabled ? 'checked' : ''}>
                     <span class="pc-toggle-track"></span>
                 </label>
             </div>
-            <p class="pc-card-desc line-clamp-2" title="${safeDesc}">${safeDesc || '暂无插件简介'}</p>
+            <p class="pc-card-desc line-clamp-2" title="${safeDescAttr}">${safeDesc || '暂无插件简介'}</p>
             <div class="pc-card-footer mt-auto pt-3 border-t border-gray-100 dark:border-white/5">
                 ${panelButton}
                 ${configButton}
-                <button type="button" data-plugin-logs="${safeId}" class="pc-btn pc-btn-secondary">
+                <button type="button" data-plugin-logs="${safeIdAttr}" class="pc-btn pc-btn-secondary" aria-expanded="false">
                     <i class="fa-solid fa-file-lines"></i><span>日志</span>${errorBadge}
                 </button>
             </div>
-            <div id="plugin-logs-${safeId}" class="pc-log-drawer hidden">
+            <div id="plugin-logs-${safeIdAttr}" class="pc-log-drawer hidden">
                 <div class="pc-log-toolbar">
                     <span class="pc-log-title">运行日志</span>
                     <div class="pc-log-actions">
-                        <button type="button" data-plugin-logs-refresh="${safeId}" class="pc-log-action"><i class="fa-solid fa-rotate"></i><span>刷新</span></button>
-                        <button type="button" data-plugin-logs-clear="${safeId}" class="pc-log-action pc-log-action-danger"><i class="fa-solid fa-trash"></i><span>清空</span></button>
+                        <button type="button" data-plugin-logs-refresh="${safeIdAttr}" class="pc-log-action"><i class="fa-solid fa-rotate"></i><span>刷新</span></button>
+                        <button type="button" data-plugin-logs-clear="${safeIdAttr}" class="pc-log-action pc-log-action-danger"><i class="fa-solid fa-trash"></i><span>清空</span></button>
                     </div>
                 </div>
-                <div id="plugin-logs-content-${safeId}" class="pc-log-body mac-scrollbar space-y-1.5 text-[11px] font-mono">
+                <div id="plugin-logs-content-${safeIdAttr}" class="pc-log-body mac-scrollbar space-y-1.5 text-[11px] font-mono">
                     <div class="text-gray-400 text-center py-2">点击刷新加载日志</div>
                 </div>
             </div>
@@ -394,7 +400,9 @@
                     const pid = logsBtn.dataset.pluginLogs;
                     togglePluginLogs(pid);
                     const drawer = document.getElementById(`plugin-logs-${pid}`);
-                    logsBtn.classList.toggle('pc-btn-active', Boolean(drawer && !drawer.classList.contains('hidden')));
+                    const isOpen = Boolean(drawer && !drawer.classList.contains('hidden'));
+                    logsBtn.classList.toggle('pc-btn-active', isOpen);
+                    logsBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
                     return;
                 }
                 const refreshBtn = target.closest('[data-plugin-logs-refresh]');

@@ -123,9 +123,7 @@ function loadPluginCenterSandbox(options = {}) {
               raw = String(v == null ? '' : v)
                 .replace(/&/g, '&amp;')
                 .replace(/</g, '&lt;')
-                .replace(/>/g, '&gt;')
-                .replace(/"/g, '&quot;')
-                .replace(/'/g, '&#39;');
+                .replace(/>/g, '&gt;');
             },
             get innerHTML() {
               return raw;
@@ -254,7 +252,7 @@ test('renderActivePluginCard removes bloated metadata/dev noise, avoids inline h
   assert.match(healthyHtml, /data-plugin-panel="cover_studio"/);
   assert.match(healthyHtml, /pc-btn pc-btn-primary/);
   assert.match(healthyHtml, /data-plugin-config="cover_studio"/);
-  assert.match(healthyHtml, /data-plugin-logs="cover_studio"/);
+  assert.match(healthyHtml, /data-plugin-logs="cover_studio"[^>]*aria-expanded="false"/);
   assert.match(healthyHtml, /data-plugin-logs-refresh="cover_studio"/);
   assert.match(healthyHtml, /data-plugin-logs-clear="cover_studio"/);
   assert.match(healthyHtml, /id="plugin-logs-cover_studio"/);
@@ -290,6 +288,57 @@ test('renderActivePluginCard removes bloated metadata/dev noise, avoids inline h
   assert.doesNotMatch(disabledHtml, /data-plugin-config=/, 'plugin with hide_config must omit config button');
   assert.doesNotMatch(disabledHtml, /<img src=x|<script>/, 'XSS payloads must be escaped');
   assert.match(disabledHtml, /&lt;img src=x onerror=alert\(1\)&gt;/);
+});
+
+test('renderActivePluginCard escapes quotes in double-quoted HTML attributes via escapeAttr', () => {
+  const { ctx } = loadPluginCenterSandbox();
+
+  // Confirm realistic browser escapeHtml does not escape quotes on text nodes
+  assert.equal(ctx.escapeHtml('"quoted" \'single\''), '"quoted" \'single\'');
+  assert.equal(ctx.escapeAttr('"quoted" \'single\''), '&quot;quoted&quot; &#39;single&#39;');
+
+  const injected = {
+    id: 'bad"id',
+    name: 'foo" autofocus onfocus="alert(1)',
+    version: '1.0.0',
+    description: '包含 "引号" 描述',
+    icon: 'fa-plug',
+    icon_color: 'from-violet-500" onmouseover="alert(2)',
+    enabled: true,
+    panel: { button_text: '面板' },
+    runtime: { errors_24h: 2 },
+  };
+  const html = ctx.renderActivePluginCard(injected);
+
+  const openingTags = (html.match(/<[^/!][^>]*>/g) || []).join('\n');
+  assert.doesNotMatch(openingTags, /autofocus onfocus="/, 'double quotes in name must not break out of attributes');
+  assert.doesNotMatch(openingTags, /onmouseover="/, 'double quotes in icon_color must not break out of class attribute');
+  assert.doesNotMatch(openingTags, /title="foo"\s/, 'title attribute must not be truncated at double quote');
+  assert.match(html, /data-plugin-card="bad&quot;id"/);
+  assert.match(html, /data-plugin-error-badge="bad&quot;id"/);
+  assert.match(html, /data-plugin-panel="bad&quot;id"/);
+  assert.match(html, /data-plugin-config="bad&quot;id"/);
+  assert.match(html, /data-plugin-logs="bad&quot;id"/);
+  assert.match(html, /data-plugin-toggle="bad&quot;id"/);
+  assert.match(html, /data-plugin-logs-refresh="bad&quot;id"/);
+  assert.match(html, /data-plugin-logs-clear="bad&quot;id"/);
+  assert.match(html, /id="plugin-logs-bad&quot;id"/);
+  assert.match(html, /id="plugin-logs-content-bad&quot;id"/);
+  assert.match(html, /title="foo&quot; autofocus onfocus=&quot;alert\(1\)"/);
+  assert.match(html, /aria-label="切换 foo&quot; autofocus onfocus=&quot;alert\(1\)"/);
+  assert.match(html, /title="包含 &quot;引号&quot; 描述"/);
+  assert.match(html, /bg-gradient-to-br from-violet-500&quot; onmouseover=&quot;alert\(2\)/);
+});
+
+test('Responsive container query for header/controls and active log button hover specificity', () => {
+  const html = fs.readFileSync(PLUGINS_HTML_PATH, 'utf8');
+
+  assert.match(html, /\.pc-page\s*\{[^}]*container-type:\s*inline-size;/s, '.pc-page must define container-type: inline-size');
+  assert.match(html, /@container\s*\(\s*min-width:\s*780px\s*\)\s*\{\s*\.pc-header\s*\{/s, '.pc-header must switch layout at @container (min-width: 780px)');
+  assert.match(html, /@container\s*\(\s*min-width:\s*780px\s*\)\s*\{\s*\.pc-controls\s*\{/s, '.pc-controls must switch layout at @container (min-width: 780px)');
+  assert.doesNotMatch(html, /@media\s*\(\s*min-width:\s*960px\s*\)/, 'viewport @media (min-width: 960px) for .pc-header/.pc-controls must be removed');
+  assert.match(html, /\.pc-btn\.pc-btn-active,\s*\.pc-btn\.pc-btn-active:hover\s*\{/s, 'light active button rule must cover :hover with higher specificity');
+  assert.match(html, /\.dark\s+\.pc-btn\.pc-btn-active,\s*\.dark\s+\.pc-btn\.pc-btn-active:hover\s*\{/s, 'dark active button rule must cover :hover with higher specificity');
 });
 
 test('filterPluginsList and interactive UI controls accurately filter by status, search, clear, reset, and delegate logs', async () => {
@@ -371,7 +420,18 @@ test('filterPluginsList and interactive UI controls accurately filter by status,
   await new Promise(r => setImmediate(r));
   assert.equal(logsDrawer.classList.contains('hidden'), false);
   assert.equal(logsBtnMock.classList.contains('pc-btn-active'), true);
+  assert.equal(logsBtnMock.getAttribute('aria-expanded'), 'true');
   assert.match(logsContent.innerHTML, /timeout/);
+
+  // Collapse log drawer and verify aria-expanded resets to false
+  elements['plugins-grid'].dispatch('click', {
+    target: {
+      closest: sel => (sel === '[data-plugin-logs]' ? logsBtnMock : null),
+    },
+  });
+  assert.equal(logsDrawer.classList.contains('hidden'), true);
+  assert.equal(logsBtnMock.classList.contains('pc-btn-active'), false);
+  assert.equal(logsBtnMock.getAttribute('aria-expanded'), 'false');
 
   elements['plugins-grid'].dispatch('click', {
     target: {
