@@ -2,19 +2,20 @@ package coverstudio
 
 import "strings"
 
-func boolPtr(v bool) *bool { return &v }
+func boolPtr(v bool) *bool        { return &v }
+func floatPtr(v float64) *float64 { return &v }
 
 // FBZStyles returns all 8 built-in FBZ dynamic/static cover compositions.
 func FBZStyles() []FBZStyleSpec {
 	return []FBZStyleSpec{
-		{ID: "fbz_prologue", Alias: "animated_1", Name: "序幕", Description: "6 槽满屏竖幅画廊展开 + 换位淡入标题", Slots: 6, DefaultFPS: 10, Frames: 18, Accent: "#6366F1"},
-		{ID: "fbz_imax", Alias: "animated_2", Name: "巨幕", Description: "4 槽满幅大图配粗标题 + 角落玻璃卡片上滑换片", Slots: 4, DefaultFPS: 10, Frames: 16, Accent: "#F59E0B"},
-		{ID: "fbz_404", Alias: "animated_3", Name: "404", Description: "4 槽黑底巨大 404 镂空透图 + 信号闪烁切大图", Slots: 4, DefaultFPS: 10, Frames: 16, Accent: "#EF4444"},
-		{ID: "fbz_trailer", Alias: "animated_4", Name: "预告", Description: "4 槽右侧平行四边形大图 + 左下角斜刻度依次点亮", Slots: 4, DefaultFPS: 10, Frames: 16, Accent: "#10B981"},
-		{ID: "fbz_surround", Alias: "animated_5", Name: "环幕", Description: "6 槽弧形巨幕平稳转动 + 居中标题", Slots: 6, DefaultFPS: 10, Frames: 18, Accent: "#38BDF8"},
-		{ID: "fbz_depth", Alias: "animated_6", Name: "景深", Description: "5 槽层层后退卡片，前卡飞向镜头切换", Slots: 5, DefaultFPS: 10, Frames: 16, Accent: "#8B5CF6"},
-		{ID: "fbz_detail", Alias: "animated_7", Name: "详情", Description: "6 槽虚化背景大卡 + 右侧标题播放键 + 下方缩略图左移补位", Slots: 6, DefaultFPS: 10, Frames: 18, Accent: "#EC4899"},
-		{ID: "fbz_fan", Alias: "animated_8", Name: "扇面", Description: "8 槽竖版海报大圆弧扇形转动带回弹", Slots: 8, DefaultFPS: 10, Frames: 18, Accent: "#F97316"},
+		{ID: "fbz_prologue", Alias: "animated_1", Name: "序幕", Description: "满屏 6 幅竖幅画廊，一幅展开配标题播放键；画幅舒展换位，标题淡出再升起", Slots: 6, DefaultFPS: 10, Frames: 18, Accent: "#58DDA3", PreferPoster: false},
+		{ID: "fbz_imax", Alias: "animated_2", Name: "巨幕", Description: "满幅横版大图配左下粗标题与右下玻璃小窗；镜头推近叠化，小窗上滑换片", Slots: 4, DefaultFPS: 10, Frames: 16, Accent: "#58DDA3", PreferPoster: false},
+		{ID: "fbz_404", Alias: "animated_3", Name: "404", Description: "暗底巨型 404 镂空透亮画面，下方居中标题；信号故障闪烁切完整全屏大图再闪回", Slots: 4, DefaultFPS: 10, Frames: 16, Accent: "#58DDA3", PreferPoster: false},
+		{ID: "fbz_trailer", Alias: "animated_4", Name: "预告", Description: "左上薄荷斜角飘带与左下斜刻度编号，右侧平行四边形大图；5 条斜带错峰滑入", Slots: 4, DefaultFPS: 10, Frames: 16, Accent: "#58DDA3", PreferPoster: false},
+		{ID: "fbz_surround", Alias: "animated_5", Name: "环幕", Description: "内凹弧形透视巨幕，两侧画面朝前包裹，底部居中标题；整圈弧幕按节拍平稳转动", Slots: 6, DefaultFPS: 10, Frames: 18, Accent: "#58DDA3", PreferPoster: false},
+		{ID: "fbz_depth", Alias: "animated_6", Name: "景深", Description: "居中层叠后退圆角大卡，标题固定前卡；前卡在标题前方放大飞向镜头并淡出", Slots: 5, DefaultFPS: 10, Frames: 16, Accent: "#58DDA3", PreferPoster: false},
+		{ID: "fbz_detail", Alias: "animated_7", Name: "详情", Description: "虚化背景左上横版主卡，右侧标题与白底播放键，底部 4 缩略图对齐；首图飞升成主卡", Slots: 6, DefaultFPS: 10, Frames: 18, Accent: "#58DDA3", PreferPoster: false},
+		{ID: "fbz_fan", Alias: "animated_8", Name: "扇面", Description: "顶部居中标题配薄荷副标题，底部大圆弧 8 张竖版海报扇形转动带弹性回弹", Slots: 8, DefaultFPS: 10, Frames: 18, Accent: "#58DDA3", PreferPoster: true},
 	}
 }
 
@@ -83,18 +84,24 @@ func LookupFontPreset(id string) FontPresetSpec {
 // DefaultDesign returns a complete, normalized Design Schema v1 payload.
 func DefaultDesign() DesignSchema {
 	return DesignSchema{
-		Version:    1,
-		Mode:       "fbz",
-		FBZStyle:   "fbz_imax",
-		ThemeID:    "curated:cinema-gold",
-		Layout:     "poster-wall",
-		Width:      DefaultCanvasWidth,
-		Height:     DefaultCanvasHeight,
-		Format:     "gif",
-		Animated:   true,
-		Resolution: "720p",
-		Frames:     16,
-		FPS:        10,
+		Version:      1,
+		Mode:         "fbz",
+		FBZStyle:     "fbz_imax",
+		ThemeID:      "curated:cinema-gold",
+		Layout:       "poster-wall",
+		Width:        DefaultCanvasWidth,
+		Height:       DefaultCanvasHeight,
+		Format:       "gif",
+		Animated:     true,
+		Resolution:   "720p",
+		Frames:       16,
+		FPS:          10,
+		AnimDuration: 12,
+		ReduceColors: "medium",
+		ColorMode:    "auto",
+		AccentColor:  "#58DDA3",
+		ColorRatio:   floatPtr(0.8),
+		TitleOffsetY: 0,
 		Background: BackgroundConfig{
 			Color:      "#0F172A",
 			Color2:     "#1E1B4B",
@@ -363,6 +370,40 @@ func NormalizeDesign(in DesignSchema) DesignSchema {
 	}
 	if out.FPS > 20 {
 		out.FPS = 20
+	}
+	if out.AnimDuration <= 0 {
+		out.AnimDuration = 12
+	}
+	if out.AnimDuration < 4 {
+		out.AnimDuration = 4
+	}
+	if out.AnimDuration > 20 {
+		out.AnimDuration = 20
+	}
+	out.ReduceColors = strings.ToLower(strings.TrimSpace(out.ReduceColors))
+	switch out.ReduceColors {
+	case "off", "medium", "strong":
+	default:
+		out.ReduceColors = "medium"
+	}
+	out.ColorMode = strings.ToLower(strings.TrimSpace(out.ColorMode))
+	switch out.ColorMode {
+	case "auto", "image", "custom":
+	default:
+		out.ColorMode = "auto"
+	}
+	out.AccentColor = strings.TrimSpace(out.AccentColor)
+	if out.ColorRatio == nil {
+		out.ColorRatio = floatPtr(0.8)
+	} else {
+		v := clampFloat(*out.ColorRatio, 0, 1)
+		out.ColorRatio = floatPtr(v)
+	}
+	if out.TitleOffsetY < -160 {
+		out.TitleOffsetY = -160
+	}
+	if out.TitleOffsetY > 160 {
+		out.TitleOffsetY = 160
 	}
 
 	if strings.TrimSpace(out.Background.Color) == "" {

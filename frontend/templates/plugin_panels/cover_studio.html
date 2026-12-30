@@ -207,6 +207,22 @@
                                             </div>
                                             <input id="cs-fps-input" type="range" min="4" max="20" step="1" value="10" class="cs-range">
                                         </div>
+                                        <div class="cs-slider-field" data-cs-anim-field="true">
+                                            <div class="cs-slider-head">
+                                                <label for="cs-anim-duration" class="cs-label">循环时长</label>
+                                                <span id="cs-anim-duration-val" class="cs-val-pill">12 秒</span>
+                                            </div>
+                                            <input id="cs-anim-duration" type="range" min="4" max="20" step="1" value="12" class="cs-range">
+                                        </div>
+                                        <div class="cs-field" data-cs-anim-field="true">
+                                            <span class="cs-label">GIF 降色档位</span>
+                                            <input type="hidden" id="cs-reduce-colors" value="medium">
+                                            <div class="cs-seg-group" role="group" aria-label="GIF 降色档位">
+                                                <button type="button" data-cs-reduce-colors="off" class="cs-seg-opt">原色 256</button>
+                                                <button type="button" data-cs-reduce-colors="medium" class="cs-seg-opt is-active">适中 192</button>
+                                                <button type="button" data-cs-reduce-colors="strong" class="cs-seg-opt">轻量 96</button>
+                                            </div>
+                                        </div>
                                     </div>
                                 </div>
 
@@ -367,6 +383,13 @@
                                             </div>
                                             <input id="cs-title-shadow" type="range" min="0" max="1" step="0.01" value="0.75" class="cs-range">
                                         </div>
+                                        <div class="cs-slider-field cs-span-2">
+                                            <div class="cs-slider-head">
+                                                <label for="cs-title-offset-y" class="cs-label">标题上下偏移</label>
+                                                <span id="cs-title-offset-y-val" class="cs-val-pill">0 px</span>
+                                            </div>
+                                            <input id="cs-title-offset-y" type="range" min="-160" max="160" step="2" value="0" class="cs-range">
+                                        </div>
                                     </div>
                                 </div>
 
@@ -470,6 +493,44 @@
                                         <select id="cs-bg-asset" class="cs-select">
                                             <option value="">纯渐变背景</option>
                                         </select>
+                                    </div>
+                                </div>
+
+                                <div class="cs-insp-group">
+                                    <div class="cs-insp-group-head">
+                                        <span class="cs-insp-group-title">FBZ 点缀色与底色混合</span>
+                                    </div>
+                                    <div class="cs-field">
+                                        <span class="cs-label">点缀色模式</span>
+                                        <input type="hidden" id="cs-color-mode" value="auto">
+                                        <div class="cs-seg-group" role="group" aria-label="点缀色模式">
+                                            <button type="button" data-cs-color-mode="auto" class="cs-seg-opt is-active">风格默认</button>
+                                            <button type="button" data-cs-color-mode="image" class="cs-seg-opt">跟随主图</button>
+                                            <button type="button" data-cs-color-mode="custom" class="cs-seg-opt">自定义</button>
+                                        </div>
+                                    </div>
+                                    <div class="cs-color-row cs-mt-2">
+                                        <span class="cs-label">自定义点缀色</span>
+                                        <div class="cs-color-control">
+                                            <label class="cs-color-pill" for="cs-accent-color">
+                                                <span id="cs-accent-color-swatch" class="cs-color-chip" style="background:#58dda3"></span>
+                                                <input id="cs-accent-color" type="color" class="cs-color-native" value="#58dda3">
+                                                <span id="cs-accent-color-hex" class="cs-color-hex">#58DDA3</span>
+                                            </label>
+                                            <div class="cs-quick-dots">
+                                                <button type="button" data-cs-swatch-target="cs-accent-color" data-cs-swatch-color="#58dda3" class="cs-quick-dot" style="background:#58dda3" title="薄荷绿"></button>
+                                                <button type="button" data-cs-swatch-target="cs-accent-color" data-cs-swatch-color="#38bdf8" class="cs-quick-dot" style="background:#38bdf8" title="天空蓝"></button>
+                                                <button type="button" data-cs-swatch-target="cs-accent-color" data-cs-swatch-color="#f59e0b" class="cs-quick-dot" style="background:#f59e0b" title="琥珀金"></button>
+                                                <button type="button" data-cs-swatch-target="cs-accent-color" data-cs-swatch-color="#f472b6" class="cs-quick-dot" style="background:#f472b6" title="霓虹粉"></button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <div class="cs-slider-field cs-mt-2">
+                                        <div class="cs-slider-head">
+                                            <label for="cs-color-ratio" class="cs-label">颜色混合占比</label>
+                                            <span id="cs-color-ratio-val" class="cs-val-pill">80%</span>
+                                        </div>
+                                        <input id="cs-color-ratio" type="range" min="0" max="1" step="0.05" value="0.8" class="cs-range">
                                     </div>
                                 </div>
 

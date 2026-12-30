@@ -255,6 +255,7 @@ type MediaItem struct {
 	Container             string            `json:"Container,omitempty"`
 	ProviderIDs           map[string]string `json:"ProviderIds,omitempty"`
 	ImageTags             map[string]string `json:"ImageTags,omitempty"`
+	BackdropImageTags     []string          `json:"BackdropImageTags,omitempty"`
 	SeriesPrimaryImageTag string            `json:"SeriesPrimaryImageTag,omitempty"`
 	MediaStreams          []MediaStream     `json:"MediaStreams,omitempty"`
 	MediaSources          []MediaSource     `json:"MediaSources,omitempty"`

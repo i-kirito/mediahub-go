@@ -59,17 +59,33 @@ test('Zero active backdrop-filter across cover-studio.css and cover_studio.html'
   assert.doesNotMatch(html, /\bbackdrop-blur\b|backdrop-filter/i, 'cover_studio.html must not use backdrop-blur or backdrop-filter');
 });
 
-test('plugins.html and plugin-center.js share clean cover-studio-v3 cache-busting tag and allowlist standalone cover-studio assets', () => {
+test('plugins.html and plugin-center.js share clean cover-studio-v4 cache-busting tag and allowlist standalone cover-studio assets', () => {
   const tpl = fs.readFileSync(PLUGINS_HTML_PATH, 'utf8');
   const loader = fs.readFileSync(PLUGIN_CENTER_JS_PATH, 'utf8');
 
   assert.match(tpl, /EMBYPULSE_PLUGIN_CONFIG\s*=\s*\{\s*version:\s*\{\{\s*asset_version\s*\|\s*tojson\s*\}\}\s*\}/);
-  assert.doesNotMatch(tpl, /EMBYPULSE_PLUGIN_CONFIG.*cover-studio-v3/);
-  assert.match(tpl, /plugin-center\.js\?v=.*cover-studio-v3/);
-  assert.match(loader, /PLUGIN_ASSET_VERSION.*cover-studio-v3/);
-  assert.doesNotMatch(loader, /PLUGIN_ASSET_VERSION.*cover-studio-v2/);
+  assert.doesNotMatch(tpl, /EMBYPULSE_PLUGIN_CONFIG.*cover-studio-v4/);
+  assert.match(tpl, /plugin-center\.js\?v=.*cover-studio-v4/);
+  assert.match(loader, /PLUGIN_ASSET_VERSION.*cover-studio-v4/);
+  assert.doesNotMatch(loader, /PLUGIN_ASSET_VERSION.*cover-studio-v3/);
   assert.match(loader, /cover_studio/);
   assert.match(loader, /\/static\/\$\{directory\}\/cover-studio\.\$\{extension\}/);
+});
+
+test('FBZ style cards use real backend GIF preview images (no fake .cs-dm-* blocks) and expose MP native controls', () => {
+  const css = fs.readFileSync(CSS_PATH, 'utf8');
+  const js = fs.readFileSync(JS_PATH, 'utf8');
+  const html = fs.readFileSync(HTML_PATH, 'utf8');
+
+  assert.doesNotMatch(css, /\.cs-dm-/);
+  assert.doesNotMatch(js, /\bcs-dm-/);
+  assert.match(js, /cs-fbz-preview-gif/);
+  assert.match(js, /\/fbz-previews\/\$\{encodeURIComponent\(st\.id\)\}\?v=cover-studio-v4/);
+  assert.match(css, /\.cs-fbz-preview-gif\s*\{/);
+  assert.match(css, /\.cs-fbz-preview-fallback\s*\{/);
+  for (const id of ['cs-anim-duration', 'cs-reduce-colors', 'cs-title-offset-y', 'cs-color-mode', 'cs-accent-color', 'cs-color-ratio']) {
+    assert.match(html, new RegExp(`id="${id}"`), `cover_studio.html missing MP control #${id}`);
+  }
 });
 
 test('cover-studio.js registers with PluginPanelLoader, escapes XSS, sends CSRF, and guards destructive actions with showConfirm', async () => {
@@ -1145,4 +1161,139 @@ test('PR #98 review regressions: slider precision/bounds, stage topbar & mobile 
   assert.equal(panel.state.design.mode, 'subx');
   assert.equal(panel.state.design.animated, true, 'repeated click on active SubX mode must not reset animated GIF');
   assert.equal(panel.state.design.format, 'gif', 'repeated click on active SubX mode must keep gif format');
+});
+
+test('renderPickers caches FBZ style cards by renderedKey and toggles .is-selected without rewriting innerHTML', async () => {
+  const js = fs.readFileSync(JS_PATH, 'utf8');
+  const elements = {};
+  const makeEl = (id, extra = {}) => {
+    const classes = new Set();
+    const listeners = new Map();
+    const el = {
+      id,
+      value: '',
+      checked: false,
+      disabled: false,
+      type: 'text',
+      tagName: 'DIV',
+      style: {},
+      src: '',
+      innerHTML: '',
+      textContent: '',
+      dataset: {},
+      className: '',
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        contains(c) { return classes.has(c); },
+        toggle(c, force) {
+          if (force === undefined) classes.has(c) ? classes.delete(c) : classes.add(c);
+          else if (force) classes.add(c);
+          else classes.delete(c);
+        },
+      },
+      addEventListener(ev, fn) {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push(fn);
+      },
+      dispatch(ev, payload = {}) {
+        (listeners.get(ev) || []).forEach(fn => fn({ target: el, preventDefault() {}, ...payload }));
+      },
+      closest: () => null,
+      querySelectorAll: () => [],
+      querySelector: () => null,
+      ...extra,
+    };
+    if (id) elements[id] = el;
+    return el;
+  };
+
+  makeEl('cover-studio-modal');
+  for (const id of [
+    'cs-status-pill', 'cs-notice-bar', 'cs-notice-text', 'cs-preview-loading',
+    'cs-preview-img', 'cs-preview-meta', 'cs-motion-dot', 'cs-motion-pill-text',
+    'cs-library-select', 'cs-fbz-panel', 'cs-subx-panel', 'cs-layout-grid',
+    'cs-theme-grid', 'cs-title-font', 'cs-bg-asset', 'cs-quick-poster-strip',
+  ]) {
+    makeEl(id);
+  }
+
+  let fbzInnerHTMLWrites = 0;
+  let fbzInnerHTMLValue = '';
+  const fbzBtns = [
+    makeEl('', { dataset: { csFbz: 'fbz_prologue' } }),
+    makeEl('', { dataset: { csFbz: 'fbz_imax' } }),
+  ];
+  fbzBtns[0].classList.add('is-selected');
+  const fbzGrid = makeEl('cs-fbz-grid', {
+    querySelectorAll: (sel) => (sel === '[data-cs-fbz]' ? fbzBtns : []),
+  });
+  Object.defineProperty(fbzGrid, 'innerHTML', {
+    get() { return fbzInnerHTMLValue; },
+    set(v) {
+      fbzInnerHTMLWrites++;
+      fbzInnerHTMLValue = v;
+    },
+  });
+
+  const ctx = {
+    console,
+    AbortController,
+    URL: { createObjectURL: () => 'blob:gif', revokeObjectURL() {} },
+    structuredClone: v => JSON.parse(JSON.stringify(v)),
+    setTimeout: () => 1,
+    clearTimeout() {},
+    document: {
+      cookie: '',
+      body: { classList: { add() {}, remove() {} } },
+      getElementById: id => elements[id] || null,
+      querySelector: () => null,
+      addEventListener() {},
+    },
+    async fetch(url) {
+      if (url.includes('/preview')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map([['Content-Type', 'application/json']]),
+          async json() {
+            return { status: 'success', data: { preview_url: '/api/plugins/cover_studio/preview/tok', mime_type: 'image/gif', width: 768, height: 432, frames: 8 } };
+          },
+        };
+      }
+      const data = url.endsWith('/status')
+        ? { gateway_ready: true, media_server_type: 'fbz', has_cjk_font: true }
+        : url.endsWith('/catalog')
+          ? {
+              fbz_styles: [
+                { id: 'fbz_prologue', name: '序幕', slots: 4, description: '四幕联动' },
+                { id: 'fbz_imax', name: '巨幕', slots: 4, description: '满幅大图' },
+              ],
+              subx_layouts: [],
+              curated_themes: [],
+              font_presets: [],
+            }
+          : url.endsWith('/libraries')
+            ? [{ id: 'lib-1', name: '电影库', item_count: 10 }]
+            : url.endsWith('/fonts')
+              ? { presets: [], system: [], uploads: [], has_cjk: true }
+              : [];
+      return { ok: true, status: 200, async json() { return { status: 'success', data }; } };
+    },
+  };
+  ctx.window = ctx;
+
+  vm.runInNewContext(js, ctx);
+  const panel = ctx.window.CoverStudioPanel;
+  await panel.open();
+
+  assert.equal(fbzInnerHTMLWrites, 1, 'initial open should render fbzGrid innerHTML once');
+  assert.equal(fbzGrid.dataset.renderedKey, 'fbz_prologue:序幕:4|fbz_imax:巨幕:4');
+
+  // Click second style button: triggers syncControlsFromDesign() -> renderPickers()
+  // Must reuse existing DOM nodes (no innerHTML rewrite) and update .is-selected only.
+  fbzBtns[1].dispatch('click');
+  assert.equal(fbzInnerHTMLWrites, 1, 'clicking an FBZ style card must not rewrite fbzGrid.innerHTML');
+  assert.equal(fbzBtns[0].classList.contains('is-selected'), false);
+  assert.equal(fbzBtns[1].classList.contains('is-selected'), true);
 });

@@ -49,9 +49,10 @@ type MediaLibrary struct {
 
 // MediaPosterRef describes an item poster available for import from FBZ/Emby.
 type MediaPosterRef struct {
-	ItemID    string `json:"item_id"`
-	Name      string `json:"name"`
-	ImagePath string `json:"image_path"`
+	ItemID            string `json:"item_id"`
+	Name              string `json:"name"`
+	ImagePath         string `json:"image_path"`
+	BackdropImagePath string `json:"backdrop_image_path,omitempty"`
 }
 
 // MediaGateway decouples coverstudio from the concrete emby.HTTPClient while
@@ -69,14 +70,15 @@ type MediaGateway interface {
 
 // FBZStyleSpec defines one of the 8 built-in FBZ dynamic/static compositions.
 type FBZStyleSpec struct {
-	ID          string `json:"id"`
-	Alias       string `json:"alias"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Slots       int    `json:"slots"`
-	DefaultFPS  int    `json:"default_fps"`
-	Frames      int    `json:"default_frames"`
-	Accent      string `json:"accent"`
+	ID           string `json:"id"`
+	Alias        string `json:"alias"`
+	Name         string `json:"name"`
+	Description  string `json:"description"`
+	Slots        int    `json:"slots"`
+	DefaultFPS   int    `json:"default_fps"`
+	Frames       int    `json:"default_frames"`
+	Accent       string `json:"accent"`
+	PreferPoster bool   `json:"prefer_poster,omitempty"`
 }
 
 // SubXLayoutSpec defines one of the 8 built-in SubX Cover Studio layouts.
@@ -180,25 +182,31 @@ type LayerItem struct {
 // DesignSchema is the unified Design Schema v1 covering both FBZ dynamic/static
 // compositions and SubX Cover Studio layouts.
 type DesignSchema struct {
-	Version    int              `json:"version"`
-	Mode       string           `json:"mode"`                  // "fbz" or "subx"
-	FBZStyle   string           `json:"fbz_style,omitempty"`   // fbz_prologue..fbz_fan or animated_1..animated_8
-	ThemeID    string           `json:"theme_id,omitempty"`    // curated:*
-	Layout     string           `json:"layout"`                // poster-wall, diagonal, fan, stack, minimal, filmstrip, spotlight, banner
-	Width      int              `json:"width"`                 // default 1920
-	Height     int              `json:"height"`                // default 1080
-	Format     string           `json:"format"`                // png, jpeg, gif
-	Animated   bool             `json:"animated"`              // true -> GIF animation
-	Resolution string           `json:"resolution,omitempty"`  // "720p" or "540p" for GIF
-	Frames     int              `json:"frames,omitempty"`      // 6..36
-	FPS        int              `json:"fps,omitempty"`         // 4..18
-	Background BackgroundConfig `json:"background"`
-	Posters    PostersConfig    `json:"posters"`
-	Overlay    OverlayConfig    `json:"overlay"`
-	Title      TextLayerConfig  `json:"title"`
-	Subtitle   TextLayerConfig  `json:"subtitle"`
-	Badge      BadgeConfig      `json:"badge"`
-	Layers     []LayerItem      `json:"layers,omitempty"`
+	Version      int              `json:"version"`
+	Mode         string           `json:"mode"`                     // "fbz" or "subx"
+	FBZStyle     string           `json:"fbz_style,omitempty"`      // fbz_prologue..fbz_fan or animated_1..animated_8
+	ThemeID      string           `json:"theme_id,omitempty"`       // curated:*
+	Layout       string           `json:"layout"`                   // poster-wall, diagonal, fan, stack, minimal, filmstrip, spotlight, banner
+	Width        int              `json:"width"`                    // default 1920
+	Height       int              `json:"height"`                   // default 1080
+	Format       string           `json:"format"`                   // png, jpeg, gif
+	Animated     bool             `json:"animated"`                 // true -> GIF animation
+	Resolution   string           `json:"resolution,omitempty"`     // "720p" or "540p" for GIF
+	Frames       int              `json:"frames,omitempty"`         // 6..36
+	FPS          int              `json:"fps,omitempty"`            // 4..18
+	AnimDuration int              `json:"anim_duration,omitempty"`  // 4..20 seconds, default 12
+	ReduceColors string           `json:"reduce_colors,omitempty"`  // off, medium, strong (default medium)
+	ColorMode    string           `json:"color_mode,omitempty"`     // auto, image, custom (default auto)
+	AccentColor  string           `json:"accent_color,omitempty"`   // hex accent when color_mode=custom
+	ColorRatio   *float64         `json:"color_ratio,omitempty"`    // 0..1, default 0.8
+	TitleOffsetY int              `json:"title_offset_y,omitempty"` // -160..160 vertical title offset (1080p px)
+	Background   BackgroundConfig `json:"background"`
+	Posters      PostersConfig    `json:"posters"`
+	Overlay      OverlayConfig    `json:"overlay"`
+	Title        TextLayerConfig  `json:"title"`
+	Subtitle     TextLayerConfig  `json:"subtitle"`
+	Badge        BadgeConfig      `json:"badge"`
+	Layers       []LayerItem      `json:"layers,omitempty"`
 }
 
 // Project persists per-library cover design and overrides.
@@ -253,21 +261,21 @@ type FontRecord struct {
 
 // Job tracks a single-library or batch asynchronous cover generation/apply task.
 type Job struct {
-	ID             string   `json:"id"`
-	Kind           string   `json:"kind"`   // single, batch, schedule
-	Status         string   `json:"status"` // pending, running, succeeded, failed, cancelled
-	LibraryIDs     []string `json:"library_ids"`
-	ApplyToServer  bool     `json:"apply_to_server"`
-	TotalCount     int      `json:"total_count"`
-	DoneCount      int      `json:"done_count"`
-	SuccessCount   int      `json:"success_count"`
-	FailedCount    int      `json:"failed_count"`
-	LastError      string   `json:"last_error,omitempty"`
-	OutputMime     string   `json:"output_mime,omitempty"`
-	OutputHistoryID string  `json:"output_history_id,omitempty"`
-	CreatedAt      string   `json:"created_at"`
-	UpdatedAt      string   `json:"updated_at"`
-	FinishedAt     string   `json:"finished_at,omitempty"`
+	ID              string   `json:"id"`
+	Kind            string   `json:"kind"`   // single, batch, schedule
+	Status          string   `json:"status"` // pending, running, succeeded, failed, cancelled
+	LibraryIDs      []string `json:"library_ids"`
+	ApplyToServer   bool     `json:"apply_to_server"`
+	TotalCount      int      `json:"total_count"`
+	DoneCount       int      `json:"done_count"`
+	SuccessCount    int      `json:"success_count"`
+	FailedCount     int      `json:"failed_count"`
+	LastError       string   `json:"last_error,omitempty"`
+	OutputMime      string   `json:"output_mime,omitempty"`
+	OutputHistoryID string   `json:"output_history_id,omitempty"`
+	CreatedAt       string   `json:"created_at"`
+	UpdatedAt       string   `json:"updated_at"`
+	FinishedAt      string   `json:"finished_at,omitempty"`
 }
 
 // Schedule configures a 5-field Asia/Shanghai cron task for automatic cover refresh.
@@ -290,21 +298,21 @@ type Schedule struct {
 
 // HistoryRecord stores metadata for a rendered cover artifact.
 type HistoryRecord struct {
-	ID          string `json:"id"`
-	JobID       string `json:"job_id,omitempty"`
-	LibraryID   string `json:"library_id"`
-	LibraryName string `json:"library_name"`
-	Mode        string `json:"mode"`
+	ID            string `json:"id"`
+	JobID         string `json:"job_id,omitempty"`
+	LibraryID     string `json:"library_id"`
+	LibraryName   string `json:"library_name"`
+	Mode          string `json:"mode"`
 	StyleOrLayout string `json:"style_or_layout"`
-	Format      string `json:"format"`
-	MimeType    string `json:"mime_type"`
-	Width       int    `json:"width"`
-	Height      int    `json:"height"`
-	SizeBytes   int64  `json:"size_bytes"`
-	Applied     bool   `json:"applied"`
-	UploadTarget string `json:"upload_target,omitempty"`
-	Filename    string `json:"-"`
-	CreatedAt   string `json:"created_at"`
+	Format        string `json:"format"`
+	MimeType      string `json:"mime_type"`
+	Width         int    `json:"width"`
+	Height        int    `json:"height"`
+	SizeBytes     int64  `json:"size_bytes"`
+	Applied       bool   `json:"applied"`
+	UploadTarget  string `json:"upload_target,omitempty"`
+	Filename      string `json:"-"`
+	CreatedAt     string `json:"created_at"`
 }
 
 // BackupRecord stores a pre-overwrite snapshot of a library's previous cover.
