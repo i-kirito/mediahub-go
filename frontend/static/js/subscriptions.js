@@ -6098,6 +6098,7 @@
         const text = String(raw == null ? '' : raw).trim();
         if (!text) return '';
         return text
+            .replace(/(Authorization\s*[:=]\s*Bearer\s+|Bearer\s+)[^\s,;]+/gi, '$1***')
             .replace(/(UID|CID|SEID|KID)=([^;\s]+)/gi, '$1=***')
             .replace(/(Authorization|Bearer|SecurityToken|OSSAccessKeyId|Signature|AccessKeyId|AccessKeySecret|Cookie)\s*[:=]\s*[^\s,;]+/gi, '$1=***')
             .replace(/([?&](?:token|key|secret|signature|cookie)=)[^&\s]+/gi, '$1***');
@@ -6269,20 +6270,32 @@
             const spec = rowsSpec[i];
             nextKeys.add(spec.key);
             let tr = existingByKey.get(spec.key);
+            const hasStructFp = spec.structFp !== undefined;
+            const nextStructFp = hasStructFp ? String(spec.structFp) : '';
             if (!tr) {
                 tr = global.document.createElement('tr');
                 if (tr.dataset) tr.dataset.scRowKey = spec.key;
                 else if (typeof tr.setAttribute === 'function') tr.setAttribute('data-sc-row-key', spec.key);
                 tr.innerHTML = spec.cellsHTML;
-                if (tr.dataset) tr.dataset.scRowFp = spec.fp;
+                if (tr.dataset) {
+                    tr.dataset.scRowFp = spec.fp;
+                    if (hasStructFp) tr.dataset.scRowStructFp = nextStructFp;
+                }
             } else {
                 const prevFp = tr.dataset ? tr.dataset.scRowFp : '';
                 if (prevFp !== spec.fp) {
-                    const patched = typeof spec.tryPatchInPlace === 'function' && spec.tryPatchInPlace(tr);
+                    const prevStructFp = tr.dataset ? tr.dataset.scRowStructFp : undefined;
+                    const structUnchanged = !hasStructFp || prevStructFp === nextStructFp;
+                    const patched = structUnchanged
+                        && typeof spec.tryPatchInPlace === 'function'
+                        && spec.tryPatchInPlace(tr);
                     if (!patched) {
                         tr.innerHTML = spec.cellsHTML;
                     }
-                    if (tr.dataset) tr.dataset.scRowFp = spec.fp;
+                    if (tr.dataset) {
+                        tr.dataset.scRowFp = spec.fp;
+                        if (hasStructFp) tr.dataset.scRowStructFp = nextStructFp;
+                    }
                 }
             }
             ordered.push(tr);
@@ -6353,6 +6366,27 @@
         const rowsSpec = items.map((h, idx) => {
             const epTxt = h.season > 0 ? ('S' + String(h.season).padStart(2, '0') + (h.episode > 0 ? 'E' + String(h.episode).padStart(2, '0') : '')) : '';
             const uj = h.upload_job && typeof h.upload_job === 'object' ? h.upload_job : null;
+            const ujStatus = uj ? String(uj.status || '').trim().toLowerCase() : '';
+            const ujDetails = [];
+            if (uj) {
+                if (ujStatus === 'uploading' && Number(uj.speed_bps) > 0) ujDetails.push(formatUpload115Speed(uj.speed_bps));
+                if (ujStatus === 'uploading' && Number(uj.eta_seconds) > 0) ujDetails.push('剩余 ' + formatUpload115ETA(uj.eta_seconds));
+                if (Number(uj.file_count) > 1) ujDetails.push((Number(uj.completed_files) || 0) + '/' + Number(uj.file_count) + ' 文件');
+                if (ujStatus === 'completed' && Number(uj.duration_ms) > 0) ujDetails.push('耗时 ' + formatUpload115Duration(uj.duration_ms));
+                if (uj.target_path) ujDetails.push(uj.target_path);
+            }
+            const hasMeta = ujDetails.length > 0;
+            const structFp = JSON.stringify([
+                h.id, h.created_at, h.site_name, h.torrent_title, h.season, h.episode,
+                h.size_bytes, h.rule_score, h.status, Boolean(h.dry_run), h.target_save_path, h.message,
+                uj ? [
+                    uj.id, ujStatus, String(uj.upload_mode || '').trim().toLowerCase(),
+                    uj.current_file || '', Number(uj.completed_files) || 0, Number(uj.file_count) || 0,
+                    uj.target_path || '', uj.error_message || '', Number(uj.duration_ms) || 0,
+                    state.upload115RetryingIDs.has(Number(uj.id) || 0),
+                    hasMeta,
+                ] : null,
+            ]);
             const cellsHTML = ''
                 + '<td><div class="text-[12px] font-mono">' + escapeHTML((h.created_at || '').slice(0, 19).replace('T', ' ')) + '</div>'
                 + '<div class="text-[11px] sc-muted">' + escapeHTML(h.site_name || '-') + '</div></td>'
@@ -6366,28 +6400,25 @@
             return {
                 key: h.id !== undefined && h.id !== null ? ('pt:' + String(h.id)) : ('pt-idx:' + idx + ':' + String(h.torrent_title || '')),
                 fp: computePTHistoryRowFingerprint(h),
+                structFp,
                 cellsHTML,
                 tryPatchInPlace(tr) {
                     if (!uj || typeof tr.querySelector !== 'function') return false;
-                    const st = String(uj.status || '').trim().toLowerCase();
-                    if (st !== 'uploading' && st !== 'hashing') return false;
+                    if (ujStatus !== 'uploading' && ujStatus !== 'hashing') return false;
                     const box = tr.querySelector('.sc-u115-inline');
                     const fill = box ? box.querySelector('.sc-u115-bar-fill') : null;
                     const pill = box ? box.querySelector('.sc-u115-pill') : null;
                     const metaEl = box ? box.querySelector('.sc-u115-inline-meta') : null;
                     if (!box || !fill || !pill) return false;
+                    if (ujDetails.length > 0 && !metaEl) return false;
+                    if (ujDetails.length === 0 && metaEl) return false;
                     const meta = upload115StatusMeta(uj);
                     pill.className = 'sc-u115-pill ' + meta.chipCls;
                     pill.textContent = meta.label;
                     fill.className = 'sc-u115-bar-fill ' + meta.barCls;
                     if (fill.style) fill.style.width = meta.pct + '%';
                     if (metaEl) {
-                        const details = [];
-                        if (st === 'uploading' && Number(uj.speed_bps) > 0) details.push(formatUpload115Speed(uj.speed_bps));
-                        if (st === 'uploading' && Number(uj.eta_seconds) > 0) details.push('剩余 ' + formatUpload115ETA(uj.eta_seconds));
-                        if (Number(uj.file_count) > 1) details.push((Number(uj.completed_files) || 0) + '/' + Number(uj.file_count) + ' 文件');
-                        if (uj.target_path) details.push(uj.target_path);
-                        const txt = details.join(' · ');
+                        const txt = ujDetails.join(' · ');
                         metaEl.textContent = txt;
                         if (typeof metaEl.setAttribute === 'function') metaEl.setAttribute('title', txt);
                     }
@@ -6602,9 +6633,21 @@
                 + (safeErr ? '<div class="sc-u115-inline-err" title="' + escapeHTML(safeErr) + '">' + escapeHTML(safeErr) + '</div>' : '')
                 + (actionBtns.length ? '<div class="sc-u115-row-actions">' + actionBtns.join('') + '</div>' : '') + '</td>';
 
+            const hasMeta = progMeta.length > 0;
+            const structFp = JSON.stringify([
+                j.id, j.source_type, j.media_type, j.title, j.local_path || '',
+                j.current_file || '', st, String(j.upload_mode || '').trim().toLowerCase(),
+                Number(j.completed_files) || 0, Number(j.file_count) || 0,
+                Number(j.total_bytes) || 0, Number(j.duration_ms) || 0,
+                j.target_path || '', j.error_message || '',
+                j.created_at || '', j.finished_at || '',
+                retrying, cancelling, hasMeta,
+            ]);
+
             return {
                 key: jobId > 0 ? ('u115:' + String(jobId)) : ('u115-idx:' + idx),
                 fp: computeUpload115QueueRowFingerprint(j),
+                structFp,
                 cellsHTML,
                 tryPatchInPlace(tr) {
                     if ((st !== 'uploading' && st !== 'hashing') || typeof tr.querySelector !== 'function') return false;
@@ -6612,6 +6655,8 @@
                     const pill = tr.querySelector('.sc-u115-pill');
                     const metaEl = tr.querySelector('.sc-u115-inline-meta');
                     if (!fill || !pill) return false;
+                    if (progMeta.length > 0 && !metaEl) return false;
+                    if (progMeta.length === 0 && metaEl) return false;
                     pill.className = 'sc-u115-pill ' + meta.chipCls;
                     pill.textContent = meta.label;
                     fill.className = 'sc-u115-bar-fill ' + meta.barCls;
@@ -6689,9 +6734,15 @@
             state.upload115Fingerprint = '';
             await refreshPTHistoryAndUpload115({ silent: true });
         } catch (err) {
+            state.ptHistoryFingerprint = '';
+            state.upload115Fingerprint = '';
             notify('error', '重试 115 上传任务失败', err.message);
         } finally {
             state.upload115RetryingIDs.delete(id);
+            if (btn && btn.isConnected !== false) {
+                btn.disabled = false;
+                btn.textContent = '重试';
+            }
             renderPTHistoryTable();
             renderUpload115QueueTable();
         }
@@ -6712,9 +6763,16 @@
             state.upload115Fingerprint = '';
             await refreshPTHistoryAndUpload115({ silent: true });
         } catch (err) {
+            state.ptHistoryFingerprint = '';
+            state.upload115Fingerprint = '';
             notify('error', '取消 115 上传任务失败', err.message);
         } finally {
             state.upload115CancellingIDs.delete(id);
+            if (btn && btn.isConnected !== false) {
+                btn.disabled = false;
+                btn.textContent = '取消';
+            }
+            renderPTHistoryTable();
             renderUpload115QueueTable();
         }
     }

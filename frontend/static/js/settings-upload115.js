@@ -31,6 +31,7 @@
         const text = String(raw == null ? '' : raw).trim();
         if (!text) return '';
         return text
+            .replace(/(Authorization\s*[:=]\s*Bearer\s+|Bearer\s+)[^\s,;]+/gi, '$1***')
             .replace(/(UID|CID|SEID|KID)=([^;\s]+)/gi, '$1=***')
             .replace(/(Authorization|Bearer|SecurityToken|OSSAccessKeyId|Signature|AccessKeyId|AccessKeySecret|Cookie)\s*[:=]\s*[^\s,;]+/gi, '$1=***')
             .replace(/([?&](?:token|key|secret|signature|cookie)=)[^&\s]+/gi, '$1***');
@@ -264,20 +265,36 @@
     }
 
     function validatePayload(payload) {
-        if (!payload.watch_dir || !payload.watch_dir.startsWith('/')) {
+        const watchDir = String(payload && payload.watch_dir || '').trim();
+        if (!watchDir || !watchDir.startsWith('/')) {
             return '监控目录必须是以 / 开头的绝对路径';
         }
-        if (payload.movie_target_cid && !/^\d+$/.test(payload.movie_target_cid)) {
-            return '电影目标 CID 必须为纯数字';
+        const pathParts = watchDir.split('/');
+        const cleanStack = [];
+        for (const seg of pathParts) {
+            if (!seg || seg === '.') continue;
+            if (seg === '..') {
+                if (cleanStack.length > 0) cleanStack.pop();
+            } else {
+                cleanStack.push(seg);
+            }
         }
-        if (payload.tv_target_cid && !/^\d+$/.test(payload.tv_target_cid)) {
-            return '剧集目标 CID 必须为纯数字';
+        if (cleanStack.length === 0) {
+            return '监控目录不能为根目录 /';
         }
-        if (payload.max_concurrency < 1 || payload.max_concurrency > 8) {
-            return '并发上传数范围为 1 至 8';
+        const movieCid = String(payload && payload.movie_target_cid || '').trim();
+        if (!movieCid || !/^\d+$/.test(movieCid)) {
+            return '电影目标 CID 不能为空且必须为纯数字';
         }
-        if (payload.upload_delay_seconds < 0 || payload.upload_delay_seconds > 3600) {
-            return '任务间隔延迟范围为 0 至 3600 秒';
+        const tvCid = String(payload && payload.tv_target_cid || '').trim();
+        if (!tvCid || !/^\d+$/.test(tvCid)) {
+            return '剧集目标 CID 不能为空且必须为纯数字';
+        }
+        if (payload.max_concurrency < 1 || payload.max_concurrency > 3) {
+            return '并发上传数范围为 1 至 3';
+        }
+        if (payload.upload_delay_seconds < 0 || payload.upload_delay_seconds > 300) {
+            return '任务间隔延迟范围为 0 至 300 秒';
         }
         if (payload.speed_limit_kbps < 0) {
             return '限速（KB/s）不能为负数';
@@ -288,8 +305,8 @@
         if (payload.poll_interval_seconds < 5 || payload.poll_interval_seconds > 3600) {
             return '轮询间隔范围为 5 至 3600 秒';
         }
-        if (payload.max_retries < 0 || payload.max_retries > 20) {
-            return '最大重试次数范围为 0 至 20';
+        if (payload.max_retries < 0 || payload.max_retries > 10) {
+            return '最大重试次数范围为 0 至 10';
         }
         return '';
     }

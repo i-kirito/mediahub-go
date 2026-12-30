@@ -563,6 +563,7 @@
         const text = String(raw == null ? '' : raw).trim();
         if (!text) return '';
         return text
+            .replace(/(Authorization\s*[:=]\s*Bearer\s+|Bearer\s+)[^\s,;]+/gi, '$1***')
             .replace(/(UID|CID|SEID|KID)=([^;\s]+)/gi, '$1=***')
             .replace(/(Authorization|Bearer|SecurityToken|OSSAccessKeyId|Signature|AccessKeyId|AccessKeySecret|Cookie)\s*[:=]\s*[^\s,;]+/gi, '$1=***')
             .replace(/([?&](?:token|key|secret|signature|cookie)=)[^&\s]+/gi, '$1***');
@@ -1602,6 +1603,7 @@
         }
 
         patchDownloadsUploadSection(body, data.upload_115 || state.downloadsUploadSummary, state.downloadsUploadItems);
+        applyDownloadsHistoryTabUI(root);
 
         if (t115Items.length > 0) {
             dlSetText(refs.t115Note, `近 24h ${number(t115.recent_24h)} · 共 ${number(t115.total)} 条`);
@@ -1816,7 +1818,7 @@
                         finite(data.upload_115.total),
                         finite(data.upload_115.recent_24h),
                     ]);
-                    if (patchRes.changed || force || state.downloadsUploadHistoryFp !== summaryFp) {
+                    if (patchRes.changed || (!poll && force) || state.downloadsUploadHistoryFp !== summaryFp) {
                         try {
                             const hist = await loadDownloadsUpload115History(controller ? controller.signal : undefined);
                             if (hist && requestId === state.requestId && state.kind === 'downloads' && !(controller && controller.signal && controller.signal.aborted)) {
@@ -2045,5 +2047,6 @@
         setHistoryTab: setDownloadsHistoryTab,
         getHistoryTab: () => state.downloadsHistoryTab,
         retryUploadJob: retryDashboardUploadJob,
+        redactUploadErrorText,
     };
 })();
