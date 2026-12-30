@@ -25,6 +25,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/platform/logx"
 )
 
@@ -893,6 +894,12 @@ func (s *Service) handleHDHiveTransfer(w http.ResponseWriter, r *http.Request) {
 			writeDomainError(w, ErrDependencyNotConfigured)
 			return
 		}
+		releaseSlot, slotErr := s.reserveGapUnlockSlot(r.Context(), slug, req.Title, false, false)
+		if slotErr != nil {
+			writeDomainError(w, fmt.Errorf("%w: 该影巢资源正在转存中，请稍后重试", ErrInvalidStateTransition))
+			return
+		}
+		defer releaseSlot()
 		outcome, fErr := fulfiller.FulfillHDHive(r.Context(), HDHiveFBZFulfillRequest{
 			Slug:           slug,
 			Title:          strings.TrimSpace(req.Title),
@@ -904,6 +911,9 @@ func (s *Service) handleHDHiveTransfer(w http.ResponseWriter, r *http.Request) {
 			TargetCID:      folderID,
 		})
 		if fErr != nil {
+			if errors.Is(fErr, resources.ErrHDHiveInsufficientPoints) || errors.Is(fErr, resources.InsufficientPoints) || resources.IsInsufficientPointsError(fErr) {
+				s.markHDHiveInsufficientPoints(r.Context())
+			}
 			writeDomainError(w, fErr)
 			return
 		}
@@ -946,7 +956,9 @@ func (s *Service) handleHDHiveTransfer(w http.ResponseWriter, r *http.Request) {
 			rec.Detail["library_id"] = outcome.LibraryID
 			rec.Detail["library_name"] = outcome.LibraryName
 		}
-		saved, _ := s.store.addHDHiveUnlock(r.Context(), rec)
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+		defer cancel()
+		saved, _ := s.store.addHDHiveUnlock(writeCtx, rec)
 		if s.onHDHiveIngestSuccess != nil {
 			s.onHDHiveIngestSuccess("fbz_hdhive")
 		}

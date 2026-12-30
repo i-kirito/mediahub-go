@@ -436,4 +436,157 @@ func TestFBZHDHiveAdapterFulfillScenarios(t *testing.T) {
 			t.Fatalf("error leaked apiKey: %v", err)
 		}
 	})
+
+	// 7. Only adult libraries (by name or isAdult:true) must fail closed.
+	t.Run("fail closed when only adult libraries exist", func(t *testing.T) {
+		accountsPayload = defaultAccounts
+		libsPayload = `{"items":[
+			{"id":"lib-r18-name","internalId":1,"libraryType":"movies","name":"麻豆"},
+			{"id":"lib-r18-flag","internalId":2,"libraryType":"movies","name":"常规电影","isAdult":true},
+			{"id":"lib-r18-mixed","internalId":3,"libraryType":"mixed","name":"综合","isAdult":true}
+		]}`
+		fulfillStatus = http.StatusOK
+		fulfillBody = `{"ok":true,"data":{"summary":"should not happen"}}`
+		lastFulfill = nil
+		a := newAdapter()
+		_, err := a.FulfillHDHive(ctx, plugins.HDHiveFBZFulfillRequest{
+			Slug:      "safe-movie",
+			Title:     "Safe Movie",
+			MediaType: "movie",
+			TMDBID:    603,
+			PanType:   "115",
+		})
+		if err == nil || lastFulfill != nil {
+			t.Fatalf("expected fail-closed error when only adult libraries exist, got err=%v req=%+v", err, lastFulfill)
+		}
+	})
+
+	// 8. Normalize panType="夸克" -> "quark" and do NOT pass 115 targetDirId to quark or share_115.
+	t.Run("normalize quark panType and strip targetDirId for quark and share_115", func(t *testing.T) {
+		accountsPayload = `{"items":[
+			{"refKind":"v1","id":"acc-quark","panType":"quark","provider":"quark","name":"夸克主号","status":"ready","supportsTransfer":true},
+			{"refKind":"share_115","id":"acc-share","panType":"115","provider":"share_115","name":"分享115","status":"ready","supportsTransfer":false,"supportsDirectShare":true}
+		]}`
+		libsPayload = defaultLibs
+		fulfillStatus = http.StatusOK
+		fulfillBody = `{"ok":true,"data":{"summary":"入库成功","deliveryMode":"transfer_full"}}`
+		a := newAdapter()
+		out, err := a.FulfillHDHive(ctx, plugins.HDHiveFBZFulfillRequest{
+			Slug:      "quark-slug",
+			Title:     "Quark Movie",
+			MediaType: "movie",
+			TMDBID:    603,
+			PanType:   "夸克",
+			TargetCID: "115-dir-999",
+		})
+		if err != nil || out.AccountID != "acc-quark" {
+			t.Fatalf("quark fulfill failed: out=%+v err=%v", out, err)
+		}
+		if lastFulfill["panType"] != "quark" {
+			t.Fatalf("expected panType normalized to quark, got %+v", lastFulfill["panType"])
+		}
+		if _, hasDir := lastFulfill["targetDirId"]; hasDir {
+			t.Fatalf("quark fulfill must not receive 115 targetDirId: %+v", lastFulfill)
+		}
+
+		fulfillBody = `{"ok":true,"data":{"summary":"分享成功","deliveryMode":"share_full"}}`
+		out2, err := a.FulfillHDHive(ctx, plugins.HDHiveFBZFulfillRequest{
+			Slug:      "share-slug-dir",
+			Title:     "Share Movie",
+			MediaType: "movie",
+			TMDBID:    603,
+			PanType:   "115网盘",
+			TargetCID: "115-dir-999",
+		})
+		if err != nil || out2.AccountID != "acc-share" {
+			t.Fatalf("share_115 fulfill failed: out=%+v err=%v", out2, err)
+		}
+		if lastFulfill["panType"] != "115" || lastFulfill["deliveryMode"] != "share_full" {
+			t.Fatalf("unexpected share_115 payload: %+v", lastFulfill)
+		}
+		if _, hasDir := lastFulfill["targetDirId"]; hasDir {
+			t.Fatalf("share_115 fulfill must not receive targetDirId: %+v", lastFulfill)
+		}
+	})
+}
+
+func TestFBZHDHiveAdapterPointsUnknownAndEffectiveZero(t *testing.T) {
+	var lastFulfill map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/resource-sources/accounts":
+			_, _ = io.WriteString(w, `{"items":[{"refKind":"v1","id":"acc-v1","panType":"115","provider":"cloud115","name":"主115","status":"ready","supportsTransfer":true}]}`)
+		case "/api/resource-sources/libraries":
+			_, _ = io.WriteString(w, `{"items":[{"id":"lib-movie-ok","internalId":1,"libraryType":"movies","name":"电影"}]}`)
+		case "/api/resource-sources/community.source.hdhive/search":
+			_, _ = io.WriteString(w, `{
+				"ok": true,
+				"data": {
+					"mediaType": "movie",
+					"tmdbId": 603,
+					"total": 2,
+					"items": [
+						{
+							"slug": "slug-unknown-pts",
+							"title": "Unknown Points",
+							"isUnlocked": false,
+							"panType": "115"
+						},
+						{
+							"slug": "slug-free-quota",
+							"title": "Weekly Free Quota",
+							"unlockPoints": 5,
+							"effectivePoints": 0,
+							"isUnlocked": false,
+							"panType": "115"
+						}
+					]
+				}
+			}`)
+		case "/api/resource-sources/community.source.hdhive/fulfill":
+			lastFulfill = nil
+			_ = json.NewDecoder(r.Body).Decode(&lastFulfill)
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"summary":"ok"}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	adapter := NewFBZHDHiveAdapter(emby.NewClient(srv.URL, "fbz-key", 0), nil)
+	ctx := context.Background()
+	items, err := adapter.Search(ctx, plugins.HDHiveSearchRequest{TMDBID: "603", MediaType: "movie"})
+	if err != nil || len(items) != 2 {
+		t.Fatalf("Search: items=%+v err=%v", items, err)
+	}
+
+	// 1. Unknown points -> unlock_points_known == false, raw unlock_points omitted, FulfillHDHive omits expectedPoints.
+	unknown := items[0]
+	if unknown.Raw["unlock_points_known"] != false {
+		t.Fatalf("expected unlock_points_known=false, got %+v", unknown.Raw)
+	}
+	if _, has := unknown.Raw["unlock_points"]; has {
+		t.Fatalf("expected unlock_points omitted when unknown, got %+v", unknown.Raw)
+	}
+	if _, has := unknown.Raw["effective_points"]; has {
+		t.Fatalf("expected effective_points omitted when unknown, got %+v", unknown.Raw)
+	}
+	if _, err := adapter.FulfillHDHive(ctx, plugins.HDHiveFBZFulfillRequest{Slug: "slug-unknown-pts"}); err != nil {
+		t.Fatalf("FulfillHDHive unknown points: %v", err)
+	}
+	if _, hasExp := lastFulfill["expectedPoints"]; hasExp {
+		t.Fatalf("expected expectedPoints omitted for unknown points slug, got %+v", lastFulfill)
+	}
+
+	// 2. Locked item with effectivePoints=0 and unlockPoints=5 -> PointsCost==0, raw["unlock_points"]==0, cached effectivePoints=0.
+	freeQuota := items[1]
+	if freeQuota.PointsCost != 0 || freeQuota.Raw["unlock_points"] != 0 || freeQuota.Raw["effective_points"] != 0 || freeQuota.Raw["unlock_points_known"] != true {
+		t.Fatalf("expected effectivePoints=0 to win over unlockPoints=5: cost=%d raw=%+v", freeQuota.PointsCost, freeQuota.Raw)
+	}
+	if _, err := adapter.FulfillHDHive(ctx, plugins.HDHiveFBZFulfillRequest{Slug: "slug-free-quota"}); err != nil {
+		t.Fatalf("FulfillHDHive free quota: %v", err)
+	}
+	if lastFulfill["expectedPoints"] != float64(0) {
+		t.Fatalf("expected cached expectedPoints=0, got %+v", lastFulfill)
+	}
 }

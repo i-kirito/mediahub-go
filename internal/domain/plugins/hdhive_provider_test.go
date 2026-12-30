@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+
+	"mediahub-go/internal/domain/resources"
 )
 
 type hdhiveTestAccountProvider struct {
@@ -275,5 +277,24 @@ func TestHDHiveFBZAutoCheckinAndTransferRoute(t *testing.T) {
 	}
 	if !strings.Contains(liveRec.Body.String(), `"backend":"fbz"`) || !strings.Contains(liveRec.Body.String(), `"job_id":"fbz-job-1"`) {
 		t.Fatalf("unexpected transfer response: %s", liveRec.Body.String())
+	}
+
+	// Insufficient points in handleHDHiveTransfer FBZ branch triggers cooldown.
+	fulfiller.fulfillErr = resources.ErrHDHiveInsufficientPoints
+	errRec := doJSONReq(t, r, http.MethodPost, "/api/plugins/hdhive/transfer", map[string]any{
+		"slug":             "fbz-slug-insufficient",
+		"title":            "Matrix Paid",
+		"media_type":       "movie",
+		"tmdb_id":          603,
+		"pan_type":         "115",
+		"expected_points":  50,
+		"dry_run":          live,
+		"require_transfer": true,
+	})
+	if errRec.Code == http.StatusOK {
+		t.Fatalf("expected error status on insufficient points, got 200: %s", errRec.Body.String())
+	}
+	if svc.HDHiveInsufficientPointsCooldownUntil().IsZero() {
+		t.Fatal("expected handleHDHiveTransfer FBZ insufficient points to activate cooldown")
 	}
 }

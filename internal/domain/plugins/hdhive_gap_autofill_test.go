@@ -432,16 +432,14 @@ func TestHDHiveGapAndManualAnchoredViaFBZFulfiller(t *testing.T) {
 	mgr := openTestDB(t)
 	fulfiller := &stubFBZFulfillerHDHive{}
 	var notified []string
-	// Intentionally omit WithCloud115Client to verify FBZ fulfiller does NOT require local 115.
+	// Intentionally omit WithCloud115Client and keep default cloud115(dry_run=true)
+	// to verify FBZ fulfiller does NOT require local 115 or cloud115.dry_run=false.
 	s := NewService(
 		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
 		WithHDHiveClient(fulfiller),
 	)
 	s.SetHDHiveIngestSuccessObserver(func(src string) { notified = append(notified, src) })
 	if err := s.EnsureSchema(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.SavePluginConfig(ctx, "cloud115", map[string]any{"dry_run": false}, "test"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.SavePluginConfig(ctx, "hdhive", map[string]any{
@@ -453,19 +451,23 @@ func TestHDHiveGapAndManualAnchoredViaFBZFulfiller(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Points limit still enforced before calling FulfillHDHive.
-	if _, err := s.TransferHDHiveGap(ctx, map[string]any{
+	// 1. Points limit still enforced before calling FulfillHDHive, and resolveTarget is not called on rejection.
+	var resolveCalls int
+	if _, err := s.TransferHDHiveSubscriptionTo(ctx, map[string]any{
 		"slug":                "too-expensive",
 		"title":               "Expensive Show",
 		"media_type":          "tv",
 		"tmdb_id":             95396,
 		"unlock_points":       25,
 		"unlock_points_known": true,
-	}); !errors.Is(err, resources.PointsExceeded) || fulfiller.calls != 0 {
-		t.Fatalf("expected PointsExceeded without calling fulfiller, got err=%v calls=%d", err, fulfiller.calls)
+	}, 10, func(context.Context) (string, error) {
+		resolveCalls++
+		return "should-not-run", nil
+	}); !errors.Is(err, resources.PointsExceeded) || fulfiller.calls != 0 || resolveCalls != 0 {
+		t.Fatalf("expected PointsExceeded without calling fulfiller or resolveTarget, got err=%v calls=%d resolveCalls=%d", err, fulfiller.calls, resolveCalls)
 	}
 
-	// 2. Gap transfer succeeds without local cloud115, passes episodes, records history + episodes + observer.
+	// 2. Gap transfer succeeds under default cloud115(dry_run=true) without local cloud115, passes episodes, records history + episodes + observer.
 	res, err := s.TransferHDHiveGap(ctx, map[string]any{
 		"slug":                "fbz-gap-tv",
 		"title":               "Severance S01E05",
@@ -485,6 +487,21 @@ func TestHDHiveGapAndManualAnchoredViaFBZFulfiller(t *testing.T) {
 		t.Fatalf("unexpected FBZ gap fulfill req: %+v", fulfiller.lastReq)
 	}
 
+	// 2b. Candidate carrying a direct 115 share_url must STILL go through FBZ fulfiller without failing on missing local cloud115.
+	directRes, err := s.TransferHDHiveGap(ctx, map[string]any{
+		"slug":                "fbz-gap-direct-115",
+		"title":               "Direct Share Movie",
+		"media_type":          "movie",
+		"tmdb_id":             603,
+		"pan_type":            "115",
+		"share_url":           "https://115.com/s/directfbz115",
+		"unlock_points":       0,
+		"unlock_points_known": true,
+	})
+	if err != nil || directRes["transferred"] != true || directRes["provider"] != "fbz_hdhive" || fulfiller.calls != 2 {
+		t.Fatalf("FBZ gap transfer with 115 share_url failed: res=%+v err=%v calls=%d", directRes, err, fulfiller.calls)
+	}
+
 	// 3. Re-transferring the same already-recorded episode is skipped cleanly.
 	if _, err := s.TransferHDHiveGap(ctx, map[string]any{
 		"slug":                "fbz-gap-tv",
@@ -495,7 +512,7 @@ func TestHDHiveGapAndManualAnchoredViaFBZFulfiller(t *testing.T) {
 		"unlock_points_known": true,
 		"target_season":       1,
 		"target_episodes":     []int{5},
-	}); !errors.Is(err, resources.ErrTransferNotStarted) || fulfiller.calls != 1 {
+	}); !errors.Is(err, resources.ErrTransferNotStarted) || fulfiller.calls != 2 {
 		t.Fatalf("duplicate episode should be skipped: err=%v calls=%d", err, fulfiller.calls)
 	}
 
@@ -524,7 +541,17 @@ func TestHDHiveGapAndManualAnchoredViaFBZFulfiller(t *testing.T) {
 	if fulfiller.lastReq.SubfolderName != "黑客帝国 (1999) {tmdbid=603}" || fulfiller.lastReq.TMDBID != 603 || fulfiller.lastReq.MediaType != "movie" {
 		t.Fatalf("unexpected manual anchored fulfill req: %+v", fulfiller.lastReq)
 	}
-	if len(notified) != 2 || notified[0] != "fbz_hdhive" || notified[1] != "fbz_hdhive" {
-		t.Fatalf("expected 2 fbz_hdhive observer notifications, got %+v", notified)
+	if len(notified) != 3 || notified[0] != "fbz_hdhive" || notified[1] != "fbz_hdhive" || notified[2] != "fbz_hdhive" {
+		t.Fatalf("expected 3 fbz_hdhive observer notifications, got %+v", notified)
+	}
+
+	// 6. When hdhive.dry_run=true, TransferHDHiveManualAnchored(..., dryRun=false) returns dry_run=true without calling fulfiller.
+	if _, err := s.SavePluginConfig(ctx, "hdhive", map[string]any{"dry_run": true}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	callsBeforeDry := fulfiller.calls
+	dryRes, err := s.TransferHDHiveManualAnchored(ctx, "fbz-manual-dry", "黑客帝国", "1999", "", "movie", 603, true, false)
+	if err != nil || dryRes["dry_run"] != true || fulfiller.calls != callsBeforeDry {
+		t.Fatalf("expected hdhive.dry_run=true to return dry_run=true without calling fulfiller: res=%+v err=%v calls=%d/%d", dryRes, err, fulfiller.calls, callsBeforeDry)
 	}
 }

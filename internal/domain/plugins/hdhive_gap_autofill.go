@@ -71,6 +71,9 @@ func (s *Service) HDHiveInsufficientPointsCooldownUntil() time.Time {
 var gapSharePath = regexp.MustCompile(`^/s/[a-zA-Z0-9_-]+/?$`)
 
 func (s *Service) HDHiveGapDryRun(ctx context.Context) bool {
+	if _, isFBZ := s.activeHDHiveClient(ctx).(HDHiveFBZFulfiller); isFBZ {
+		return s.dryRun || s.configBool(ctx, "hdhive", "dry_run", true)
+	}
 	return s.IsCloud115DryRun(ctx) || s.configBool(ctx, "hdhive", "dry_run", true)
 }
 
@@ -164,21 +167,10 @@ func (s *Service) transferHDHiveGap(ctx context.Context, row map[string]any, tar
 	}
 	client := s.hdhiveClientForSource(source)
 	fulfiller, isFBZFulfiller := client.(HDHiveFBZFulfiller)
+	useFBZ := source != "symedia" && isFBZFulfiller
 	cid := strings.TrimSpace(targetCID)
 	var err error
-	if isFBZFulfiller {
-		if cid == "" {
-			if resolveTarget != nil {
-				if resolved, rErr := resolveTarget(ctx); rErr == nil {
-					cid = strings.TrimSpace(resolved)
-				}
-			} else if s.cloud115 != nil && s.cloud115.Configured() {
-				if resolved, _, cErr := s.cloud115Target(ctx, false); cErr == nil {
-					cid = strings.TrimSpace(resolved)
-				}
-			}
-		}
-	} else {
+	if !useFBZ {
 		if cid == "" && resolveTarget == nil {
 			cid, _, err = s.cloud115Target(ctx, false)
 		}
@@ -237,6 +229,123 @@ func (s *Service) transferHDHiveGap(ctx context.Context, row map[string]any, tar
 			}
 			return res, ingErr
 		}
+	} else if useFBZ {
+		if share == nil && !alreadyUnlocked {
+			points, known := symediaHDHiveUnlockCost(row)
+			if maxCredit == nil && !s.gapUnlockPointsAllowed(ctx, known, points) {
+				return nil, resources.PointsExceeded
+			}
+			needPaidBlockCheck = !(known && points == 0)
+			if needPaidBlockCheck && s.hdhivePaidUnlockBlocked() {
+				return nil, resources.ErrHDHiveInsufficientPoints
+			}
+		}
+		if client == nil || !client.Configured() {
+			return nil, resources.ErrTransferNotStarted
+		}
+		releaseSlot, slotErr := s.reserveGapUnlockSlot(ctx, slug, title, needPaidBlockCheck, true)
+		if slotErr != nil {
+			return nil, slotErr
+		}
+		defer releaseSlot()
+
+		tmdbNum, _ := hdhiveNumber(row["tmdb_id"])
+		mediaTitle, _ := row["media_title"].(string)
+		reqTitle := firstNonEmpty(mediaTitle, title)
+		panType := NormalizeHDHivePanType(row)
+		if panType == "" {
+			panType = "115"
+		}
+		if panType == "115" && cid == "" {
+			if resolveTarget != nil {
+				if resolved, rErr := resolveTarget(ctx); rErr == nil {
+					cid = strings.TrimSpace(resolved)
+				}
+			} else if s.cloud115 != nil && s.cloud115.Configured() {
+				if resolved, _, cErr := s.cloud115Target(ctx, false); cErr == nil {
+					cid = strings.TrimSpace(resolved)
+				}
+			}
+		}
+		var expectedPts *int
+		if pts, known := symediaHDHiveUnlockCost(row); known {
+			p := pts
+			expectedPts = &p
+		}
+		targetDir := cid
+		if targetDir == "0" {
+			targetDir = ""
+		}
+		outcome, fErr := fulfiller.FulfillHDHive(ctx, HDHiveFBZFulfillRequest{
+			Slug:           slug,
+			Title:          reqTitle,
+			ResourceTitle:  title,
+			MediaType:      mediaType,
+			TMDBID:         int64(tmdbNum),
+			PanType:        panType,
+			ExpectedPoints: expectedPts,
+			TargetCID:      targetDir,
+			TargetSeason:   targetSeason,
+			TargetEpisodes: targetEpisodes,
+		})
+		if fErr != nil {
+			if errors.Is(fErr, resources.ErrHDHiveInsufficientPoints) || errors.Is(fErr, resources.InsufficientPoints) || resources.IsInsufficientPointsError(fErr) {
+				s.markHDHiveInsufficientPoints(ctx)
+				return nil, resources.ErrHDHiveInsufficientPoints
+			}
+			return nil, fErr
+		}
+		summary := ""
+		pointsCost := 0
+		jobID := ""
+		deliveryMode := ""
+		libraryID := ""
+		libraryName := ""
+		if outcome != nil {
+			summary = logx.RedactInlineSecrets(strings.TrimSpace(outcome.Summary))
+			pointsCost = outcome.PointsCost
+			jobID = outcome.JobID
+			deliveryMode = outcome.DeliveryMode
+			libraryID = outcome.LibraryID
+			libraryName = outcome.LibraryName
+		}
+		if summary == "" {
+			summary = "影巢资源已通过 FBZ 插件解锁并提交入库"
+		}
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_, _ = s.store.addHDHiveUnlock(writeCtx, HDHiveUnlockRecord{
+			Slug:       slug,
+			Title:      strings.TrimSpace(title),
+			PointsCost: pointsCost,
+			Status:     "unlocked",
+			DryRun:     false,
+			Detail: map[string]any{
+				"message":       summary,
+				"backend":       "fbz",
+				"job_id":        jobID,
+				"delivery_mode": deliveryMode,
+				"library_id":    libraryID,
+				"library_name":  libraryName,
+			},
+		})
+		if targetSeason > 0 && len(targetEpisodes) > 0 && !strings.EqualFold(mediaType, "movie") {
+			_ = s.store.recordHDHiveGapEpisodes(writeCtx, slug, targetSeason, targetEpisodes)
+		}
+		cancel()
+		if s.onHDHiveIngestSuccess != nil {
+			s.onHDHiveIngestSuccess("fbz_hdhive")
+		}
+		return map[string]any{
+			"transferred":   true,
+			"provider":      "fbz_hdhive",
+			"slug":          slug,
+			"target_cid":    cid,
+			"job_id":        jobID,
+			"delivery_mode": deliveryMode,
+			"library_id":    libraryID,
+			"library_name":  libraryName,
+			"message":       summary,
+		}, nil
 	} else if share == nil {
 		if !alreadyUnlocked {
 			points, known := symediaHDHiveUnlockCost(row)
@@ -247,103 +356,6 @@ func (s *Service) transferHDHiveGap(ctx context.Context, row map[string]any, tar
 			if needPaidBlockCheck && s.hdhivePaidUnlockBlocked() {
 				return nil, resources.ErrHDHiveInsufficientPoints
 			}
-		}
-		if isFBZFulfiller {
-			if client == nil || !client.Configured() {
-				return nil, resources.ErrTransferNotStarted
-			}
-			releaseSlot, slotErr := s.reserveGapUnlockSlot(ctx, slug, title, needPaidBlockCheck, true)
-			if slotErr != nil {
-				return nil, slotErr
-			}
-			defer releaseSlot()
-
-			tmdbNum, _ := hdhiveNumber(row["tmdb_id"])
-			mediaTitle, _ := row["media_title"].(string)
-			reqTitle := firstNonEmpty(mediaTitle, title)
-			panType := NormalizeHDHivePanType(row)
-			if panType == "" {
-				panType = "115"
-			}
-			var expectedPts *int
-			if pts, known := symediaHDHiveUnlockCost(row); known {
-				p := pts
-				expectedPts = &p
-			}
-			targetDir := cid
-			if targetDir == "0" {
-				targetDir = ""
-			}
-			outcome, fErr := fulfiller.FulfillHDHive(ctx, HDHiveFBZFulfillRequest{
-				Slug:           slug,
-				Title:          reqTitle,
-				ResourceTitle:  title,
-				MediaType:      mediaType,
-				TMDBID:         int64(tmdbNum),
-				PanType:        panType,
-				ExpectedPoints: expectedPts,
-				TargetCID:      targetDir,
-				TargetSeason:   targetSeason,
-				TargetEpisodes: targetEpisodes,
-			})
-			if fErr != nil {
-				if errors.Is(fErr, resources.ErrHDHiveInsufficientPoints) || errors.Is(fErr, resources.InsufficientPoints) || resources.IsInsufficientPointsError(fErr) {
-					s.markHDHiveInsufficientPoints(ctx)
-					return nil, resources.ErrHDHiveInsufficientPoints
-				}
-				return nil, fErr
-			}
-			summary := ""
-			pointsCost := 0
-			jobID := ""
-			deliveryMode := ""
-			libraryID := ""
-			libraryName := ""
-			if outcome != nil {
-				summary = logx.RedactInlineSecrets(strings.TrimSpace(outcome.Summary))
-				pointsCost = outcome.PointsCost
-				jobID = outcome.JobID
-				deliveryMode = outcome.DeliveryMode
-				libraryID = outcome.LibraryID
-				libraryName = outcome.LibraryName
-			}
-			if summary == "" {
-				summary = "影巢资源已通过 FBZ 插件解锁并提交入库"
-			}
-			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			_, _ = s.store.addHDHiveUnlock(writeCtx, HDHiveUnlockRecord{
-				Slug:       slug,
-				Title:      strings.TrimSpace(title),
-				PointsCost: pointsCost,
-				Status:     "unlocked",
-				DryRun:     false,
-				Detail: map[string]any{
-					"message":       summary,
-					"backend":       "fbz",
-					"job_id":        jobID,
-					"delivery_mode": deliveryMode,
-					"library_id":    libraryID,
-					"library_name":  libraryName,
-				},
-			})
-			if targetSeason > 0 && len(targetEpisodes) > 0 && !strings.EqualFold(mediaType, "movie") {
-				_ = s.store.recordHDHiveGapEpisodes(writeCtx, slug, targetSeason, targetEpisodes)
-			}
-			cancel()
-			if s.onHDHiveIngestSuccess != nil {
-				s.onHDHiveIngestSuccess("fbz_hdhive")
-			}
-			return map[string]any{
-				"transferred":   true,
-				"provider":      "fbz_hdhive",
-				"slug":          slug,
-				"target_cid":    cid,
-				"job_id":        jobID,
-				"delivery_mode": deliveryMode,
-				"library_id":    libraryID,
-				"library_name":  libraryName,
-				"message":       summary,
-			}, nil
 		}
 	}
 	if s.cloud115 == nil || !s.cloud115.Configured() {
@@ -565,14 +577,29 @@ func (s *Service) TransferHDHiveManualAnchored(ctx context.Context, slug, title,
 	if slug == "" {
 		return nil, errors.New("缺少影巢资源标识")
 	}
-	effectiveDryRun := dryRun || s.dryRun || s.IsCloud115DryRun(ctx)
-	if effectiveDryRun {
-		return map[string]any{
-			"status":  "success",
-			"dry_run": true,
-			"slug":    slug,
-			"message": "模拟执行，未提交 115",
-		}, nil
+	client := s.activeHDHiveClient(ctx)
+	fulfiller, isFBZ := client.(HDHiveFBZFulfiller)
+	var effectiveDryRun bool
+	if isFBZ {
+		effectiveDryRun = dryRun || s.dryRun || s.configBool(ctx, "hdhive", "dry_run", true)
+		if effectiveDryRun {
+			return map[string]any{
+				"status":  "success",
+				"dry_run": true,
+				"slug":    slug,
+				"message": "模拟执行，未提交 FBZ 影巢入库",
+			}, nil
+		}
+	} else {
+		effectiveDryRun = dryRun || s.dryRun || s.IsCloud115DryRun(ctx)
+		if effectiveDryRun {
+			return map[string]any{
+				"status":  "success",
+				"dry_run": true,
+				"slug":    slug,
+				"message": "模拟执行，未提交 115",
+			}, nil
+		}
 	}
 	releaseSlot, slotErr := s.reserveGapUnlockSlot(ctx, slug, title, false, false)
 	if slotErr != nil {
@@ -580,107 +607,106 @@ func (s *Service) TransferHDHiveManualAnchored(ctx context.Context, slug, title,
 	}
 	defer releaseSlot()
 
-	if client := s.activeHDHiveClient(ctx); client != nil {
-		if fulfiller, ok := client.(HDHiveFBZFulfiller); ok {
-			def, err := s.GetPlugin(ctx, "hdhive")
-			if err != nil {
-				return nil, err
-			}
-			if !def.Enabled {
-				return nil, ErrPluginDisabled
-			}
-			if !client.Configured() {
-				return nil, ErrDependencyNotConfigured
-			}
-			cid := strings.TrimSpace(targetCID)
-			categoryLeaf := Cloud115CategoryLeaf(mediaType)
-			if s.cloud115 != nil && s.cloud115.Configured() {
-				if cid == "" || cid == "0" {
-					if resolved, _, cErr := s.cloud115Target(ctx, false); cErr == nil && resolved != "" && resolved != "0" {
-						cid = resolved
-					}
-				}
-				if mediaType != "" && cid != "" && cid != "0" {
-					cid, categoryLeaf = s.ResolveCloud115CategoryCID(ctx, cid, mediaType)
-				}
-			}
-			tmdbFolder := FormatCloud115TMDBFolderName(title, year, tmdbID)
-			targetDir := cid
-			if targetDir == "0" {
-				targetDir = ""
-			}
-			outcome, fErr := fulfiller.FulfillHDHive(ctx, HDHiveFBZFulfillRequest{
-				Slug:          slug,
-				Title:         title,
-				ResourceTitle: title,
-				MediaType:     mediaType,
-				TMDBID:        tmdbID,
-				TargetCID:     targetDir,
-				SubfolderName: tmdbFolder,
-			})
-			if fErr != nil {
-				return nil, fErr
-			}
-			summary := ""
-			pointsCost := 0
-			jobID := ""
-			deliveryMode := ""
-			libraryID := ""
-			libraryName := ""
-			if outcome != nil {
-				summary = logx.RedactInlineSecrets(strings.TrimSpace(outcome.Summary))
-				pointsCost = outcome.PointsCost
-				jobID = outcome.JobID
-				deliveryMode = outcome.DeliveryMode
-				libraryID = outcome.LibraryID
-				libraryName = outcome.LibraryName
-			}
-			if summary == "" {
-				summary = "影巢资源已通过 FBZ 插件解锁并提交入库"
-			}
-			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			_, _ = s.store.addHDHiveUnlock(writeCtx, HDHiveUnlockRecord{
-				Slug:       slug,
-				Title:      title,
-				PointsCost: pointsCost,
-				Status:     "unlocked",
-				DryRun:     false,
-				Detail: map[string]any{
-					"message":       summary,
-					"backend":       "fbz",
-					"job_id":        jobID,
-					"delivery_mode": deliveryMode,
-					"library_id":    libraryID,
-					"library_name":  libraryName,
-				},
-			})
-			cancel()
-			if s.onHDHiveIngestSuccess != nil {
-				s.onHDHiveIngestSuccess("fbz_hdhive")
-			}
-			return map[string]any{
-				"status":       "success",
-				"provider":     "hdhive",
-				"pan_type":     "115",
-				"slug":         slug,
-				"transferred":  true,
-				"target_cid":   cid,
-				"category":     categoryLeaf,
-				"tmdb_folder":  tmdbFolder,
-				"strm_rebuilt": false,
-				"data": map[string]any{
-					"status":        "transferred",
-					"target_cid":    cid,
-					"category":      categoryLeaf,
-					"tmdb_folder":   tmdbFolder,
-					"job_id":        jobID,
-					"delivery_mode": deliveryMode,
-					"library_id":    libraryID,
-					"library_name":  libraryName,
-				},
-				"message": summary,
-			}, nil
+	if isFBZ {
+		def, err := s.GetPlugin(ctx, "hdhive")
+		if err != nil {
+			return nil, err
 		}
+		if !def.Enabled {
+			return nil, ErrPluginDisabled
+		}
+		if !client.Configured() {
+			return nil, ErrDependencyNotConfigured
+		}
+		cid := strings.TrimSpace(targetCID)
+		categoryLeaf := Cloud115CategoryLeaf(mediaType)
+		if cid == "" && s.cloud115 != nil && s.cloud115.Configured() {
+			if resolved, _, cErr := s.cloud115Target(ctx, false); cErr == nil && resolved != "" && resolved != "0" {
+				cid = resolved
+			}
+			if mediaType != "" && cid != "" && cid != "0" {
+				cid, categoryLeaf = s.ResolveCloud115CategoryCID(ctx, cid, mediaType)
+			}
+		}
+		tmdbFolder := FormatCloud115TMDBFolderName(title, year, tmdbID)
+		targetDir := cid
+		if targetDir == "0" {
+			targetDir = ""
+		}
+		outcome, fErr := fulfiller.FulfillHDHive(ctx, HDHiveFBZFulfillRequest{
+			Slug:          slug,
+			Title:         title,
+			ResourceTitle: title,
+			MediaType:     mediaType,
+			TMDBID:        tmdbID,
+			TargetCID:     targetDir,
+			SubfolderName: tmdbFolder,
+		})
+		if fErr != nil {
+			if errors.Is(fErr, resources.ErrHDHiveInsufficientPoints) || errors.Is(fErr, resources.InsufficientPoints) || resources.IsInsufficientPointsError(fErr) {
+				s.markHDHiveInsufficientPoints(ctx)
+			}
+			return nil, fErr
+		}
+		summary := ""
+		pointsCost := 0
+		jobID := ""
+		deliveryMode := ""
+		libraryID := ""
+		libraryName := ""
+		if outcome != nil {
+			summary = logx.RedactInlineSecrets(strings.TrimSpace(outcome.Summary))
+			pointsCost = outcome.PointsCost
+			jobID = outcome.JobID
+			deliveryMode = outcome.DeliveryMode
+			libraryID = outcome.LibraryID
+			libraryName = outcome.LibraryName
+		}
+		if summary == "" {
+			summary = "影巢资源已通过 FBZ 插件解锁并提交入库"
+		}
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_, _ = s.store.addHDHiveUnlock(writeCtx, HDHiveUnlockRecord{
+			Slug:       slug,
+			Title:      title,
+			PointsCost: pointsCost,
+			Status:     "unlocked",
+			DryRun:     false,
+			Detail: map[string]any{
+				"message":       summary,
+				"backend":       "fbz",
+				"job_id":        jobID,
+				"delivery_mode": deliveryMode,
+				"library_id":    libraryID,
+				"library_name":  libraryName,
+			},
+		})
+		cancel()
+		if s.onHDHiveIngestSuccess != nil {
+			s.onHDHiveIngestSuccess("fbz_hdhive")
+		}
+		return map[string]any{
+			"status":       "success",
+			"provider":     "hdhive",
+			"pan_type":     "115",
+			"slug":         slug,
+			"transferred":  true,
+			"target_cid":   cid,
+			"category":     categoryLeaf,
+			"tmdb_folder":  tmdbFolder,
+			"strm_rebuilt": false,
+			"data": map[string]any{
+				"status":        "transferred",
+				"target_cid":    cid,
+				"category":      categoryLeaf,
+				"tmdb_folder":   tmdbFolder,
+				"job_id":        jobID,
+				"delivery_mode": deliveryMode,
+				"library_id":    libraryID,
+				"library_name":  libraryName,
+			},
+			"message": summary,
+		}, nil
 	}
 
 	cloud115Ready := s.cloud115 != nil && s.cloud115.Configured()

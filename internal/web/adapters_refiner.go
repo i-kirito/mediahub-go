@@ -455,7 +455,7 @@ func NewRefinerNativeTransferer(
 		default: // hdhive
 			rebuildSTRM := !req.SkipSTRMRebuild
 			hdMediaType := req.MediaType
-			if req.ExactTargetCID && strings.TrimSpace(req.TargetCID) != "" {
+			if pluginsSvc.HDHiveSource(ctx) != "fbz" && req.ExactTargetCID && strings.TrimSpace(req.TargetCID) != "" {
 				hdMediaType = ""
 			}
 			out, err := pluginsSvc.TransferHDHiveManualAnchored(

@@ -123,6 +123,7 @@ type FBZResourceSourceLibrary struct {
 	InternalID  FBZID  `json:"internalId"`
 	LibraryType string `json:"libraryType"`
 	Name        string `json:"name"`
+	IsAdult     bool   `json:"isAdult"`
 }
 
 // FBZResourceSourceAuthStatus mirrors POST /api/resource-sources/{pluginID}/auth/status.
@@ -410,6 +411,24 @@ func (c *HTTPClient) checkFBZEnvelopeOK(raw []byte) error {
 	}
 	if okVal, exists := env["success"].(bool); exists && !okVal {
 		failed = true
+	}
+	if data, ok := env["data"].(map[string]any); ok {
+		if okVal, exists := data["ok"].(bool); exists && !okVal {
+			failed = true
+		}
+		if okVal, exists := data["success"].(bool); exists && !okVal {
+			failed = true
+		}
+		switch errVal := data["error"].(type) {
+		case string:
+			if strings.TrimSpace(errVal) != "" {
+				failed = true
+			}
+		case map[string]any:
+			if len(errVal) > 0 {
+				failed = true
+			}
+		}
 	}
 	if !failed {
 		return nil

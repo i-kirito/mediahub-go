@@ -419,19 +419,17 @@ func (a *FBZHDHiveAdapter) mapFBZSearchEntry(entry map[string]any, mediaType str
 	isUnlocked := hdhiveBool(raw, "isUnlocked", "is_unlocked")
 	isOfficial := hdhiveBool(raw, "isOfficial", "is_official")
 
-	unlockPoints := hdhiveInt(raw, "unlockPoints", "unlock_points")
+	unlockPoints, hasUnlock := fbzLookupInt(raw, "unlockPoints", "unlock_points")
+	if hasUnlock && unlockPoints < 0 {
+		hasUnlock = false
+	}
 	effectivePoints, hasEffective := fbzLookupInt(raw, "effectivePoints", "effective_points")
-	if !hasEffective {
-		if isUnlocked {
-			effectivePoints = 0
-		} else {
-			effectivePoints = unlockPoints
-		}
+	if hasEffective && effectivePoints < 0 {
+		hasEffective = false
 	}
-	pointsCost := unlockPoints
-	if isUnlocked {
-		pointsCost = effectivePoints
-	}
+	pointsKnown := hasEffective || hasUnlock || isUnlocked
+	pointsCost := 0
+	var cachedEffectivePoints *int
 
 	raw["slug"] = slug
 	raw["title"] = title
@@ -444,9 +442,24 @@ func (a *FBZHDHiveAdapter) mapFBZSearchEntry(entry map[string]any, mediaType str
 	if shareSize != "" {
 		raw["share_size"] = shareSize
 	}
-	raw["unlock_points"] = pointsCost
-	raw["effective_points"] = effectivePoints
-	raw["unlock_points_known"] = true
+	if !pointsKnown {
+		raw["unlock_points_known"] = false
+		delete(raw, "unlock_points")
+		delete(raw, "effective_points")
+	} else {
+		resolvedPoints := unlockPoints
+		if hasEffective {
+			resolvedPoints = effectivePoints
+		} else if isUnlocked {
+			resolvedPoints = 0
+		}
+		pointsCost = resolvedPoints
+		raw["unlock_points"] = pointsCost
+		raw["effective_points"] = resolvedPoints
+		raw["unlock_points_known"] = true
+		epCopy := resolvedPoints
+		cachedEffectivePoints = &epCopy
+	}
 	raw["is_unlocked"] = isUnlocked
 	raw["is_official"] = isOfficial
 	if remark != "" {
@@ -506,13 +519,12 @@ func (a *FBZHDHiveAdapter) mapFBZSearchEntry(entry map[string]any, mediaType str
 	}
 	quality := strings.Join(qualityParts, " ")
 
-	epCopy := effectivePoints
 	meta := fbzHDHiveSlugMeta{
 		mediaType:       mediaType,
 		tmdbID:          tmdbID,
 		panType:         panType,
 		title:           title,
-		effectivePoints: &epCopy,
+		effectivePoints: cachedEffectivePoints,
 	}
 
 	item := plugins.HDHiveSearchItem{
@@ -752,9 +764,7 @@ func (a *FBZHDHiveAdapter) FulfillHDHive(ctx context.Context, req plugins.HDHive
 	if title == "" {
 		title = slug
 	}
-	if panType == "" {
-		panType = "115"
-	}
+	panType = normalizeFBZPanType(panType)
 
 	accounts, libraries, err := a.getAccountsAndLibraries(ctx)
 	if err != nil {
@@ -802,7 +812,9 @@ func (a *FBZHDHiveAdapter) FulfillHDHive(ctx context.Context, req plugins.HDHive
 	if deliveryMode == "transfer_missing" || deliveryMode == "share_missing" {
 		fulfillReq.SelectedEpisodes = selectedEpisodes
 	}
-	if cid := strings.TrimSpace(req.TargetCID); cid != "" && cid != "0" {
+	if cid := strings.TrimSpace(req.TargetCID); cid != "" && cid != "0" &&
+		isFBZAccount115(account) &&
+		(deliveryMode == "transfer_full" || deliveryMode == "transfer_missing" || deliveryMode == "offline_ed2k") {
 		fulfillReq.TargetDirID = cid
 	}
 	if sub := strings.TrimSpace(req.SubfolderName); sub != "" {
@@ -840,6 +852,22 @@ func (a *FBZHDHiveAdapter) FulfillHDHive(ctx context.Context, req plugins.HDHive
 // unlock+transfer+ingest via /fulfill.
 func (a *FBZHDHiveAdapter) Unlock(_ context.Context, _ plugins.HDHiveUnlockRequest) (*plugins.HDHiveUnlockOutcome, error) {
 	return nil, errors.New("FBZ 影巢插件仅支持原子解锁入库（FulfillHDHive），不支持单独获取明文分享链接")
+}
+
+func normalizeFBZPanType(raw string) string {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	switch lower {
+	case "", "115", "cloud115", "115网盘", "115pan":
+		return "115"
+	case "quark", "夸克", "夸克网盘", "quarkpan":
+		return "quark"
+	case "ed2k":
+		return "ed2k"
+	case "magnet":
+		return "magnet"
+	default:
+		return lower
+	}
 }
 
 func isFBZAccount115(acc emby.FBZResourceSourceAccount) bool {
@@ -952,25 +980,13 @@ func selectFBZResourceLibrary(libraries []emby.FBZResourceSourceLibrary, mediaTy
 	}
 	// 1. Exact non-adult match.
 	for _, lib := range libraries {
-		if strings.EqualFold(strings.TrimSpace(lib.LibraryType), wantType) && !isFBZAdultLibraryName(lib.Name) {
+		if strings.EqualFold(strings.TrimSpace(lib.LibraryType), wantType) && !lib.IsAdult && !isFBZAdultLibraryName(lib.Name) {
 			return lib, true
 		}
 	}
 	// 2. Mixed non-adult fallback.
 	for _, lib := range libraries {
-		if strings.EqualFold(strings.TrimSpace(lib.LibraryType), "mixed") && !isFBZAdultLibraryName(lib.Name) {
-			return lib, true
-		}
-	}
-	// 3. Exact match even if adult (only when no non-adult matching/mixed library exists).
-	for _, lib := range libraries {
-		if strings.EqualFold(strings.TrimSpace(lib.LibraryType), wantType) {
-			return lib, true
-		}
-	}
-	// 4. Mixed fallback even if adult.
-	for _, lib := range libraries {
-		if strings.EqualFold(strings.TrimSpace(lib.LibraryType), "mixed") {
+		if strings.EqualFold(strings.TrimSpace(lib.LibraryType), "mixed") && !lib.IsAdult && !isFBZAdultLibraryName(lib.Name) {
 			return lib, true
 		}
 	}

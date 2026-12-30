@@ -187,6 +187,12 @@ func TestFBZResourceSourceInsufficientPointsDetection(t *testing.T) {
 		{"http 402", http.StatusPaymentRequired, `{"message":"payment required"}`, true},
 		{"http 400 code insufficient_points", http.StatusBadRequest, `{"code":"INSUFFICIENT_POINTS","message":"积分不足"}`, true},
 		{"http 200 ok false zh", http.StatusOK, `{"ok":false,"message":"余额不足，无法解锁"}`, true},
+		{"http 200 nested data ok false", http.StatusOK, `{"ok":true,"data":{"ok":false,"message":"上游处理失败"}}`, false},
+		{"http 200 nested data success false", http.StatusOK, `{"ok":true,"data":{"success":false,"message":"转存未成功"}}`, false},
+		{"http 200 nested data error string", http.StatusOK, `{"ok":true,"data":{"error":"storage offline"}}`, false},
+		{"http 200 nested data error map", http.StatusOK, `{"ok":true,"data":{"error":{"code":"UPSTREAM_ERR","message":"bad gateway"}}}`, false},
+		{"http 200 nested data insufficient points", http.StatusOK, `{"ok":true,"data":{"ok":false,"code":"INSUFFICIENT_POINTS","message":"积分不足"}}`, true},
+		{"http 200 nested data error map insufficient points", http.StatusOK, `{"ok":true,"data":{"error":{"code":"INSUFFICIENT_POINTS","message":"余额不足"}}}`, true},
 		{"http 502 unrelated title", http.StatusBadGateway, `{"title":"积分不足","error":"upstream timeout"}`, false},
 		{"http 502 truncated json", http.StatusBadGateway, `{"title":"积分不足","note":"trunc`, false},
 	} {

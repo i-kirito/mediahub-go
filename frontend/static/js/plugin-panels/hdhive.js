@@ -976,8 +976,10 @@
                 const title = item.title || raw.title || item.slug || '未命名资源';
                 const quality = item.quality || raw.video_resolution || '';
                 const size = item.size || raw.share_size || '';
-                const pts = item.points_cost ?? raw.unlock_points ?? 0;
-                const meta = [quality, size, `${pts} 积分`, item.source_group || raw.remark].filter(Boolean).join(' · ');
+                const pointsKnown = raw.unlock_points_known !== false;
+                const pts = pointsKnown ? (item.points_cost ?? raw.effective_points ?? raw.unlock_points ?? 0) : '';
+                const ptsLabel = pointsKnown ? `${pts} 积分` : '未知积分';
+                const meta = [quality, size, ptsLabel, item.source_group || raw.remark].filter(Boolean).join(' · ');
                 const mediaTypeVal = item.media_type || raw.media_type || '';
                 const tmdbIdVal = item.tmdb_id || raw.tmdb_id || '';
                 const panTypeVal = raw.pan_type || raw.website || '';
@@ -986,7 +988,7 @@
                         <div class="text-[12px] font-bold text-gray-800 dark:text-gray-100 break-all">${esc(title)}</div>
                         <div class="text-[10px] text-gray-400 mt-0.5 truncate">${esc(meta)}</div>
                     </div>
-                    <button type="button" data-slug="${esc(item.slug || '')}" data-title="${esc(title)}" data-media-type="${esc(mediaTypeVal)}" data-tmdb-id="${esc(tmdbIdVal)}" data-pan-type="${esc(panTypeVal)}" data-points="${esc(pts)}" onclick="hdhiveTransferPreview(this)" class="hdhive-secondary-btn hdhive-transfer-btn shrink-0">
+                    <button type="button" data-slug="${esc(item.slug || '')}" data-title="${esc(title)}" data-media-type="${esc(mediaTypeVal)}" data-tmdb-id="${esc(tmdbIdVal)}" data-pan-type="${esc(panTypeVal)}" data-points="${pointsKnown ? esc(pts) : ''}" onclick="hdhiveTransferPreview(this)" class="hdhive-secondary-btn hdhive-transfer-btn shrink-0">
                         <i class="fa-solid fa-cloud-arrow-down"></i>解锁转存
                     </button>
                 </div>`;

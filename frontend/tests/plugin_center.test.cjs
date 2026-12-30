@@ -513,6 +513,10 @@ test('HDHive panel uses FBZ plugin as default source, falls back legacy cms -> f
   assert.match(js, /data-tmdb-id=/);
   assert.match(js, /data-pan-type=/);
   assert.match(js, /data-points=/);
+  assert.match(js, /const pointsKnown = raw\.unlock_points_known !== false;/);
+  assert.match(js, /item\.points_cost \?\? raw\.effective_points \?\? raw\.unlock_points \?\? 0/);
+  assert.match(js, /'未知积分'/);
+  assert.match(js, /data-points="\$\{pointsKnown \? esc\(pts\) : ''\}"/);
   assert.match(js, /payload\.media_type\s*=/);
   assert.match(js, /payload\.tmdb_id\s*=/);
   assert.match(js, /payload\.pan_type\s*=/);
