@@ -12,6 +12,7 @@
         'cs-bg-color1',
         'cs-bg-color2',
         'cs-overlay-color',
+        'cs-accent-color',
     ];
 
     const MOTION_PRESETS = Object.freeze({
@@ -82,6 +83,12 @@
             resolution: '720p',
             frames: 16,
             fps: 10,
+            anim_duration: 12,
+            reduce_colors: 'medium',
+            color_mode: 'auto',
+            accent_color: '#58dda3',
+            color_ratio: 0.8,
+            title_offset_y: 0,
             background: { color: '#0f172a', color2: '#1e1b4b', direction: 'diagonal', asset_id: '', blur: 12, brightness: 1.0 },
             posters: { asset_ids: [], columns: 3, rows: 2, gap: 22, radius: 20, rotation: -10, scale: 1.0, offset_x: 0, offset_y: 0, opacity: 0.96 },
             overlay: { color: '#090b14', opacity: 0.62, direction: 'left', vignette: 0.42 },
@@ -261,6 +268,9 @@
         };
         setTxt('cs-frames-val', `${Math.round(num('cs-frames-input', 16))} 帧`);
         setTxt('cs-fps-val', `${Math.round(num('cs-fps-input', 10))} FPS`);
+        setTxt('cs-anim-duration-val', `${Math.round(num('cs-anim-duration', 12))} 秒`);
+        setTxt('cs-title-offset-y-val', `${Math.round(num('cs-title-offset-y', 0))} px`);
+        setTxt('cs-color-ratio-val', `${Math.round(num('cs-color-ratio', 0.8) * 100)}%`);
         setTxt('cs-poster-radius-val', `${Math.round(num('cs-poster-radius', 20))} px`);
         setTxt('cs-poster-opacity-val', `${Math.round(num('cs-poster-opacity', 0.96) * 100)}%`);
         setTxt('cs-poster-gap-val', `${Math.round(num('cs-poster-gap', 22))} px`);
@@ -541,6 +551,12 @@
         setVal('cs-poster-opacity', d.posters?.opacity ?? 0.96);
         setVal('cs-frames-input', d.frames || 16);
         setVal('cs-fps-input', d.fps || 10);
+        setVal('cs-anim-duration', d.anim_duration || 12);
+        setVal('cs-reduce-colors', d.reduce_colors || 'medium');
+        setVal('cs-color-mode', d.color_mode || 'auto');
+        setVal('cs-accent-color', d.accent_color || '#58dda3');
+        setVal('cs-color-ratio', d.color_ratio ?? 0.8);
+        setVal('cs-title-offset-y', d.title_offset_y ?? 0);
 
         setVal('cs-layer-title', d.title?.visible !== false && getLayerVisible('title'));
         setVal('cs-layer-subtitle', d.subtitle?.visible !== false && getLayerVisible('subtitle'));
@@ -558,6 +574,12 @@
         modal.querySelectorAll('[data-cs-overlay-dir]').forEach(btn => {
             btn.classList.toggle('is-active', btn.dataset.csOverlayDir === (d.overlay?.direction || 'left'));
         });
+        modal.querySelectorAll('[data-cs-reduce-colors]').forEach(btn => {
+            btn.classList.toggle('is-active', btn.dataset.csReduceColors === (d.reduce_colors || 'medium'));
+        });
+        modal.querySelectorAll('[data-cs-color-mode]').forEach(btn => {
+            btn.classList.toggle('is-active', btn.dataset.csColorMode === (d.color_mode || 'auto'));
+        });
 
         // Sync color swatch capsules
         COLOR_FIELD_IDS.forEach(id => {
@@ -566,13 +588,13 @@
         });
 
         const isAnim = Boolean(d.animated || d.format === 'gif');
-        ['cs-res-select', 'cs-frames-input', 'cs-fps-input'].forEach(id => {
+        ['cs-res-select', 'cs-frames-input', 'cs-fps-input', 'cs-anim-duration'].forEach(id => {
             const el = document.getElementById(id);
             if (!el) return;
             el.disabled = !isAnim;
             el.closest?.('.cs-slider-field, .cs-field')?.classList?.toggle('cs-is-dimmed', !isAnim);
         });
-        modal.querySelectorAll('[data-cs-motion-preset]').forEach(btn => {
+        modal.querySelectorAll('[data-cs-motion-preset], [data-cs-reduce-colors]').forEach(btn => {
             btn.disabled = !isAnim;
         });
 
@@ -611,6 +633,12 @@
         d.resolution = val('cs-res-select') || d.resolution || '720p';
         d.frames = num('cs-frames-input', d.frames || 16);
         d.fps = num('cs-fps-input', d.fps || 10);
+        d.anim_duration = num('cs-anim-duration', d.anim_duration || 12);
+        if (document.getElementById('cs-reduce-colors')) d.reduce_colors = val('cs-reduce-colors') || 'medium';
+        if (document.getElementById('cs-color-mode')) d.color_mode = val('cs-color-mode') || 'auto';
+        if (document.getElementById('cs-accent-color')) d.accent_color = val('cs-accent-color') || '#58dda3';
+        d.color_ratio = num('cs-color-ratio', d.color_ratio ?? 0.8);
+        d.title_offset_y = num('cs-title-offset-y', d.title_offset_y ?? 0);
 
         if (document.getElementById('cs-title-text')) d.title.text = val('cs-title-text');
         if (document.getElementById('cs-title-font')) d.title.font = val('cs-title-font') || 'auto';
@@ -658,76 +686,12 @@
         setLayerVisible('overlay', chk('cs-layer-overlay', getLayerVisible('overlay')));
     }
 
-    function renderDioramaMarkup(styleId) {
-        switch (styleId) {
-            case 'fbz_prologue':
-                return `<div class="cs-diorama">
-                    <div class="cs-dm-prologue">
-                        <span class="cs-dm-strip"></span><span class="cs-dm-strip"></span><span class="cs-dm-strip"></span>
-                        <span class="cs-dm-strip"></span><span class="cs-dm-strip"></span><span class="cs-dm-strip"></span>
-                    </div>
-                    <span class="cs-dm-title-center"></span>
-                </div>`;
-            case 'fbz_imax':
-                return `<div class="cs-diorama">
-                    <div class="cs-dm-imax-bg"></div>
-                    <span class="cs-dm-imax-bar"></span>
-                    <span class="cs-dm-imax-text"></span>
-                    <span class="cs-dm-imax-sub"></span>
-                    <span class="cs-dm-imax-card"></span>
-                </div>`;
-            case 'fbz_404':
-                return `<div class="cs-diorama">
-                    <div class="cs-dm-404-stage">
-                        <span class="cs-dm-404-glyph">404</span>
-                        <span class="cs-dm-404-scan"></span>
-                    </div>
-                </div>`;
-            case 'fbz_trailer':
-                return `<div class="cs-diorama">
-                    <span class="cs-dm-trailer-poly"></span>
-                    <span class="cs-dm-imax-text"></span>
-                    <div class="cs-dm-trailer-ticks">
-                        <span class="cs-dm-tick"></span><span class="cs-dm-tick"></span>
-                        <span class="cs-dm-tick"></span><span class="cs-dm-tick"></span>
-                    </div>
-                </div>`;
-            case 'fbz_surround':
-                return `<div class="cs-diorama">
-                    <div class="cs-dm-surround">
-                        <span class="cs-dm-arc-card"></span><span class="cs-dm-arc-card"></span>
-                        <span class="cs-dm-arc-card"></span><span class="cs-dm-arc-card"></span><span class="cs-dm-arc-card"></span>
-                    </div>
-                    <span class="cs-dm-title-center"></span>
-                </div>`;
-            case 'fbz_depth':
-                return `<div class="cs-diorama">
-                    <span class="cs-dm-imax-text"></span>
-                    <span class="cs-dm-imax-sub"></span>
-                    <span class="cs-dm-depth-card cs-dm-depth-3"></span>
-                    <span class="cs-dm-depth-card cs-dm-depth-2"></span>
-                    <span class="cs-dm-depth-card cs-dm-depth-1"></span>
-                </div>`;
-            case 'fbz_detail':
-                return `<div class="cs-diorama">
-                    <span class="cs-dm-detail-hero"></span>
-                    <span class="cs-dm-detail-play"></span>
-                    <div class="cs-dm-detail-track">
-                        <span class="cs-dm-detail-thumb"></span><span class="cs-dm-detail-thumb"></span>
-                        <span class="cs-dm-detail-thumb"></span><span class="cs-dm-detail-thumb"></span>
-                        <span class="cs-dm-detail-thumb"></span><span class="cs-dm-detail-thumb"></span>
-                    </div>
-                </div>`;
-            default: // fbz_fan
-                return `<div class="cs-diorama">
-                    <span class="cs-dm-imax-text"></span>
-                    <span class="cs-dm-imax-sub"></span>
-                    <div class="cs-dm-fan-pivot">
-                        <span class="cs-dm-fan-leaf"></span><span class="cs-dm-fan-leaf"></span>
-                        <span class="cs-dm-fan-leaf"></span><span class="cs-dm-fan-leaf"></span><span class="cs-dm-fan-leaf"></span>
-                    </div>
-                </div>`;
-        }
+    function renderFBZPreviewMarkup(st) {
+        const src = `${API_BASE}/fbz-previews/${encodeURIComponent(st.id)}?v=cover-studio-v4`;
+        return `<div class="cs-diorama">
+            <img class="cs-fbz-preview-gif" src="${src}" alt="${escapeHtml(st.name)}" loading="lazy" decoding="async">
+            <span class="cs-fbz-preview-fallback hidden">${escapeHtml(st.name)}</span>
+        </div>`;
     }
 
     function renderSubXLayoutThumb(layoutId) {
@@ -754,9 +718,12 @@
     function renderPickers() {
         const fbzGrid = document.getElementById('cs-fbz-grid');
         if (fbzGrid) {
-            fbzGrid.innerHTML = (state.catalog.fbz_styles || []).map(st => `
+            const fbzStyles = state.catalog.fbz_styles || [];
+            const fbzKey = fbzStyles.map(st => `${st.id}:${st.name}:${st.slots || 4}`).join('|');
+            if (!fbzGrid.dataset || fbzGrid.dataset.renderedKey !== fbzKey || !fbzGrid.innerHTML) {
+                fbzGrid.innerHTML = fbzStyles.map(st => `
                 <button type="button" data-cs-fbz="${escapeHtml(st.id)}" class="cs-diorama-card ${state.design.fbz_style === st.id ? 'is-selected' : ''}" title="${escapeHtml(st.description)}">
-                    ${renderDioramaMarkup(st.id)}
+                    ${renderFBZPreviewMarkup(st)}
                     <div class="cs-diorama-meta">
                         <div class="cs-style-head">
                             <span class="cs-style-name">${escapeHtml(st.name)}</span>
@@ -765,19 +732,33 @@
                         <div class="cs-style-desc">${escapeHtml(st.description)}</div>
                     </div>
                 </button>`).join('');
-            fbzGrid.querySelectorAll('[data-cs-fbz]').forEach(btn => {
-                btn.addEventListener('click', () => {
-                    state.design.mode = 'fbz';
-                    state.design.fbz_style = btn.dataset.csFbz;
-                    if (!state.fbzStaticOptOut) {
-                        state.design.animated = true;
-                        state.design.format = 'gif';
-                    }
-                    switchStageView('preview');
-                    syncControlsFromDesign();
-                    schedulePreview(80);
+                if (fbzGrid.dataset) {
+                    fbzGrid.dataset.renderedKey = fbzKey;
+                }
+                fbzGrid.querySelectorAll('.cs-fbz-preview-gif').forEach(img => {
+                    img.addEventListener('error', () => {
+                        img.classList.add('hidden');
+                        img.parentElement?.querySelector('.cs-fbz-preview-fallback')?.classList.remove('hidden');
+                    });
                 });
-            });
+                fbzGrid.querySelectorAll('[data-cs-fbz]').forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        state.design.mode = 'fbz';
+                        state.design.fbz_style = btn.dataset.csFbz;
+                        if (!state.fbzStaticOptOut) {
+                            state.design.animated = true;
+                            state.design.format = 'gif';
+                        }
+                        switchStageView('preview');
+                        syncControlsFromDesign();
+                        schedulePreview(80);
+                    });
+                });
+            } else {
+                fbzGrid.querySelectorAll('[data-cs-fbz]').forEach(btn => {
+                    btn.classList.toggle('is-selected', btn.dataset.csFbz === state.design.fbz_style);
+                });
+            }
         }
 
         const layoutGrid = document.getElementById('cs-layout-grid');
@@ -1819,6 +1800,22 @@
             });
         });
 
+        modal.querySelectorAll('[data-cs-reduce-colors]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                state.design.reduce_colors = btn.dataset.csReduceColors || 'medium';
+                syncControlsFromDesign();
+                schedulePreview(120);
+            });
+        });
+
+        modal.querySelectorAll('[data-cs-color-mode]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                state.design.color_mode = btn.dataset.csColorMode || 'auto';
+                syncControlsFromDesign();
+                schedulePreview(120);
+            });
+        });
+
         // Quick color swatch dots
         modal.querySelectorAll('[data-cs-swatch-target]').forEach(btn => {
             btn.addEventListener('click', () => {
@@ -1828,7 +1825,13 @@
                 if (!input || !hex) return;
                 input.value = hex;
                 updateColorPillUI(targetId, hex);
+                if (targetId === 'cs-accent-color') {
+                    state.design.color_mode = 'custom';
+                    const modeEl = document.getElementById('cs-color-mode');
+                    if (modeEl) modeEl.value = 'custom';
+                }
                 readDesignFromControls();
+                syncControlsFromDesign();
                 schedulePreview(140);
             });
         });
@@ -1839,6 +1842,14 @@
             if (!el) return;
             const onColor = (delay) => {
                 updateColorPillUI(id, el.value);
+                if (id === 'cs-accent-color') {
+                    state.design.color_mode = 'custom';
+                    const modeEl = document.getElementById('cs-color-mode');
+                    if (modeEl) modeEl.value = 'custom';
+                    modal.querySelectorAll('[data-cs-color-mode]').forEach(btn => {
+                        btn.classList.toggle('is-active', btn.dataset.csColorMode === 'custom');
+                    });
+                }
                 readDesignFromControls();
                 schedulePreview(delay);
             };
@@ -1848,7 +1859,8 @@
 
         // Range sliders with instant numeric capsule feedback
         [
-            'cs-frames-input', 'cs-fps-input', 'cs-poster-radius', 'cs-poster-opacity',
+            'cs-frames-input', 'cs-fps-input', 'cs-anim-duration', 'cs-title-offset-y',
+            'cs-color-ratio', 'cs-poster-radius', 'cs-poster-opacity',
             'cs-poster-gap', 'cs-poster-scale', 'cs-poster-cols', 'cs-poster-rows',
             'cs-poster-rotation', 'cs-title-size', 'cs-subtitle-size', 'cs-title-spacing',
             'cs-title-shadow', 'cs-bg-blur', 'cs-bg-brightness', 'cs-overlay-opacity',

@@ -5,7 +5,7 @@
 
 {% block head %}
 <link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261223-full">
-<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v7">
+<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v8">
 {% endblock %}
 
 {% block content %}
@@ -110,11 +110,10 @@
                             <h3 class="sc-card-title">洗版策略设置</h3>
                             <div class="sc-wash-summary-pills">
                                 <span id="sc-wash-summary-source" class="sc-chip sc-chip-wash">网盘优先</span>
-                                <span id="sc-wash-summary-quality" class="sc-chip sc-chip-neutral">4K (2160p)</span>
+                                <span id="sc-wash-summary-quality" class="sc-chip sc-chip-neutral">4K</span>
                                 <span id="sc-wash-summary-auto" class="sc-chip sc-chip-neutral">手动触发</span>
                             </div>
                         </div>
-                        <p class="sc-card-sub">满集剧集与已入库影片自动进入待洗版队列，按配置来源防降级升级画质</p>
                     </div>
                 </div>
                 <button type="button" id="sc-wash-toggle-btn" class="ra-head-btn ra-btn-sm sc-wash-toggle-btn" aria-expanded="false" aria-controls="sc-wash-body">
@@ -125,49 +124,28 @@
             </div>
 
             <div id="sc-wash-body" class="sc-wash-body hidden">
-                <div class="sc-wash-row">
-                    <div class="sc-wash-field-block">
-                        <span class="sc-field-label">洗版来源与优先顺序</span>
-                        <div class="sc-sub-seg sc-wash-seg" role="radiogroup" aria-label="洗版来源">
-                            <button type="button" class="sc-wash-seg-btn" data-sc-wash-source="cloud" role="radio" aria-checked="false">仅网盘 (115)</button>
-                            <button type="button" class="sc-wash-seg-btn" data-sc-wash-source="pt" role="radio" aria-checked="false">仅 PT</button>
-                            <button type="button" class="sc-wash-seg-btn is-active" data-sc-wash-source="cloud_first" role="radio" aria-checked="true">网盘优先</button>
-                            <button type="button" class="sc-wash-seg-btn" data-sc-wash-source="pt_first" role="radio" aria-checked="false">PT 优先</button>
-                        </div>
-                    </div>
-                    <div class="sc-wash-field-block">
-                        <label class="sc-field-label" for="sc-wash-target-quality">目标画质</label>
-                        <select id="sc-wash-target-quality" class="ra-select" aria-label="洗版目标画质">
-                            <option value="4k" selected>4K (2160p)</option>
-                            <option value="4k_remux">4K 原盘/REMUX</option>
-                            <option value="1080p_remux">1080p+ 高码率</option>
-                            <option value="any_higher">任意更高画质</option>
-                        </select>
-                    </div>
-                </div>
-
                 <div class="sc-wash-controls-row">
-                    <label class="sc-wash-switch" for="sc-wash-enabled">
+                    <div class="sc-sub-seg sc-wash-seg" role="radiogroup" aria-label="洗版来源">
+                        <button type="button" class="sc-wash-seg-btn" data-sc-wash-source="cloud" role="radio" aria-checked="false">仅网盘</button>
+                        <button type="button" class="sc-wash-seg-btn" data-sc-wash-source="pt" role="radio" aria-checked="false">仅 PT</button>
+                        <button type="button" class="sc-wash-seg-btn is-active" data-sc-wash-source="cloud_first" role="radio" aria-checked="true">网盘优先</button>
+                        <button type="button" class="sc-wash-seg-btn" data-sc-wash-source="pt_first" role="radio" aria-checked="false">PT 优先</button>
+                    </div>
+                    <select id="sc-wash-target-quality" class="ra-select sc-wash-quality-select" aria-label="洗版目标画质">
+                        <option value="4k" selected>4K</option>
+                        <option value="4k_remux">4K 原盘</option>
+                        <option value="1080p_remux">1080p+</option>
+                        <option value="any_higher">任意更高</option>
+                    </select>
+                    <label class="sc-wash-switch" for="sc-wash-enabled" title="开启后默认每 3 小时自动巡检，单轮上限 10 条">
                         <span class="sc-wash-switch-copy">
-                            <span class="sc-card-title">自动洗版定时巡检</span>
-                            <span class="sc-card-sub">开启后按巡检间隔自动处理待洗版队列</span>
+                            <span class="sc-card-title">自动洗版</span>
                         </span>
                         <input id="sc-wash-enabled" type="checkbox" role="switch">
                     </label>
-                    <label class="sc-wash-num-field" for="sc-wash-interval">
-                        <span class="sc-field-label">巡检间隔（分钟）</span>
-                        <input id="sc-wash-interval" type="number" min="15" max="10080" class="sc-input sc-input--sm" value="180">
-                    </label>
-                    <label class="sc-wash-num-field" for="sc-wash-max-per-run">
-                        <span class="sc-field-label">单轮上限</span>
-                        <input id="sc-wash-max-per-run" type="number" min="1" max="100" class="sc-input sc-input--sm" value="10">
-                    </label>
                     <div class="sc-wash-actions">
                         <button type="button" id="sc-wash-save-btn" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
-                            <i class="fa-solid fa-floppy-disk text-xs" aria-hidden="true"></i><span>保存设置</span>
-                        </button>
-                        <button type="button" id="sc-wash-dryrun-btn" class="ra-head-btn ra-btn-sm">
-                            <i class="fa-solid fa-flask text-xs" aria-hidden="true"></i><span>预演试跑</span>
+                            <i class="fa-solid fa-floppy-disk text-xs" aria-hidden="true"></i><span>保存</span>
                         </button>
                         <button type="button" id="sc-wash-run-btn" class="ra-act-btn ra-act-btn--violet">
                             <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i><span>立即洗版</span>
@@ -194,10 +172,10 @@
                     </select>
                     <select id="sc-filter-status" class="ra-select" aria-label="按订阅状态筛选">
                         <option value="">全部状态</option>
-                        <option value="active" selected>追更中 (active)</option>
-                        <option value="paused">已暂停 (paused)</option>
-                        <option value="wash_pending">待洗版 (wash_pending)</option>
-                        <option value="completed">已完成 (completed)</option>
+                        <option value="active" selected>追更中</option>
+                        <option value="paused">已暂停</option>
+                        <option value="wash_pending">待洗版</option>
+                        <option value="completed">已完成</option>
                     </select>
                     <select id="sc-filter-source" class="ra-select" aria-label="按订阅来源筛选">
                         <option value="">全部来源</option>
@@ -334,8 +312,10 @@
                 <label class="sc-auto-switch">
                     <span class="sc-card-icon sc-card-icon--emerald"><i class="fa-solid fa-satellite-dish" aria-hidden="true"></i></span>
                     <span class="sc-auto-switch-copy">
-                        <span class="sc-card-title">115 自动巡检</span>
-                        <span class="sc-card-sub">已审批求片持续跟进。开启后也定时巡检手动、榜单和导入订阅。</span>
+                        <span class="sc-card-title-row">
+                            <span class="sc-card-title">115 自动巡检</span>
+                            <span id="sc-auto-status-badge" class="sc-chip sc-chip-neutral">手动触发</span>
+                        </span>
                     </span>
                     <input id="sc-auto-enabled" type="checkbox" role="switch" disabled>
                 </label>
@@ -346,34 +326,30 @@
                 </div>
             </div>
 
-            <details class="sc-auto-settings">
-                <summary class="sc-auto-settings-summary">
-                    <span class="sc-auto-settings-title">
-                        <i class="fa-solid fa-sliders text-xs" aria-hidden="true"></i>
-                        <span>巡检设置</span>
-                    </span>
-                    <span class="sc-auto-settings-toggle">
-                        <span>展开 / 收起</span>
-                        <i class="fa-solid fa-chevron-down sc-auto-settings-chevron" aria-hidden="true"></i>
-                    </span>
+            <details class="sc-advanced-fold">
+                <summary class="sc-advanced-fold-summary">
+                    <span>高级巡检参数（默认 30 分钟 / 10 条 / 冷却 120 分钟）</span>
+                    <i class="fa-solid fa-chevron-down sc-advanced-fold-chevron" aria-hidden="true"></i>
                 </summary>
-                <div class="sc-auto-fields">
-                    <label class="sc-auto-field">
-                        <span class="sc-field-label">间隔（分钟）</span>
-                        <input id="sc-auto-interval" type="number" min="1" max="1440" class="sc-input sc-input--sm" value="30">
-                    </label>
-                    <label class="sc-auto-field">
-                        <span class="sc-field-label">单轮上限</span>
-                        <input id="sc-auto-limit" type="number" min="1" max="100" class="sc-input sc-input--sm" value="10">
-                    </label>
-                    <label class="sc-auto-field">
-                        <span class="sc-field-label">冷却（分钟）</span>
-                        <input id="sc-auto-cooldown" type="number" min="1" max="10080" class="sc-input sc-input--sm" value="120">
-                    </label>
-                    <div class="sc-auto-fields-action">
-                        <button type="button" id="sc-auto-save" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
-                            <i class="fa-solid fa-floppy-disk text-xs" aria-hidden="true"></i><span>保存设置</span>
-                        </button>
+                <div class="sc-advanced-fold-body">
+                    <div class="sc-auto-fields">
+                        <label class="sc-auto-field">
+                            <span class="sc-field-label">间隔（分钟）</span>
+                            <input id="sc-auto-interval" type="number" min="1" max="1440" class="sc-input sc-input--sm" value="30">
+                        </label>
+                        <label class="sc-auto-field">
+                            <span class="sc-field-label">单轮上限</span>
+                            <input id="sc-auto-limit" type="number" min="1" max="100" class="sc-input sc-input--sm" value="10">
+                        </label>
+                        <label class="sc-auto-field">
+                            <span class="sc-field-label">冷却（分钟）</span>
+                            <input id="sc-auto-cooldown" type="number" min="1" max="10080" class="sc-input sc-input--sm" value="120">
+                        </label>
+                        <div class="sc-auto-fields-action">
+                            <button type="button" id="sc-auto-save" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
+                                <i class="fa-solid fa-floppy-disk text-xs" aria-hidden="true"></i><span>保存设置</span>
+                            </button>
+                        </div>
                     </div>
                 </div>
             </details>
@@ -439,25 +415,33 @@
 
             <!-- API Input Mode -->
             <div id="sc-mp-mode-api" class="hidden space-y-3">
-                <div class="sc-form-grid-2">
-                    <div>
-                        <label class="sc-field-label" for="sc-mp-base-url">MoviePilot Base URL（留空则复用已配置地址）</label>
-                        <input id="sc-mp-base-url" type="url" class="sc-input" placeholder="http://moviepilot:3000">
-                    </div>
-                    <div>
-                        <label class="sc-field-label" for="sc-mp-token">临时 API Token（留空则复用系统配置）</label>
-                        <input id="sc-mp-token" type="password" autocomplete="off" class="sc-input" placeholder="仅内存只读，不落盘">
-                    </div>
-                </div>
                 <div class="sc-mp-action-bar">
                     <span class="sc-mp-shield-tip">
                         <i class="fa-solid fa-shield-halved shrink-0"></i>
-                        <span>仅内存只读，绝不落盘</span>
+                        <span>默认复用系统 MoviePilot 配置，仅内存只读、绝不落盘</span>
                     </span>
                     <button type="button" id="sc-btn-mp-preview-api" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
                         <i class="fa-solid fa-cloud-arrow-down text-xs"></i><span>只读拉取预览</span>
                     </button>
                 </div>
+                <details class="sc-advanced-fold">
+                    <summary class="sc-advanced-fold-summary">
+                        <span>自定义 MP 地址 / Token（留空默认复用系统配置）</span>
+                        <i class="fa-solid fa-chevron-down sc-advanced-fold-chevron" aria-hidden="true"></i>
+                    </summary>
+                    <div class="sc-advanced-fold-body">
+                        <div class="sc-form-grid-2">
+                            <div>
+                                <label class="sc-field-label" for="sc-mp-base-url">MoviePilot Base URL（留空则复用已配置地址）</label>
+                                <input id="sc-mp-base-url" type="url" class="sc-input" placeholder="http://moviepilot:3000">
+                            </div>
+                            <div>
+                                <label class="sc-field-label" for="sc-mp-token">临时 API Token（留空则复用系统配置）</label>
+                                <input id="sc-mp-token" type="password" autocomplete="off" class="sc-input" placeholder="仅内存只读，不落盘">
+                            </div>
+                        </div>
+                    </div>
+                </details>
             </div>
 
             <!-- Preview Results Table -->
@@ -496,77 +480,34 @@
 
     <!-- ==================== TAB 3: 榜单自动订阅 ==================== -->
     <section id="sc-panel-popular" class="hidden space-y-4">
-        <div class="apple-card sc-card space-y-4">
+        <div class="apple-card sc-card space-y-3">
             <div class="sc-card-head">
                 <div class="sc-card-title-wrap">
                     <span class="sc-card-icon sc-card-icon--amber"><i class="fa-solid fa-fire"></i></span>
                     <div class="min-w-0">
-                        <h2 class="sc-card-title">榜单自动订阅引擎</h2>
-                        <p class="sc-card-sub">实时获取 FBZ 排行榜榜单，在此处打开任意榜单开关即可自动订阅；支持按评分、年份与抓取上限（1–100）过滤，并自动跳过媒体库已有、已有订阅与 R18 内容</p>
+                        <div class="sc-card-title-row">
+                            <h2 class="sc-card-title">榜单自动订阅</h2>
+                            <span class="sc-chip sc-chip-neutral">默认每 6 小时 · 跳过已有</span>
+                        </div>
                     </div>
                 </div>
                 <div class="sc-card-actions">
+                    <label class="sc-pop-head-toggle" for="sc-pop-enabled">
+                        <span>启用榜单自动订阅</span>
+                        <input id="sc-pop-enabled" type="checkbox">
+                    </label>
                     <button type="button" id="sc-btn-popular-refresh-charts" class="ra-head-btn ra-btn-sm">
-                        <i class="fa-solid fa-arrows-rotate text-xs"></i><span>刷新 FBZ 榜单</span>
+                        <i class="fa-solid fa-arrows-rotate text-xs"></i><span>刷新榜单</span>
                     </button>
                     <button type="button" id="sc-btn-popular-sync-charts" class="ra-head-btn ra-btn-sm">
-                        <i class="fa-solid fa-cloud-arrow-down text-xs"></i><span>同步 FBZ 榜单</span>
+                        <i class="fa-solid fa-cloud-arrow-down text-xs"></i><span>同步榜单</span>
                     </button>
                     <button type="button" id="sc-btn-popular-save" class="ra-act-btn ra-act-btn--violet">
-                        <i class="fa-solid fa-floppy-disk"></i><span>保存配置</span>
+                        <i class="fa-solid fa-floppy-disk"></i><span>保存</span>
                     </button>
                     <button type="button" id="sc-btn-popular-run" class="ra-act-btn ra-act-btn--solid-blue">
-                        <i class="fa-solid fa-bolt"></i><span>立即执行入库</span>
+                        <i class="fa-solid fa-bolt"></i><span>立即运行</span>
                     </button>
-                </div>
-            </div>
-
-            <div class="sc-toggles-grid sc-toggles-grid--3">
-                <label class="sc-toggle-card">
-                    <div>
-                        <div class="text-xs font-bold">启用定时自动订阅</div>
-                        <div class="text-[11px] sc-muted mt-0.5">打开任意榜单开关时将自动开启；手动关闭可暂停定时调度并保留已选榜单</div>
-                    </div>
-                    <input id="sc-pop-enabled" type="checkbox">
-                </label>
-                <label class="sc-toggle-card">
-                    <div>
-                        <div class="text-xs font-bold">跳过媒体库已有</div>
-                        <div class="text-[11px] sc-muted mt-0.5">优先使用 FBZ 库内标记并兜底查重</div>
-                    </div>
-                    <input id="sc-pop-skip-lib" type="checkbox" checked>
-                </label>
-                <label class="sc-toggle-card">
-                    <div>
-                        <div class="text-xs font-bold">跳过已有订阅</div>
-                        <div class="text-[11px] sc-muted mt-0.5">按 TMDB ID 与归一化标题防重</div>
-                    </div>
-                    <input id="sc-pop-skip-exist" type="checkbox" checked>
-                </label>
-            </div>
-
-            <div class="sc-config-strip">
-                <div class="sc-form-grid-5 sc-pop-config-grid">
-                    <div>
-                        <label class="sc-field-label" for="sc-pop-cron">Cron 表达式</label>
-                        <input id="sc-pop-cron" type="text" class="sc-input font-mono" value="0 */6 * * *">
-                    </div>
-                    <div>
-                        <label class="sc-field-label" for="sc-pop-interval">兜底间隔 (分钟)</label>
-                        <input id="sc-pop-interval" type="number" min="15" class="sc-input" value="360">
-                    </div>
-                    <div>
-                        <label class="sc-field-label" for="sc-pop-max-add">单次最大新增上限</label>
-                        <input id="sc-pop-max-add" type="number" min="1" max="100" class="sc-input" value="10">
-                    </div>
-                    <div>
-                        <label class="sc-field-label" for="sc-pop-movie-tpl">电影默认规则模板</label>
-                        <select id="sc-pop-movie-tpl" class="sc-select"></select>
-                    </div>
-                    <div>
-                        <label class="sc-field-label" for="sc-pop-tv-tpl">剧集默认规则模板</label>
-                        <select id="sc-pop-tv-tpl" class="sc-select"></select>
-                    </div>
                 </div>
             </div>
 
@@ -592,6 +533,53 @@
                 </div>
                 <div id="sc-pop-sources-grid" class="sc-sources-grid"></div>
             </div>
+
+            <details class="sc-advanced-fold">
+                <summary class="sc-advanced-fold-summary">
+                    <span>高级调度与过滤策略（默认每 6 小时 · 跳过已入库与已有订阅）</span>
+                    <i class="fa-solid fa-chevron-down sc-advanced-fold-chevron" aria-hidden="true"></i>
+                </summary>
+                <div class="sc-advanced-fold-body space-y-3">
+                    <div class="sc-toggles-grid sc-toggles-grid--2">
+                        <label class="sc-toggle-card">
+                            <div>
+                                <div class="text-xs font-bold">跳过媒体库已有</div>
+                                <div class="text-[11px] sc-muted mt-0.5">优先使用 FBZ 库内标记并兜底查重</div>
+                            </div>
+                            <input id="sc-pop-skip-lib" type="checkbox" checked>
+                        </label>
+                        <label class="sc-toggle-card">
+                            <div>
+                                <div class="text-xs font-bold">跳过已有订阅</div>
+                                <div class="text-[11px] sc-muted mt-0.5">按 TMDB ID 与归一化标题防重</div>
+                            </div>
+                            <input id="sc-pop-skip-exist" type="checkbox" checked>
+                        </label>
+                    </div>
+                    <div class="sc-form-grid-5 sc-pop-config-grid">
+                        <div>
+                            <label class="sc-field-label" for="sc-pop-cron">Cron 表达式</label>
+                            <input id="sc-pop-cron" type="text" class="sc-input font-mono" value="0 */6 * * *">
+                        </div>
+                        <div>
+                            <label class="sc-field-label" for="sc-pop-interval">兜底间隔 (分钟)</label>
+                            <input id="sc-pop-interval" type="number" min="15" class="sc-input" value="360">
+                        </div>
+                        <div>
+                            <label class="sc-field-label" for="sc-pop-max-add">单次最大新增上限</label>
+                            <input id="sc-pop-max-add" type="number" min="1" max="100" class="sc-input" value="10">
+                        </div>
+                        <div>
+                            <label class="sc-field-label" for="sc-pop-movie-tpl">电影默认规则模板</label>
+                            <select id="sc-pop-movie-tpl" class="sc-select"></select>
+                        </div>
+                        <div>
+                            <label class="sc-field-label" for="sc-pop-tv-tpl">剧集默认规则模板</label>
+                            <select id="sc-pop-tv-tpl" class="sc-select"></select>
+                        </div>
+                    </div>
+                </div>
+            </details>
         </div>
 
         <!-- Run History -->
@@ -830,27 +818,27 @@
             </div>
 
             <!-- Inline Download Delivery Override -->
-            <details class="sc-pt-details sc-pt-push-opts">
-                <summary class="sc-pt-details-summary">
-                    <span class="font-bold text-xs flex items-center gap-2">
-                        <i class="fa-solid fa-sliders"></i><span>下载投递参数（默认使用引擎配置，可按本次搜索覆盖）</span>
-                    </span>
-                    <span class="sc-pt-details-toggle"><span>展开 / 收起</span><i class="fa-solid fa-chevron-down sc-pt-details-chevron" aria-hidden="true"></i></span>
+            <details class="sc-advanced-fold">
+                <summary class="sc-advanced-fold-summary">
+                    <span>推送覆盖选项（下载器 / 路径 / 分类，默认跟随引擎设置）</span>
+                    <i class="fa-solid fa-chevron-down sc-advanced-fold-chevron" aria-hidden="true"></i>
                 </summary>
-                <div class="sc-form-grid-3 pt-3">
-                    <div>
-                        <label class="sc-field-label" for="sc-pt-push-client">目标下载器覆盖</label>
-                        <select id="sc-pt-push-client" class="sc-select sc-select--sm">
-                            <option value="">使用引擎默认下载器</option>
-                        </select>
-                    </div>
-                    <div>
-                        <label class="sc-field-label" for="sc-pt-push-save-path">保存路径覆盖 (save_path)</label>
-                        <input id="sc-pt-push-save-path" type="text" class="sc-input sc-input--sm font-mono" placeholder="留空使用引擎默认保存路径">
-                    </div>
-                    <div>
-                        <label class="sc-field-label" for="sc-pt-push-category">qB 分类覆盖 (category)</label>
-                        <input id="sc-pt-push-category" type="text" class="sc-input sc-input--sm" placeholder="留空使用引擎默认分类">
+                <div class="sc-advanced-fold-body">
+                    <div class="sc-form-grid-3">
+                        <div>
+                            <label class="sc-field-label" for="sc-pt-push-client">目标下载器覆盖</label>
+                            <select id="sc-pt-push-client" class="sc-select sc-select--sm">
+                                <option value="">使用引擎默认下载器</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="sc-field-label" for="sc-pt-push-save-path">保存路径覆盖</label>
+                            <input id="sc-pt-push-save-path" type="text" class="sc-input sc-input--sm font-mono" placeholder="留空使用引擎默认保存路径">
+                        </div>
+                        <div>
+                            <label class="sc-field-label" for="sc-pt-push-category">qB 分类覆盖</label>
+                            <input id="sc-pt-push-category" type="text" class="sc-input sc-input--sm" placeholder="留空使用引擎默认分类">
+                        </div>
                     </div>
                 </div>
             </details>
@@ -959,19 +947,33 @@
                     <span class="sc-pt-details-toggle"><span>展开 / 收起</span><i class="fa-solid fa-chevron-down sc-pt-details-chevron" aria-hidden="true"></i></span>
                 </summary>
                 <div class="pt-3 space-y-3">
-                    <div class="sc-snap-inline-row">
-                        <div class="sc-snap-field">
-                            <label class="sc-field-label" for="sc-pt-snap-base-url">MoviePilot 地址（留空复用已配置）</label>
-                            <input id="sc-pt-snap-base-url" type="url" class="sc-input sc-input--sm" placeholder="http://moviepilot:3000">
-                        </div>
-                        <div class="sc-snap-field">
-                            <label class="sc-field-label" for="sc-pt-snap-token">临时 API Token（仅内存只读，不落盘）</label>
-                            <input id="sc-pt-snap-token" type="password" autocomplete="off" class="sc-input sc-input--sm" placeholder="留空复用系统配置">
-                        </div>
+                    <div class="sc-mp-action-bar">
+                        <span class="sc-mp-shield-tip">
+                            <i class="fa-solid fa-shield-halved shrink-0"></i>
+                            <span>默认复用系统 MoviePilot 配置，仅内存只读、绝不落盘</span>
+                        </span>
                         <button type="button" id="sc-btn-pt-sync-snapshot" class="ra-act-btn ra-act-btn--violet">
                             <i class="fa-solid fa-cloud-arrow-down"></i><span>只读同步快照</span>
                         </button>
                     </div>
+                    <details class="sc-advanced-fold">
+                        <summary class="sc-advanced-fold-summary">
+                            <span>自定义 MP 地址 / Token（留空默认复用系统配置）</span>
+                            <i class="fa-solid fa-chevron-down sc-advanced-fold-chevron" aria-hidden="true"></i>
+                        </summary>
+                        <div class="sc-advanced-fold-body">
+                            <div class="sc-form-grid-2">
+                                <div class="sc-snap-field">
+                                    <label class="sc-field-label" for="sc-pt-snap-base-url">MoviePilot 地址（留空复用已配置）</label>
+                                    <input id="sc-pt-snap-base-url" type="url" class="sc-input sc-input--sm" placeholder="http://moviepilot:3000">
+                                </div>
+                                <div class="sc-snap-field">
+                                    <label class="sc-field-label" for="sc-pt-snap-token">临时 API Token（仅内存只读，不落盘）</label>
+                                    <input id="sc-pt-snap-token" type="password" autocomplete="off" class="sc-input sc-input--sm" placeholder="留空复用系统配置">
+                                </div>
+                            </div>
+                        </div>
+                    </details>
                     <div class="sc-table-wrap" data-app-table-scroll>
                         <table class="sc-table">
                             <thead>
@@ -993,71 +995,79 @@
         </div>
 
         <!-- 3. Engine Configuration Bar -->
-        <div class="apple-card sc-card space-y-4">
+        <div class="apple-card sc-card space-y-3">
             <div class="sc-card-head">
                 <div class="sc-card-title-wrap">
                     <span class="sc-card-icon sc-card-icon--indigo"><i class="fa-solid fa-satellite-dish"></i></span>
                     <div class="min-w-0">
                         <h3 class="sc-card-title">原生 PT 订阅引擎</h3>
-                        <p class="sc-card-sub">站点凭据 AES-256-GCM 加密落库，RSS 与跨站搜种自动匹配内容订阅规则并直推 qBittorrent（定时轮询默认关闭）</p>
+                        <p class="sc-card-sub">自动匹配内容订阅规则并直推 qBittorrent，站点凭据加密存储</p>
                     </div>
                 </div>
                 <div class="sc-card-actions">
                     <button type="button" id="sc-btn-pt-save-config" class="ra-act-btn ra-act-btn--violet">
-                        <i class="fa-solid fa-floppy-disk"></i><span>保存引擎配置</span>
+                        <i class="fa-solid fa-floppy-disk"></i><span>保存</span>
                     </button>
                     <button type="button" id="sc-btn-pt-rss-run" class="ra-act-btn ra-act-btn--solid-blue">
-                        <i class="fa-solid fa-bolt"></i><span>立即执行 RSS</span>
+                        <i class="fa-solid fa-bolt"></i><span>立即巡检</span>
                     </button>
                 </div>
             </div>
 
-            <div class="sc-toggles-grid sc-toggles-grid--3">
+            <div class="sc-pt-engine-core">
                 <label class="sc-toggle-card">
                     <div>
-                        <div class="text-xs font-bold">启用后台 RSS 轮询</div>
-                        <div class="text-[11px] sc-muted mt-0.5">默认关闭，开启后按间隔自动轮询推送</div>
+                        <div class="text-xs font-bold">启用自动 RSS 追种</div>
+                        <div class="text-[11px] sc-muted mt-0.5">开启后按间隔自动轮询推送</div>
                     </div>
                     <input id="sc-pt-rss-enabled" type="checkbox">
                 </label>
                 <label class="sc-toggle-card">
                     <div>
-                        <div class="text-xs font-bold">仅放行 Free / 2xFree</div>
-                        <div class="text-[11px] sc-muted mt-0.5">自动过滤非免费促销种</div>
+                        <div class="text-xs font-bold">优先免费</div>
+                        <div class="text-[11px] sc-muted mt-0.5">仅放行 Free / 2xFree 促销种</div>
                     </div>
                     <input id="sc-pt-prefer-free" type="checkbox">
                 </label>
-                <label class="sc-toggle-card">
-                    <div>
-                        <div class="text-xs font-bold">跳过媒体库已有</div>
-                        <div class="text-[11px] sc-muted mt-0.5">复用 FBZ / Emby 库内查重</div>
-                    </div>
-                    <input id="sc-pt-skip-lib" type="checkbox" checked>
-                </label>
-            </div>
-
-            <div class="sc-form-grid-5">
-                <div>
-                    <label class="sc-field-label" for="sc-pt-rss-interval">轮询间隔 (分钟)</label>
-                    <input id="sc-pt-rss-interval" type="number" min="1" max="1440" class="sc-input" value="15">
-                </div>
-                <div>
-                    <label class="sc-field-label" for="sc-pt-default-client">目标 qBittorrent 下载器</label>
+                <div class="sc-pt-engine-client-field">
+                    <label class="sc-field-label" for="sc-pt-default-client">目标下载器</label>
                     <select id="sc-pt-default-client" class="sc-select"></select>
                 </div>
-                <div>
-                    <label class="sc-field-label" for="sc-pt-save-path">保存路径 (savepath)</label>
-                    <input id="sc-pt-save-path" type="text" class="sc-input font-mono" value="/media/待上传/">
-                </div>
-                <div>
-                    <label class="sc-field-label" for="sc-pt-category">qB 分类 (category)</label>
-                    <input id="sc-pt-category" type="text" class="sc-input" value="115">
-                </div>
-                <div>
-                    <label class="sc-field-label" for="sc-pt-max-push">单次最大推送上限</label>
-                    <input id="sc-pt-max-push" type="number" min="1" max="200" class="sc-input" value="10">
-                </div>
             </div>
+
+            <details class="sc-advanced-fold">
+                <summary class="sc-advanced-fold-summary">
+                    <span>高级引擎参数（默认 15 分钟轮询 · 自动跳过已入库 · 单次上限 10）</span>
+                    <i class="fa-solid fa-chevron-down sc-advanced-fold-chevron" aria-hidden="true"></i>
+                </summary>
+                <div class="sc-advanced-fold-body space-y-3">
+                    <label class="sc-toggle-card">
+                        <div>
+                            <div class="text-xs font-bold">跳过媒体库已有</div>
+                            <div class="text-[11px] sc-muted mt-0.5">复用 FBZ / Emby 库内查重</div>
+                        </div>
+                        <input id="sc-pt-skip-lib" type="checkbox" checked>
+                    </label>
+                    <div class="sc-form-grid-4">
+                        <div>
+                            <label class="sc-field-label" for="sc-pt-rss-interval">轮询间隔 (分钟)</label>
+                            <input id="sc-pt-rss-interval" type="number" min="1" max="1440" class="sc-input" value="15">
+                        </div>
+                        <div>
+                            <label class="sc-field-label" for="sc-pt-save-path">保存路径</label>
+                            <input id="sc-pt-save-path" type="text" class="sc-input font-mono" value="/media/待上传/">
+                        </div>
+                        <div>
+                            <label class="sc-field-label" for="sc-pt-category">qB 分类</label>
+                            <input id="sc-pt-category" type="text" class="sc-input" value="115">
+                        </div>
+                        <div>
+                            <label class="sc-field-label" for="sc-pt-max-push">单次最大推送上限</label>
+                            <input id="sc-pt-max-push" type="number" min="1" max="200" class="sc-input" value="10">
+                        </div>
+                    </div>
+                </div>
+            </details>
 
             <div id="sc-pt-rss-result" class="hidden sc-surface-tonal text-xs space-y-2"></div>
         </div>
@@ -1077,10 +1087,10 @@
                 <div class="sc-card-actions">
                     <select id="sc-pt-hist-status" class="sc-select sc-select--inline" aria-label="按推送状态筛选">
                         <option value="">全部状态</option>
-                        <option value="pushed">已推送 pushed</option>
-                        <option value="skipped_duplicate">已跳过 duplicate</option>
+                        <option value="pushed">已推送</option>
+                        <option value="skipped_duplicate">已跳过重复</option>
                         <option value="skipped_in_library">已入库跳过</option>
-                        <option value="failed">失败 failed</option>
+                        <option value="failed">失败</option>
                     </select>
                     <button type="button" id="sc-btn-pt-refresh-history" class="ra-head-btn ra-btn-sm">
                         <i class="fa-solid fa-rotate text-xs"></i><span>刷新</span>
@@ -1269,81 +1279,89 @@
 
             <form id="sc-content-form" class="space-y-3">
                 <input type="hidden" id="sc-f-id">
+                <input type="hidden" id="sc-f-poster-path">
+                <input type="hidden" id="sc-f-overview">
                 <div class="sc-form-grid-2">
                     <div>
                         <label class="sc-field-label" for="sc-f-title">标题 *</label>
                         <input id="sc-f-title" type="text" required class="sc-input" placeholder="例如：沙丘2">
                     </div>
                     <div>
-                        <label class="sc-field-label" for="sc-f-original-title">原始标题</label>
-                        <input id="sc-f-original-title" type="text" class="sc-input" placeholder="Dune: Part Two">
-                    </div>
-                </div>
-                <div class="sc-form-grid-4">
-                    <div>
                         <label class="sc-field-label" for="sc-f-media-type">媒体类型</label>
                         <select id="sc-f-media-type" class="sc-select">
-                            <option value="movie">电影 (movie)</option>
-                            <option value="tv">剧集 (tv)</option>
+                            <option value="movie">电影</option>
+                            <option value="tv">剧集</option>
                         </select>
                     </div>
-                    <div>
-                        <label class="sc-field-label" for="sc-f-tmdb-id">TMDB ID</label>
-                        <input id="sc-f-tmdb-id" type="number" min="0" class="sc-input" value="0">
-                    </div>
-                    <div>
-                        <label class="sc-field-label" for="sc-f-year">年份</label>
-                        <input id="sc-f-year" type="number" min="0" max="2100" class="sc-input" value="0">
-                    </div>
+                </div>
+                <div class="sc-form-grid-3">
                     <div>
                         <label class="sc-field-label" for="sc-f-season">季数 (剧集)</label>
                         <input id="sc-f-season" type="number" min="0" class="sc-input" value="0">
-                    </div>
-                </div>
-                <div class="sc-form-grid-2">
-                    <div>
-                        <label class="sc-field-label" for="sc-f-start-episode">起始集数</label>
-                        <input id="sc-f-start-episode" type="number" min="0" class="sc-input" value="0">
                     </div>
                     <div>
                         <label class="sc-field-label" for="sc-f-total-episodes">总集数</label>
                         <input id="sc-f-total-episodes" type="number" min="0" class="sc-input" value="0">
                     </div>
-                </div>
-                <div class="sc-form-grid-3">
-                    <div>
-                        <label class="sc-field-label" for="sc-f-template-id">绑定规则模板</label>
-                        <select id="sc-f-template-id" class="sc-select"></select>
-                    </div>
                     <div>
                         <label class="sc-field-label" for="sc-f-status">状态</label>
                         <select id="sc-f-status" class="sc-select">
-                            <option value="active">追更中 (active)</option>
-                            <option value="paused">已暂停 (paused)</option>
-                            <option value="wash_pending">待洗版 (wash_pending)</option>
-                            <option value="completed">已完成 (completed)</option>
+                            <option value="active">追更中</option>
+                            <option value="paused">已暂停</option>
+                            <option value="wash_pending">待洗版</option>
+                            <option value="completed">已完成</option>
                         </select>
                     </div>
-                    <div>
-                        <label class="sc-field-label" for="sc-f-save-dir">115 目录覆盖 (可选)</label>
-                        <input id="sc-f-save-dir" type="text" class="sc-input" placeholder="留空按电影/剧集默认分类">
-                    </div>
                 </div>
-                <div class="sc-form-grid-2">
-                    <div>
-                        <label class="sc-field-label" for="sc-f-include-regex">订阅级包含正则 (include_regex)</label>
-                        <input id="sc-f-include-regex" type="text" class="sc-input font-mono" placeholder="可选">
-                    </div>
-                    <div>
-                        <label class="sc-field-label" for="sc-f-exclude-regex">订阅级排除正则 (exclude_regex)</label>
-                        <input id="sc-f-exclude-regex" type="text" class="sc-input font-mono" placeholder="可选">
-                    </div>
-                </div>
-                <input type="hidden" id="sc-f-poster-path">
-                <input type="hidden" id="sc-f-overview">
                 <label class="sc-check-inline pt-1">
                     <input id="sc-f-enabled" type="checkbox" checked><span>启用该订阅</span>
                 </label>
+                <details class="sc-advanced-fold">
+                    <summary class="sc-advanced-fold-summary">
+                        <span>高级选项（TMDB / 集数偏移 / 模板 / 目录 / 正则）</span>
+                        <i class="fa-solid fa-chevron-down sc-advanced-fold-chevron" aria-hidden="true"></i>
+                    </summary>
+                    <div class="sc-advanced-fold-body space-y-3">
+                        <div class="sc-form-grid-2">
+                            <div>
+                                <label class="sc-field-label" for="sc-f-original-title">原始标题</label>
+                                <input id="sc-f-original-title" type="text" class="sc-input" placeholder="Dune: Part Two">
+                            </div>
+                            <div>
+                                <label class="sc-field-label" for="sc-f-template-id">绑定规则模板</label>
+                                <select id="sc-f-template-id" class="sc-select"></select>
+                            </div>
+                        </div>
+                        <div class="sc-form-grid-3">
+                            <div>
+                                <label class="sc-field-label" for="sc-f-tmdb-id">TMDB ID</label>
+                                <input id="sc-f-tmdb-id" type="number" min="0" class="sc-input" value="0">
+                            </div>
+                            <div>
+                                <label class="sc-field-label" for="sc-f-year">年份</label>
+                                <input id="sc-f-year" type="number" min="0" max="2100" class="sc-input" value="0">
+                            </div>
+                            <div>
+                                <label class="sc-field-label" for="sc-f-start-episode">起始集数</label>
+                                <input id="sc-f-start-episode" type="number" min="0" class="sc-input" value="0">
+                            </div>
+                        </div>
+                        <div>
+                            <label class="sc-field-label" for="sc-f-save-dir">115 目录覆盖 (可选)</label>
+                            <input id="sc-f-save-dir" type="text" class="sc-input" placeholder="留空按电影/剧集默认分类">
+                        </div>
+                        <div class="sc-form-grid-2">
+                            <div>
+                                <label class="sc-field-label" for="sc-f-include-regex">订阅级包含正则</label>
+                                <input id="sc-f-include-regex" type="text" class="sc-input font-mono" placeholder="可选">
+                            </div>
+                            <div>
+                                <label class="sc-field-label" for="sc-f-exclude-regex">订阅级排除正则</label>
+                                <input id="sc-f-exclude-regex" type="text" class="sc-input font-mono" placeholder="可选">
+                            </div>
+                        </div>
+                    </div>
+                </details>
             </form>
         </div>
         <footer class="ra-modal-foot sc-modal-foot sc-modal-foot--split" data-modal-actions>
@@ -1381,8 +1399,8 @@
                 <div class="sc-flex-field">
                     <label class="sc-field-label" for="sc-backup-mode">冲突处理模式</label>
                     <select id="sc-backup-mode" class="sc-select">
-                        <option value="skip_existing">skip_existing（跳过已存在订阅）</option>
-                        <option value="upsert">upsert（存在则更新，不存在则新增）</option>
+                        <option value="skip_existing">跳过已存在订阅</option>
+                        <option value="upsert">存在则更新，不存在则新增</option>
                     </select>
                 </div>
                 <label class="ra-head-btn ra-btn-sm cursor-pointer">
@@ -1419,15 +1437,11 @@
                 <div>
                     <label class="sc-field-label" for="sc-tpl-media-type">适用媒体类型</label>
                     <select id="sc-tpl-media-type" class="sc-select">
-                        <option value="all">全部 (all)</option>
-                        <option value="movie">电影 (movie)</option>
-                        <option value="tv">剧集 (tv)</option>
+                        <option value="all">全部</option>
+                        <option value="movie">电影</option>
+                        <option value="tv">剧集</option>
                     </select>
                 </div>
-            </div>
-            <div>
-                <label class="sc-field-label" for="sc-tpl-desc">说明</label>
-                <input id="sc-tpl-desc" type="text" class="sc-input" placeholder="模板用途描述">
             </div>
             <div class="sc-form-grid-2">
                 <div>
@@ -1435,50 +1449,8 @@
                     <input id="sc-tpl-resolutions" type="text" class="sc-input" placeholder="2160p, 4K, 1080p">
                 </div>
                 <div>
-                    <label class="sc-field-label" for="sc-tpl-hdr-pref">偏好 HDR（逗号分隔）</label>
-                    <input id="sc-tpl-hdr-pref" type="text" class="sc-input" placeholder="DoVi, HDR10+, HDR">
-                </div>
-                <div>
-                    <label class="sc-field-label" for="sc-tpl-hdr-excl">排除 HDR（逗号分隔）</label>
-                    <input id="sc-tpl-hdr-excl" type="text" class="sc-input" placeholder="留空表示不排除">
-                </div>
-                <div>
                     <label class="sc-field-label" for="sc-tpl-codec-pref">偏好编码/来源（逗号分隔）</label>
                     <input id="sc-tpl-codec-pref" type="text" class="sc-input" placeholder="HEVC, REMUX, BluRay">
-                </div>
-                <div>
-                    <label class="sc-field-label" for="sc-tpl-codec-excl">排除编码（逗号分隔）</label>
-                    <input id="sc-tpl-codec-excl" type="text" class="sc-input" placeholder="如 XviD, DivX">
-                </div>
-                <div class="grid grid-cols-2 gap-2">
-                    <div>
-                        <label class="sc-field-label" for="sc-tpl-min-gb">最小体积 (GB)</label>
-                        <input id="sc-tpl-min-gb" type="number" step="0.1" min="0" class="sc-input" value="0">
-                    </div>
-                    <div>
-                        <label class="sc-field-label" for="sc-tpl-max-gb">最大体积 (GB)</label>
-                        <input id="sc-tpl-max-gb" type="number" step="0.1" min="0" class="sc-input" value="0">
-                    </div>
-                </div>
-            </div>
-            <div class="sc-form-grid-2">
-                <div>
-                    <label class="sc-field-label" for="sc-tpl-must-inc">必含词（逗号分隔）</label>
-                    <input id="sc-tpl-must-inc" type="text" class="sc-input" placeholder="留空不限制">
-                </div>
-                <div>
-                    <label class="sc-field-label" for="sc-tpl-must-exc">排除词（逗号分隔）</label>
-                    <input id="sc-tpl-must-exc" type="text" class="sc-input" value="/BDMV/, /VIDEO_TS/, .m2ts, .vob, 澳门新葡京, 博彩, 性感荷官">
-                </div>
-            </div>
-            <div class="sc-form-grid-2">
-                <div>
-                    <label class="sc-field-label" for="sc-tpl-inc-re">包含正则 (include_regex)</label>
-                    <input id="sc-tpl-inc-re" type="text" class="sc-input font-mono">
-                </div>
-                <div>
-                    <label class="sc-field-label" for="sc-tpl-exc-re">排除正则 (exclude_regex)</label>
-                    <input id="sc-tpl-exc-re" type="text" class="sc-input font-mono">
                 </div>
             </div>
             <div class="flex flex-wrap gap-4 pt-1">
@@ -1492,6 +1464,62 @@
                     <input id="sc-tpl-is-default" type="checkbox"><span>设为全局默认模板</span>
                 </label>
             </div>
+            <details class="sc-advanced-fold">
+                <summary class="sc-advanced-fold-summary">
+                    <span>高级匹配条件（HDR / 体积 / 关键词 / 正则）</span>
+                    <i class="fa-solid fa-chevron-down sc-advanced-fold-chevron" aria-hidden="true"></i>
+                </summary>
+                <div class="sc-advanced-fold-body space-y-3">
+                    <div>
+                        <label class="sc-field-label" for="sc-tpl-desc">说明</label>
+                        <input id="sc-tpl-desc" type="text" class="sc-input" placeholder="模板用途描述">
+                    </div>
+                    <div class="sc-form-grid-2">
+                        <div>
+                            <label class="sc-field-label" for="sc-tpl-hdr-pref">偏好 HDR（逗号分隔）</label>
+                            <input id="sc-tpl-hdr-pref" type="text" class="sc-input" placeholder="DoVi, HDR10+, HDR">
+                        </div>
+                        <div>
+                            <label class="sc-field-label" for="sc-tpl-hdr-excl">排除 HDR（逗号分隔）</label>
+                            <input id="sc-tpl-hdr-excl" type="text" class="sc-input" placeholder="留空表示不排除">
+                        </div>
+                        <div>
+                            <label class="sc-field-label" for="sc-tpl-codec-excl">排除编码（逗号分隔）</label>
+                            <input id="sc-tpl-codec-excl" type="text" class="sc-input" placeholder="如 XviD, DivX">
+                        </div>
+                        <div class="grid grid-cols-2 gap-2">
+                            <div>
+                                <label class="sc-field-label" for="sc-tpl-min-gb">最小体积 (GB)</label>
+                                <input id="sc-tpl-min-gb" type="number" step="0.1" min="0" class="sc-input" value="0">
+                            </div>
+                            <div>
+                                <label class="sc-field-label" for="sc-tpl-max-gb">最大体积 (GB)</label>
+                                <input id="sc-tpl-max-gb" type="number" step="0.1" min="0" class="sc-input" value="0">
+                            </div>
+                        </div>
+                    </div>
+                    <div class="sc-form-grid-2">
+                        <div>
+                            <label class="sc-field-label" for="sc-tpl-must-inc">必含词（逗号分隔）</label>
+                            <input id="sc-tpl-must-inc" type="text" class="sc-input" placeholder="留空不限制">
+                        </div>
+                        <div>
+                            <label class="sc-field-label" for="sc-tpl-must-exc">排除词（逗号分隔）</label>
+                            <input id="sc-tpl-must-exc" type="text" class="sc-input" value="/BDMV/, /VIDEO_TS/, .m2ts, .vob, 澳门新葡京, 博彩, 性感荷官">
+                        </div>
+                    </div>
+                    <div class="sc-form-grid-2">
+                        <div>
+                            <label class="sc-field-label" for="sc-tpl-inc-re">包含正则</label>
+                            <input id="sc-tpl-inc-re" type="text" class="sc-input font-mono">
+                        </div>
+                        <div>
+                            <label class="sc-field-label" for="sc-tpl-exc-re">排除正则</label>
+                            <input id="sc-tpl-exc-re" type="text" class="sc-input font-mono">
+                        </div>
+                    </div>
+                </div>
+            </details>
         </div>
         <footer class="ra-modal-foot sc-modal-foot" data-modal-actions>
             <button type="button" class="ra-head-btn ra-btn-sm" data-sc-close-modal="sc-template-modal">取消</button>
@@ -1581,15 +1609,9 @@
                     </select>
                 </div>
             </div>
-            <div class="sc-form-grid-2">
-                <div>
-                    <label class="sc-field-label" for="sc-pt-f-site-url">站点主地址 (site_url) *</label>
-                    <input id="sc-pt-f-site-url" type="url" class="sc-input" placeholder="https://example.org">
-                </div>
-                <div>
-                    <label class="sc-field-label" for="sc-pt-f-domain">归一化域名（留空自动提取）</label>
-                    <input id="sc-pt-f-domain" type="text" class="sc-input font-mono" placeholder="example.org">
-                </div>
+            <div>
+                <label class="sc-field-label" for="sc-pt-f-site-url">站点主地址 *</label>
+                <input id="sc-pt-f-site-url" type="url" class="sc-input" placeholder="https://example.org">
             </div>
             <div class="sc-surface-tonal space-y-3">
                 <div class="text-xs font-bold flex items-center gap-1.5">
@@ -1611,30 +1633,44 @@
                     <div id="sc-pt-f-apikey-hint" class="text-[11px] sc-muted mt-1"></div>
                 </div>
             </div>
-            <div class="sc-form-grid-2">
-                <div>
-                    <label class="sc-field-label" for="sc-pt-f-ua">User-Agent（可选）</label>
-                    <input id="sc-pt-f-ua" type="text" class="sc-input" placeholder="留空使用内置桌面浏览器 UA">
-                </div>
-                <div>
-                    <label class="sc-field-label" for="sc-pt-f-priority">优先级（越小越优先）</label>
-                    <input id="sc-pt-f-priority" type="number" min="1" max="999" class="sc-input" value="100">
-                </div>
-            </div>
             <div class="flex flex-wrap gap-4 pt-1">
                 <label class="sc-check-inline">
                     <input id="sc-pt-f-enabled" type="checkbox" checked><span>启用站点</span>
                 </label>
                 <label class="sc-check-inline">
-                    <input id="sc-pt-f-rss-enabled" type="checkbox" checked><span>参与 RSS 轮询</span>
-                </label>
-                <label class="sc-check-inline">
-                    <input id="sc-pt-f-search-enabled" type="checkbox" checked><span>参与跨站搜种</span>
-                </label>
-                <label class="sc-check-inline">
                     <input id="sc-pt-f-proxy-enabled" type="checkbox"><span>走全局代理</span>
                 </label>
             </div>
+            <details class="sc-advanced-fold">
+                <summary class="sc-advanced-fold-summary">
+                    <span>高级选项（域名 / UA / 优先级 / 细粒度开关）</span>
+                    <i class="fa-solid fa-chevron-down sc-advanced-fold-chevron" aria-hidden="true"></i>
+                </summary>
+                <div class="sc-advanced-fold-body space-y-3">
+                    <div class="sc-form-grid-2">
+                        <div>
+                            <label class="sc-field-label" for="sc-pt-f-domain">归一化域名（留空自动提取）</label>
+                            <input id="sc-pt-f-domain" type="text" class="sc-input font-mono" placeholder="example.org">
+                        </div>
+                        <div>
+                            <label class="sc-field-label" for="sc-pt-f-priority">优先级（越小越优先）</label>
+                            <input id="sc-pt-f-priority" type="number" min="1" max="999" class="sc-input" value="100">
+                        </div>
+                    </div>
+                    <div>
+                        <label class="sc-field-label" for="sc-pt-f-ua">User-Agent（可选）</label>
+                        <input id="sc-pt-f-ua" type="text" class="sc-input" placeholder="留空使用内置桌面浏览器 UA">
+                    </div>
+                    <div class="flex flex-wrap gap-4 pt-1">
+                        <label class="sc-check-inline">
+                            <input id="sc-pt-f-rss-enabled" type="checkbox" checked><span>参与 RSS 轮询</span>
+                        </label>
+                        <label class="sc-check-inline">
+                            <input id="sc-pt-f-search-enabled" type="checkbox" checked><span>参与跨站搜种</span>
+                        </label>
+                    </div>
+                </div>
+            </details>
         </div>
         <footer class="ra-modal-foot sc-modal-foot sc-modal-foot--split" data-modal-actions>
             <div id="sc-pt-site-modal-edit-actions" class="sc-modal-foot-left hidden">
@@ -1687,18 +1723,26 @@
             <div id="sc-pt-mp-mode-api" class="hidden space-y-3">
                 <div class="sc-surface-tonal text-xs sc-muted flex items-center gap-2">
                     <i class="fa-solid fa-shield-halved shrink-0"></i>
-                    <span>仅内存只读请求 GET /api/v1/site/，临时 Token 绝不落盘、绝不写入日志或响应回显。</span>
+                    <span>默认复用系统 MoviePilot 配置，仅内存只读拉取 GET /api/v1/site/，临时 Token 绝不落盘。</span>
                 </div>
-                <div class="sc-form-grid-2">
-                    <div>
-                        <label class="sc-field-label" for="sc-pt-mp-base-url">MoviePilot Base URL（留空复用已配置）</label>
-                        <input id="sc-pt-mp-base-url" type="url" class="sc-input" placeholder="http://moviepilot:3000">
+                <details class="sc-advanced-fold">
+                    <summary class="sc-advanced-fold-summary">
+                        <span>自定义 MP 地址 / Token（留空默认复用系统配置）</span>
+                        <i class="fa-solid fa-chevron-down sc-advanced-fold-chevron" aria-hidden="true"></i>
+                    </summary>
+                    <div class="sc-advanced-fold-body">
+                        <div class="sc-form-grid-2">
+                            <div>
+                                <label class="sc-field-label" for="sc-pt-mp-base-url">MoviePilot Base URL（留空复用已配置）</label>
+                                <input id="sc-pt-mp-base-url" type="url" class="sc-input" placeholder="http://moviepilot:3000">
+                            </div>
+                            <div>
+                                <label class="sc-field-label" for="sc-pt-mp-token">临时 API Token（留空复用系统配置）</label>
+                                <input id="sc-pt-mp-token" type="password" autocomplete="off" class="sc-input" placeholder="仅内存只读，不落盘">
+                            </div>
+                        </div>
                     </div>
-                    <div>
-                        <label class="sc-field-label" for="sc-pt-mp-token">临时 API Token（留空复用系统配置）</label>
-                        <input id="sc-pt-mp-token" type="password" autocomplete="off" class="sc-input" placeholder="仅内存只读，不落盘">
-                    </div>
-                </div>
+                </details>
             </div>
             <label class="sc-check-inline">
                 <input id="sc-pt-mp-include-inactive" type="checkbox"><span>含停用站点（将 MP 已停用站点导入为停用状态）</span>
@@ -1724,65 +1768,9 @@
         </header>
         <div class="sc-modal-body space-y-3">
             <input type="hidden" id="sc-rh-f-key">
-            <div class="sc-form-grid-2">
-                <div>
-                    <label id="sc-rh-f-base-url-label" class="sc-field-label" for="sc-rh-f-base-url">站点主地址 (base_url)</label>
-                    <input id="sc-rh-f-base-url" type="url" class="sc-input font-mono" placeholder="https://example.com/">
-                </div>
-                <div>
-                    <label class="sc-field-label" for="sc-rh-f-proxy-url">专属代理 URL（可选，仅支持 http/https）</label>
-                    <input id="sc-rh-f-proxy-url" type="url" class="sc-input font-mono" placeholder="留空使用全局代理">
-                </div>
-            </div>
-            <div id="sc-rh-wrap-mirrors">
-                <label class="sc-field-label" for="sc-rh-f-mirrors">备用镜像地址（逗号或换行分隔）</label>
-                <textarea id="sc-rh-f-mirrors" rows="2" class="sc-textarea font-mono text-xs" placeholder="可选，每行一个 https:// 镜像地址"></textarea>
-            </div>
-            <div class="sc-form-grid-3">
-                <div id="sc-rh-wrap-username">
-                    <label class="sc-field-label" for="sc-rh-f-username">用户名 (username)</label>
-                    <input id="sc-rh-f-username" type="text" class="sc-input" placeholder="可选">
-                </div>
-                <div>
-                    <label class="sc-field-label" for="sc-rh-f-priority">优先级（越小越优先）</label>
-                    <input id="sc-rh-f-priority" type="number" min="0" max="9999" class="sc-input" value="100">
-                </div>
-                <div id="sc-rh-wrap-max-credit">
-                    <label class="sc-field-label" for="sc-rh-f-max-credit">解锁积分上限 (max_credit)</label>
-                    <input id="sc-rh-f-max-credit" type="number" min="0" class="sc-input" value="0">
-                </div>
-            </div>
-
-            <div id="sc-rh-hhkan-fields" class="hidden sc-surface-tonal space-y-3">
-                <div class="text-xs font-bold flex items-center gap-1.5">
-                    <i class="fa-solid fa-magnet"></i><span>好好看 (HHKan) 专属参数</span>
-                </div>
-                <div class="sc-form-grid-3">
-                    <div>
-                        <label class="sc-field-label" for="sc-rh-f-hhkan-limit">默认搜索条数</label>
-                        <input id="sc-rh-f-hhkan-limit" type="number" min="1" max="50" class="sc-input" value="20">
-                    </div>
-                    <div>
-                        <label class="sc-field-label" for="sc-rh-f-hhkan-probe-max">默认探测磁力数</label>
-                        <input id="sc-rh-f-hhkan-probe-max" type="number" min="1" max="50" class="sc-input" value="5">
-                    </div>
-                    <div>
-                        <label class="sc-field-label" for="sc-rh-f-hhkan-timeout">请求超时（秒）</label>
-                        <input id="sc-rh-f-hhkan-timeout" type="number" min="5" max="120" class="sc-input" value="30">
-                    </div>
-                </div>
-                <div>
-                    <label class="sc-field-label" for="sc-rh-f-hhkan-cid">115 离线目录覆盖（可选）</label>
-                    <input id="sc-rh-f-hhkan-cid" type="text" class="sc-input font-mono" placeholder="留空自动复用全局 115 目录">
-                </div>
-                <div class="sc-form-grid-2">
-                    <label class="sc-check-inline">
-                        <input id="sc-rh-f-hhkan-dry-run" type="checkbox"><span>离线仅演练（Dry Run）</span>
-                    </label>
-                    <label class="sc-check-inline">
-                        <input id="sc-rh-f-hhkan-whole-season" type="checkbox"><span>自动补集允许多集包</span>
-                    </label>
-                </div>
+            <div>
+                <label id="sc-rh-f-base-url-label" class="sc-field-label" for="sc-rh-f-base-url">站点主地址</label>
+                <input id="sc-rh-f-base-url" type="url" class="sc-input font-mono" placeholder="https://example.com/">
             </div>
 
             <div class="sc-surface-tonal space-y-3">
@@ -1799,7 +1787,7 @@
                 </div>
                 <div id="sc-rh-wrap-password">
                     <div class="flex items-center justify-between gap-2 mb-1">
-                        <label class="text-[11px] font-bold sc-muted" for="sc-rh-f-password">账号密码 (password)</label>
+                        <label class="text-[11px] font-bold sc-muted" for="sc-rh-f-password">账号密码</label>
                         <label class="sc-rh-clear-row text-[11px] font-bold cursor-pointer"><input id="sc-rh-f-clear-password" type="checkbox"><span>清空密码</span></label>
                     </div>
                     <input id="sc-rh-f-password" type="password" autocomplete="off" class="sc-input font-mono" placeholder="留空保持不变">
@@ -1836,6 +1824,69 @@
             <label class="sc-check-inline pt-1">
                 <input id="sc-rh-f-enabled" type="checkbox"><span>启用该资源站参与聚合搜索</span>
             </label>
+
+            <details class="sc-advanced-fold">
+                <summary class="sc-advanced-fold-summary">
+                    <span>高级参数（代理 / 镜像 / 用户名 / 优先级 / 积分 / 抓取与离线）</span>
+                    <i class="fa-solid fa-chevron-down sc-advanced-fold-chevron" aria-hidden="true"></i>
+                </summary>
+                <div class="sc-advanced-fold-body space-y-3">
+                    <div>
+                        <label class="sc-field-label" for="sc-rh-f-proxy-url">专属代理 URL（可选，仅支持 http/https）</label>
+                        <input id="sc-rh-f-proxy-url" type="url" class="sc-input font-mono" placeholder="留空使用全局代理">
+                    </div>
+                    <div id="sc-rh-wrap-mirrors">
+                        <label class="sc-field-label" for="sc-rh-f-mirrors">备用镜像地址（逗号或换行分隔）</label>
+                        <textarea id="sc-rh-f-mirrors" rows="2" class="sc-textarea font-mono text-xs" placeholder="可选，每行一个 https:// 镜像地址"></textarea>
+                    </div>
+                    <div class="sc-form-grid-3">
+                        <div id="sc-rh-wrap-username">
+                            <label class="sc-field-label" for="sc-rh-f-username">用户名</label>
+                            <input id="sc-rh-f-username" type="text" class="sc-input" placeholder="可选">
+                        </div>
+                        <div>
+                            <label class="sc-field-label" for="sc-rh-f-priority">优先级（越小越优先）</label>
+                            <input id="sc-rh-f-priority" type="number" min="0" max="9999" class="sc-input" value="100">
+                        </div>
+                        <div id="sc-rh-wrap-max-credit">
+                            <label class="sc-field-label" for="sc-rh-f-max-credit">解锁积分上限</label>
+                            <input id="sc-rh-f-max-credit" type="number" min="0" class="sc-input" value="0">
+                        </div>
+                    </div>
+
+                    <div id="sc-rh-hhkan-fields" class="hidden sc-surface-tonal space-y-3">
+                        <div class="text-xs font-bold flex items-center gap-1.5">
+                            <i class="fa-solid fa-magnet"></i><span>好好看 (HHKan) 专属参数</span>
+                        </div>
+                        <div class="sc-form-grid-3">
+                            <div>
+                                <label class="sc-field-label" for="sc-rh-f-hhkan-limit">默认搜索条数</label>
+                                <input id="sc-rh-f-hhkan-limit" type="number" min="1" max="50" class="sc-input" value="20">
+                            </div>
+                            <div>
+                                <label class="sc-field-label" for="sc-rh-f-hhkan-probe-max">默认探测磁力数</label>
+                                <input id="sc-rh-f-hhkan-probe-max" type="number" min="1" max="50" class="sc-input" value="5">
+                            </div>
+                            <div>
+                                <label class="sc-field-label" for="sc-rh-f-hhkan-timeout">请求超时（秒）</label>
+                                <input id="sc-rh-f-hhkan-timeout" type="number" min="5" max="120" class="sc-input" value="30">
+                            </div>
+                        </div>
+                        <div>
+                            <label class="sc-field-label" for="sc-rh-f-hhkan-cid">115 离线目录覆盖（可选）</label>
+                            <input id="sc-rh-f-hhkan-cid" type="text" class="sc-input font-mono" placeholder="留空自动复用全局 115 目录">
+                        </div>
+                        <div class="sc-form-grid-2">
+                            <label class="sc-check-inline">
+                                <input id="sc-rh-f-hhkan-dry-run" type="checkbox"><span>离线仅演练（Dry Run）</span>
+                            </label>
+                            <label class="sc-check-inline">
+                                <input id="sc-rh-f-hhkan-whole-season" type="checkbox"><span>自动补集允许多集包</span>
+                            </label>
+                        </div>
+                    </div>
+                </div>
+            </details>
         </div>
         <footer class="ra-modal-foot sc-modal-foot" data-modal-actions>
             <button type="button" class="ra-head-btn ra-btn-sm" data-sc-close-modal="sc-rh-provider-modal">取消</button>
@@ -1864,6 +1915,6 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v8"></script>
+<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v9"></script>
 <script src="/static/js/pt-custom-rss.js?v={{ asset_version }}-crss-v1"></script>
 {% endblock %}

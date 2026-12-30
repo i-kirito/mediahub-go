@@ -49,6 +49,7 @@ func (s *Service) MountRoutes(r chi.Router) {
 
 	r.Post("/api/plugins/cover_studio/preview", s.handlePreview)
 	r.Get("/api/plugins/cover_studio/preview/{token}", s.handleGetPreviewArtifact)
+	r.Get("/api/plugins/cover_studio/fbz-previews/{style_id}", s.handleFBZStylePreview)
 	r.Post("/api/plugins/cover_studio/generate", s.handleGenerate)
 
 	r.Get("/api/plugins/cover_studio/jobs", s.handleListJobs)
@@ -456,6 +457,22 @@ func (s *Service) handleGetPreviewArtifact(w http.ResponseWriter, r *http.Reques
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(res.Data)
+}
+
+func (s *Service) handleFBZStylePreview(w http.ResponseWriter, r *http.Request) {
+	styleID := strings.TrimSpace(chi.URLParam(r, "style_id"))
+	data, err := s.GetFBZStylePreview(r.Context(), styleID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "image/gif")
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.Header().Set("Cache-Control", "private, max-age=86400")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
 }
 
 func (s *Service) handleGenerate(w http.ResponseWriter, r *http.Request) {

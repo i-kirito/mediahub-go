@@ -16,8 +16,8 @@
     const RH_PREFS_STORAGE_KEY = 'mh_subs_rh_prefs_v1';
     const CONTENT_SOURCE_LABELS = { request: '求片', manual: '手动', popular: '榜单', mp_import: 'MP 导入', gap_autofill: '缺集补齐' };
     const RESOURCE_SOURCE_LABELS = { aiying: '爱影', hdhive: '影巢', tg_monitor: 'TG', hhkan: '好好看' };
-    const WASH_SOURCE_LABELS = { cloud: '仅网盘 (115)', pt: '仅 PT', cloud_first: '网盘优先', pt_first: 'PT 优先' };
-    const WASH_QUALITY_LABELS = { '4k': '4K (2160p)', '4k_remux': '4K 原盘/REMUX', '1080p_remux': '1080p+ 高码率', 'any_higher': '任意更高画质' };
+    const WASH_SOURCE_LABELS = { cloud: '仅网盘', pt: '仅 PT', cloud_first: '网盘优先', pt_first: 'PT 优先' };
+    const WASH_QUALITY_LABELS = { '4k': '4K', '4k_remux': '4K 原盘', '1080p_remux': '1080p+', 'any_higher': '任意更高' };
     const WASH_ACTION_LABELS = { already_satisfied: '已达目标画质', would_wash: '预演命中', washed: '已提交洗版', skipped: '已跳过', no_match: '暂无更高画质候选', error: '洗版失败' };
     const SAFE_POSTER_FILE_RE = /^[A-Za-z0-9_-]{4,80}\.(jpg|jpeg|png|webp)$/i;
     const SAFE_POSTER_SIZE_RE = /^[A-Za-z0-9_]{1,24}$/;
@@ -494,8 +494,10 @@
         }
         state.page = 1;
         syncKPIActiveState();
-        if (state.contentStatus === 'wash_pending') {
+        if (kind === 'wash_pending' && state.contentStatus === 'wash_pending') {
             syncWashCardFocus(true);
+        } else if (state.washPanelOpen) {
+            setWashPanelOpen(false);
         }
         return loadContents();
     }
@@ -595,6 +597,17 @@
 
     // ==================== Tab 1: Content Subscriptions ====================
 
+    function syncAutoRunnerBadge(cfg) {
+        const badge = byId('sc-auto-status-badge');
+        if (!badge) return;
+        const on = Boolean(cfg && cfg.enabled);
+        badge.textContent = on ? '自动巡检中' : '手动触发';
+        if (badge.classList) {
+            badge.classList.toggle('sc-chip-success', on);
+            badge.classList.toggle('sc-chip-neutral', !on);
+        }
+    }
+
     async function loadAutoRunner() {
         const enabled = byId('sc-auto-enabled');
         if (!enabled) return;
@@ -603,6 +616,7 @@
             state.autoConfig = res.data;
             enabled.checked = Boolean(state.autoConfig.enabled);
             enabled.disabled = false;
+            syncAutoRunnerBadge(state.autoConfig);
             const intervalEl = byId('sc-auto-interval');
             const limitEl = byId('sc-auto-limit');
             const cooldownEl = byId('sc-auto-cooldown');
@@ -617,25 +631,27 @@
     async function saveAutoRunner(toggleOnly) {
         const enabled = byId('sc-auto-enabled');
         const save = byId('sc-auto-save');
-        if (!state.autoConfig || enabled.disabled) return;
+        if (!state.autoConfig || !enabled || enabled.disabled) return;
         enabled.disabled = true;
-        save.disabled = true;
+        if (save) save.disabled = true;
         const body = toggleOnly ? { enabled: enabled.checked } : {
             enabled: enabled.checked,
-            interval_minutes: Number(byId('sc-auto-interval').value),
-            max_per_run: Number(byId('sc-auto-limit').value),
-            cooldown_minutes: Number(byId('sc-auto-cooldown').value),
+            interval_minutes: Number(byId('sc-auto-interval') ? byId('sc-auto-interval').value : state.autoConfig.interval_minutes),
+            max_per_run: Number(byId('sc-auto-limit') ? byId('sc-auto-limit').value : state.autoConfig.max_per_run),
+            cooldown_minutes: Number(byId('sc-auto-cooldown') ? byId('sc-auto-cooldown').value : state.autoConfig.cooldown_minutes),
         };
         try {
             const res = await apiFetch('/auto-runner/config', { method: 'PUT', body });
             state.autoConfig = res.data;
+            syncAutoRunnerBadge(state.autoConfig);
             notify('success', '巡检设置已保存', '');
         } catch (err) {
             enabled.checked = Boolean(state.autoConfig.enabled);
+            syncAutoRunnerBadge(state.autoConfig);
             notify('error', '保存巡检设置失败', err.message);
         } finally {
             enabled.disabled = false;
-            save.disabled = false;
+            if (save) save.disabled = false;
         }
     }
 
@@ -724,7 +740,7 @@
         if (sumQuality) sumQuality.textContent = WASH_QUALITY_LABELS[c.target_quality] || c.target_quality;
         const sumAuto = byId('sc-wash-summary-auto');
         if (sumAuto) {
-            sumAuto.textContent = c.enabled ? ('每 ' + c.interval_minutes + ' 分钟自动') : '手动触发';
+            sumAuto.textContent = c.enabled ? '自动洗版' : '手动触发';
             if (sumAuto.classList) {
                 sumAuto.classList.toggle('sc-chip-success', Boolean(c.enabled));
                 sumAuto.classList.toggle('sc-chip-neutral', !c.enabled);
@@ -749,12 +765,15 @@
         const enEl = byId('sc-wash-enabled');
         const ivEl = byId('sc-wash-interval');
         const maxEl = byId('sc-wash-max-per-run');
+        const prev = state.washConfig || {};
+        const fallbackInterval = Number(prev.interval_minutes) || 180;
+        const fallbackMaxPerRun = Number(prev.max_per_run) || 10;
         return {
             enabled: Boolean(enEl && enEl.checked),
             source: state.washDraftSource || 'cloud_first',
             target_quality: (qEl && qEl.value) || '4k',
-            interval_minutes: Number(ivEl ? ivEl.value : 180),
-            max_per_run: Number(maxEl ? maxEl.value : 10),
+            interval_minutes: ivEl ? (Number(ivEl.value) || fallbackInterval) : fallbackInterval,
+            max_per_run: maxEl ? (Number(maxEl.value) || fallbackMaxPerRun) : fallbackMaxPerRun,
         };
     }
 
@@ -1046,8 +1065,8 @@
             }
             const washActionsHTML = isWashPending
                 ? '<div class="sc-poster-wash-actions">'
-                    + '<button type="button" class="sc-poster-wash-btn sc-poster-wash-btn--primary" data-sc-action="wash-now" data-sc-id="' + escapeHTML(item.id) + '"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i><span>立即洗版</span></button>'
-                    + '<button type="button" class="sc-poster-wash-btn sc-poster-wash-btn--done" data-sc-action="mark-completed" data-sc-id="' + escapeHTML(item.id) + '"><i class="fa-solid fa-check" aria-hidden="true"></i><span>标记已完成</span></button>'
+                    + '<button type="button" class="sc-poster-wash-btn sc-poster-wash-btn--primary" data-sc-action="wash-now" data-sc-id="' + escapeHTML(item.id) + '" title="立即洗版"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i><span>立即洗版</span></button>'
+                    + '<button type="button" class="sc-poster-wash-btn sc-poster-wash-btn--done" data-sc-action="mark-completed" data-sc-id="' + escapeHTML(item.id) + '" title="标记已完成" aria-label="标记已完成"><i class="fa-solid fa-check" aria-hidden="true"></i><span>完成</span></button>'
                     + '</div>'
                 : '';
 
@@ -2797,6 +2816,8 @@
                 syncKPIActiveState();
                 if (t.id === 'sc-filter-status' && t.value === 'wash_pending') {
                     syncWashCardFocus(true);
+                } else if (state.washPanelOpen) {
+                    setWashPanelOpen(false);
                 }
                 loadContents();
                 return;
@@ -2946,7 +2967,6 @@
         onClick('sc-btn-tmdb-search', searchTMDBForModal);
         onClick('sc-wash-toggle-btn', () => setWashPanelOpen(!state.washPanelOpen));
         onClick('sc-wash-save-btn', saveWashConfig);
-        onClick('sc-wash-dryrun-btn', () => runWashBatch(true));
         onClick('sc-wash-run-btn', () => runWashBatch(false));
         onClick('sc-btn-export-backup', exportBackupJSON);
         onClick('sc-btn-open-import', () => openModal('sc-backup-import-modal'));

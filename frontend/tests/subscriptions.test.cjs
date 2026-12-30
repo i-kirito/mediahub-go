@@ -574,7 +574,7 @@ test('Subscription Center template, CSS and layout sidebar entry exist with 5 ta
   assert.equal(js.includes(retiredApi), false, 'retired automation API must be absent from JS');
   assert.doesNotMatch(js, /['"`]\/automation\//);
 
-  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v8/);
+  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v9/);
   assert.doesNotMatch(tpl, /\/api\/download-center/);
   assert.match(css, /var\(--ra-card\)/);
   assert.match(css, /var\(--ra-subtle\)/);
@@ -687,9 +687,9 @@ test('Apple Bento rewrite regression: CSS load order, zero missing CSS classes, 
 
   // 1. requests-admin.css MUST be loaded BEFORE subscriptions.css
   const raIdx = tpl.indexOf('/static/css/requests-admin.css?v={{ asset_version }}-20261223-full');
-  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-v7');
+  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-v8');
   assert.ok(raIdx !== -1, 'requests-admin.css link must exist');
-  assert.ok(subIdx !== -1, 'subscriptions.css bento-v7 link must exist');
+  assert.ok(subIdx !== -1, 'subscriptions.css bento-v8 link must exist');
   assert.ok(raIdx < subIdx, 'requests-admin.css must be loaded before subscriptions.css');
 
   // 2. Zero missing Tailwind/CSS classes across subscriptions.html and subscriptions.js
@@ -2241,9 +2241,9 @@ test('PR #72 Carbon P2 regression: CSS cascade specificity, code-textarea orderi
   assert.match(css, /html\.dark\s+\.sc-pt-free-toggle\s+input\[type="checkbox"\]:checked\s*\{[^}]*background-color\s*:\s*#10b981[^}]*border-color\s*:\s*#34d399/);
   assert.match(css, /\.sc-pt-free-toggle\s+input\[type="checkbox"\]:focus-visible\s*\{[^}]*outline\s*:\s*2px\s+solid\s+#6366f1[^}]*outline-offset\s*:\s*2px/);
 
-  // P2-4: all .sc-pt-details blocks (2 in Tab 4) use unified .sc-pt-details-toggle capsule with chevron
+  // P2-4: remaining .sc-pt-details block uses unified .sc-pt-details-toggle capsule with chevron (push override migrated to .sc-advanced-fold)
   const detailsToggles = tpl.match(/class="sc-pt-details-toggle"><span>展开 \/ 收起<\/span><i class="fa-solid fa-chevron-down sc-pt-details-chevron" aria-hidden="true"><\/i><\/span>/g) || [];
-  assert.equal(detailsToggles.length, 2, 'all .sc-pt-details summaries must use .sc-pt-details-toggle with rotating chevron');
+  assert.equal(detailsToggles.length, 1, 'remaining .sc-pt-details summary must use .sc-pt-details-toggle with rotating chevron');
   assert.doesNotMatch(tpl, /点击展开\/收起/, 'legacy plain text toggle hint must be replaced');
 });
 
@@ -2469,8 +2469,8 @@ test('115 auto patrol moved from #sc-panel-contents to #sc-panel-templates with 
   }
   assert.match(patrolBlock, /id="sc-auto-enabled"\s+type="checkbox"\s+role="switch"/);
   assert.match(patrolBlock, /115 自动巡检/);
-  assert.match(patrolBlock, /已审批求片持续跟进。开启后也定时巡检手动、榜单和导入订阅。/);
-  assert.match(patrolBlock, /巡检设置/);
+  assert.match(patrolBlock, /id="sc-auto-status-badge"/);
+  assert.match(patrolBlock, /高级巡检参数/);
   assert.match(patrolBlock, /立即巡检/);
 
   // 3. CSS Bento rules for .sc-auto-patrol-card & .sc-auto-switch have dark/focus/disabled/mobile rules and zero backdrop-filter
@@ -2601,8 +2601,8 @@ test('Wash queue (待洗版) full alignment: 5-card KPI grid, dropdown bidirecti
   assert.match(html, /class="ra-kpi-grid sc-kpi-grid"/);
   assert.doesNotMatch(html, /ra-kpi-grid--4/);
   assert.match(html, /data-sc-kpi="wash_pending"[\s\S]*?待洗版[\s\S]*?fa-wand-magic-sparkles[\s\S]*?id="sc-stat-wash-pending"[\s\S]*?筛选待洗版/);
-  assert.match(html, /id="sc-filter-status"[\s\S]*?<option value="wash_pending">待洗版 \(wash_pending\)<\/option>/);
-  assert.match(html, /id="sc-f-status"[\s\S]*?<option value="wash_pending">待洗版 \(wash_pending\)<\/option>/);
+  assert.match(html, /id="sc-filter-status"[\s\S]*?<option value="wash_pending">待洗版<\/option>/);
+  assert.match(html, /id="sc-f-status"[\s\S]*?<option value="wash_pending">待洗版<\/option>/);
   assert.match(html, /id="sc-batch-bar"[\s\S]*?data-sc-batch="wash_pending"[^>]*class="ra-act-btn ra-act-btn--violet"[\s\S]*?移至待洗版/);
 
   // 2. CSS completeness (light + dark themes), responsive 5-card grid without orphan gaps, and zero active backdrop-filter
@@ -3829,7 +3829,7 @@ test('Default active filter and latest-updated sort: template markup, initial lo
   // 1. Template defaults: active KPI card carries is-active (not all), #sc-filter-status defaults to active, #sc-filter-sort defaults to updated_desc
   assert.match(html, /class="ra-kpi-card sc-kpi-card sc-kpi-card--indigo" data-sc-kpi="all"/);
   assert.match(html, /class="ra-kpi-card sc-kpi-card sc-kpi-card--emerald is-active" data-sc-kpi="active"/);
-  assert.match(html, /id="sc-filter-status"[\s\S]*?<option value="active" selected>追更中 \(active\)<\/option>/);
+  assert.match(html, /id="sc-filter-status"[\s\S]*?<option value="active" selected>追更中<\/option>/);
   assert.match(html, /id="sc-filter-sort"[\s\S]*?<option value="updated_desc" selected>最新更新<\/option>/);
 
   const sortSelectMatch = html.match(/<select[^>]*id="sc-filter-sort"[^>]*>([\s\S]*?)<\/select>/);
@@ -4287,7 +4287,7 @@ test('FBZ dynamic popular rankings: renders live charts without hardcoded defaul
 
   // 1. No hardcoded legacy popular chart copy or POPULAR_SOURCES_META remains
   assert.doesNotMatch(tplHtml, /支持 TMDB、豆瓣热门、Bangumi 放送表/);
-  assert.match(tplHtml, /实时获取 FBZ 排行榜榜单/);
+  assert.match(tplHtml, /FBZ 排行榜榜单/);
   assert.doesNotMatch(jsSource, /POPULAR_SOURCES_META/);
 
   // 2. Zero active backdrop-filter declarations in subscriptions.css
@@ -5114,10 +5114,12 @@ test('Wash strategy Bento card, wash_pending quick actions, CSS completeness & z
   const contentsPanel = tpl.slice(contentsStart, templatesStart);
   for (const id of [
     'sc-wash-card', 'sc-wash-toggle-btn', 'sc-wash-body', 'sc-wash-target-quality',
-    'sc-wash-enabled', 'sc-wash-interval', 'sc-wash-max-per-run',
-    'sc-wash-save-btn', 'sc-wash-dryrun-btn', 'sc-wash-run-btn', 'sc-wash-result-banner',
+    'sc-wash-enabled', 'sc-wash-save-btn', 'sc-wash-run-btn', 'sc-wash-result-banner',
   ]) {
     assert.ok(contentsPanel.includes(`id="${id}"`), `#sc-panel-contents must contain #${id}`);
+  }
+  for (const removedId of ['sc-wash-interval', 'sc-wash-max-per-run', 'sc-wash-dryrun-btn']) {
+    assert.equal(contentsPanel.includes(`id="${removedId}"`), false, `#sc-panel-contents must remove simplified field #${removedId}`);
   }
   for (const src of ['cloud', 'pt', 'cloud_first', 'pt_first']) {
     assert.ok(contentsPanel.includes(`data-sc-wash-source="${src}"`), `wash card must include source option ${src}`);
@@ -5195,13 +5197,10 @@ test('Wash strategy Bento card, wash_pending quick actions, CSS completeness & z
   makeEl('sc-wash-body', { classes: ['hidden'] });
   makeEl('sc-wash-target-quality', { value: '4k' });
   makeEl('sc-wash-enabled', { checked: false });
-  makeEl('sc-wash-interval', { value: '180' });
-  makeEl('sc-wash-max-per-run', { value: '10' });
   makeEl('sc-wash-summary-source');
   makeEl('sc-wash-summary-quality');
   makeEl('sc-wash-summary-auto');
   makeEl('sc-wash-save-btn');
-  makeEl('sc-wash-dryrun-btn');
   makeEl('sc-wash-run-btn');
   makeEl('sc-wash-result-banner', { classes: ['hidden'] });
 
@@ -5315,15 +5314,16 @@ test('Wash strategy Bento card, wash_pending quick actions, CSS completeness & z
   assert.equal(elements['sc-wash-card'].classList.contains('is-highlighted'), true, 'wash card highlighted when viewing wash_pending');
   assert.equal(elements['sc-wash-body'].classList.contains('hidden'), false, 'wash card auto-expands when viewing wash_pending');
   assert.ok(elements['sc-contents-grid'].innerHTML.includes('data-sc-action="wash-now"'), 'wash_pending poster card must render 立即洗版 button');
-  assert.ok(elements['sc-contents-grid'].innerHTML.includes('data-sc-action="mark-completed"'), 'wash_pending poster card must render 标记已完成 button');
+  assert.ok(elements['sc-contents-grid'].innerHTML.includes('title="立即洗版"'), 'wash_pending poster primary button must carry title="立即洗版"');
+  assert.ok(elements['sc-contents-grid'].innerHTML.includes('data-sc-action="mark-completed"'), 'wash_pending poster card must render mark-completed button');
+  assert.ok(elements['sc-contents-grid'].innerHTML.includes('title="标记已完成" aria-label="标记已完成"'), 'wash_pending poster done button must preserve accessible label 标记已完成');
+  assert.ok(elements['sc-contents-grid'].innerHTML.includes('<span>完成</span>'), 'wash_pending poster done button must use compact 完成 label');
   assert.ok(elements['sc-contents-tbody'].innerHTML.includes('data-sc-action="wash-now"'), 'wash_pending table row must render 立即洗版 button');
 
-  // Switch source to pt_first, change target_quality, enable auto, save -> PUT /wash/config
+  // Switch source to pt_first, change target_quality, enable auto, save -> PUT /wash/config preserves server/default interval_minutes & max_per_run when inputs removed from DOM
   sc.selectWashSource('pt_first');
   elements['sc-wash-target-quality'].value = '4k_remux';
   elements['sc-wash-enabled'].checked = true;
-  elements['sc-wash-interval'].value = '90';
-  elements['sc-wash-max-per-run'].value = '15';
   await sc.saveWashConfig();
   const putWash = apiCalls.find(c => c.url.endsWith('/wash/config') && c.method === 'PUT');
   assert.ok(putWash, 'saveWashConfig must PUT /wash/config');
@@ -5331,11 +5331,19 @@ test('Wash strategy Bento card, wash_pending quick actions, CSS completeness & z
     enabled: true,
     source: 'pt_first',
     target_quality: '4k_remux',
-    interval_minutes: 90,
-    max_per_run: 15,
+    interval_minutes: 180,
+    max_per_run: 10,
   });
   assert.equal(elements['sc-wash-summary-source'].textContent, 'PT 优先');
-  assert.equal(elements['sc-wash-summary-quality'].textContent, '4K 原盘/REMUX');
+  assert.equal(elements['sc-wash-summary-quality'].textContent, '4K 原盘');
+  assert.equal(elements['sc-wash-summary-auto'].textContent, '自动洗版');
+
+  // When server returned custom interval/max_per_run, subsequent saveWashConfig preserves them without DOM inputs
+  sc.state.washConfig = { enabled: true, source: 'pt_first', target_quality: '4k_remux', interval_minutes: 90, max_per_run: 15 };
+  await sc.saveWashConfig();
+  const putWash2 = apiCalls.filter(c => c.url.endsWith('/wash/config') && c.method === 'PUT')[1];
+  assert.equal(putWash2.body.interval_minutes, 90);
+  assert.equal(putWash2.body.max_per_run, 15);
 
   // Dry-run & single-card wash-now & mark-completed
   await sc.runWashBatch(true);
@@ -5429,6 +5437,304 @@ test('Wash P2-3 regression: runWashForSubscription omits source_override before 
   };
   (docListeners.click || []).forEach(fn => fn({ target: gapTarget }));
   assert.equal(modalOpened, false, 'clicking inside .sc-poster-wash-actions gap must not open edit modal');
+});
+
+test('Wash UI polish: pill button markup and auto-collapse wash panel on non-wash KPI or filter changes while preserving manual toggle', async () => {
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../static/css/subscriptions.css'), 'utf8');
+
+  // CSS pill polish assertions (flex asymmetric pills, reduced-motion, zero active backdrop-filter)
+  assert.match(css, /\.sc-poster-wash-actions\s*\{[^}]*display:\s*flex;/);
+  assert.match(css, /\.sc-poster-wash-btn\s*\{[^}]*border-radius:\s*9999px;/);
+  assert.match(css, /\.sc-poster-wash-btn--primary\s*\{[^}]*flex:\s*1\s+1\s+auto;/);
+  assert.match(css, /\.sc-poster-wash-btn--done\s*\{[^}]*flex:\s*0\s+0\s+auto;/);
+  assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*\.sc-poster-wash-btn/);
+
+  const elements = {};
+  const makeEl = (id, init = {}) => {
+    const classes = new Set(init.classes || []);
+    const attrs = Object.assign({}, init.attrs || {});
+    const listeners = {};
+    const el = {
+      id,
+      value: init.value != null ? init.value : '',
+      checked: Boolean(init.checked),
+      disabled: false,
+      textContent: '',
+      innerHTML: '',
+      classList: {
+        add: (...c) => c.forEach(x => classes.add(x)),
+        remove: (...c) => c.forEach(x => classes.delete(x)),
+        toggle: (c, force) => {
+          if (force === undefined) {
+            if (classes.has(c)) classes.delete(c);
+            else classes.add(c);
+          } else if (force) classes.add(c);
+          else classes.delete(c);
+        },
+        contains: c => classes.has(c),
+      },
+      getAttribute: k => (k in attrs ? attrs[k] : null),
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
+      trigger: (ev, payload = {}) => (listeners[ev] || []).forEach(fn => fn(Object.assign({ target: el }, payload))),
+      querySelectorAll: () => [],
+    };
+    if (id) elements[id] = el;
+    return el;
+  };
+
+  makeEl('sc-root');
+  makeEl('sc-panel-contents');
+  makeEl('sc-filter-q');
+  makeEl('sc-filter-media-type', { value: '' });
+  makeEl('sc-filter-status', { value: 'active' });
+  makeEl('sc-filter-source', { value: '' });
+  makeEl('sc-filter-sort', { value: 'updated_desc' });
+  makeEl('sc-contents-grid');
+  makeEl('sc-contents-tbody');
+  makeEl('sc-contents-page-info');
+  makeEl('sc-contents-count-pill');
+  makeEl('sc-batch-bar', { classes: ['hidden'] });
+  makeEl('sc-batch-count');
+  makeEl('sc-wash-card');
+  makeEl('sc-wash-toggle-btn', { attrs: { 'aria-expanded': 'false' } });
+  makeEl('sc-wash-body', { classes: ['hidden'] });
+  makeEl('sc-wash-target-quality', { value: '4k' });
+  makeEl('sc-wash-enabled', { checked: false });
+  makeEl('sc-wash-interval', { value: '180' });
+  makeEl('sc-wash-max-per-run', { value: '10' });
+  makeEl('sc-wash-summary-source');
+  makeEl('sc-wash-summary-quality');
+  makeEl('sc-wash-summary-auto');
+  makeEl('sc-wash-result-banner', { classes: ['hidden'] });
+
+  const kpiBtns = ['all', 'active', 'wash_pending', 'movie', 'tv'].map(kind => makeEl('kpi-' + kind, {
+    attrs: { 'data-sc-kpi': kind },
+  }));
+  const docListeners = {};
+
+  const ctx = vm.createContext({
+    console,
+    setTimeout,
+    clearTimeout,
+    URLSearchParams,
+    __EP_NAV_IS_ADMIN: true,
+    location: { search: '' },
+    showToast() {},
+    fetch: async url => {
+      if (url.endsWith('/wash/config')) {
+        return { ok: true, json: async () => ({ status: 'success', data: { enabled: false, source: 'cloud_first', target_quality: '4k', interval_minutes: 180, max_per_run: 10 } }) };
+      }
+      if (url.includes('/contents?')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: {
+              items: [{ id: 501, title: '沙丘2', media_type: 'movie', year: 2024, status: 'wash_pending', enabled: false, source_tag: 'manual' }],
+              total: 1,
+              page: 1,
+              page_size: 24,
+              stats: { total: 1, active: 0, paused: 0, wash_pending: 1, completed: 0, movies: 1, tv_shows: 0 },
+            },
+          }),
+        };
+      }
+      if (url.endsWith('/rule-templates')) {
+        return { ok: true, json: async () => ({ status: 'success', data: [] }) };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: {} }) };
+    },
+    document: {
+      readyState: 'complete',
+      cookie: 'ep_csrf=test-csrf-token',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: sel => (sel === '[data-sc-kpi]' ? kpiBtns : []),
+      addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); },
+    },
+  });
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+
+  vm.runInContext(jsSource, ctx);
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  const sc = ctx.SubscriptionCenter;
+  const assertOpen = msg => {
+    assert.equal(sc.state.washPanelOpen, true, msg + ' (state.washPanelOpen)');
+    assert.equal(elements['sc-wash-body'].classList.contains('hidden'), false, msg + ' (#sc-wash-body visible)');
+    assert.equal(elements['sc-wash-toggle-btn'].getAttribute('aria-expanded'), 'true', msg + ' (aria-expanded=true)');
+  };
+  const assertCollapsed = msg => {
+    assert.equal(sc.state.washPanelOpen, false, msg + ' (state.washPanelOpen)');
+    assert.equal(elements['sc-wash-body'].classList.contains('hidden'), true, msg + ' (#sc-wash-body hidden)');
+    assert.equal(elements['sc-wash-toggle-btn'].getAttribute('aria-expanded'), 'false', msg + ' (aria-expanded=false)');
+  };
+  const triggerDocChange = el => {
+    (docListeners.change || []).forEach(fn => fn({ target: el }));
+  };
+
+  assertCollapsed('initial state on active view');
+
+  // 1. Clicking wash_pending KPI auto-expands wash panel
+  await sc.applyKPIFilter('wash_pending');
+  assertOpen('after applyKPIFilter(wash_pending)');
+
+  // 2. Clicking active KPI auto-collapses wash panel
+  await sc.applyKPIFilter('active');
+  assertCollapsed('after applyKPIFilter(active)');
+
+  // 3. Re-expand via wash_pending, then click all KPI (reset) -> auto-collapses
+  await sc.applyKPIFilter('wash_pending');
+  assertOpen('re-expanded before all');
+  await sc.applyKPIFilter('all');
+  assertCollapsed('after applyKPIFilter(all)');
+
+  // 4. Re-expand via wash_pending, then click movie KPI -> auto-collapses
+  await sc.applyKPIFilter('wash_pending');
+  assertOpen('re-expanded before movie');
+  await sc.applyKPIFilter('movie');
+  assertCollapsed('after applyKPIFilter(movie)');
+
+  // 5. Re-expand via wash_pending, then click tv KPI -> auto-collapses
+  elements['sc-filter-status'].value = 'active';
+  sc.state.contentStatus = 'active';
+  await sc.applyKPIFilter('wash_pending');
+  assertOpen('re-expanded before tv');
+  await sc.applyKPIFilter('tv');
+  assertCollapsed('after applyKPIFilter(tv)');
+
+  // 6. Re-expand via wash_pending, then click wash_pending again to cancel -> auto-collapses
+  elements['sc-filter-status'].value = '';
+  sc.state.contentStatus = '';
+  await sc.applyKPIFilter('wash_pending');
+  assertOpen('re-expanded before second wash_pending toggle-off');
+  await sc.applyKPIFilter('wash_pending');
+  assertCollapsed('after toggling off wash_pending KPI');
+
+  // 7. Dropdown #sc-filter-status -> wash_pending auto-expands; other status auto-collapses
+  elements['sc-filter-status'].value = 'wash_pending';
+  triggerDocChange(elements['sc-filter-status']);
+  assertOpen('after #sc-filter-status change to wash_pending');
+
+  elements['sc-filter-status'].value = 'active';
+  triggerDocChange(elements['sc-filter-status']);
+  assertCollapsed('after #sc-filter-status change to active');
+
+  // 8. Dropdown #sc-filter-media-type / #sc-filter-source / #sc-filter-sort changes auto-collapse
+  for (const [elId, nextVal] of [
+    ['sc-filter-media-type', 'movie'],
+    ['sc-filter-source', 'manual'],
+    ['sc-filter-sort', 'created_desc'],
+  ]) {
+    elements['sc-filter-status'].value = 'wash_pending';
+    triggerDocChange(elements['sc-filter-status']);
+    assertOpen('re-expanded before ' + elId);
+    elements[elId].value = nextVal;
+    triggerDocChange(elements[elId]);
+    assertCollapsed('after ' + elId + ' change');
+  }
+
+  // 9. Manual toggle button (#sc-wash-toggle-btn) still opens & closes freely; internal controls do not collapse it
+  elements['sc-wash-toggle-btn'].trigger('click');
+  assertOpen('after manual toggle click to open');
+
+  elements['sc-wash-target-quality'].value = '4k_remux';
+  triggerDocChange(elements['sc-wash-target-quality']);
+  elements['sc-wash-enabled'].checked = true;
+  triggerDocChange(elements['sc-wash-enabled']);
+  assertOpen('internal wash controls must NOT auto-collapse wash panel');
+
+  elements['sc-wash-toggle-btn'].trigger('click');
+  assertCollapsed('after manual toggle click to close');
+});
+
+test('Subscriptions Center full simplification: clean Chinese options, default-closed .sc-advanced-fold across all tabs/modals, and simplified Tab 1-5 layout', () => {
+  const tpl = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../static/css/subscriptions.css'), 'utf8');
+
+  // 1. Unified .sc-advanced-fold CSS rules (Light/Dark, reduced-motion, zero active backdrop-filter)
+  for (const cls of ['.sc-advanced-fold', '.sc-advanced-fold-summary', '.sc-advanced-fold-chevron', '.sc-advanced-fold-body']) {
+    assert.ok(css.includes(cls), `subscriptions.css must define ${cls}`);
+  }
+  const activeBackdrop = [...css.matchAll(/backdrop-filter\s*:\s*([^;]+);/gi)]
+    .map(m => m[1].trim().toLowerCase())
+    .filter(v => v !== 'none');
+  assert.deepEqual(activeBackdrop, [], 'subscriptions.css must contain zero active non-none backdrop-filter');
+
+  // 2. All .sc-advanced-fold elements across all 5 tabs & modals MUST be closed by default (no open attribute)
+  const foldTags = [...tpl.matchAll(/<details\b[^>]*class="[^"]*\bsc-advanced-fold\b[^"]*"[^>]*>/g)].map(m => m[0]);
+  assert.ok(foldTags.length >= 10, `expected at least 10 .sc-advanced-fold blocks across tabs & modals, got ${foldTags.length}`);
+  for (const tag of foldTags) {
+    assert.doesNotMatch(tag, /\bopen\b/i, `advanced fold must be closed by default: ${tag}`);
+  }
+
+  // 3. Clean Chinese <option> labels without English enum suffixes on all target selects
+  const getSelectInner = id => {
+    const m = tpl.match(new RegExp(`<select[^>]*id="${id}"[^>]*>([\\s\\S]*?)<\\/select>`));
+    assert.ok(m, `missing select #${id}`);
+    return m[1];
+  };
+  const forbiddenTokens = ['(active)', '(paused)', '(wash_pending)', '(completed)', '(all)', '(movie)', '(tv)', 'skip_existing', 'upsert', 'pushed', 'duplicate', 'failed'];
+  for (const selId of ['sc-filter-status', 'sc-f-status', 'sc-f-media-type', 'sc-tpl-media-type', 'sc-pt-hist-status', 'sc-backup-mode']) {
+    const inner = getSelectInner(selId);
+    const optionTexts = [...inner.matchAll(/<option\b[^>]*>([\s\S]*?)<\/option>/g)].map(m => m[1].trim());
+    assert.ok(optionTexts.length >= 2, `#${selId} must have options`);
+    for (const txt of optionTexts) {
+      for (const bad of forbiddenTokens) {
+        assert.equal(txt.includes(bad), false, `#${selId} option text "${txt}" must not contain English enum token "${bad}"`);
+      }
+    }
+  }
+
+  // 4. Tab 1 wash card removes redundant subtitle & interval/max/dryrun fields
+  const tab1 = tpl.slice(tpl.indexOf('id="sc-panel-contents"'), tpl.indexOf('id="sc-panel-templates"'));
+  assert.equal(tab1.includes('满集剧集与已入库影片自动进入待洗版队列'), false, 'Tab 1 wash card must remove redundant subtitle');
+  assert.equal(tab1.includes('id="sc-wash-interval"'), false, 'Tab 1 must remove #sc-wash-interval');
+  assert.equal(tab1.includes('id="sc-wash-max-per-run"'), false, 'Tab 1 must remove #sc-wash-max-per-run');
+  assert.equal(tab1.includes('id="sc-wash-dryrun-btn"'), false, 'Tab 1 must remove #sc-wash-dryrun-btn');
+
+  // 5. Tab 3 puts FBZ sources shell above advanced scheduling fold while retaining all 7 IDs
+  const tab3 = tpl.slice(tpl.indexOf('id="sc-panel-popular"'), tpl.indexOf('id="sc-panel-pt"'));
+  const sourcesIdx = tab3.indexOf('class="sc-sources-shell');
+  const tab3FoldIdx = tab3.indexOf('class="sc-advanced-fold"');
+  assert.ok(sourcesIdx !== -1 && tab3FoldIdx > sourcesIdx, 'Tab 3 must place FBZ charts above advanced scheduling fold');
+  const tab3Fold = tab3.slice(tab3FoldIdx);
+  for (const id of ['sc-pop-skip-lib', 'sc-pop-skip-exist', 'sc-pop-cron', 'sc-pop-interval', 'sc-pop-max-add', 'sc-pop-movie-tpl', 'sc-pop-tv-tpl']) {
+    assert.ok(tab3Fold.includes(`id="${id}"`), `Tab 3 advanced fold must contain #${id}`);
+  }
+
+  // 6. Tab 4 engine folds 5 advanced params & preserves all IDs, and push override fold avoids .sc-pt-push-opts double padding
+  const tab4 = tpl.slice(tpl.indexOf('id="sc-panel-pt"'), tpl.indexOf('id="sc-panel-providers"'));
+  for (const id of ['sc-pt-push-client', 'sc-pt-push-save-path', 'sc-pt-push-category', 'sc-pt-skip-lib', 'sc-pt-rss-interval', 'sc-pt-save-path', 'sc-pt-category', 'sc-pt-max-push', 'sc-pt-snap-base-url', 'sc-pt-snap-token']) {
+    assert.ok(tab4.includes(`id="${id}"`), `Tab 4 must retain #${id}`);
+  }
+  assert.match(tab4, /<details class="sc-advanced-fold">\s*<summary class="sc-advanced-fold-summary">\s*<span>推送覆盖选项/, 'Tab 4 push override fold must use plain .sc-advanced-fold without .sc-pt-push-opts');
+  assert.doesNotMatch(tab4, /\bsc-pt-push-opts\b/, 'Tab 4 must not reference deprecated .sc-pt-push-opts');
+  assert.doesNotMatch(css, /\.sc-pt-push-opts\s*\{[^}]*padding\s*:/, 'subscriptions.css must not define padding on deprecated .sc-pt-push-opts');
+
+  // 6b. Tab 2 .sc-advanced-fold-body > .sc-auto-fields resets top margin, padding, and divider
+  assert.match(
+    css,
+    /\.sc-advanced-fold-body\s*>\s*\.sc-auto-fields\s*\{[^}]*margin-top\s*:\s*0;[^}]*padding-top\s*:\s*0;[^}]*border-top\s*:\s*none;/,
+    'subscriptions.css must reset margin-top/padding-top/border-top on .sc-advanced-fold-body > .sc-auto-fields'
+  );
+
+  // 7. All 4 target modals + MP PT import modal include closed .sc-advanced-fold and preserve every form field ID
+  for (const modalId of ['sc-content-modal', 'sc-template-modal', 'sc-pt-site-modal', 'sc-pt-mp-import-modal', 'sc-rh-provider-modal']) {
+    const start = tpl.indexOf(`id="${modalId}"`);
+    const nextModal = tpl.indexOf('<!-- ==================== MODAL', start + 20);
+    const block = tpl.slice(start, nextModal !== -1 ? nextModal : tpl.length);
+    assert.match(block, /<details class="sc-advanced-fold">/, `#${modalId} must contain a default-closed .sc-advanced-fold`);
+  }
+  const rhModalStart = tpl.indexOf('id="sc-rh-provider-modal"');
+  const rhModalBlock = tpl.slice(rhModalStart);
+  assert.ok(
+    rhModalBlock.includes('<span>高级参数（代理 / 镜像 / 用户名 / 优先级 / 积分 / 抓取与离线）</span>'),
+    '#sc-rh-provider-modal advanced fold summary must surface 用户名 and 积分'
+  );
 });
 
 test('JuYing personal API Key labels and provider card credential badges', async () => {
