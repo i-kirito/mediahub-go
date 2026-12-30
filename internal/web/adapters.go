@@ -3266,18 +3266,20 @@ func (a *EmbyCommunityAdapter) LookupByTMDB(ctx context.Context, mediaType strin
 		a.libCacheMu.Lock()
 		if a.libCacheByTMDB != nil {
 			existing := a.libCacheByTMDB[tmdbID]
+			updated := make([]community.LibraryLink, 0, len(existing)+1)
 			replaced := false
-			for i := range existing {
-				if strings.EqualFold(existing[i].MediaType, link.MediaType) {
-					existing[i] = *link
+			for _, entry := range existing {
+				if strings.EqualFold(entry.MediaType, link.MediaType) {
+					updated = append(updated, *link)
 					replaced = true
-					break
+				} else {
+					updated = append(updated, entry)
 				}
 			}
 			if !replaced {
-				existing = append(existing, *link)
+				updated = append(updated, *link)
 			}
-			a.libCacheByTMDB[tmdbID] = existing
+			a.libCacheByTMDB[tmdbID] = updated
 		}
 		a.libCacheMu.Unlock()
 		return link, nil
@@ -3371,32 +3373,30 @@ func (a *EmbyCommunityAdapter) ListLibraryLinks(ctx context.Context, tmdbIDs []i
 	if a == nil || a.client == nil || !a.client.Configured() || len(tmdbIDs) == 0 {
 		return []community.LibraryLink{}, nil
 	}
+	out := make([]community.LibraryLink, 0, len(tmdbIDs))
+	seen := make(map[int64]bool, len(tmdbIDs))
+
 	a.libCacheMu.RLock()
 	cached := a.libCacheByTMDB
 	cachedAt := a.libCacheAt
+	needRefresh := cached == nil || time.Since(cachedAt) >= embyLibraryLinksCacheTTL
+	if cached != nil {
+		for _, tid := range tmdbIDs {
+			if tid <= 0 || seen[tid] {
+				continue
+			}
+			seen[tid] = true
+			if links, ok := cached[tid]; ok && len(links) > 0 {
+				out = append(out, links...)
+			}
+		}
+	}
 	a.libCacheMu.RUnlock()
 
-	if cached == nil {
+	if needRefresh {
 		// Never block admin request list / library-links on a cold FBZ recursive scan;
 		// warm asynchronously with a generous timeout and return immediately.
 		a.triggerLibraryLinksRefresh()
-		return []community.LibraryLink{}, nil
-	}
-	if time.Since(cachedAt) >= embyLibraryLinksCacheTTL {
-		a.triggerLibraryLinksRefresh()
-	}
-	snapshot := cached
-
-	out := make([]community.LibraryLink, 0, len(tmdbIDs))
-	seen := make(map[int64]bool, len(tmdbIDs))
-	for _, tid := range tmdbIDs {
-		if tid <= 0 || seen[tid] {
-			continue
-		}
-		seen[tid] = true
-		if links, ok := snapshot[tid]; ok && len(links) > 0 {
-			out = append(out, links...)
-		}
 	}
 	return out, nil
 }
@@ -4064,9 +4064,11 @@ func (a *EmbySysOpsAdapter) toSysOpsMediaItems(items []emby.MediaItem) []sysops.
 			Year:     it.ProductionYear,
 			SeriesID: it.SeriesID,
 		}
-		if tidStr := extractEmbyTMDBID(it.ProviderIDs); tidStr != "" {
-			if tid, err := strconv.ParseInt(tidStr, 10, 64); err == nil && tid > 0 {
-				mi.TMDBID = tid
+		if !strings.EqualFold(it.Type, "Episode") {
+			if tidStr := extractEmbyTMDBID(it.ProviderIDs); tidStr != "" {
+				if tid, err := strconv.ParseInt(tidStr, 10, 64); err == nil && tid > 0 {
+					mi.TMDBID = tid
+				}
 			}
 		}
 		if tag, ok := it.ImageTags["Primary"]; ok {

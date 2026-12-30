@@ -411,6 +411,126 @@ test('createController handles TV season switching, 409 duplicate, and TMDB fail
   assert.match(container.innerHTML, /TMDB 暂不可用/);
 });
 
+test('Episode local results never map to tv and never hide un-ingested TV shows in dedupeTMDBAgainstLocal', () => {
+  assert.equal(GSL.normalizeMediaType('Episode'), '');
+  assert.equal(GSL.normalizeMediaType('episode'), '');
+  assert.equal(GSL.normalizeMediaType('Series'), 'tv');
+  assert.equal(GSL.normalizeMediaType('Movie'), 'movie');
+
+  const localItems = [
+    { item_id: 'ep-1', name: '未入库剧集', type: 'Episode', media_type: 'Episode', tmdb_id: 77777, year: '2025' },
+  ];
+  const tmdbItems = [
+    { tmdb_id: 77777, media_type: 'tv', title: '未入库剧集', release_date: '2025-05-01' },
+  ];
+  const out = GSL.dedupeTMDBAgainstLocal(localItems, tmdbItems, '2026-12-31');
+  assert.equal(out.length, 1);
+  assert.equal(out[0].tmdb_id, 77777);
+  assert.equal(out[0].media_type, 'tv');
+});
+
+test('loadSubscriptions preserves existing cache on non-2xx and does not cache failed/partial results; subscribe after failed load still retries full load', async () => {
+  const container = createMiniDOMContainer();
+  let subFetchCalls = 0;
+  let subMode = 'ok-initial'; // ok-initial | fail-page1 | fail-page2 | recover
+
+  const mockFetch = async (url, init = {}) => {
+    const method = (init.method || 'GET').toUpperCase();
+    if (url.startsWith('/api/library/search?')) {
+      return makeResponse(200, { status: 'success', data: [] });
+    }
+    if (url.startsWith('/api/requests/search?')) {
+      return makeResponse(200, {
+        status: 'success',
+        data: [
+          { tmdb_id: 6001, media_type: 'movie', title: '既有订阅片', release_date: '2025-01-01' },
+          { tmdb_id: 6002, media_type: 'movie', title: '新订阅未上映片', release_date: '2028-01-01', is_unreleased: true },
+        ],
+      });
+    }
+    if (url.startsWith('/api/subscription-center/contents?') && method === 'GET') {
+      subFetchCalls += 1;
+      if (subMode === 'ok-initial') {
+        return makeResponse(200, {
+          status: 'success',
+          total: 1,
+          items: [{ id: 1, media_type: 'movie', tmdb_id: 6001, season: 0, title: '既有订阅片', year: 2025 }],
+        });
+      }
+      if (subMode === 'fail-page1') {
+        return makeResponse(500, { status: 'error', message: 'db busy' });
+      }
+      if (subMode === 'fail-page2') {
+        if (url.includes('page=1')) {
+          const fakePage1 = Array.from({ length: 200 }, (_, i) => ({
+            id: i + 100,
+            media_type: 'movie',
+            tmdb_id: 10000 + i,
+            season: 0,
+            title: `P1-${i}`,
+          }));
+          return makeResponse(200, { status: 'success', total: 250, items: fakePage1 });
+        }
+        return makeResponse(502, { status: 'error', message: 'upstream error' });
+      }
+      return makeResponse(200, {
+        status: 'success',
+        total: 2,
+        items: [
+          { id: 1, media_type: 'movie', tmdb_id: 6001, season: 0, title: '既有订阅片', year: 2025 },
+          { id: 2, media_type: 'movie', tmdb_id: 6002, season: 0, title: '新订阅未上映片', year: 2028 },
+        ],
+      });
+    }
+    if (url === '/api/subscription-center/contents' && method === 'POST') {
+      const body = JSON.parse(init.body);
+      return makeResponse(201, { status: 'success', data: { id: 2, ...body } });
+    }
+    throw new Error(`unexpected ${method} ${url}`);
+  };
+
+  // Case A: Existing valid cache preserved when forced reload encounters HTTP 500 or partial page 2 failure
+  const ctrlA = GSL.createController({ fetch: mockFetch, canSubscribe: true, container, getTodayStr: () => '2026-12-31' });
+  await ctrlA.loadSubscriptions(true);
+  assert.equal(ctrlA.getState().subCacheItems.length, 1);
+
+  subMode = 'fail-page1';
+  await ctrlA.loadSubscriptions(true);
+  assert.equal(ctrlA.getState().subCacheItems.length, 1, 'HTTP 500 must preserve existing subCacheItems');
+
+  subMode = 'fail-page2';
+  await ctrlA.loadSubscriptions(true);
+  assert.equal(ctrlA.getState().subCacheItems.length, 1, 'partial page 2 failure must not overwrite subCacheItems');
+
+  // Case B: Initial loadSubscriptions fails (subCacheFetchedAt stays 0); subscribing one item must NOT suppress next search reload
+  subFetchCalls = 0;
+  subMode = 'fail-page1';
+  const ctrlB = GSL.createController({ fetch: mockFetch, canSubscribe: true, container, getTodayStr: () => '2026-12-31' });
+  await ctrlB.search('片');
+  assert.equal(subFetchCalls, 1);
+  assert.equal(ctrlB.getState().subCacheItems.length, 0);
+
+  // Subscribe movie:6002 while subCacheFetchedAt === 0
+  const fakeBtn = {
+    disabled: false,
+    innerHTML: '',
+    attrs: { 'data-gs-sub-btn': 'movie:6002', 'data-gs-season': '0' },
+    getAttribute(k) { return this.attrs[k] || ''; },
+    setAttribute(k, v) { this.attrs[k] = v; },
+    removeAttribute(k) { delete this.attrs[k]; },
+    classList: { add() {}, remove() {} },
+    closest() { return null; },
+  };
+  await ctrlB.handleSubscribeClick(fakeBtn);
+  assert.equal(ctrlB.getState().subCacheItems.length, 1);
+
+  // Next search MUST retry GET /api/subscription-center/contents instead of treating 1-item local push as a fresh 30s cache!
+  subMode = 'recover';
+  await ctrlB.search('片');
+  assert.equal(subFetchCalls, 2, 'must retry loading full subscription list when initial fetch had failed');
+  assert.equal(ctrlB.getState().subCacheItems.length, 2);
+});
+
 test('Static template, CSS completeness (MISSING 0), cache-busting, zero backdrop-filter, and zero MoviePilot refs', () => {
   const js = fs.readFileSync(JS_PATH, 'utf8');
   const css = fs.readFileSync(CSS_PATH, 'utf8');
@@ -421,10 +541,14 @@ test('Static template, CSS completeness (MISSING 0), cache-busting, zero backdro
 
   // 2. Cache-busting query strings bumped in layout.html
   assert.match(html, /\/static\/css\/layout-extra\.css\?v=\{\{\s*asset_version\s*\}\}-sidebar-narrow-local-tmdb-v1/);
-  assert.match(html, /\/static\/js\/global-search-local\.js\?v=\{\{\s*asset_version\s*\}\}-20261231-local-tmdb-v1/);
+  assert.match(html, /\/static\/js\/global-search-local\.js\?v=\{\{\s*asset_version\s*\}\}-20261231-local-tmdb-v2/);
 
-  // 3. Strict admin gate in layout.html
+  // 3. Strict admin gate & debounce/visibility guards in layout.html
   assert.match(html, /const subscriptionCenterAvailable = \{\{\s*'true' if is_admin else 'false'\s*\}\};/);
+  assert.match(html, /function switchSearchMode\(mode\)[\s\S]*?clearTimeout\(searchTimeout\);\s*searchTimeout = null;[\s\S]*?searchLoading\.classList\.add\('hidden'\);/);
+  assert.match(html, /function closeGlobalSearch\(\)[\s\S]*?clearTimeout\(searchTimeout\);\s*searchTimeout = null;/);
+  assert.match(html, /if \(currentSearchMode !== 'admin' \|\| searchModal\.classList\.contains\('hidden'\)\)/);
+  assert.match(html, /if \(currentSearchMode !== 'local' \|\| searchModal\.classList\.contains\('hidden'\)\)/);
 
   // 4. Zero MoviePilot write references in global-search-local.js
   assert.doesNotMatch(js, /moviepilot|\/api\/mp\//i, 'global-search-local.js must never call MoviePilot');

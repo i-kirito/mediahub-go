@@ -901,7 +901,7 @@
 <link rel="stylesheet" href="/static/css/layout-extra.css?v={{ asset_version }}-sidebar-narrow-local-tmdb-v1">
     <div id="nav-loading-bar"></div>
 <script src="/static/js/layout-navigation.js?v={{ asset_version }}"></script>
-<script src="/static/js/global-search-local.js?v={{ asset_version }}-20261231-local-tmdb-v1"></script>
+<script src="/static/js/global-search-local.js?v={{ asset_version }}-20261231-local-tmdb-v2"></script>
     
     <script>
         // ==========================================
@@ -1432,7 +1432,10 @@
             if (mode === 'hdhive' && !hdhiveSearchAvailable) mode = 'local';
             if (mode === 'hhkan' && !hhkanSearchAvailable) mode = 'local';
             if (mode === 'admin' && !adminSearchAvailable) mode = 'local';
+            clearTimeout(searchTimeout);
+            searchTimeout = null;
             if (localSearchController) localSearchController.cancel();
+            searchLoading.classList.add('hidden');
             currentSearchMode = mode;
             // 保存用户偏好
             localStorage.setItem('ep_search_mode', mode);
@@ -1495,7 +1498,10 @@
         }
         
         function closeGlobalSearch() { 
+            clearTimeout(searchTimeout);
+            searchTimeout = null;
             if (localSearchController) localSearchController.cancel();
+            searchLoading.classList.add('hidden');
             searchModal.classList.add('opacity-0'); 
             searchContainer.classList.add('scale-95'); 
             setTimeout(() => { searchModal.classList.add('hidden'); searchInput.blur(); }, 200); 
@@ -1511,6 +1517,7 @@
             const query = e.target.value.trim(); 
             if (!query) { 
                 if (localSearchController) localSearchController.cancel();
+                searchLoading.classList.add('hidden');
                 searchResults.innerHTML = ''; 
                 searchResults.appendChild(searchEmpty); 
                 searchEmpty.style.display = 'block'; 
@@ -1539,13 +1546,20 @@
                 searchLoading.classList.remove('hidden');
                 searchEmpty.style.display = 'none';
                 searchTimeout = setTimeout(async () => {
+                    searchTimeout = null;
+                    if (currentSearchMode !== 'admin' || searchModal.classList.contains('hidden')) {
+                        searchLoading.classList.add('hidden');
+                        return;
+                    }
                     try {
                         const data = await window.apiJson(`/api/global-search?q=${encodeURIComponent(query)}`, { timeout: 7000, retries: 1 });
+                        if (currentSearchMode !== 'admin' || searchModal.classList.contains('hidden') || searchInput.value.trim() !== query) return;
                         renderAdminSearchResults(data.data || []);
                     } catch (err) {
+                        if (currentSearchMode !== 'admin' || searchModal.classList.contains('hidden')) return;
                         searchResults.innerHTML = '<div class="text-center py-10 text-red-500 font-medium">管理搜索失败，请稍后重试</div>';
                     } finally {
-                        searchLoading.classList.add('hidden');
+                        if (currentSearchMode === 'admin') searchLoading.classList.add('hidden');
                     }
                 }, 180);
                 return;
@@ -1555,6 +1569,11 @@
             searchLoading.classList.remove('hidden'); 
             searchEmpty.style.display = 'none';
             searchTimeout = setTimeout(async () => { 
+                searchTimeout = null;
+                if (currentSearchMode !== 'local' || searchModal.classList.contains('hidden')) {
+                    searchLoading.classList.add('hidden');
+                    return;
+                }
                 if (localSearchController) {
                     await localSearchController.search(query);
                     return;
@@ -1562,11 +1581,13 @@
                 try { 
                     const res = await fetch(`/api/library/search?query=${encodeURIComponent(query)}`); 
                     const data = await res.json(); 
+                    if (currentSearchMode !== 'local' || searchModal.classList.contains('hidden') || searchInput.value.trim() !== query) return;
                     renderLocalSearchResults(data.data || []); 
                 } catch (err) { 
+                    if (currentSearchMode !== 'local' || searchModal.classList.contains('hidden')) return;
                     searchResults.innerHTML = '<div class="text-center py-10 text-red-500 font-medium">搜索失败</div>'; 
-                } finally { 
-                    searchLoading.classList.add('hidden'); 
+                } finally {
+                    if (currentSearchMode === 'local') searchLoading.classList.add('hidden');
                 } 
             }, 240);
         });
@@ -1576,6 +1597,7 @@
             if (e.key === 'Enter' && currentSearchMode === 'local') {
                 e.preventDefault();
                 clearTimeout(searchTimeout);
+                searchTimeout = null;
                 const query = searchInput.value.trim();
                 if (!query) return;
                 searchEmpty.style.display = 'none';

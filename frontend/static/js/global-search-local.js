@@ -30,7 +30,7 @@
     function normalizeMediaType(raw) {
         const s = String(raw == null ? '' : raw).trim().toLowerCase();
         if (s === 'movie' || s === 'film' || s === '电影' || s === '影片') return 'movie';
-        if (s === 'tv' || s === 'series' || s === 'show' || s === 'episode' || s === '剧集' || s === '电视剧') return 'tv';
+        if (s === 'tv' || s === 'series' || s === 'show' || s === '剧集' || s === '电视剧') return 'tv';
         return '';
     }
 
@@ -456,7 +456,9 @@
                         const res = await fetchFn(`/api/subscription-center/contents?page=${page}&page_size=${SUB_PAGE_SIZE}`, {
                             headers: { Accept: 'application/json' },
                         });
-                        if (!res || !res.ok) break;
+                        if (!res || !res.ok) {
+                            throw new Error(`load subscriptions failed: HTTP ${res ? res.status : 'unknown'}`);
+                        }
                         const data = await res.json();
                         const pageItems = Array.isArray(data && data.items)
                             ? data.items
@@ -640,7 +642,9 @@
 
                 const saved = (data && data.data) || payload;
                 subCacheItems.push(saved);
-                subCacheFetchedAt = Date.now();
+                if (subCacheFetchedAt > 0) {
+                    subCacheFetchedAt = Date.now();
+                }
                 currentSubIndex = buildSubscriptionIndex(subCacheItems);
                 refreshCardSubscriptionState(cardEl, item, season);
                 notify(
