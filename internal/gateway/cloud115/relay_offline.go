@@ -146,13 +146,17 @@ func (d *RelayDeferredCleanup) Run(ctx context.Context, interval, timeout time.D
 	if d == nil || d.PrimaryClient == nil || d.RelayClient == nil {
 		return false, ErrInvalidArgument
 	}
+	targetCID := strings.TrimSpace(d.TargetCID)
+	if targetCID == "" {
+		return false, ErrInvalidArgument
+	}
 	if interval <= 0 {
 		interval = defaultRelayReceiveVerifyInterval
 	}
 	if timeout <= 0 {
 		timeout = defaultRelayReceiveVerifyTimeout
 	}
-	verified, err = waitPrimaryReceiveMaterialized(ctx, d.PrimaryClient, d.TargetCID, d.PreCount, d.PreKeys, d.ExpectedNames, interval, timeout)
+	verified, err = waitPrimaryReceiveMaterialized(ctx, d.PrimaryClient, targetCID, d.PreCount, d.PreKeys, d.ExpectedNames, interval, timeout)
 	if !verified {
 		return false, err
 	}
@@ -1202,7 +1206,7 @@ func RelayOfflineToPrimary(ctx context.Context, req RelayOfflineRequest) (*Offli
 		verified, vErr := waitPrimaryReceiveMaterialized(ctx, req.PrimaryClient, primaryTargetCID, preCount, preKeys, expectedNames, verifyInterval, verifyTimeout)
 		if !verified {
 			keepShareOnExit = true
-			if req.OnDeferredCleanup != nil && recvRes.Confirmed && vErr == nil {
+			if req.OnDeferredCleanup != nil && recvRes.Confirmed && (vErr == nil || errors.Is(vErr, context.DeadlineExceeded)) {
 				clonedPreKeys := make(map[string]struct{}, len(preKeys))
 				for k := range preKeys {
 					clonedPreKeys[k] = struct{}{}

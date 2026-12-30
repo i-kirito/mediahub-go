@@ -281,6 +281,7 @@ type Service struct {
 	cloud115RelayFactory func(cookie string) cloud115.RelayWorkerClient
 
 	relayBgMu               sync.Mutex
+	relayBgStopped          bool
 	relayBgActive           map[string]struct{}
 	relayBgCtx              context.Context
 	relayBgCancel           context.CancelFunc

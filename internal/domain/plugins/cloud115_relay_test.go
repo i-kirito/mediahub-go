@@ -726,3 +726,161 @@ func TestCloud115DeferredCleanup_DeduplicationAndConcurrencyCap(t *testing.T) {
 		t.Fatalf("cancelled verifiers MUST preserve shares and temp folders; canceled=%v deletedCount=%d", canceled, deletedCount)
 	}
 }
+
+func TestCloud115DeferredCleanup_ConcurrentStopRacePostStopNoOpZeroValueAndLog(t *testing.T) {
+	t.Run("concurrent_schedule_and_stop_no_race_and_post_stop_noop", func(t *testing.T) {
+		for round := 0; round < 20; round++ {
+			svc := NewService(WithSecretKey([]byte("cloud115-relay-test-master-key-32")))
+			svc.relayBgVerifyInterval = 2 * time.Millisecond
+			svc.relayBgVerifyTimeout = 5 * time.Second
+
+			gate := make(chan struct{})
+			primary := &blockingRelayPrimary{gate: gate}
+			worker := &relayFallbackTestWorker{cookie: "UID=8888_A_1", waitCompleted: true}
+
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			for i := 0; i < 8; i++ {
+				wg.Add(1)
+				go func(idx int) {
+					defer wg.Done()
+					<-start
+					for j := 0; j < 4; j++ {
+						svc.scheduleCloud115DeferredCleanup(&cloud115.RelayDeferredCleanup{
+							PrimaryClient:  primary,
+							RelayClient:    worker,
+							TargetCID:      "9920",
+							ShareCode:      fmt.Sprintf("sw3race-%d-%d-%d", round, idx, j),
+							OwnsTaskFolder: true,
+							TaskFolderCID:  "8002",
+							TempRootCID:    "8001",
+						})
+					}
+				}(i)
+			}
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				<-start
+				svc.StopCloud115RelayVerifiers()
+			}()
+			go func() {
+				defer wg.Done()
+				<-start
+				svc.StopCloud115RelayVerifiers()
+			}()
+
+			close(start)
+			wg.Wait()
+			// Idempotent final stop ensures all started verifiers exited cleanly.
+			svc.StopCloud115RelayVerifiers()
+			close(gate)
+
+			hitsAfterStop := primary.hits.Load()
+			svc.scheduleCloud115DeferredCleanup(&cloud115.RelayDeferredCleanup{
+				PrimaryClient:  primary,
+				RelayClient:    worker,
+				TargetCID:      "9921",
+				ShareCode:      fmt.Sprintf("sw3afterstop-%d", round),
+				OwnsTaskFolder: true,
+				TaskFolderCID:  "8002",
+				TempRootCID:    "8001",
+			})
+
+			svc.relayBgMu.Lock()
+			active := len(svc.relayBgActive)
+			stopped := svc.relayBgStopped
+			svc.relayBgMu.Unlock()
+			if !stopped || active != 0 {
+				t.Fatalf("round %d: expected stopped=true active=0 after stop, got stopped=%v active=%d", round, stopped, active)
+			}
+			if primary.hits.Load() != hitsAfterStop {
+				t.Fatalf("round %d: post-stop schedule unexpectedly invoked primary ListFiles", round)
+			}
+		}
+	})
+
+	t.Run("zero_value_service_stop_is_safe_and_blocks_future_schedule", func(t *testing.T) {
+		var zeroSvc Service
+		zeroSvc.StopCloud115RelayVerifiers()
+		zeroSvc.StopCloud115RelayVerifiers()
+
+		gate := make(chan struct{})
+		defer close(gate)
+		primary := &blockingRelayPrimary{gate: gate}
+		worker := &relayFallbackTestWorker{cookie: "UID=8889_A_1", waitCompleted: true}
+
+		zeroSvc.scheduleCloud115DeferredCleanup(&cloud115.RelayDeferredCleanup{
+			PrimaryClient:  primary,
+			RelayClient:    worker,
+			TargetCID:      "9922",
+			ShareCode:      "sw3zero",
+			OwnsTaskFolder: true,
+			TaskFolderCID:  "8002",
+			TempRootCID:    "8001",
+		})
+
+		zeroSvc.relayBgMu.Lock()
+		active := len(zeroSvc.relayBgActive)
+		stopped := zeroSvc.relayBgStopped
+		zeroSvc.relayBgMu.Unlock()
+		if !stopped || active != 0 {
+			t.Fatalf("zero-value Service expected stopped=true active=0, got stopped=%v active=%d", stopped, active)
+		}
+		if primary.hits.Load() != 0 {
+			t.Fatalf("zero-value Service after stop must not invoke primary ListFiles, got %d hits", primary.hits.Load())
+		}
+	})
+
+	t.Run("stop_cancellation_logs_stopped_instead_of_after_45m", func(t *testing.T) {
+		svc := NewService(WithSecretKey([]byte("cloud115-relay-test-master-key-32")))
+		svc.relayBgVerifyInterval = 5 * time.Millisecond
+		// Keep default 45m timeout to ensure stop cancellation never reports "after 45m".
+		svc.relayBgVerifyTimeout = defaultCloud115RelayBgVerifyTimeout
+
+		gate := make(chan struct{})
+		primary := &blockingRelayPrimary{gate: gate}
+		worker := &relayFallbackTestWorker{cookie: "UID=8890_A_1", waitCompleted: true}
+
+		svc.scheduleCloud115DeferredCleanup(&cloud115.RelayDeferredCleanup{
+			PrimaryClient:  primary,
+			RelayClient:    worker,
+			TargetCID:      "9923",
+			ShareCode:      "sw3stoplog",
+			OwnsTaskFolder: true,
+			TaskFolderCID:  "8002",
+			TempRootCID:    "8001",
+		})
+
+		waitForCondition(t, time.Second, func() bool {
+			return primary.hits.Load() > 0
+		})
+
+		svc.StopCloud115RelayVerifiers()
+		close(gate)
+
+		warnLogs, err := svc.ListPluginLogs(context.Background(), "cloud115", "warn", 50)
+		if err != nil {
+			t.Fatalf("ListPluginLogs: %v", err)
+		}
+		var sawStoppedLog bool
+		for _, entry := range warnLogs {
+			if strings.Contains(entry.Message, "after 45m") {
+				t.Fatalf("stop cancellation must NOT log misleading timeout message: %q", entry.Message)
+			}
+			if strings.Contains(entry.Message, "verifier stopped before completion") && strings.Contains(entry.Message, "cid=9923") {
+				sawStoppedLog = true
+			}
+		}
+		if !sawStoppedLog {
+			t.Fatalf("expected warn log containing 'verifier stopped before completion' for cid=9923, got %+v", warnLogs)
+		}
+		worker.mu.Lock()
+		canceled := worker.shareCanceled
+		deletedCount := len(worker.deletedFIDs)
+		worker.mu.Unlock()
+		if canceled || deletedCount != 0 {
+			t.Fatalf("stop cancellation MUST preserve share and temp folder; canceled=%v deletedCount=%d", canceled, deletedCount)
+		}
+	})
+}

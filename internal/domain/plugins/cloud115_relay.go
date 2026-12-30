@@ -539,11 +539,11 @@ func (s *Service) StopCloud115RelayVerifiers() {
 		return
 	}
 	s.relayBgMu.Lock()
-	cancel := s.relayBgCancel
-	s.relayBgMu.Unlock()
-	if cancel != nil {
-		cancel()
+	s.relayBgStopped = true
+	if s.relayBgCancel != nil {
+		s.relayBgCancel()
 	}
+	s.relayBgMu.Unlock()
 	s.relayBgWG.Wait()
 }
 
@@ -557,6 +557,14 @@ func (s *Service) scheduleCloud115DeferredCleanup(task *cloud115.RelayDeferredCl
 	}
 
 	s.relayBgMu.Lock()
+	baseCtx := s.relayBgCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	if s.relayBgStopped || baseCtx.Err() != nil {
+		s.relayBgMu.Unlock()
+		return
+	}
 	if s.relayBgActive == nil {
 		s.relayBgActive = make(map[string]struct{})
 	}
@@ -577,14 +585,6 @@ func (s *Service) scheduleCloud115DeferredCleanup(task *cloud115.RelayDeferredCl
 				"target_cid", task.TargetCID,
 			)
 		}
-		return
-	}
-	baseCtx := s.relayBgCtx
-	if baseCtx == nil {
-		baseCtx = context.Background()
-	}
-	if baseCtx.Err() != nil {
-		s.relayBgMu.Unlock()
 		return
 	}
 	s.relayBgActive[shareCode] = struct{}{}
@@ -622,6 +622,20 @@ func (s *Service) scheduleCloud115DeferredCleanup(task *cloud115.RelayDeferredCl
 			if s.logger != nil {
 				s.logger.Info("cloud115 relay: deferred async receive verified; share revoked and relay temp folder cleaned",
 					"target_cid", task.TargetCID,
+				)
+			}
+			return
+		}
+
+		if baseCtx.Err() != nil {
+			if s.store != nil {
+				s.store.appendLog(logCtx, "cloud115", "warn", fmt.Sprintf("relay async receive verifier stopped before completion; share and relay temp folder preserved cid=%s", task.TargetCID))
+			}
+			if s.logger != nil {
+				s.logger.Warn("cloud115 relay: deferred async receive verifier stopped before completion; share and relay temp folder preserved",
+					"target_cid", task.TargetCID,
+					"reason", "stopped",
+					"error", err,
 				)
 			}
 			return
