@@ -5430,3 +5430,103 @@ test('Wash P2-3 regression: runWashForSubscription omits source_override before 
   (docListeners.click || []).forEach(fn => fn({ target: gapTarget }));
   assert.equal(modalOpened, false, 'clicking inside .sc-poster-wash-actions gap must not open edit modal');
 });
+
+test('JuYing personal API Key labels and provider card credential badges', async () => {
+  const tpl = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+
+  assert.ok(
+    tpl.includes('for="sc-rh-f-api-id">API ID / app_id（聚影开发者扩展可选）</label>'),
+    'subscriptions.html must display optional Dev API ID label'
+  );
+  assert.ok(
+    tpl.includes('for="sc-rh-f-api-key">API Key（聚影个人 Key，免 AppID 即可查片与签到）</label>'),
+    'subscriptions.html must display personal API Key label'
+  );
+
+  const elements = {
+    'sc-rh-providers-grid': makeElement('sc-rh-providers-grid'),
+    'sc-rh-search-provider-chips': makeElement('sc-rh-search-provider-chips'),
+    'sc-rh-selected-count': makeElement('sc-rh-selected-count'),
+    'sc-rh-unsaved-badge': makeElement('sc-rh-unsaved-badge'),
+    'sc-rh-verify-summary': makeElement('sc-rh-verify-summary'),
+  };
+
+  let currentProviders = [];
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast() {},
+    document: {
+      readyState: 'complete',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    async fetch(url) {
+      if (url.endsWith('/sources')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            items: [
+              { key: 'juying', name: '聚影 (Juying)', enabled: true, priority: 120, max_credit: 0, legacy: false },
+            ],
+          }),
+        };
+      }
+      if (url.endsWith('/providers')) {
+        return { ok: true, json: async () => ({ status: 'success', data: currentProviders }) };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: [] }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+  const sc = ctx.SubscriptionCenter;
+
+  // 1. Only has_api_key -> 个人 API Key 已配
+  currentProviders = [{
+    provider_key: 'juying',
+    display_name: '聚影 (Juying)',
+    enabled: true,
+    base_url: 'https://www.jying.top/',
+    has_api_id: false,
+    has_api_key: true,
+    capabilities: { search: true, ping: true, checkin: true },
+  }];
+  await sc.loadRHProviders();
+  assert.match(elements['sc-rh-providers-grid'].innerHTML, /个人 API Key 已配/);
+  assert.doesNotMatch(elements['sc-rh-providers-grid'].innerHTML, /Dev API 已配/);
+
+  // 2. Both has_api_id && has_api_key -> Dev API 已配
+  currentProviders = [{
+    provider_key: 'juying',
+    display_name: '聚影 (Juying)',
+    enabled: true,
+    base_url: 'https://www.jying.top/',
+    has_api_id: true,
+    has_api_key: true,
+    capabilities: { search: true, ping: true, checkin: true },
+  }];
+  await sc.loadRHProviders();
+  assert.match(elements['sc-rh-providers-grid'].innerHTML, /Dev API 已配/);
+  assert.doesNotMatch(elements['sc-rh-providers-grid'].innerHTML, /个人 API Key 已配/);
+
+  // 3. Only has_api_id -> API ID 已配
+  currentProviders = [{
+    provider_key: 'juying',
+    display_name: '聚影 (Juying)',
+    enabled: true,
+    base_url: 'https://www.jying.top/',
+    has_api_id: true,
+    has_api_key: false,
+    capabilities: { search: true, ping: true, checkin: true },
+  }];
+  await sc.loadRHProviders();
+  assert.match(elements['sc-rh-providers-grid'].innerHTML, /API ID 已配/);
+  assert.doesNotMatch(elements['sc-rh-providers-grid'].innerHTML, /Dev API 已配/);
+  assert.doesNotMatch(elements['sc-rh-providers-grid'].innerHTML, /个人 API Key 已配/);
+});

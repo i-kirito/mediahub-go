@@ -1,0 +1,672 @@
+package resourcehub
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestJuyingPingAllAuthModesAndNoCookie(t *testing.T) {
+	ctx := context.Background()
+	p := newJuyingProvider(providerRuntime{allowPrivate: true})
+
+	// 1. No credentials -> ErrAuthRequired with updated message (zero hardcoded defaults)
+	resUnset, err := p.Ping(ctx, ProviderConfig{BaseURL: "https://www.jying.top/"})
+	if !errors.Is(err, ErrAuthRequired) || resUnset == nil || resUnset.OK || resUnset.Status != "auth_required" {
+		t.Fatalf("expected ErrAuthRequired for unset creds, got res=%+v err=%v", resUnset, err)
+	}
+	if !strings.Contains(resUnset.Message, "免 AppID 即可查片与签到") || !strings.Contains(resUnset.Message, "系统不内置任何默认凭据") {
+		t.Fatalf("unexpected unset auth message: %q", resUnset.Message)
+	}
+
+	// Only api_id without api_key also fails auth_required
+	if _, err := p.Ping(ctx, ProviderConfig{BaseURL: "https://www.jying.top/", APIID: "only-id"}); !errors.Is(err, ErrAuthRequired) {
+		t.Fatalf("expected ErrAuthRequired when only api_id is configured, got %v", err)
+	}
+
+	var (
+		personalSeenCookie bool
+		personalSeenAppID  bool
+		personalQuery      string
+		appLoginCalls      atomic.Int32
+		appStatsCalls      atomic.Int32
+		devPingCalls       atomic.Int32
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/read/v1/movies/":
+			personalQuery = r.URL.RawQuery
+			if r.Header.Get("Cookie") != "" {
+				personalSeenCookie = true
+			}
+			if r.Header.Get("X-App-Id") != "" || r.Header.Get("X-App-Key") != "" {
+				personalSeenAppID = true
+			}
+			if r.Header.Get("X-API-Key") != "personal-key-secret" {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"detail":"invalid api key"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"results":[]}`))
+		case "/api/dev/movies/":
+			devPingCalls.Add(1)
+			if r.Header.Get("X-App-Id") != "dev-id" || r.Header.Get("X-App-Key") != "dev-key" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"results":[]}`))
+		case "/api/app/login/":
+			appLoginCalls.Add(1)
+			_, _ = w.Write([]byte(`{"token":"app-tok-fresh"}`))
+		case "/api/app/checkin/stats/":
+			appStatsCalls.Add(1)
+			if r.Header.Get("x-app-user-token") != "app-tok-fresh" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"checked_today":false}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	// 2. Personal API Key mode (with stale Cookie configured -> MUST NOT send Cookie)
+	resPersonal, err := p.Ping(ctx, ProviderConfig{
+		BaseURL: srv.URL + "/",
+		APIKey:  "personal-key-secret",
+		Cookie:  "sessionid=stale-cookie-value",
+	})
+	if err != nil || !resPersonal.OK || resPersonal.Status != "ok" {
+		t.Fatalf("personal key ping failed: res=%+v err=%v", resPersonal, err)
+	}
+	if resPersonal.Message != "聚影个人 API Key 连通正常（免 AppID 模式）" {
+		t.Fatalf("unexpected personal ping message: %q", resPersonal.Message)
+	}
+	if personalSeenCookie {
+		t.Fatal("personal API key ping MUST NOT send Cookie header")
+	}
+	if personalSeenAppID {
+		t.Fatal("personal API key ping MUST NOT send X-App-Id or X-App-Key")
+	}
+	if personalQuery != "page=1&page_size=1" {
+		t.Fatalf("unexpected personal ping query: %q", personalQuery)
+	}
+
+	// 3. Dev API mode
+	resDev, err := p.Ping(ctx, ProviderConfig{
+		BaseURL: srv.URL + "/",
+		APIID:   "dev-id",
+		APIKey:  "dev-key",
+	})
+	if err != nil || !resDev.OK || devPingCalls.Load() != 1 {
+		t.Fatalf("dev ping failed: res=%+v err=%v calls=%d", resDev, err, devPingCalls.Load())
+	}
+
+	// 4. App API mode (login + checkin stats)
+	var refreshed string
+	pApp := newJuyingProvider(providerRuntime{
+		allowPrivate: true,
+		onTokenRefreshed: func(providerKey, tok string) {
+			refreshed = tok
+		},
+	})
+	resApp, err := pApp.Ping(ctx, ProviderConfig{
+		BaseURL:  srv.URL + "/",
+		Username: "alice",
+		Password: "secret-password",
+	})
+	if err != nil || !resApp.OK || resApp.Status != "ok" {
+		t.Fatalf("app ping failed: res=%+v err=%v", resApp, err)
+	}
+	if resApp.Message != "聚影 App API 连通正常（盘搜与签到可用，查片建议填个人 API Key）" {
+		t.Fatalf("unexpected app ping message: %q", resApp.Message)
+	}
+	if appLoginCalls.Load() != 1 || appStatsCalls.Load() != 1 || refreshed != "app-tok-fresh" {
+		t.Fatalf("expected app login+stats once and token refresh callback, got login=%d stats=%d refreshed=%q", appLoginCalls.Load(), appStatsCalls.Load(), refreshed)
+	}
+}
+
+func TestJuyingSearchPersonalKeyTMDBExactFallbackAndPrimaryOrder(t *testing.T) {
+	ctx := context.Background()
+	p := newJuyingProvider(providerRuntime{allowPrivate: true})
+
+	var (
+		mu            sync.Mutex
+		seenPaths     []string
+		resourceOrder []string
+		inFlight      atomic.Int32
+		maxConcurrent atomic.Int32
+		seenAnyCookie atomic.Bool
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cur := inFlight.Add(1)
+		for {
+			prev := maxConcurrent.Load()
+			if cur <= prev || maxConcurrent.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		defer inFlight.Add(-1)
+
+		if r.Header.Get("Cookie") != "" {
+			seenAnyCookie.Store(true)
+		}
+		if r.Header.Get("X-API-Key") != "pk-999" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		// Deliberately set a cookie to ensure the cookie-less client never replays it on subsequent calls.
+		http.SetCookie(w, &http.Cookie{Name: "sessionid", Value: "should-not-replay"})
+		w.Header().Set("Content-Type", "application/json")
+
+		mu.Lock()
+		seenPaths = append(seenPaths, r.URL.RequestURI())
+		mu.Unlock()
+
+		switch r.URL.Path {
+		case "/api/read/v1/movies/":
+			q := r.URL.Query()
+			if q.Get("tmdb_id") == "1399" {
+				if q.Get("media_type") != "tv" {
+					t.Errorf("expected media_type=tv for TV TMDB search, got %q", q.Get("media_type"))
+				}
+				// Second item has is_primary_match=true and should be fetched FIRST.
+				_, _ = w.Write([]byte(`{
+					"results": [
+						{"id": 102, "title": "Secondary Show", "is_primary_match": false},
+						{"id": 101, "title": "Primary Show", "is_primary_match": true}
+					]
+				}`))
+				return
+			}
+			if q.Get("tmdb_id") == "99999" {
+				// Empty TMDB exact result -> triggers keyword fallback
+				_, _ = w.Write([]byte(`{"results": []}`))
+				return
+			}
+			if q.Get("q") == "三体" && q.Get("year") == "2023" {
+				_, _ = w.Write([]byte(`{
+					"primary_movie_id": 202,
+					"items": [
+						{"movie_id": 201, "name": "三体 动画"},
+						{"movie_id": 202, "name": "三体 2023"}
+					]
+				}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"results": []}`))
+		case "/api/read/v1/movie/101/resources/":
+			mu.Lock()
+			resourceOrder = append(resourceOrder, "101")
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{
+				"resources": [
+					{"share_url": "https://115.com/s/sw101", "passcode": "ab12", "name": "Primary S01 2160p", "size": "45.5 GB", "use_count": 88},
+					{"link": "magnet:?xt=urn:btih:1111111111111111111111111111111111111111", "title": "Primary S01 Magnet", "size": "12 GB"}
+				]
+			}`))
+		case "/api/read/v1/movie/102/resources/":
+			mu.Lock()
+			resourceOrder = append(resourceOrder, "102")
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{
+				"data": [
+					{"url": "ed2k://|file|Secondary.mkv|1024|abcdef|/", "title": "Secondary ED2K"}
+				]
+			}`))
+		case "/api/read/v1/movie/202/resources/":
+			mu.Lock()
+			resourceOrder = append(resourceOrder, "202")
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{
+				"results": [
+					{"url": "https://115cdn.com/s/sw202", "code": "st23", "title": "三体 4K 合集", "size": "80 GB", "use_count": 12}
+				]
+			}`))
+		case "/api/read/v1/movie/201/resources/":
+			mu.Lock()
+			resourceOrder = append(resourceOrder, "201")
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"results": []}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := ProviderConfig{
+		BaseURL: srv.URL + "/",
+		APIKey:  "pk-999",
+		Cookie:  "csrftoken=old-cookie",
+	}
+
+	// 1. TMDB exact match with empty keyword & TV media_type
+	res1, err := p.Search(ctx, cfg, SearchQuery{TMDBID: 1399, MediaType: "TV"})
+	if err != nil {
+		t.Fatalf("TMDB exact search failed: %v", err)
+	}
+	if len(res1.Candidates) != 3 {
+		t.Fatalf("expected 3 candidates, got %d: %+v", len(res1.Candidates), res1.Candidates)
+	}
+	if len(resourceOrder) != 2 || resourceOrder[0] != "101" || resourceOrder[1] != "102" {
+		t.Fatalf("expected primary movie 101 fetched before 102, got order=%v", resourceOrder)
+	}
+	if !strings.HasPrefix(res1.Candidates[0].ID, "jy-read-101-") {
+		t.Fatalf("expected jy-read- candidate ID prefix, got %q", res1.Candidates[0].ID)
+	}
+	if res1.Candidates[0].LinkType != "115" || res1.Candidates[0].Passcode != "ab12" || !strings.Contains(res1.Candidates[0].ShareURL, "password=ab12") || res1.Candidates[0].UseCount != 88 {
+		t.Fatalf("unexpected 115 candidate: %+v", res1.Candidates[0])
+	}
+	if res1.Candidates[1].LinkType != "magnet" || res1.Candidates[1].Magnet == "" {
+		t.Fatalf("unexpected magnet candidate: %+v", res1.Candidates[1])
+	}
+	if res1.Candidates[2].LinkType != "ed2k" || res1.Candidates[2].ED2K == "" {
+		t.Fatalf("unexpected ed2k candidate: %+v", res1.Candidates[2])
+	}
+	if seenAnyCookie.Load() {
+		t.Fatal("personal API key search MUST NOT send Cookie header")
+	}
+	if maxConcurrent.Load() != 1 {
+		t.Fatalf("expected strictly sequential requests (concurrency 1), got max=%d", maxConcurrent.Load())
+	}
+
+	// 2. TMDB exact returns 0 movies -> automatic keyword fallback + primary_movie_id ordering
+	resourceOrder = nil
+	res2, err := p.Search(ctx, cfg, SearchQuery{
+		Keyword:   "三体",
+		TMDBID:    99999,
+		MediaType: "tv",
+		Year:      2023,
+	})
+	if err != nil {
+		t.Fatalf("TMDB fallback search failed: %v", err)
+	}
+	if len(res2.Candidates) != 1 || res2.Candidates[0].Passcode != "st23" || !strings.HasPrefix(res2.Candidates[0].ID, "jy-read-202-") {
+		t.Fatalf("unexpected fallback candidates: %+v", res2.Candidates)
+	}
+	if len(resourceOrder) != 2 || resourceOrder[0] != "202" || resourceOrder[1] != "201" {
+		t.Fatalf("expected primary_movie_id 202 fetched before 201, got %v", resourceOrder)
+	}
+}
+
+func TestJuyingSearchDevAPITMDBExactAndFallback(t *testing.T) {
+	ctx := context.Background()
+	p := newJuyingProvider(providerRuntime{allowPrivate: true})
+
+	var sawTMDBQuery, sawKeywordFallback bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-App-Id") != "dev-id" || r.Header.Get("X-App-Key") != "dev-key" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/dev/movies/":
+			q := r.URL.Query()
+			if q.Get("tmdb_id") == "693134" && q.Get("media_type") == "movie" {
+				sawTMDBQuery = true
+				_, _ = w.Write([]byte(`{"results":[]}`))
+				return
+			}
+			if q.Get("q") == "沙丘2" && q.Get("year") == "2024" {
+				sawKeywordFallback = true
+				_, _ = w.Write([]byte(`{"results":[{"id":55,"title":"沙丘2"}]}`))
+				return
+			}
+		case "/api/dev/movie/55/resources/":
+			_, _ = w.Write([]byte(`{"results":[{"url":"https://115.com/s/sw55","password":"d224","title":"沙丘2 4K"}]}`))
+		}
+	}))
+	defer srv.Close()
+
+	res, err := p.Search(ctx, ProviderConfig{
+		BaseURL: srv.URL + "/",
+		APIID:   "dev-id",
+		APIKey:  "dev-key",
+	}, SearchQuery{Keyword: "沙丘2", TMDBID: 693134, MediaType: "movie", Year: 2024})
+	if err != nil {
+		t.Fatalf("dev TMDB+fallback search failed: %v", err)
+	}
+	if !sawTMDBQuery || !sawKeywordFallback {
+		t.Fatalf("expected both TMDB query and keyword fallback, got tmdb=%v fallback=%v", sawTMDBQuery, sawKeywordFallback)
+	}
+	if len(res.Candidates) != 1 || !strings.HasPrefix(res.Candidates[0].ID, "jy-dev-55-") {
+		t.Fatalf("unexpected dev candidates: %+v", res.Candidates)
+	}
+}
+
+func TestJuyingSearchPartialSuccessAnyLegOK(t *testing.T) {
+	ctx := context.Background()
+	p := newJuyingProvider(providerRuntime{allowPrivate: true})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/read/v1/movies/":
+			if r.Header.Get("X-API-Key") != "pk-ok" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			// Leg 1 succeeds cleanly with 0 movies
+			_, _ = w.Write([]byte(`{"results":[]}`))
+		case "/api/app/pansou/search/":
+			// Secondary pansou leg fails with expired app_token 401
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"detail":"token expired"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	// Personal Key leg succeeds (0 results) while App pansou leg returns 401 -> MUST NOT fail Search()
+	res, err := p.Search(ctx, ProviderConfig{
+		BaseURL:  srv.URL + "/",
+		APIKey:   "pk-ok",
+		AppToken: "expired-app-token",
+	}, SearchQuery{Keyword: "ColdMovie"})
+	if err != nil {
+		t.Fatalf("expected partial success when primary read leg returned 0 movies and pansou returned 401, got err=%v", err)
+	}
+	if len(res.Candidates) != 0 {
+		t.Fatalf("expected 0 candidates, got %+v", res.Candidates)
+	}
+
+	// Both legs fail -> MUST return error
+	_, err = p.Search(ctx, ProviderConfig{
+		BaseURL:  srv.URL + "/",
+		APIKey:   "pk-bad",
+		AppToken: "expired-app-token",
+	}, SearchQuery{Keyword: "ColdMovie"})
+	if !errors.Is(err, ErrAuthRequired) {
+		t.Fatalf("expected ErrAuthRequired when all legs fail, got %v", err)
+	}
+}
+
+func TestJuyingCheckinAllThreeModesAndCheckedTodayBugfix(t *testing.T) {
+	ctx := context.Background()
+	p := newJuyingProvider(providerRuntime{allowPrivate: true})
+
+	t.Run("PersonalKey_CheckedTodayAndCanCheckinAndDoAnd5xxNoRetry", func(t *testing.T) {
+		var (
+			statsBody   string
+			doStatus    = http.StatusOK
+			doBody      = `{"message":"个人Key签到成功","my_continuous_days":6,"my_total_days":20,"reward_points":15}`
+			doCalls     atomic.Int32
+			sawCookie   atomic.Bool
+			sawCSRFPath atomic.Bool
+		)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Cookie") != "" {
+				sawCookie.Store(true)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/key/v1/checkin/stats/":
+				if r.Header.Get("X-API-Key") != "pk-checkin" || r.Header.Get("X-App-Id") != "" {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				_, _ = w.Write([]byte(statsBody))
+			case "/api/key/v1/checkin/do/":
+				doCalls.Add(1)
+				if r.Header.Get("X-API-Key") != "pk-checkin" {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				w.WriteHeader(doStatus)
+				_, _ = w.Write([]byte(doBody))
+			case "/api/csrf/":
+				sawCSRFPath.Store(true)
+				w.WriteHeader(http.StatusOK)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		cfg := ProviderConfig{
+			BaseURL: srv.URL + "/",
+			APIKey:  "pk-checkin",
+			Cookie:  "stale=1",
+		}
+
+		// Case A: checked_today=true + alias fields my_continuous_days/my_total_days/balance
+		statsBody = `{"checked_today":true,"my_continuous_days":5,"my_total_days":19,"balance":120}`
+		res, err := p.Checkin(ctx, cfg)
+		if err != nil || !res.OK || !res.AlreadyChecked || res.Status != "already_checked" {
+			t.Fatalf("expected already_checked via checked_today, got res=%+v err=%v", res, err)
+		}
+		if res.ContinuousDays != 5 || res.TotalDays != 19 || res.Points != 120 || doCalls.Load() != 0 {
+			t.Fatalf("unexpected stats values or doCalls: res=%+v doCalls=%d", res, doCalls.Load())
+		}
+
+		// Case B: checked_today=false but can_checkin=false -> also recognized as already checked
+		statsBody = `{"checked_today":false,"can_checkin":false,"continuous_days":5,"total_days":19,"points":120}`
+		res, err = p.Checkin(ctx, cfg)
+		if err != nil || !res.OK || !res.AlreadyChecked || doCalls.Load() != 0 {
+			t.Fatalf("expected already_checked via can_checkin=false, got res=%+v err=%v doCalls=%d", res, err, doCalls.Load())
+		}
+
+		// Case C: checked_today=false, can_checkin=true -> POST /api/key/v1/checkin/do/
+		statsBody = `{"checked_today":false,"can_checkin":true}`
+		res, err = p.Checkin(ctx, cfg)
+		if err != nil || !res.OK || res.AlreadyChecked || res.Status != "ok" {
+			t.Fatalf("expected checkin success, got res=%+v err=%v", res, err)
+		}
+		if res.ContinuousDays != 6 || res.TotalDays != 20 || res.Points != 15 || doCalls.Load() != 1 {
+			t.Fatalf("unexpected checkin numbers: res=%+v doCalls=%d", res, doCalls.Load())
+		}
+
+		// Case D: POST returns 503 -> ErrOutcomeUncertain, ZERO retry
+		doCalls.Store(0)
+		doStatus = http.StatusServiceUnavailable
+		doBody = `service unavailable`
+		res, err = p.Checkin(ctx, cfg)
+		if !errors.Is(err, ErrOutcomeUncertain) || res.OK || !res.OutcomeUnknown || res.Status != "uncertain" || doCalls.Load() != 1 {
+			t.Fatalf("expected ErrOutcomeUncertain with 1 call, got res=%+v err=%v calls=%d", res, err, doCalls.Load())
+		}
+		if sawCookie.Load() || sawCSRFPath.Load() {
+			t.Fatalf("personal key checkin MUST NOT send Cookie (%v) or call /api/csrf/ (%v)", sawCookie.Load(), sawCSRFPath.Load())
+		}
+	})
+
+	t.Run("DevAPI_PriorityOverAppAndNoCookieNoCSRF", func(t *testing.T) {
+		var (
+			doCalls    atomic.Int32
+			sawCookie  atomic.Bool
+			sawAppPath atomic.Bool
+		)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Cookie") != "" {
+				sawCookie.Store(true)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/dev/checkin/stats/":
+				if r.Header.Get("X-App-Id") != "dev-id" || r.Header.Get("X-App-Key") != "dev-key" {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				_, _ = w.Write([]byte(`{"checked_today":false,"can_checkin":true}`))
+			case "/api/dev/checkin/do/":
+				doCalls.Add(1)
+				if r.Header.Get("X-App-Id") != "dev-id" || r.Header.Get("X-App-Key") != "dev-key" {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				_, _ = w.Write([]byte(`{"message":"Dev签到成功","continuous_days":3,"total_days":10,"points":50}`))
+			case "/api/app/checkin/stats/", "/api/app/checkin/do/", "/api/csrf/":
+				sawAppPath.Store(true)
+				w.WriteHeader(http.StatusOK)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		res, err := p.Checkin(ctx, ProviderConfig{
+			BaseURL:  srv.URL + "/",
+			APIID:    "dev-id",
+			APIKey:   "dev-key",
+			AppToken: "also-has-app-token",
+			Cookie:   "stale=dev",
+		})
+		if err != nil || !res.OK || res.Status != "ok" || res.Points != 50 || doCalls.Load() != 1 {
+			t.Fatalf("dev checkin failed: res=%+v err=%v calls=%d", res, err, doCalls.Load())
+		}
+		if sawCookie.Load() || sawAppPath.Load() {
+			t.Fatalf("dev checkin MUST NOT send Cookie (%v) or hit app/csrf paths (%v)", sawCookie.Load(), sawAppPath.Load())
+		}
+	})
+
+	t.Run("AppAPI_RecognizesCheckedToday", func(t *testing.T) {
+		var doCalls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/app/checkin/stats/":
+				if r.Header.Get("x-app-user-token") != "app-tok" {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				_, _ = w.Write([]byte(`{"checked_today":true,"my_continuous_days":9,"my_total_days":40,"balance":300}`))
+			case "/api/app/checkin/do/":
+				doCalls.Add(1)
+				w.WriteHeader(http.StatusOK)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		res, err := p.Checkin(ctx, ProviderConfig{
+			BaseURL:  srv.URL + "/",
+			AppToken: "app-tok",
+		})
+		if err != nil || !res.OK || !res.AlreadyChecked || res.Status != "already_checked" {
+			t.Fatalf("expected app checkin already_checked via checked_today, got res=%+v err=%v", res, err)
+		}
+		if res.ContinuousDays != 9 || res.TotalDays != 40 || res.Points != 300 || doCalls.Load() != 0 {
+			t.Fatalf("unexpected app stats or doCalls: res=%+v calls=%d", res, doCalls.Load())
+		}
+	})
+}
+
+func TestJuyingRateLimit429RedirectScrubAndSecretRedaction(t *testing.T) {
+	ctx := context.Background()
+	p := newJuyingProvider(providerRuntime{allowPrivate: true})
+
+	// 1. HTTP 429 on Search & mutating Checkin -> ErrBlocked, ZERO auto-retry
+	var checkinDoCalls, movieResCalls atomic.Int32
+	srv429 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/read/v1/movies/":
+			if r.URL.Query().Get("q") == "ratelimit-list" {
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"detail":"too many requests"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"results":[{"id":1,"title":"M1"},{"id":2,"title":"M2"}]}`))
+		case "/api/read/v1/movie/1/resources/", "/api/read/v1/movie/2/resources/":
+			movieResCalls.Add(1)
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"detail":"rate limited"}`))
+		case "/api/key/v1/checkin/stats/":
+			_, _ = w.Write([]byte(`{"checked_today":false,"can_checkin":true}`))
+		case "/api/key/v1/checkin/do/":
+			checkinDoCalls.Add(1)
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"detail":"too many checkin requests"}`))
+		}
+	}))
+	defer srv429.Close()
+
+	cfg429 := ProviderConfig{BaseURL: srv429.URL + "/", APIKey: "pk-429"}
+	if _, err := p.Search(ctx, cfg429, SearchQuery{Keyword: "ratelimit-list"}); !errors.Is(err, ErrBlocked) {
+		t.Fatalf("expected ErrBlocked on 429 list, got %v", err)
+	}
+	if _, err := p.Search(ctx, cfg429, SearchQuery{Keyword: "ratelimit-res"}); !errors.Is(err, ErrBlocked) || movieResCalls.Load() != 1 {
+		t.Fatalf("expected ErrBlocked and immediate stop after first 429 resource call, got err=%v calls=%d", err, movieResCalls.Load())
+	}
+	chk429, err := p.Checkin(ctx, cfg429)
+	if !errors.Is(err, ErrBlocked) || chk429 == nil || chk429.Status != "blocked" || checkinDoCalls.Load() != 1 {
+		t.Fatalf("expected ErrBlocked with 1 call (no retry) on 429 checkin, got res=%+v err=%v calls=%d", chk429, err, checkinDoCalls.Load())
+	}
+
+	// 2. Cross-host redirect strips X-API-Key (case-insensitive via sensitiveRedirectHeaders)
+	var leakedAPIKey string
+	destSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		leakedAPIKey = r.Header.Get("X-API-Key")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[]}`))
+	}))
+	defer destSrv.Close()
+
+	originSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, destSrv.URL+"/redirected", http.StatusFound)
+	}))
+	defer originSrv.Close()
+
+	originURL, _ := url.Parse(originSrv.URL)
+	hc, err := buildSafeHTTPClient(httpClientOptions{
+		Timeout:      5 * time.Second,
+		AllowedURLs:  []*url.URL{originURL},
+		AllowPrivate: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, originSrv.URL+"/api/read/v1/movies/", nil)
+	req.Header.Set("X-API-Key", "top-secret-personal-key")
+	resp, err := hc.Do(req)
+	if err != nil {
+		t.Fatalf("redirect request failed: %v", err)
+	}
+	resp.Body.Close()
+	if leakedAPIKey != "" {
+		t.Fatalf("X-API-Key leaked across host redirect: %q", leakedAPIKey)
+	}
+
+	// 3. Server error body echoing secrets MUST be redacted
+	const (
+		secAPIKey   = "super-secret-apikey-7788"
+		secAppToken = "super-secret-apptoken-9900"
+		secPassword = "super-secret-password-1122"
+		secCookie   = "sessionid=super-secret-cookie-3344"
+	)
+	echoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = fmt.Fprintf(w, `{"detail":"bad creds %s %s %s %s"}`, secAPIKey, secAppToken, secPassword, secCookie)
+	}))
+	defer echoSrv.Close()
+
+	_, err = p.Ping(ctx, ProviderConfig{
+		BaseURL:  echoSrv.URL + "/",
+		APIKey:   secAPIKey,
+		AppToken: secAppToken,
+		Password: secPassword,
+		Cookie:   secCookie,
+	})
+	if !errors.Is(err, ErrAuthRequired) {
+		t.Fatalf("expected ErrAuthRequired, got %v", err)
+	}
+	for _, secret := range []string{secAPIKey, secAppToken, secPassword, "super-secret-cookie-3344"} {
+		if strings.Contains(err.Error(), secret) {
+			t.Fatalf("secret %q leaked in error message: %q", secret, err.Error())
+		}
+	}
+}

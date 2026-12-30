@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -17,6 +18,14 @@ import (
 const (
 	defaultJuyingBaseURL = "https://www.jying.top/"
 	legacyJuyingHost     = "share.huamucang.top"
+)
+
+type juyingAuthMode int
+
+const (
+	juyingAuthApp juyingAuthMode = iota
+	juyingAuthDev
+	juyingAuthPersonalKey
 )
 
 type juyingProvider struct {
@@ -58,14 +67,18 @@ func (p *juyingProvider) resolveBase(cfg ProviderConfig) (*url.URL, error) {
 	return u, nil
 }
 
-// requireUserDevCreds strictly enforces ZERO hardcoded/embedded app_id or app_key.
-func requireUserDevCreds(cfg ProviderConfig) (string, string, error) {
-	appID := strings.TrimSpace(cfg.APIID)
-	appKey := strings.TrimSpace(cfg.APIKey)
-	if appID == "" || appKey == "" {
-		return "", "", fmt.Errorf("%w: 聚影 Dev API 需由用户自行填写 app_id (API ID) 与 app_key (API Key)，系统不内置任何默认凭据", ErrAuthRequired)
-	}
-	return appID, appKey, nil
+// juyingAuthFlags classifies user-supplied credentials with ZERO hardcoded defaults.
+func juyingAuthFlags(cfg ProviderConfig) (hasDev, hasPersonalKey, hasApp bool) {
+	apiID := strings.TrimSpace(cfg.APIID)
+	apiKey := strings.TrimSpace(cfg.APIKey)
+	hasDev = apiID != "" && apiKey != ""
+	hasPersonalKey = apiKey != "" && apiID == ""
+	hasApp = strings.TrimSpace(cfg.AppToken) != "" || (strings.TrimSpace(cfg.Username) != "" && strings.TrimSpace(cfg.Password) != "")
+	return hasDev, hasPersonalKey, hasApp
+}
+
+func juyingAuthRequiredErr() error {
+	return fmt.Errorf("%w: 聚影需填写个人 API Key（免 AppID 即可查片与签到），或配置账号密码/App Token，系统不内置任何默认凭据", ErrAuthRequired)
 }
 
 func (p *juyingProvider) doJSON(
@@ -76,7 +89,8 @@ func (p *juyingProvider) doJSON(
 	method string,
 	relPath string,
 	bodyObj any,
-	useDevHeaders bool,
+	authMode juyingAuthMode,
+	sendCookie bool,
 	appToken string,
 	csrfToken string,
 ) (map[string]any, string, error) {
@@ -109,22 +123,32 @@ func (p *juyingProvider) doJSON(
 	if bodyObj != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if useDevHeaders {
-		req.Header.Set("x-app-id", strings.TrimSpace(cfg.APIID))
-		req.Header.Set("x-app-key", strings.TrimSpace(cfg.APIKey))
+
+	switch authMode {
+	case juyingAuthPersonalKey:
+		req.Header.Set("X-API-Key", strings.TrimSpace(cfg.APIKey))
+	case juyingAuthDev:
+		req.Header.Set("X-App-Id", strings.TrimSpace(cfg.APIID))
+		req.Header.Set("X-App-Key", strings.TrimSpace(cfg.APIKey))
+		if sendCookie {
+			applyScopedCookie(req, cfg.Cookie, []*url.URL{base})
+		}
+	case juyingAuthApp:
+		if strings.TrimSpace(appToken) != "" {
+			req.Header.Set("x-app-user-token", strings.TrimSpace(appToken))
+		}
+		if strings.TrimSpace(csrfToken) != "" {
+			req.Header.Set("X-CSRFToken", strings.TrimSpace(csrfToken))
+		}
+		if sendCookie {
+			applyScopedCookie(req, cfg.Cookie, []*url.URL{base})
+		}
 	}
-	if strings.TrimSpace(appToken) != "" {
-		req.Header.Set("x-app-user-token", strings.TrimSpace(appToken))
-	}
-	if strings.TrimSpace(csrfToken) != "" {
-		req.Header.Set("X-CSRFToken", strings.TrimSpace(csrfToken))
-	}
-	applyScopedCookie(req, cfg.Cookie, []*url.URL{base})
 
 	resp, err := client.Do(req)
 	if err != nil {
 		if isMutating {
-			return nil, appToken, fmt.Errorf("%w: 聚影写请求传输异常，禁止自动重试 (%s)", ErrOutcomeUncertain, redactSecretsText(err.Error(), cfg.APIKey, cfg.AppToken, cfg.Password))
+			return nil, appToken, fmt.Errorf("%w: 聚影写请求传输异常，禁止自动重试 (%s)", ErrOutcomeUncertain, redactSecretsText(err.Error(), cfg.APIKey, cfg.AppToken, cfg.Password, cfg.Cookie))
 		}
 		return nil, appToken, redactError(err, cfg.APIKey, cfg.AppToken, cfg.Password, cfg.Cookie)
 	}
@@ -134,10 +158,10 @@ func (p *juyingProvider) doJSON(
 		if isMutating {
 			return nil, appToken, fmt.Errorf("%w: 聚影写请求响应读取中断，禁止自动重试", ErrOutcomeUncertain)
 		}
-		return nil, appToken, err
+		return nil, appToken, redactError(err, cfg.APIKey, cfg.AppToken, cfg.Password, cfg.Cookie)
 	}
 
-	// Token rotation via x-refreshed-token
+	// Token rotation via x-refreshed-token (App API)
 	nextToken := appToken
 	if refreshed := strings.TrimSpace(resp.Header.Get("x-refreshed-token")); refreshed != "" && refreshed != appToken {
 		nextToken = refreshed
@@ -153,20 +177,22 @@ func (p *juyingProvider) doJSON(
 		return nil, nextToken, fmt.Errorf("聚影接口返回 HTTP %d", resp.StatusCode)
 	}
 	if err := rejectUnexpectedHTML(resp.StatusCode, resp.Header, string(raw)); err != nil {
-		return nil, nextToken, err
+		return nil, nextToken, redactError(err, cfg.APIKey, cfg.AppToken, cfg.Password, cfg.Cookie)
 	}
 	var out map[string]any
 	if len(bytes.TrimSpace(raw)) > 0 {
 		if err := json.Unmarshal(raw, &out); err != nil {
-			return nil, nextToken, fmt.Errorf("聚影 JSON 响应解析失败: %w", err)
+			return nil, nextToken, redactError(fmt.Errorf("聚影 JSON 响应解析失败: %w", err), cfg.APIKey, cfg.AppToken, cfg.Password, cfg.Cookie)
 		}
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		msg := firstNonEmpty(stringifyAny(out["detail"]), stringifyAny(out["message"]), fmt.Sprintf("HTTP %d", resp.StatusCode))
+		msg = redactSecretsText(msg, cfg.APIKey, cfg.AppToken, cfg.Password, cfg.Cookie)
 		return out, nextToken, fmt.Errorf("%w: 聚影鉴权失败 (%s)", ErrAuthRequired, msg)
 	}
 	if resp.StatusCode >= 400 {
 		msg := firstNonEmpty(stringifyAny(out["detail"]), stringifyAny(out["message"]), stringifyAny(out["error"]), fmt.Sprintf("HTTP %d", resp.StatusCode))
+		msg = redactSecretsText(msg, cfg.APIKey, cfg.AppToken, cfg.Password, cfg.Cookie)
 		return out, nextToken, fmt.Errorf("聚影请求失败 (%d): %s", resp.StatusCode, msg)
 	}
 	return out, nextToken, nil
@@ -182,7 +208,7 @@ func (p *juyingProvider) ensureAppToken(ctx context.Context, client *http.Client
 	res, nextTok, err := p.doJSON(ctx, client, base, cfg, http.MethodPost, "api/app/login/", map[string]any{
 		"username": strings.TrimSpace(cfg.Username),
 		"password": cfg.Password,
-	}, false, "", "")
+	}, juyingAuthApp, true, "", "")
 	if err != nil {
 		return "", err
 	}
@@ -213,7 +239,7 @@ func (p *juyingProvider) fetchCSRFToken(ctx context.Context, client *http.Client
 	applyScopedCookie(req, cfg.Cookie, []*url.URL{base})
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", redactError(err, cfg.AppToken, cfg.Cookie)
+		return "", redactError(err, cfg.APIKey, cfg.AppToken, cfg.Password, cfg.Cookie)
 	}
 	raw, _, _ := readBodyCapped(resp.Body, defaultMaxBodyBytes)
 	resp.Body.Close()
@@ -245,25 +271,77 @@ func (p *juyingProvider) Ping(ctx context.Context, cfg ProviderConfig) (*PingRes
 	if err != nil {
 		return nil, err
 	}
-	if _, _, err := requireUserDevCreds(cfg); err != nil {
-		return &PingResult{Provider: p.Key(), OK: false, Status: "auth_required", LatencyMS: time.Since(start).Milliseconds(), Message: err.Error()}, err
+	hasDev, hasPersonalKey, hasApp := juyingAuthFlags(cfg)
+
+	switch {
+	case hasDev:
+		client, err := p.rt.buildClient(cfg, []*url.URL{base}, 15*time.Second, true)
+		if err != nil {
+			return nil, err
+		}
+		_, _, err = p.doJSON(ctx, client, base, cfg, http.MethodGet, "api/dev/movies/?page_size=1", nil, juyingAuthDev, true, "", "")
+		if err != nil {
+			return &PingResult{Provider: p.Key(), OK: false, Status: statusFromErr(err), LatencyMS: time.Since(start).Milliseconds(), Message: err.Error()}, err
+		}
+		return &PingResult{
+			Provider:  p.Key(),
+			OK:        true,
+			Status:    "ok",
+			Username:  cfg.Username,
+			LatencyMS: time.Since(start).Milliseconds(),
+			Message:   "聚影 Dev API 连通正常",
+		}, nil
+
+	case hasPersonalKey:
+		client, err := p.rt.buildClient(cfg, []*url.URL{base}, 15*time.Second, false)
+		if err != nil {
+			return nil, err
+		}
+		_, _, err = p.doJSON(ctx, client, base, cfg, http.MethodGet, "api/read/v1/movies/?page=1&page_size=1", nil, juyingAuthPersonalKey, false, "", "")
+		if err != nil {
+			return &PingResult{Provider: p.Key(), OK: false, Status: statusFromErr(err), LatencyMS: time.Since(start).Milliseconds(), Message: err.Error()}, err
+		}
+		return &PingResult{
+			Provider:  p.Key(),
+			OK:        true,
+			Status:    "ok",
+			Username:  cfg.Username,
+			LatencyMS: time.Since(start).Milliseconds(),
+			Message:   "聚影个人 API Key 连通正常（免 AppID 模式）",
+		}, nil
+
+	case hasApp:
+		client, err := p.rt.buildClient(cfg, []*url.URL{base}, 15*time.Second, true)
+		if err != nil {
+			return nil, err
+		}
+		tok, err := p.ensureAppToken(ctx, client, base, cfg)
+		if err != nil {
+			return &PingResult{Provider: p.Key(), OK: false, Status: statusFromErr(err), LatencyMS: time.Since(start).Milliseconds(), Message: err.Error()}, err
+		}
+		_, _, err = p.doJSON(ctx, client, base, cfg, http.MethodGet, "api/app/checkin/stats/", nil, juyingAuthApp, true, tok, "")
+		if err != nil {
+			return &PingResult{Provider: p.Key(), OK: false, Status: statusFromErr(err), LatencyMS: time.Since(start).Milliseconds(), Message: err.Error()}, err
+		}
+		return &PingResult{
+			Provider:  p.Key(),
+			OK:        true,
+			Status:    "ok",
+			Username:  cfg.Username,
+			LatencyMS: time.Since(start).Milliseconds(),
+			Message:   "聚影 App API 连通正常（盘搜与签到可用，查片建议填个人 API Key）",
+		}, nil
+
+	default:
+		authErr := juyingAuthRequiredErr()
+		return &PingResult{
+			Provider:  p.Key(),
+			OK:        false,
+			Status:    "auth_required",
+			LatencyMS: time.Since(start).Milliseconds(),
+			Message:   authErr.Error(),
+		}, authErr
 	}
-	client, err := p.rt.buildClient(cfg, []*url.URL{base}, 15*time.Second, true)
-	if err != nil {
-		return nil, err
-	}
-	_, _, err = p.doJSON(ctx, client, base, cfg, http.MethodGet, "api/dev/movies/?page_size=1", nil, true, cfg.AppToken, "")
-	if err != nil {
-		return &PingResult{Provider: p.Key(), OK: false, Status: statusFromErr(err), LatencyMS: time.Since(start).Milliseconds(), Message: err.Error()}, err
-	}
-	return &PingResult{
-		Provider:  p.Key(),
-		OK:        true,
-		Status:    "ok",
-		Username:  cfg.Username,
-		LatencyMS: time.Since(start).Milliseconds(),
-		Message:   "聚影 Dev API 连通正常",
-	}, nil
 }
 
 func (p *juyingProvider) Checkin(ctx context.Context, cfg ProviderConfig) (*CheckinResult, error) {
@@ -271,6 +349,79 @@ func (p *juyingProvider) Checkin(ctx context.Context, cfg ProviderConfig) (*Chec
 	if err != nil {
 		return nil, err
 	}
+	hasDev, hasPersonalKey, hasApp := juyingAuthFlags(cfg)
+
+	switch {
+	case hasPersonalKey:
+		return p.checkinWithKeyAuth(ctx, base, cfg, juyingAuthPersonalKey, "api/key/v1/checkin/stats/", "api/key/v1/checkin/do/")
+	case hasDev:
+		return p.checkinWithKeyAuth(ctx, base, cfg, juyingAuthDev, "api/dev/checkin/stats/", "api/dev/checkin/do/")
+	case hasApp:
+		return p.checkinWithAppAuth(ctx, base, cfg)
+	default:
+		authErr := juyingAuthRequiredErr()
+		return &CheckinResult{Provider: p.Key(), OK: false, Status: "auth_required", Message: authErr.Error()}, authErr
+	}
+}
+
+func (p *juyingProvider) checkinWithKeyAuth(
+	ctx context.Context,
+	base *url.URL,
+	cfg ProviderConfig,
+	authMode juyingAuthMode,
+	statsPath string,
+	doPath string,
+) (*CheckinResult, error) {
+	client, err := p.rt.buildClient(cfg, []*url.URL{base}, 15*time.Second, false)
+	if err != nil {
+		return nil, err
+	}
+
+	stats, _, statsErr := p.doJSON(ctx, client, base, cfg, http.MethodGet, statsPath, nil, authMode, false, "", "")
+	if statsErr != nil {
+		if errors.Is(statsErr, ErrAuthRequired) || errors.Is(statsErr, ErrBlocked) {
+			return &CheckinResult{Provider: p.Key(), OK: false, Status: statusFromErr(statsErr), Message: statsErr.Error()}, statsErr
+		}
+	} else if isJuyingCheckedToday(stats) {
+		cont, total, pts := extractJuyingCheckinNumbers(stats)
+		return &CheckinResult{
+			Provider:       p.Key(),
+			OK:             true,
+			AlreadyChecked: true,
+			Status:         "already_checked",
+			ContinuousDays: cont,
+			TotalDays:      total,
+			Points:         pts,
+			Message:        "聚影今日已签到",
+		}, nil
+	}
+
+	res, _, err := p.doJSON(ctx, client, base, cfg, http.MethodPost, doPath, map[string]any{}, authMode, false, "", "")
+	if err != nil {
+		if errors.Is(err, ErrOutcomeUncertain) {
+			return &CheckinResult{
+				Provider:       p.Key(),
+				OK:             false,
+				OutcomeUnknown: true,
+				Status:         "uncertain",
+				Message:        err.Error(),
+			}, err
+		}
+		return &CheckinResult{Provider: p.Key(), OK: false, Status: statusFromErr(err), Message: err.Error()}, err
+	}
+	cont, total, pts := extractJuyingCheckinNumbers(res)
+	return &CheckinResult{
+		Provider:       p.Key(),
+		OK:             true,
+		Status:         "ok",
+		ContinuousDays: cont,
+		TotalDays:      total,
+		Points:         pts,
+		Message:        firstNonEmpty(stringifyAny(res["message"]), stringifyAny(nestedMap(res, "data")["message"]), "聚影签到成功"),
+	}, nil
+}
+
+func (p *juyingProvider) checkinWithAppAuth(ctx context.Context, base *url.URL, cfg ProviderConfig) (*CheckinResult, error) {
 	client, err := p.rt.buildClient(cfg, []*url.URL{base}, 15*time.Second, true)
 	if err != nil {
 		return nil, err
@@ -281,26 +432,29 @@ func (p *juyingProvider) Checkin(ctx context.Context, cfg ProviderConfig) (*Chec
 	}
 
 	// 1. Check stats first
-	stats, tok, err := p.doJSON(ctx, client, base, cfg, http.MethodGet, "api/app/checkin/stats/", nil, false, tok, "")
-	if err == nil {
-		if checked, _ := stats["checked_in_today"].(bool); checked {
-			return &CheckinResult{
-				Provider:       p.Key(),
-				OK:             true,
-				AlreadyChecked: true,
-				Status:         "already_checked",
-				ContinuousDays: toIntAny(stats["continuous_days"]),
-				TotalDays:      toIntAny(stats["total_days"]),
-				Points:         toIntAny(stats["points"]),
-				Message:        "聚影今日已签到",
-				RefreshedToken: tok,
-			}, nil
+	stats, tok, statsErr := p.doJSON(ctx, client, base, cfg, http.MethodGet, "api/app/checkin/stats/", nil, juyingAuthApp, true, tok, "")
+	if statsErr != nil {
+		if errors.Is(statsErr, ErrAuthRequired) || errors.Is(statsErr, ErrBlocked) {
+			return &CheckinResult{Provider: p.Key(), OK: false, Status: statusFromErr(statsErr), Message: statsErr.Error(), RefreshedToken: tok}, statsErr
 		}
+	} else if isJuyingCheckedToday(stats) {
+		cont, total, pts := extractJuyingCheckinNumbers(stats)
+		return &CheckinResult{
+			Provider:       p.Key(),
+			OK:             true,
+			AlreadyChecked: true,
+			Status:         "already_checked",
+			ContinuousDays: cont,
+			TotalDays:      total,
+			Points:         pts,
+			Message:        "聚影今日已签到",
+			RefreshedToken: tok,
+		}, nil
 	}
 
 	// 2. Acquire CSRF token before mutating POST api/app/checkin/do/
 	csrf, _ := p.fetchCSRFToken(ctx, client, base, cfg, tok)
-	res, tok, err := p.doJSON(ctx, client, base, cfg, http.MethodPost, "api/app/checkin/do/", map[string]any{}, false, tok, csrf)
+	res, tok, err := p.doJSON(ctx, client, base, cfg, http.MethodPost, "api/app/checkin/do/", map[string]any{}, juyingAuthApp, true, tok, csrf)
 	if err != nil {
 		if errors.Is(err, ErrOutcomeUncertain) {
 			return &CheckinResult{
@@ -314,14 +468,15 @@ func (p *juyingProvider) Checkin(ctx context.Context, cfg ProviderConfig) (*Chec
 		}
 		return &CheckinResult{Provider: p.Key(), OK: false, Status: statusFromErr(err), Message: err.Error(), RefreshedToken: tok}, err
 	}
+	cont, total, pts := extractJuyingCheckinNumbers(res)
 	return &CheckinResult{
 		Provider:       p.Key(),
 		OK:             true,
 		Status:         "ok",
-		ContinuousDays: toIntAny(res["continuous_days"]),
-		TotalDays:      toIntAny(res["total_days"]),
-		Points:         toIntAny(res["points"]),
-		Message:        firstNonEmpty(stringifyAny(res["message"]), "聚影签到成功"),
+		ContinuousDays: cont,
+		TotalDays:      total,
+		Points:         pts,
+		Message:        firstNonEmpty(stringifyAny(res["message"]), stringifyAny(nestedMap(res, "data")["message"]), "聚影签到成功"),
 		RefreshedToken: tok,
 	}, nil
 }
@@ -337,112 +492,104 @@ func (p *juyingProvider) Unlock(_ context.Context, _ ProviderConfig, _ UnlockReq
 
 func (p *juyingProvider) Search(ctx context.Context, cfg ProviderConfig, q SearchQuery) (*SearchResult, error) {
 	kw := strings.TrimSpace(q.Keyword)
-	if kw == "" {
+	if kw == "" && q.TMDBID <= 0 {
 		return nil, fmt.Errorf("%w: 搜索关键词不能为空", ErrInvalidArgument)
 	}
 	base, err := p.resolveBase(cfg)
 	if err != nil {
 		return nil, err
 	}
-	hasDev := strings.TrimSpace(cfg.APIID) != "" && strings.TrimSpace(cfg.APIKey) != ""
-	hasApp := strings.TrimSpace(cfg.AppToken) != "" || (strings.TrimSpace(cfg.Username) != "" && strings.TrimSpace(cfg.Password) != "")
-	if !hasDev && !hasApp {
-		_, _, err := requireUserDevCreds(cfg)
-		return nil, err
+	hasDev, hasPersonalKey, hasApp := juyingAuthFlags(cfg)
+	if !hasDev && !hasPersonalKey && !hasApp {
+		return nil, juyingAuthRequiredErr()
 	}
-	client, err := p.rt.buildClient(cfg, []*url.URL{base}, 20*time.Second, true)
-	if err != nil {
-		return nil, err
+	if kw == "" && !hasDev && !hasPersonalKey {
+		return nil, fmt.Errorf("%w: 搜索关键词不能为空", ErrInvalidArgument)
 	}
 
 	var candidates []Candidate
 	var firstErr error
+	anyLegOK := false
 
-	// 1. Dev API search: GET api/dev/movies/?q=<kw>&category=&type=&year=&page=1&page_size=20
-	if hasDev {
-		yearStr := ""
-		if q.Year > 0 {
-			yearStr = fmt.Sprintf("%d", q.Year)
-		}
-		searchPath := fmt.Sprintf("api/dev/movies/?q=%s&category=&type=&year=%s&page=1&page_size=20", url.QueryEscape(kw), url.QueryEscape(yearStr))
-		mRes, _, err := p.doJSON(ctx, client, base, cfg, http.MethodGet, searchPath, nil, true, "", "")
-		if err != nil {
-			firstErr = err
+	// 1. Movie catalog + resources search (Dev API or Personal API Key)
+	if hasDev || hasPersonalKey {
+		var (
+			authMode              juyingAuthMode
+			sendCookie            bool
+			useJar                bool
+			moviesPrefix          string
+			resPattern            string
+			idPrefix              string
+			includeLegacyKwParams bool
+		)
+		if hasDev {
+			authMode = juyingAuthDev
+			sendCookie = true
+			useJar = true
+			moviesPrefix = "api/dev/movies/"
+			resPattern = "api/dev/movie/%s/resources/"
+			idPrefix = "jy-dev"
+			includeLegacyKwParams = true
 		} else {
-			movies := extractObjectSlice(mRes, "results", "items", "data")
-			maxMovies := len(movies)
-			if maxMovies > 8 {
-				maxMovies = 8
-			}
-			for _, mv := range movies[:maxMovies] {
-				movieID := firstNonEmpty(stringifyAny(mv["id"]), stringifyAny(mv["movie_id"]))
-				movieTitle := firstNonEmpty(stringifyAny(mv["title"]), stringifyAny(mv["name"]), kw)
-				if movieID == "" {
-					continue
-				}
-				rRes, _, rErr := p.doJSON(ctx, client, base, cfg, http.MethodGet, fmt.Sprintf("api/dev/movie/%s/resources/", url.PathEscape(movieID)), nil, true, "", "")
-				if rErr != nil {
-					continue
-				}
-				for idx, resItem := range extractObjectSlice(rRes, "results", "resources", "items", "data") {
-					rawURL := firstNonEmpty(stringifyAny(resItem["url"]), stringifyAny(resItem["share_url"]), stringifyAny(resItem["link"]))
-					if rawURL == "" {
-						continue
-					}
-					pw := firstNonEmpty(stringifyAny(resItem["password"]), stringifyAny(resItem["code"]), stringifyAny(resItem["passcode"]))
-					fullURL := attachPasswordQuery(rawURL, pw)
-					lt, tr := classifyLinkType(fullURL)
-					title := firstNonEmpty(stringifyAny(resItem["title"]), stringifyAny(resItem["name"]), movieTitle)
-					sizeText := stringifyAny(resItem["size"])
-					cand := Candidate{
-						ID:           firstNonEmpty(stringifyAny(resItem["id"]), fmt.Sprintf("jy-dev-%s-%d", movieID, idx+1)),
-						Provider:     p.Key(),
-						Title:        title,
-						LinkType:     lt,
-						URL:          fullURL,
-						SizeText:     sizeText,
-						SizeGB:       subscription.ParseSizeToGB(firstNonEmpty(sizeText, title)),
-						UseCount:     toIntAny(resItem["use_count"]),
-						Transferable: tr,
-					}
-					switch lt {
-					case "115":
-						cand.ShareURL = fullURL
-						cand.Passcode = pw
-					case "magnet":
-						cand.Magnet = fullURL
-					case "ed2k":
-						cand.ED2K = fullURL
-					}
-					candidates = append(candidates, cand)
-				}
-			}
+			authMode = juyingAuthPersonalKey
+			sendCookie = false
+			useJar = false
+			moviesPrefix = "api/read/v1/movies/"
+			resPattern = "api/read/v1/movie/%s/resources/"
+			idPrefix = "jy-read"
+			includeLegacyKwParams = false
+		}
+
+		client, cErr := p.rt.buildClient(cfg, []*url.URL{base}, 20*time.Second, useJar)
+		if cErr != nil {
+			return nil, cErr
+		}
+
+		legCands, legOK, legErr := p.searchJuyingMovies(
+			ctx, client, base, cfg, q, kw,
+			authMode, sendCookie, moviesPrefix, resPattern, idPrefix, includeLegacyKwParams,
+		)
+		if legOK {
+			anyLegOK = true
+		}
+		if len(legCands) > 0 {
+			candidates = append(candidates, legCands...)
+		}
+		if legErr != nil && firstErr == nil {
+			firstErr = legErr
 		}
 	}
 
 	// 2. App API pansou search: GET api/app/pansou/search/?q=<kw>&cloud_types=&source=
-	if hasApp {
-		tok, tErr := p.ensureAppToken(ctx, client, base, cfg)
+	if hasApp && kw != "" {
+		appClient, cErr := p.rt.buildClient(cfg, []*url.URL{base}, 20*time.Second, true)
+		if cErr != nil {
+			return nil, cErr
+		}
+		tok, tErr := p.ensureAppToken(ctx, appClient, base, cfg)
 		if tErr == nil {
-			pRes, _, pErr := p.doJSON(ctx, client, base, cfg, http.MethodGet, "api/app/pansou/search/?q="+url.QueryEscape(kw)+"&cloud_types=&source=", nil, false, tok, "")
+			pRes, _, pErr := p.doJSON(ctx, appClient, base, cfg, http.MethodGet, "api/app/pansou/search/?q="+url.QueryEscape(kw)+"&cloud_types=&source=", nil, juyingAuthApp, true, tok, "")
 			if pErr == nil {
+				anyLegOK = true
 				for idx, item := range extractObjectSlice(pRes, "results", "items", "list", "data") {
 					rawURL := firstNonEmpty(stringifyAny(item["url"]), stringifyAny(item["share_url"]), stringifyAny(item["link"]))
 					if rawURL == "" {
 						continue
 					}
-					pw := firstNonEmpty(stringifyAny(item["password"]), stringifyAny(item["code"]))
+					pw := firstNonEmpty(stringifyAny(item["password"]), stringifyAny(item["code"]), stringifyAny(item["passcode"]))
 					fullURL := attachPasswordQuery(rawURL, pw)
 					lt, tr := classifyLinkType(fullURL)
 					title := firstNonEmpty(stringifyAny(item["title"]), stringifyAny(item["name"]), kw)
+					sizeText := stringifyAny(item["size"])
 					cand := Candidate{
 						ID:           firstNonEmpty(stringifyAny(item["id"]), fmt.Sprintf("jy-app-%d", idx+1)),
 						Provider:     p.Key(),
 						Title:        title,
 						LinkType:     lt,
 						URL:          fullURL,
-						SizeText:     stringifyAny(item["size"]),
-						SizeGB:       subscription.ParseSizeToGB(firstNonEmpty(stringifyAny(item["size"]), title)),
+						SizeText:     sizeText,
+						SizeGB:       subscription.ParseSizeToGB(firstNonEmpty(sizeText, title)),
+						UseCount:     toIntAny(item["use_count"]),
 						Transferable: tr,
 					}
 					switch lt {
@@ -464,10 +611,267 @@ func (p *juyingProvider) Search(ctx context.Context, cfg ProviderConfig, q Searc
 		}
 	}
 
-	if len(candidates) == 0 && firstErr != nil {
+	if !anyLegOK && len(candidates) == 0 && firstErr != nil {
 		return nil, firstErr
 	}
 	return &SearchResult{Provider: p.Key(), Candidates: candidates}, nil
+}
+
+func (p *juyingProvider) searchJuyingMovies(
+	ctx context.Context,
+	client *http.Client,
+	base *url.URL,
+	cfg ProviderConfig,
+	q SearchQuery,
+	kw string,
+	authMode juyingAuthMode,
+	sendCookie bool,
+	moviesPrefix string,
+	resPattern string,
+	idPrefix string,
+	includeLegacyKwParams bool,
+) ([]Candidate, bool, error) {
+	var (
+		mRes          map[string]any
+		movies        []map[string]any
+		mErr          error
+		usedTMDBExact bool
+		listOK        bool
+	)
+
+	if q.TMDBID > 0 {
+		usedTMDBExact = true
+		tmdbPath := buildJuyingTMDBSearchPath(moviesPrefix, q.TMDBID, q.MediaType)
+		mRes, _, mErr = p.doJSON(ctx, client, base, cfg, http.MethodGet, tmdbPath, nil, authMode, sendCookie, "", "")
+		if mErr == nil {
+			listOK = true
+			movies = extractObjectSlice(mRes, "results", "items", "data")
+		}
+	}
+
+	if mErr == nil && len(movies) == 0 && kw != "" {
+		usedTMDBExact = false
+		kwPath := buildJuyingKeywordSearchPath(moviesPrefix, kw, q.Year, includeLegacyKwParams)
+		fbRes, _, fbErr := p.doJSON(ctx, client, base, cfg, http.MethodGet, kwPath, nil, authMode, sendCookie, "", "")
+		if fbErr != nil {
+			return nil, listOK, fbErr
+		}
+		listOK = true
+		mRes = fbRes
+		movies = extractObjectSlice(mRes, "results", "items", "data")
+	}
+
+	if mErr != nil {
+		return nil, false, mErr
+	}
+	if len(movies) == 0 {
+		return nil, listOK, nil
+	}
+
+	ordered := prioritizeJuyingMovies(mRes, movies)
+	maxMovies := len(ordered)
+	limit := 8
+	if usedTMDBExact {
+		limit = 4
+	}
+	if maxMovies > limit {
+		maxMovies = limit
+	}
+
+	var candidates []Candidate
+	var firstResErr error
+	resFetchOK := false
+
+	// Strictly sequential per JuYing ordinary_concurrency=1 policy; never retry 429.
+	for _, mv := range ordered[:maxMovies] {
+		movieID := firstNonEmpty(stringifyAny(mv["id"]), stringifyAny(mv["movie_id"]))
+		movieTitle := firstNonEmpty(stringifyAny(mv["title"]), stringifyAny(mv["name"]), kw)
+		if movieID == "" {
+			continue
+		}
+		rRes, _, rErr := p.doJSON(ctx, client, base, cfg, http.MethodGet, fmt.Sprintf(resPattern, url.PathEscape(movieID)), nil, authMode, sendCookie, "", "")
+		if rErr != nil {
+			if firstResErr == nil {
+				firstResErr = rErr
+			}
+			if errors.Is(rErr, ErrBlocked) || errors.Is(rErr, ErrAuthRequired) {
+				break
+			}
+			continue
+		}
+		resFetchOK = true
+		candidates = append(candidates, parseJuyingMovieResources(p.Key(), idPrefix, movieID, movieTitle, rRes)...)
+	}
+
+	if !resFetchOK && len(candidates) == 0 && firstResErr != nil {
+		return nil, false, firstResErr
+	}
+	return candidates, resFetchOK || listOK, firstResErr
+}
+
+func buildJuyingTMDBSearchPath(moviesPrefix string, tmdbID int64, mediaType string) string {
+	mt := normalizeJuyingMediaType(mediaType)
+	if mt != "" {
+		return fmt.Sprintf("%s?tmdb_id=%d&media_type=%s&page=1&page_size=20", moviesPrefix, tmdbID, url.QueryEscape(mt))
+	}
+	return fmt.Sprintf("%s?tmdb_id=%d&page=1&page_size=20", moviesPrefix, tmdbID)
+}
+
+func buildJuyingKeywordSearchPath(moviesPrefix, kw string, year int, includeLegacyParams bool) string {
+	yearStr := ""
+	if year > 0 {
+		yearStr = fmt.Sprintf("%d", year)
+	}
+	if includeLegacyParams {
+		return fmt.Sprintf("%s?q=%s&category=&type=&year=%s&page=1&page_size=20", moviesPrefix, url.QueryEscape(kw), url.QueryEscape(yearStr))
+	}
+	return fmt.Sprintf("%s?q=%s&year=%s&page=1&page_size=20", moviesPrefix, url.QueryEscape(kw), url.QueryEscape(yearStr))
+}
+
+func normalizeJuyingMediaType(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "movie", "film", "电影":
+		return "movie"
+	case "tv", "series", "show", "drama", "anime", "剧集", "电视剧":
+		return "tv"
+	default:
+		return ""
+	}
+}
+
+func prioritizeJuyingMovies(root map[string]any, movies []map[string]any) []map[string]any {
+	out := make([]map[string]any, len(movies))
+	copy(out, movies)
+	primaryID := firstNonEmpty(stringifyAny(root["primary_movie_id"]), stringifyAny(nestedMap(root, "data")["primary_movie_id"]))
+	isPrimary := func(mv map[string]any) bool {
+		if b, ok := boolFromAny(mv["is_primary_match"]); ok && b {
+			return true
+		}
+		if primaryID != "" {
+			movieID := firstNonEmpty(stringifyAny(mv["id"]), stringifyAny(mv["movie_id"]))
+			if movieID == primaryID {
+				return true
+			}
+		}
+		return false
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		pi := isPrimary(out[i])
+		pj := isPrimary(out[j])
+		return pi && !pj
+	})
+	return out
+}
+
+func parseJuyingMovieResources(providerKey, idPrefix, movieID, movieTitle string, rRes map[string]any) []Candidate {
+	items := extractObjectSlice(rRes, "results", "resources", "items", "data")
+	out := make([]Candidate, 0, len(items))
+	for idx, resItem := range items {
+		rawURL := firstNonEmpty(stringifyAny(resItem["url"]), stringifyAny(resItem["share_url"]), stringifyAny(resItem["link"]))
+		if rawURL == "" {
+			continue
+		}
+		pw := firstNonEmpty(stringifyAny(resItem["password"]), stringifyAny(resItem["code"]), stringifyAny(resItem["passcode"]))
+		fullURL := attachPasswordQuery(rawURL, pw)
+		lt, tr := classifyLinkType(fullURL)
+		title := firstNonEmpty(stringifyAny(resItem["title"]), stringifyAny(resItem["name"]), movieTitle)
+		sizeText := stringifyAny(resItem["size"])
+		cand := Candidate{
+			ID:           firstNonEmpty(stringifyAny(resItem["id"]), fmt.Sprintf("%s-%s-%d", idPrefix, movieID, idx+1)),
+			Provider:     providerKey,
+			Title:        title,
+			LinkType:     lt,
+			URL:          fullURL,
+			SizeText:     sizeText,
+			SizeGB:       subscription.ParseSizeToGB(firstNonEmpty(sizeText, title)),
+			UseCount:     toIntAny(resItem["use_count"]),
+			Transferable: tr,
+		}
+		switch lt {
+		case "115":
+			cand.ShareURL = fullURL
+			cand.Passcode = pw
+		case "magnet":
+			cand.Magnet = fullURL
+		case "ed2k":
+			cand.ED2K = fullURL
+		}
+		out = append(out, cand)
+	}
+	return out
+}
+
+func boolFromAny(v any) (bool, bool) {
+	switch x := v.(type) {
+	case bool:
+		return x, true
+	case string:
+		switch strings.ToLower(strings.TrimSpace(x)) {
+		case "true", "1", "yes":
+			return true, true
+		case "false", "0", "no":
+			return false, true
+		}
+	case float64:
+		return x != 0, true
+	case int:
+		return x != 0, true
+	}
+	return false, false
+}
+
+func isJuyingCheckedToday(m map[string]any) bool {
+	if m == nil {
+		return false
+	}
+	checkMap := func(obj map[string]any) bool {
+		if obj == nil {
+			return false
+		}
+		if b, ok := boolFromAny(obj["checked_today"]); ok && b {
+			return true
+		}
+		if b, ok := boolFromAny(obj["checked_in_today"]); ok && b {
+			return true
+		}
+		if _, hasCheckedToday := obj["checked_today"]; hasCheckedToday {
+			if can, ok := boolFromAny(obj["can_checkin"]); ok && !can {
+				return true
+			}
+		}
+		return false
+	}
+	return checkMap(m) || checkMap(nestedMap(m, "data"))
+}
+
+func firstIntAny(m map[string]any, keys ...string) int {
+	if m == nil {
+		return 0
+	}
+	for _, k := range keys {
+		if v, exists := m[k]; exists && v != nil {
+			if n := toIntAny(v); n != 0 {
+				return n
+			}
+		}
+	}
+	if data := nestedMap(m, "data"); data != nil {
+		for _, k := range keys {
+			if v, exists := data[k]; exists && v != nil {
+				if n := toIntAny(v); n != 0 {
+					return n
+				}
+			}
+		}
+	}
+	return 0
+}
+
+func extractJuyingCheckinNumbers(m map[string]any) (continuousDays, totalDays, points int) {
+	continuousDays = firstIntAny(m, "continuous_days", "my_continuous_days")
+	totalDays = firstIntAny(m, "total_days", "my_total_days")
+	points = firstIntAny(m, "points", "balance", "reward_points")
+	return continuousDays, totalDays, points
 }
 
 func extractObjectSlice(root map[string]any, keys ...string) []map[string]any {
