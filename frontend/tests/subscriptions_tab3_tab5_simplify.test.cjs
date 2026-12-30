@@ -488,3 +488,439 @@ test('Tab 5 simplification runtime: 0 exposed inputs, enabled pinned, disabled f
   assert.equal(elements['sc-rh-modal-error-banner'].classList.contains('hidden'), false, 'config modal must display last_error for errored provider');
   assert.match(elements['sc-rh-modal-error-banner'].textContent, /Cloudflare 522/);
 });
+
+test('PR #113 P1 #1 regression: popularParamDrafts isolates unsaved inputs, close clears draft, failed save never pollutes persisted state or badges', async () => {
+  const jsSource = read('static/js/subscriptions.js');
+  const ids = [
+    'sc-root',
+    'sc-pop-enabled', 'sc-pop-skip-lib', 'sc-pop-skip-exist',
+    'sc-pop-cron', 'sc-pop-interval', 'sc-pop-max-add',
+    'sc-pop-movie-tpl', 'sc-pop-tv-tpl',
+    'sc-pop-catalog-meta', 'sc-pop-filter-pills', 'sc-pop-chart-search',
+    'sc-pop-sources-grid', 'sc-pop-runs-tbody', 'sc-btn-popular-sync-charts',
+  ];
+  const elements = {};
+  ids.forEach(id => { elements[id] = makeElement(id); });
+
+  const docListeners = {};
+  const apiCalls = [];
+  let failNextToggle = false;
+
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast() {},
+    document: {
+      readyState: 'complete',
+      cookie: 'ep_csrf=csrf-p1-draft',
+      getElementById: id => elements[id] || null,
+      querySelectorAll(sel) {
+        if (sel === '[data-sc-source-card]') {
+          return [{
+            getAttribute(attr) { return attr === 'data-sc-source-card' ? 'chart_draft' : ''; },
+            querySelector(q) {
+              if (q === '[data-sc-src-field="enabled"]') return { checked: false };
+              if (q === '[data-sc-src-field="min_rating"]') return { value: '9.1' };
+              if (q === '[data-sc-src-field="min_year"]') return { value: '2025' };
+              if (q === '[data-sc-src-field="max_items"]') return { value: '45' };
+              return null;
+            },
+          }];
+        }
+        return [];
+      },
+      addEventListener(type, fn) {
+        docListeners[type] = docListeners[type] || [];
+        docListeners[type].push(fn);
+      },
+    },
+    async fetch(url, opts) {
+      const method = (opts && opts.method) || 'GET';
+      const body = opts && opts.body ? JSON.parse(opts.body) : null;
+      apiCalls.push({ url, method, body });
+      if (url.endsWith('/popular/charts/toggle')) {
+        if (failNextToggle) {
+          return { ok: false, status: 500, json: async () => ({ status: 'error', message: '模拟保存失败' }) };
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: {
+              chart_key: body.chart_key,
+              auto_enabled_scheduler: false,
+              source: {
+                enabled: body.enabled,
+                min_rating: body.min_rating,
+                min_year: body.min_year,
+                max_items: body.max_items,
+              },
+              config: { enabled: true },
+            },
+          }),
+        };
+      }
+      if (url.endsWith('/popular/config') && method === 'PUT') {
+        return { ok: true, json: async () => ({ status: 'success', data: body }) };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: {} }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+
+  const sc = ctx.SubscriptionCenter;
+  sc.state.popularCatalog = { fbz_configured: true, fbz_available: true, limit_max: 100 };
+  sc.state.popularCharts = [{
+    chart_key: 'chart_draft',
+    name: '草稿隔离测试榜',
+    kind: 'movie',
+    item_count: 30,
+    config: { enabled: false, min_rating: 0, min_year: 0, max_items: 20 },
+  }];
+  sc.state.popularConfig = {
+    enabled: true,
+    cron_expr: '0 */6 * * *',
+    interval_minutes: 360,
+    max_add_per_run: 10,
+    skip_in_library: true,
+    skip_existing_subscription: true,
+    sources: {
+      chart_draft: { enabled: false, min_rating: 0, min_year: 0, max_items: 20 },
+    },
+  };
+
+  // 1. Expand drawer and dispatch input + change events: ONLY popularParamDrafts is written
+  sc.togglePopularChartParams('chart_draft');
+  const dispatchFieldEvent = (type, field, value) => {
+    const target = {
+      value: String(value),
+      hasAttribute(attr) { return attr === 'data-sc-src-field'; },
+      getAttribute(attr) {
+        if (attr === 'data-sc-src-field') return field;
+        if (attr === 'data-sc-chart-key') return 'chart_draft';
+        return '';
+      },
+    };
+    (docListeners[type] || []).forEach(fn => fn({ target }));
+  };
+  dispatchFieldEvent('input', 'min_rating', '9.1');
+  dispatchFieldEvent('change', 'min_year', '2025');
+  dispatchFieldEvent('change', 'max_items', '45');
+
+  assert.deepEqual({ ...sc.state.popularParamDrafts.chart_draft }, { min_rating: 9.1, min_year: 2025, max_items: 45 });
+  assert.deepEqual({ ...sc.state.popularConfig.sources.chart_draft }, { enabled: false, min_rating: 0, min_year: 0, max_items: 20 }, 'input/change must NEVER mutate persisted popularConfig.sources');
+  assert.deepEqual({ ...sc.state.popularCharts[0].config }, { enabled: false, min_rating: 0, min_year: 0, max_items: 20 }, 'input/change must NEVER mutate persisted ch.config');
+
+  // Re-rendering while drawer is open keeps draft inside inputs but does NOT show custom param badge
+  sc.renderPopularChartsGrid();
+  const openHTML = elements['sc-pop-sources-grid'].innerHTML;
+  assert.doesNotMatch(openHTML, /sc-source-param-badge/, 'unsaved draft must NEVER display custom param badge');
+  assert.match(openHTML, /value="9\.1"/);
+  assert.match(openHTML, /value="2025"/);
+  assert.match(openHTML, /value="45"/);
+
+  // 2. collectPopularConfig() and togglePopularChart() while draft exists MUST send ONLY persisted values
+  const collectedBeforeClose = sc.collectPopularConfig();
+  assert.equal(collectedBeforeClose.sources.chart_draft.min_rating, 0);
+  assert.equal(collectedBeforeClose.sources.chart_draft.min_year, 0);
+  assert.equal(collectedBeforeClose.sources.chart_draft.max_items, 20);
+
+  const mockSwitch = {
+    checked: true,
+    disabled: false,
+    closest() {
+      return {
+        querySelector(q) {
+          if (q === '[data-sc-src-field="min_rating"]') return { value: '9.1' };
+          return null;
+        },
+      };
+    },
+  };
+  await sc.togglePopularChart('chart_draft', true, mockSwitch);
+  const toggleCall = apiCalls.filter(c => c.url.endsWith('/popular/charts/toggle')).pop();
+  assert.equal(toggleCall.body.min_rating, 0, 'togglePopularChart must NOT silently persist unsaved draft min_rating');
+  assert.equal(toggleCall.body.min_year, 0, 'togglePopularChart must NOT silently persist unsaved draft min_year');
+  assert.equal(toggleCall.body.max_items, 20, 'togglePopularChart must NOT silently persist unsaved draft max_items');
+
+  // 3. Closing drawer via 「收起」 clears popularParamDrafts and leaves no badge
+  sc.closePopularChartParams('chart_draft');
+  assert.equal(sc.state.popularParamDrafts.chart_draft, undefined, 'closing drawer must delete popularParamDrafts[key]');
+  assert.doesNotMatch(elements['sc-pop-sources-grid'].innerHTML, /sc-source-param-badge/);
+
+  // 4. Failed save must NEVER pollute persisted state, badge, or subsequent PUT /popular/config
+  sc.togglePopularChartParams('chart_draft');
+  sc.syncPopularDraftInput('chart_draft', 'min_rating', '8.6');
+  failNextToggle = true;
+  const failBtn = { disabled: false };
+  await sc.savePopularChartParams('chart_draft', failBtn);
+  assert.equal(failBtn.disabled, false);
+  assert.equal(sc.state.popularConfig.sources.chart_draft.min_rating, 0, 'failed save must not mutate popularConfig.sources');
+  assert.equal(sc.state.popularCharts[0].config.min_rating, 0, 'failed save must not mutate ch.config');
+  sc.renderPopularChartsGrid();
+  assert.doesNotMatch(elements['sc-pop-sources-grid'].innerHTML, /sc-source-param-badge/, 'failed save must not display badge');
+
+  await sc.savePopularConfig();
+  const putCfgCall = apiCalls.filter(c => c.url.endsWith('/popular/config') && c.method === 'PUT').pop();
+  assert.equal(putCfgCall.body.sources.chart_draft.min_rating, 0, 'PUT /popular/config after failed param save must not silently persist draft');
+
+  // 5. Successful save persists to sources & ch.config, clears draft, closes drawer, renders badge
+  failNextToggle = false;
+  await sc.savePopularChartParams('chart_draft', failBtn);
+  assert.equal(sc.state.popularConfig.sources.chart_draft.min_rating, 8.6);
+  assert.equal(sc.state.popularCharts[0].config.min_rating, 8.6);
+  assert.equal(sc.state.popularParamDrafts.chart_draft, undefined, 'successful save must clear draft');
+  assert.equal(sc.state.popularExpandedKeys.has('chart_draft'), false);
+  assert.match(elements['sc-pop-sources-grid'].innerHTML, /≥8\.6分/);
+});
+
+test('PR #113 P1 #2 regression: savePopularChartParams enforces popularTogglingKeys mutex, syncChartToggleCheckboxDOM, popularMutationSeq, and post-await chart lookup', async () => {
+  const jsSource = read('static/js/subscriptions.js');
+  const ids = [
+    'sc-pop-enabled', 'sc-pop-skip-lib', 'sc-pop-skip-exist',
+    'sc-pop-cron', 'sc-pop-interval', 'sc-pop-max-add',
+    'sc-pop-movie-tpl', 'sc-pop-tv-tpl',
+    'sc-pop-catalog-meta', 'sc-pop-filter-pills', 'sc-pop-chart-search',
+    'sc-pop-sources-grid', 'sc-pop-runs-tbody', 'sc-btn-popular-sync-charts',
+  ];
+  const elements = {};
+  ids.forEach(id => { elements[id] = makeElement(id); });
+
+  let activeCheckboxes = [];
+  let activeSaveBtns = [];
+  let rawGridHTML = '';
+  Object.defineProperty(elements['sc-pop-sources-grid'], 'innerHTML', {
+    get() { return rawGridHTML; },
+    set(html) {
+      rawGridHTML = String(html || '');
+      activeCheckboxes = [];
+      activeSaveBtns = [];
+      const cbRe = /<input type="checkbox" data-sc-src-field="enabled" data-sc-chart-key="([^"]+)"([^>]*)>/g;
+      let m;
+      while ((m = cbRe.exec(rawGridHTML)) !== null) {
+        const key = m[1];
+        const attrs = m[2];
+        activeCheckboxes.push({
+          checked: /\bchecked\b/.test(attrs),
+          disabled: /\bdisabled\b/.test(attrs),
+          getAttribute(attr) { return attr === 'data-sc-chart-key' ? key : ''; },
+        });
+      }
+      const btnRe = /<button[^>]*data-sc-pop-params-save="([^"]+)"([^>]*)>/g;
+      while ((m = btnRe.exec(rawGridHTML)) !== null) {
+        const key = m[1];
+        const attrs = m[2];
+        activeSaveBtns.push({
+          disabled: /\bdisabled\b/.test(attrs),
+          getAttribute(attr) { return attr === 'data-sc-pop-params-save' ? key : ''; },
+        });
+      }
+    },
+  });
+
+  const makeDeferred = () => {
+    let resolve, reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+  };
+
+  const pendingToggleCalls = [];
+  const pendingPutConfigCalls = [];
+
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast() {},
+    document: {
+      readyState: 'complete',
+      cookie: 'ep_csrf=csrf-p1-mutex',
+      getElementById: id => elements[id] || null,
+      querySelectorAll(sel) {
+        if (sel === '[data-sc-source-card] input[data-sc-src-field="enabled"]') return activeCheckboxes;
+        if (sel === '[data-sc-pop-params-save]') return activeSaveBtns;
+        return [];
+      },
+      addEventListener() {},
+    },
+    async fetch(url, opts) {
+      const method = (opts && opts.method) || 'GET';
+      const body = opts && opts.body ? JSON.parse(opts.body) : null;
+      if (url.endsWith('/popular/charts/toggle') && method === 'POST') {
+        const d = makeDeferred();
+        pendingToggleCalls.push({ deferred: d, body });
+        return d.promise;
+      }
+      if (url.endsWith('/popular/config') && method === 'PUT') {
+        const d = makeDeferred();
+        pendingPutConfigCalls.push({ deferred: d, body });
+        return d.promise;
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: {} }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+
+  const sc = ctx.SubscriptionCenter;
+  sc.state.popularCatalog = { fbz_configured: true, fbz_available: true, limit_max: 100 };
+  const oldChartObj = {
+    chart_key: 'chart_a',
+    name: '并发测试榜 A',
+    kind: 'movie',
+    item_count: 25,
+    config: { enabled: false, min_rating: 0, min_year: 0, max_items: 20 },
+  };
+  sc.state.popularCharts = [oldChartObj];
+  sc.state.popularConfig = {
+    enabled: true,
+    cron_expr: '0 */6 * * *',
+    interval_minutes: 360,
+    max_add_per_run: 10,
+    skip_in_library: true,
+    skip_existing_subscription: true,
+    sources: {
+      chart_a: { enabled: false, min_rating: 0, min_year: 0, max_items: 20 },
+    },
+  };
+
+  sc.togglePopularChartParams('chart_a');
+  sc.syncPopularDraftInput('chart_a', 'min_rating', '8.8');
+  const cbBefore = activeCheckboxes[0];
+  const seqBefore = sc.state.popularMutationSeq;
+
+  // 1. Start savePopularChartParams: must lock popularTogglingKeys, increment popularMutationSeq, and disable checkbox
+  const saveBtn1 = { disabled: false };
+  const pSave1 = sc.savePopularChartParams('chart_a', saveBtn1);
+  assert.equal(sc.state.popularTogglingKeys.has('chart_a'), true, 'savePopularChartParams must acquire popularTogglingKeys mutex');
+  assert.equal(sc.state.popularMutationSeq, seqBefore + 1, 'savePopularChartParams must increment popularMutationSeq');
+  assert.equal(cbBefore.disabled, true, 'checkbox must be disabled during savePopularChartParams');
+  assert.equal(saveBtn1.disabled, true);
+  assert.equal(pendingToggleCalls.length, 1);
+
+  // Concurrent togglePopularChart AND second savePopularChartParams on same chart MUST be blocked
+  const blockedSwitch = { checked: true, disabled: false };
+  await sc.togglePopularChart('chart_a', true, blockedSwitch);
+  await sc.savePopularChartParams('chart_a', { disabled: false });
+  assert.equal(pendingToggleCalls.length, 1, 'mutex must block concurrent toggle or duplicate param save on same chart');
+  assert.equal(blockedSwitch.checked, false, 'blocked toggle must roll back checkbox');
+
+  // Mid-flight rerender creates fresh checkbox & fresh chart_a object in state.popularCharts
+  const freshChartObj = {
+    chart_key: 'chart_a',
+    name: '并发测试榜 A (刷新后)',
+    kind: 'movie',
+    item_count: 28,
+    config: { enabled: false, min_rating: 0, min_year: 0, max_items: 20 },
+  };
+  sc.state.popularCharts = [freshChartObj];
+  sc.renderPopularChartsGrid();
+  const cbMidFlight = activeCheckboxes[0];
+  assert.equal(cbMidFlight.disabled, true, 'rerendered checkbox must remain disabled while save is in flight');
+
+  // Resolve savePopularChartParams -> must update freshChartObj (NOT stale oldChartObj) and release lock
+  pendingToggleCalls[0].deferred.resolve({
+    ok: true,
+    json: async () => ({
+      status: 'success',
+      data: {
+        chart_key: 'chart_a',
+        auto_enabled_scheduler: false,
+        source: { enabled: false, min_rating: 8.8, min_year: 0, max_items: 20 },
+        config: { enabled: true },
+      },
+    }),
+  });
+  await pSave1;
+
+  assert.equal(sc.state.popularTogglingKeys.has('chart_a'), false, 'mutex must be released in finally');
+  assert.equal(saveBtn1.disabled, false);
+  assert.equal(activeCheckboxes[0].disabled, false, 'checkbox must be re-enabled in finally');
+  assert.equal(oldChartObj.config.min_rating, 0, 'stale pre-await chart object must NOT be mutated');
+  assert.equal(freshChartObj.config.min_rating, 8.8, 'latest chart object looked up after await must receive saved config');
+
+  // 2. Interleaved race Direction A: PUT /popular/config starts first (old params) -> savePopularChartParams finishes -> stale PUT resolves late
+  sc.togglePopularChartParams('chart_a');
+  sc.syncPopularDraftInput('chart_a', 'min_rating', '9.2');
+  const pOldPut = sc.savePopularConfig();
+  const pNewSave = sc.savePopularChartParams('chart_a', { disabled: false });
+  assert.equal(pendingPutConfigCalls.length, 1);
+  assert.equal(pendingToggleCalls.length, 2);
+
+  pendingToggleCalls[1].deferred.resolve({
+    ok: true,
+    json: async () => ({
+      status: 'success',
+      data: {
+        chart_key: 'chart_a',
+        auto_enabled_scheduler: false,
+        source: { enabled: false, min_rating: 9.2, min_year: 0, max_items: 20 },
+        config: { enabled: true },
+      },
+    }),
+  });
+  await pNewSave;
+
+  // Stale PUT /popular/config resolves late with older min_rating 8.8
+  pendingPutConfigCalls[0].deferred.resolve({
+    ok: true,
+    json: async () => ({
+      status: 'success',
+      data: {
+        enabled: true,
+        sources: { chart_a: { enabled: false, min_rating: 8.8, min_year: 0, max_items: 20 } },
+      },
+    }),
+  });
+  await pOldPut;
+  assert.equal(sc.state.popularConfig.sources.chart_a.min_rating, 9.2, 'stale PUT /popular/config must NOT overwrite newer savePopularChartParams result');
+  assert.equal(freshChartObj.config.min_rating, 9.2);
+
+  // 3. Interleaved race Direction B: savePopularChartParams starts first -> newer PUT /popular/config finishes -> stale savePopularChartParams resolves late
+  sc.togglePopularChartParams('chart_a');
+  sc.syncPopularDraftInput('chart_a', 'min_rating', '7.1');
+  const pStaleParamSave = sc.savePopularChartParams('chart_a', { disabled: false });
+  const pNewerPut = sc.savePopularConfig();
+  assert.equal(pendingToggleCalls.length, 3);
+  assert.equal(pendingPutConfigCalls.length, 2);
+
+  pendingPutConfigCalls[1].deferred.resolve({
+    ok: true,
+    json: async () => ({
+      status: 'success',
+      data: {
+        enabled: false,
+        sources: { chart_a: { enabled: true, min_rating: 9.2, min_year: 0, max_items: 20 } },
+      },
+    }),
+  });
+  await pNewerPut;
+
+  // Stale savePopularChartParams resolves late with old enabled=false and min_rating=7.1
+  pendingToggleCalls[2].deferred.resolve({
+    ok: true,
+    json: async () => ({
+      status: 'success',
+      data: {
+        chart_key: 'chart_a',
+        auto_enabled_scheduler: false,
+        source: { enabled: false, min_rating: 7.1, min_year: 0, max_items: 20 },
+        config: { enabled: true },
+      },
+    }),
+  });
+  await pStaleParamSave;
+
+  assert.equal(sc.state.popularConfig.enabled, false, 'stale savePopularChartParams must NOT revert newer global enabled');
+  assert.equal(sc.state.popularConfig.sources.chart_a.enabled, true, 'stale savePopularChartParams must NOT revert newer chart enabled');
+  assert.equal(sc.state.popularConfig.sources.chart_a.min_rating, 9.2, 'stale savePopularChartParams must NOT overwrite newer PUT /popular/config params');
+  assert.equal(freshChartObj.config.enabled, true);
+  assert.equal(freshChartObj.config.min_rating, 9.2);
+  assert.equal(sc.state.popularTogglingKeys.has('chart_a'), false);
+  assert.equal(activeCheckboxes[0].disabled, false);
+  assert.equal(activeCheckboxes[0].checked, true, 'finally must restore checkbox to latest persisted enabled=true');
+});
