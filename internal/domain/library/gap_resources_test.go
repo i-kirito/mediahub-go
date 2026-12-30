@@ -409,3 +409,54 @@ func TestManualMultiSourceTransferNotifications_SuccessFailurePanAndDomainAdapt(
 		t.Fatalf("unexpected HHKan success notice: %q", n8.msg)
 	}
 }
+
+func TestManualHDHiveTransferV2ForwardsTMDBAndPanTypeWithoutHHKanMisroute(t *testing.T) {
+	ctx := context.Background()
+	mgr := openTestDB(t)
+	svc := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer))
+	if err := svc.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var gotReqs []ManualHDHiveTransferRequest
+	svc.AttachManualHDHiveTransferV2(func(_ context.Context, req ManualHDHiveTransferRequest) (map[string]any, error) {
+		gotReqs = append(gotReqs, req)
+		return map[string]any{
+			"status":      "success",
+			"provider":    "hdhive",
+			"pan_type":    req.PanType,
+			"slug":        req.Slug,
+			"transferred": true,
+			"data":        map[string]any{"status": "transferred"},
+			"message":     "影巢资源已解锁并转存至 115",
+		}, nil
+	})
+
+	httpRouter := chi.NewRouter()
+	svc.MountRoutes(httpRouter)
+
+	// 1. HDHive 115 share link resource forwards tmdb_id + pan_type="115" cleanly.
+	rec1 := httptest.NewRecorder()
+	httpRouter.ServeHTTP(rec1, httptest.NewRequest("POST", "/api/gaps/download_hdhive", strings.NewReader(
+		`{"source":"hdhive","slug":"hd-115-slug","pan_type":"115","media_type":"movie","tmdb_id":550,"title":"Fight Club 4K","series_name":"搏击俱乐部"}`)))
+	if rec1.Code != 200 || !strings.Contains(rec1.Body.String(), `"transferred":true`) {
+		t.Fatalf("hdhive 115 transfer failed: %d %s", rec1.Code, rec1.Body.String())
+	}
+
+	// 2. HDHive magnet resource MUST stay on HDHive handler (never misrouted to hhkan!).
+	rec2 := httptest.NewRecorder()
+	httpRouter.ServeHTTP(rec2, httptest.NewRequest("POST", "/api/gaps/download_hdhive", strings.NewReader(
+		`{"source":"hdhive","slug":"hd-mag-slug","pan_type":"magnet","media_type":"movie","tmdb_id":550,"title":"Fight Club Magnet","series_name":"搏击俱乐部"}`)))
+	if rec2.Code != 200 || !strings.Contains(rec2.Body.String(), `"transferred":true`) {
+		t.Fatalf("hdhive magnet transfer failed: %d %s", rec2.Code, rec2.Body.String())
+	}
+
+	if len(gotReqs) != 2 {
+		t.Fatalf("expected 2 HDHive v2 transfer calls, got %d", len(gotReqs))
+	}
+	if gotReqs[0].TMDBID != 550 || gotReqs[0].PanType != "115" || gotReqs[0].MediaType != "movie" || gotReqs[0].Slug != "hd-115-slug" {
+		t.Fatalf("unexpected req 0: %+v", gotReqs[0])
+	}
+	if gotReqs[1].TMDBID != 550 || gotReqs[1].PanType != "magnet" || gotReqs[1].Slug != "hd-mag-slug" {
+		t.Fatalf("unexpected req 1: %+v", gotReqs[1])
+	}
+}

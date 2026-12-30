@@ -643,7 +643,7 @@ func (s *Service) handleHDHiveSearchGet(w http.ResponseWriter, r *http.Request) 
 	q := r.URL.Query()
 	res, err := s.SearchHDHive(r.Context(), HDHiveSearchRequest{
 		Query:     firstNonEmpty(q.Get("q"), q.Get("query")),
-		MediaType: q.Get("media_type"),
+		MediaType: firstNonEmpty(q.Get("media_type"), q.Get("type")),
 		TMDBID:    q.Get("tmdb_id"),
 		Page:      parseIntQuery(r, "page", 1),
 	})

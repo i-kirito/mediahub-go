@@ -1892,18 +1892,21 @@
         }
         
         function renderResourceCard(resource, index, mediaType = '') {
-            const size = resource.size || resource.share_size || '未知';
+            const size = resource.size || resource.share_size || resource.shareSize || '未知';
             const points = resource.unlock_points;
             const isUnlocked = resource.is_unlocked;
-            const pointsStr = isUnlocked ? '✅已解锁' : (points === 0 || points === null ? '🆓免费' : `🔴${points}分`);
+            const pointsStr = isUnlocked ? '✅已解锁' : (points === 0 || points === null || points === undefined ? '🆓免费' : `🔴${points}分`);
+            const panLabel = resource.pan_label || resource.panLabel || resource.pan_type || resource.panType || '';
+            const panBadge = panLabel ? `<span class="px-1.5 py-0.5 text-[9px] font-bold rounded bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">${searchEscape(panLabel)}</span>` : '';
             const official = resource.is_official ? '<span class="px-1.5 py-0.5 text-[9px] font-bold rounded bg-amber-100 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400"><i class="fa-solid fa-crown mr-0.5"></i>官组</span>' : '';
             const resolution = (resource.video_resolution || resource.resolution || []).join(' / ');
             const source = (resource.source || []).join(' / ');
             const remark = resource.remark || '';
-            const uploader = resource.user ? (resource.user.username || resource.user.name || resource.user.nickname || '') : '';
+            const uploaderObj = (resource.user && typeof resource.user === 'object') ? resource.user : ((resource.sharer && typeof resource.sharer === 'object') ? resource.sharer : null);
+            const uploader = uploaderObj ? (uploaderObj.username || uploaderObj.name || uploaderObj.nickname || '') : '';
             const uploaderHtml = uploader ? `<span class="px-1.5 py-0.5 text-[9px] font-bold rounded bg-yellow-100 text-yellow-600 dark:bg-yellow-500/20 dark:text-yellow-400"><i class="fa-solid fa-user mr-0.5"></i>${searchEscape(uploader)}</span>` : '';
             const transferAction = hdhiveTransferAvailable
-                ? `<button onclick="event.stopPropagation(); quickTransfer(decodeURIComponent('${searchArg(resource.slug)}'), decodeURIComponent('${searchArg((resource.title || '').substring(0, 30))}'), decodeURIComponent('${searchArg(mediaType || resource.media_type || resource.type || '')}'))" class="w-full py-2 bg-brand-500 hover:bg-brand-600 text-white rounded-lg text-[12px] font-bold transition-all active:scale-[0.98] flex items-center justify-center gap-1.5"><i class="fa-solid fa-cloud-arrow-up"></i> 一键转存到115</button>`
+                ? `<button onclick="event.stopPropagation(); quickTransfer(decodeURIComponent('${searchArg(resource.slug)}'), decodeURIComponent('${searchArg((resource.title || '').substring(0, 30))}'), decodeURIComponent('${searchArg(mediaType || resource.media_type || resource.type || '')}'), decodeURIComponent('${searchArg(resource.tmdb_id || '')}'), decodeURIComponent('${searchArg(resource.pan_type || resource.panType || '')}'))" class="w-full py-2 bg-brand-500 hover:bg-brand-600 text-white rounded-lg text-[12px] font-bold transition-all active:scale-[0.98] flex items-center justify-center gap-1.5"><i class="fa-solid fa-cloud-arrow-up"></i> 一键转存到115</button>`
                 : '<div class="w-full py-2 text-center text-[11px] text-gray-400 dark:text-gray-500">仅管理员可转存</div>';
             
             return `
@@ -1913,6 +1916,7 @@
                     <span class="text-[12px] font-bold text-gray-500 dark:text-gray-400 shrink-0">${searchEscape(pointsStr)}</span>
                 </div>
                 <div class="flex flex-wrap items-center gap-2 mb-2">
+                    ${panBadge}
                     <span class="flex items-center gap-1 text-[11px] text-gray-500 dark:text-gray-400">
                         <i class="fa-solid fa-hard-drive"></i> ${searchEscape(size)}
                     </span>
@@ -1976,20 +1980,23 @@
             // 渲染资源列表
             let resourcesHtml = '';
             resources.forEach((r, i) => {
-                const size = r.size || r.share_size || '未知';
+                const size = r.size || r.share_size || r.shareSize || '未知';
                 const points = r.unlock_points;
                 const isUnlocked = r.is_unlocked;
-                const pointsStr = isUnlocked ? '✅ 已解锁' : (points === 0 || points === null ? '🆓 免费' : `🔴 ${points} 积分`);
+                const pointsStr = isUnlocked ? '✅ 已解锁' : (points === 0 || points === null || points === undefined ? '🆓 免费' : `🔴 ${points} 积分`);
+                const panLabel = r.pan_label || r.panLabel || r.pan_type || r.panType || '';
+                const panBadge = panLabel ? `<span class="px-1.5 py-0.5 text-[9px] font-bold rounded bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300">${searchEscape(panLabel)}</span>` : '';
                 const official = r.is_official ? '<span class="px-1.5 py-0.5 text-[9px] font-bold rounded bg-amber-500/20 text-amber-400"><i class="fa-solid fa-crown mr-0.5"></i>官组</span>' : '';
                 const resolution = (r.video_resolution || r.resolution || []).join(' / ');
                 const source = (r.source || []).join(' / ');
                 const remark = r.remark || '';
-                const videoCodec = r.video_codec || '';
-                const audioCodec = r.audio_codec ? `${r.audio_codec}` : '';
-                const uploader = r.user ? (r.user.username || r.user.name || r.user.nickname || '') : '';
+                const videoCodec = Array.isArray(r.video_codec) ? r.video_codec.join(' / ') : (r.video_codec || '');
+                const audioCodec = Array.isArray(r.audio_codec) ? r.audio_codec.join(' / ') : (r.audio_codec ? `${r.audio_codec}` : '');
+                const uploaderObj = (r.user && typeof r.user === 'object') ? r.user : ((r.sharer && typeof r.sharer === 'object') ? r.sharer : null);
+                const uploader = uploaderObj ? (uploaderObj.username || uploaderObj.name || uploaderObj.nickname || '') : '';
                 const uploaderHtml = uploader ? `<span class="px-1.5 py-0.5 text-[9px] font-bold rounded bg-yellow-500/20 text-yellow-400"><i class="fa-solid fa-user mr-0.5"></i>${searchEscape(uploader)}</span>` : '';
                 const transferAction = hdhiveTransferAvailable
-                    ? `<button onclick="selectFolderAndTransfer(decodeURIComponent('${searchArg(r.slug)}'), decodeURIComponent('${searchArg((r.title || '').substring(0, 30))}'), decodeURIComponent('${searchArg(tmdbInfo?.type || r.media_type || r.type || '')}'))" class="w-full py-2.5 bg-brand-500 hover:bg-brand-600 text-white rounded-lg text-[12px] font-bold transition-all active:scale-[0.98] flex items-center justify-center gap-2 shadow-sm"><i class="fa-solid fa-cloud-arrow-up"></i> 转存到115网盘</button>`
+                    ? `<button onclick="selectFolderAndTransfer(decodeURIComponent('${searchArg(r.slug)}'), decodeURIComponent('${searchArg((r.title || '').substring(0, 30))}'), decodeURIComponent('${searchArg(tmdbInfo?.type || r.media_type || r.type || '')}'), decodeURIComponent('${searchArg(tmdbInfo?.id || r.tmdb_id || '')}'), decodeURIComponent('${searchArg(r.pan_type || r.panType || '')}'))" class="w-full py-2.5 bg-brand-500 hover:bg-brand-600 text-white rounded-lg text-[12px] font-bold transition-all active:scale-[0.98] flex items-center justify-center gap-2 shadow-sm"><i class="fa-solid fa-cloud-arrow-up"></i> 转存到115网盘</button>`
                     : '<div class="w-full py-2.5 text-center text-[11px] text-gray-400 dark:text-gray-500">仅管理员可转存</div>';
                 
                 resourcesHtml += `
@@ -1999,6 +2006,7 @@
                         <span class="text-[11px] font-bold text-gray-500 dark:text-gray-400 shrink-0 whitespace-nowrap">${searchEscape(pointsStr)}</span>
                     </div>
                     <div class="flex flex-wrap items-center gap-1.5 mb-2">
+                        ${panBadge}
                         <span class="flex items-center gap-1 text-[10px] text-gray-500 dark:text-gray-400">
                             <i class="fa-solid fa-database"></i> ${searchEscape(size)}
                         </span>
@@ -2051,6 +2059,8 @@
         let currentTransferSlug = null;
         let currentTransferTitle = null;
         let currentTransferMediaType = null;
+        let currentTransferTmdbId = null;
+        let currentTransferPanType = null;
         
         function normalizeGlobalTransferMediaType(value) {
             const normalized = String(value || '').trim().toLowerCase();
@@ -2059,17 +2069,21 @@
             return '';
         }
 
-        async function quickTransfer(slug, title, mediaType) {
+        async function quickTransfer(slug, title, mediaType, tmdbId = '', panType = '') {
             currentTransferSlug = slug;
             currentTransferTitle = title;
             currentTransferMediaType = mediaType;
+            currentTransferTmdbId = tmdbId;
+            currentTransferPanType = panType;
             await doTransfer();
         }
         
-        async function selectFolderAndTransfer(slug, title, mediaType) {
+        async function selectFolderAndTransfer(slug, title, mediaType, tmdbId = '', panType = '') {
             currentTransferSlug = slug;
             currentTransferTitle = title;
             currentTransferMediaType = mediaType;
+            currentTransferTmdbId = tmdbId;
+            currentTransferPanType = panType;
             const normalizedType = normalizeGlobalTransferMediaType(mediaType);
             
             const modal = document.getElementById('folder-select-modal');
@@ -2133,13 +2147,22 @@
                 const res = await fetch('/api/plugins/hdhive/transfer', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({slug: currentTransferSlug, folder_id: folderData.folder_id})
+                    body: JSON.stringify({
+                        slug: currentTransferSlug,
+                        title: currentTransferTitle || '',
+                        folder_id: folderData.folder_id,
+                        media_type: mediaType,
+                        tmdb_id: currentTransferTmdbId || undefined,
+                        pan_type: currentTransferPanType || undefined,
+                        require_transfer: true
+                    })
                 });
                 const data = await res.json();
                 
-                if (data.status === 'queued') {
-                    const jobId = data.data?.job_id;
-                    showToast('success', '已加入解锁队列', `${data.message || `系统将自动转存: ${currentTransferTitle}`} · ${folderData.path}${jobId ? ` · 任务 #${jobId}` : ''}`);
+                if (res.ok && (data.status === 'queued' || data.status === 'success')) {
+                    const jobId = data.data?.job_id || data.transfer?.job_id;
+                    const pathHint = folderData.path ? ` · ${folderData.path}` : '';
+                    showToast('success', data.status === 'queued' ? '已加入解锁队列' : '转存已提交', `${data.message || `系统将自动转存: ${currentTransferTitle}`}${pathHint}${jobId ? ` · 任务 #${jobId}` : ''}`);
                     closeHdhiveDetail();
                 } else {
                     showToast('error', '转存失败', data.message || data.detail || '未知错误');

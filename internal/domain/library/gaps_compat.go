@@ -1496,7 +1496,7 @@ func (s *Service) handleGapDownloadHDHive(w http.ResponseWriter, r *http.Request
 		s.handleGapDownloadHHKan(w, r, slug, body.Magnet, magnetID, body.Idx, body.J, target, mediaType, displayTitle, searchKeyword, body.DryRun, body.TMDBID, body.Season, allowMarkPending)
 		return
 	}
-	if s.manualHDHiveTransfer != nil {
+	if s.manualHDHiveTransferV2 != nil || s.manualHDHiveTransfer != nil {
 		resourceKey := "hdhive:" + slug
 		if !body.DryRun && !s.dryRun && slug != "" {
 			s.aiyingTransferMu.Lock()
@@ -1515,7 +1515,21 @@ func (s *Service) handleGapDownloadHDHive(w http.ResponseWriter, r *http.Request
 			defer s.aiyingTransferMu.Unlock()
 		}
 		target := firstNonEmptyString(body.TargetCID, body.FolderCID, body.FolderID)
-		res, err := s.manualHDHiveTransfer(r.Context(), slug, displayTitle, target, mediaType, body.DryRun)
+		var res map[string]any
+		var err error
+		if s.manualHDHiveTransferV2 != nil {
+			res, err = s.manualHDHiveTransferV2(r.Context(), ManualHDHiveTransferRequest{
+				Slug:      slug,
+				Title:     displayTitle,
+				TargetCID: target,
+				MediaType: mediaType,
+				PanType:   hintPanType,
+				TMDBID:    body.TMDBID,
+				DryRun:    body.DryRun,
+			})
+		} else {
+			res, err = s.manualHDHiveTransfer(r.Context(), slug, displayTitle, target, mediaType, body.DryRun)
+		}
 		if err != nil {
 			if !body.DryRun && !s.dryRun {
 				panType := normalizeTransferPanType(hintPanType, "影巢", body.ShareURL, err.Error())

@@ -250,6 +250,7 @@ func (r *HDHiveSearchRequest) UnmarshalJSON(data []byte) error {
 		Query     string          `json:"query"`
 		Keyword   string          `json:"keyword"`
 		MediaType string          `json:"media_type"`
+		Type      string          `json:"type"`
 		TMDBID    json.RawMessage `json:"tmdb_id"`
 		Page      int             `json:"page"`
 	}
@@ -261,6 +262,9 @@ func (r *HDHiveSearchRequest) UnmarshalJSON(data []byte) error {
 		r.Query = strings.TrimSpace(raw.Keyword)
 	}
 	r.MediaType = strings.TrimSpace(raw.MediaType)
+	if r.MediaType == "" {
+		r.MediaType = strings.TrimSpace(raw.Type)
+	}
 	r.Page = raw.Page
 	r.TMDBID = decodeJSONID(raw.TMDBID)
 	return nil

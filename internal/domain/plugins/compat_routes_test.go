@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -274,4 +275,251 @@ func assertStatusSuccess(t *testing.T, label string, rec *httptest.ResponseRecor
 	if env["status"] != "success" {
 		t.Fatalf("[%s] expected status=success, got %v (%s)", label, env["status"], rec.Body.String())
 	}
+}
+
+type stubDirectUnlockHDHive struct {
+	fakeHDHive
+	unlockOut *HDHiveUnlockOutcome
+}
+
+func (c *stubDirectUnlockHDHive) Unlock(_ context.Context, _ HDHiveUnlockRequest) (*HDHiveUnlockOutcome, error) {
+	c.unlockCalls.Add(1)
+	return c.unlockOut, nil
+}
+
+type failingQuarkTransferClient struct {
+	fakeQuark
+	transferErr error
+}
+
+func (f *failingQuarkTransferClient) TransferItem(_ context.Context, _ string, _ QuarkJobItem, _ string) (*Cloud115TransferResult, error) {
+	return nil, f.transferErr
+}
+
+func TestCompatRoutes_HDHiveTransferGuardsAndFallback(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("fbz_fulfill_fail_unsupported_pan_123_skips_unlock", func(t *testing.T) {
+		mgr := openTestDB(t)
+		drive := &stubOffline115Drive{}
+		fbzClient := &stubFBZFulfillFallbackHDHive{}
+		fbzClient.fulfillErr = errors.New("FBZ 未找到可用于 123 的就绪存储账号")
+		fbzClient.unlockOut = &HDHiveUnlockOutcome{
+			Success:  true,
+			ShareURL: "https://www.123pan.com/s/abc123",
+		}
+		svc := NewService(
+			WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+			WithHDHiveClient(fbzClient),
+			WithCloud115Client(drive),
+			WithSecretKey([]byte("unit-test-secret-key-32-bytes-ok!")),
+			WithDryRun(false),
+		)
+		if err := svc.EnsureSchema(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.EnablePlugin(ctx, "hdhive"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.SavePluginConfig(ctx, "hdhive", map[string]any{"account_source": "fbz", "dry_run": false}, "test"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.SavePluginConfig(ctx, "cloud115", map[string]any{"dry_run": false, "target_cid": "cid-root"}, "test"); err != nil {
+			t.Fatal(err)
+		}
+
+		r := svc.Routes()
+		rec := doJSONReq(t, r, http.MethodPost, "/api/plugins/hdhive/transfer", map[string]any{
+			"slug":      "slug-fbz-123",
+			"title":     "Movie 123",
+			"pan_type":  "123",
+			"folder_id": "cid-root",
+		})
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected HTTP 400 for pan_type=123, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "暂不支持自动转存") {
+			t.Fatalf("expected 暂不支持自动转存 error message, got: %s", rec.Body.String())
+		}
+		if fbzClient.unlocks != 0 {
+			t.Fatalf("expected 0 Unlock calls for unsupported pan_type=123, got %d", fbzClient.unlocks)
+		}
+	})
+
+	t.Run("fbz_fallback_executes_live_115_share_and_offline_when_cloud115_dry_run_true", func(t *testing.T) {
+		mgr := openTestDB(t)
+		drive := &stubOffline115Drive{}
+		fbzClient := &stubFBZFulfillFallbackHDHive{}
+		fbzClient.fulfillErr = errors.New("FBZ 未找到可用于 115 的就绪存储账号")
+		svc := NewService(
+			WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+			WithHDHiveClient(fbzClient),
+			WithCloud115Client(drive),
+			WithSecretKey([]byte("unit-test-secret-key-32-bytes-ok!")),
+			WithDryRun(false),
+		)
+		if err := svc.EnsureSchema(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.EnablePlugin(ctx, "hdhive"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.SavePluginConfig(ctx, "hdhive", map[string]any{"account_source": "fbz", "dry_run": false}, "test"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.SavePluginConfig(ctx, "cloud115", map[string]any{
+			"dry_run":         true,
+			"offline_dry_run": true,
+			"target_cid":      "cid-root",
+		}, "test"); err != nil {
+			t.Fatal(err)
+		}
+
+		r := svc.Routes()
+
+		// 115 share fallback executes live transfer (dry_run=false) despite cloud115.dry_run=true.
+		fbzClient.unlockOut = &HDHiveUnlockOutcome{
+			Success:    true,
+			ShareURL:   "https://115cdn.com/s/swlive115",
+			AccessCode: "xy99",
+		}
+		recShare := doJSONReq(t, r, http.MethodPost, "/api/plugins/hdhive/transfer", map[string]any{
+			"slug":      "slug-live-share",
+			"title":     "Live Share",
+			"folder_id": "cid-root",
+			"pan_type":  "115",
+		})
+		assertStatusSuccess(t, "fbz fallback live 115 share", recShare)
+		var shareBody struct {
+			DryRun   bool           `json:"dry_run"`
+			Transfer map[string]any `json:"transfer"`
+		}
+		if err := json.Unmarshal(recShare.Body.Bytes(), &shareBody); err != nil {
+			t.Fatal(err)
+		}
+		if shareBody.DryRun || shareBody.Transfer["dry_run"] == true || drive.shareCalls != 1 {
+			t.Fatalf("expected live 115 share transfer, got dryRun=%v transfer=%+v shareCalls=%d", shareBody.DryRun, shareBody.Transfer, drive.shareCalls)
+		}
+
+		// 115 offline fallback executes live offline task (dry_run=false) despite cloud115.offline_dry_run=true.
+		const mag = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+		fbzClient.unlockOut = &HDHiveUnlockOutcome{
+			Success:  true,
+			ShareURL: mag,
+		}
+		recOffline := doJSONReq(t, r, http.MethodPost, "/api/plugins/hdhive/transfer", map[string]any{
+			"slug":      "slug-live-offline",
+			"title":     "Live Offline",
+			"folder_id": "cid-root",
+			"pan_type":  "magnet",
+		})
+		assertStatusSuccess(t, "fbz fallback live 115 offline", recOffline)
+		var offlineBody struct {
+			DryRun   bool           `json:"dry_run"`
+			Transfer map[string]any `json:"transfer"`
+		}
+		if err := json.Unmarshal(recOffline.Body.Bytes(), &offlineBody); err != nil {
+			t.Fatal(err)
+		}
+		if offlineBody.DryRun || offlineBody.Transfer["dry_run"] == true || drive.offlineCalls != 1 {
+			t.Fatalf("expected live 115 offline transfer, got dryRun=%v transfer=%+v offlineCalls=%d", offlineBody.DryRun, offlineBody.Transfer, drive.offlineCalls)
+		}
+	})
+
+	t.Run("require_transfer_unknown_pan_returns_400_on_123pan_url", func(t *testing.T) {
+		mgr := openTestDB(t)
+		drive := &stubOffline115Drive{}
+		hive := &stubDirectUnlockHDHive{
+			unlockOut: &HDHiveUnlockOutcome{
+				Success:  true,
+				ShareURL: "https://www.123pan.com/s/abc123",
+			},
+		}
+		svc := NewService(
+			WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+			WithHDHiveClient(hive),
+			WithCloud115Client(drive),
+			WithSecretKey([]byte("unit-test-secret-key-32-bytes-ok!")),
+			WithDryRun(false),
+		)
+		if err := svc.EnsureSchema(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.EnablePlugin(ctx, "hdhive"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.SavePluginConfig(ctx, "hdhive", map[string]any{"dry_run": false}, "test"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.SavePluginConfig(ctx, "cloud115", map[string]any{"dry_run": false, "target_cid": "cid-root"}, "test"); err != nil {
+			t.Fatal(err)
+		}
+
+		r := svc.Routes()
+		rec := doJSONReq(t, r, http.MethodPost, "/api/plugins/hdhive/transfer", map[string]any{
+			"slug":             "slug-req-123",
+			"title":            "Req 123",
+			"pan_type":         "",
+			"require_transfer": true,
+		})
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected HTTP 400 for unsupported 123pan URL with require_transfer=true, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "暂不支持自动转存") {
+			t.Fatalf("expected 暂不支持自动转存 error message, got: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("quark_failed_job_returns_error_not_200", func(t *testing.T) {
+		mgr := openTestDB(t)
+		drive := &stubOffline115Drive{}
+		qk := &failingQuarkTransferClient{
+			transferErr: errors.New("quark cookie expired"),
+		}
+		hive := &stubDirectUnlockHDHive{
+			unlockOut: &HDHiveUnlockOutcome{
+				Success:    true,
+				ShareURL:   "https://pan.quark.cn/s/qkfailed01",
+				AccessCode: "q123",
+			},
+		}
+		svc := NewService(
+			WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+			WithHDHiveClient(hive),
+			WithCloud115Client(drive),
+			WithQuarkClient(qk),
+			WithSecretKey([]byte("unit-test-secret-key-32-bytes-ok!")),
+			WithDryRun(false),
+		)
+		if err := svc.EnsureSchema(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.EnablePlugin(ctx, "hdhive"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.EnablePlugin(ctx, "quark115"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.SavePluginConfig(ctx, "hdhive", map[string]any{"dry_run": false}, "test"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.SavePluginConfig(ctx, "cloud115", map[string]any{"dry_run": false, "target_cid": "cid-root"}, "test"); err != nil {
+			t.Fatal(err)
+		}
+
+		r := svc.Routes()
+		rec := doJSONReq(t, r, http.MethodPost, "/api/plugins/hdhive/transfer", map[string]any{
+			"slug":             "slug-quark-fail",
+			"title":            "Quark Fail",
+			"pan_type":         "quark",
+			"folder_id":        "cid-root",
+			"require_transfer": true,
+		})
+		if rec.Code == http.StatusOK {
+			t.Fatalf("expected non-200 error when quark job fails, got HTTP 200: %s", rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "quark cookie expired") {
+			t.Fatalf("expected quark error detail in response, got %d: %s", rec.Code, rec.Body.String())
+		}
+	})
 }

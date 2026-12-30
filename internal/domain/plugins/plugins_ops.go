@@ -249,16 +249,27 @@ func (s *Service) UnlockHDHive(ctx context.Context, req HDHiveUnlockRequest) (HD
 
 // unlockHDHive exposes the unredacted link only to the immediate server-side transfer.
 func (s *Service) unlockHDHive(ctx context.Context, req HDHiveUnlockRequest) (HDHiveUnlockRecord, string, error) {
+	rec, out, err := s.unlockHDHiveDetail(ctx, req)
+	if err != nil || out == nil {
+		return rec, "", err
+	}
+	return rec, out.ShareURL, nil
+}
+
+// unlockHDHiveDetail unlocks an HDHive resource and returns both the persisted
+// redacted record and the full unredacted outcome (URL + accessCode + alreadyOwned)
+// for immediate server-side transfer dispatch.
+func (s *Service) unlockHDHiveDetail(ctx context.Context, req HDHiveUnlockRequest) (HDHiveUnlockRecord, *HDHiveUnlockOutcome, error) {
 	def, err := s.GetPlugin(ctx, "hdhive")
 	if err != nil {
-		return HDHiveUnlockRecord{}, "", err
+		return HDHiveUnlockRecord{}, nil, err
 	}
 	if !def.Enabled {
-		return HDHiveUnlockRecord{}, "", ErrPluginDisabled
+		return HDHiveUnlockRecord{}, nil, ErrPluginDisabled
 	}
 	req.Slug = strings.TrimSpace(req.Slug)
 	if req.Slug == "" {
-		return HDHiveUnlockRecord{}, "", fmt.Errorf("%w: slug is required", ErrInvalidArgument)
+		return HDHiveUnlockRecord{}, nil, fmt.Errorf("%w: slug is required", ErrInvalidArgument)
 	}
 	dryRun := s.dryRun
 	if req.DryRun != nil {
@@ -276,21 +287,25 @@ func (s *Service) unlockHDHive(ctx context.Context, req HDHiveUnlockRequest) (HD
 			Detail:     map[string]any{"message": "dry_run active: points not spent"},
 		}
 		saved, err := s.store.addHDHiveUnlock(ctx, rec)
-		return saved, "", err
+		return saved, nil, err
 	}
 	client := s.activeHDHiveClient(ctx)
 	if client == nil || !client.Configured() {
-		return HDHiveUnlockRecord{}, "", ErrDependencyNotConfigured
+		return HDHiveUnlockRecord{}, nil, ErrDependencyNotConfigured
 	}
 	out, err := client.Unlock(ctx, req)
 	if err != nil {
 		if resources.IsInsufficientPointsError(err) && !errors.Is(err, resources.ErrHDHiveInsufficientPoints) {
-			return HDHiveUnlockRecord{}, "", fmt.Errorf("%w: %s", resources.ErrHDHiveInsufficientPoints, err.Error())
+			return HDHiveUnlockRecord{}, nil, fmt.Errorf("%w: %s", resources.ErrHDHiveInsufficientPoints, err.Error())
 		}
-		return HDHiveUnlockRecord{}, "", err
+		return HDHiveUnlockRecord{}, nil, err
 	}
 	if out == nil || !out.Success {
-		return HDHiveUnlockRecord{}, "", errors.New("upstream HDHive did not confirm unlock")
+		return HDHiveUnlockRecord{}, nil, errors.New("upstream HDHive did not confirm unlock")
+	}
+	detail := map[string]any{"message": logx.RedactInlineSecrets(out.Message)}
+	if out.AlreadyOwned {
+		detail["already_owned"] = true
 	}
 	rec := HDHiveUnlockRecord{
 		Slug:       req.Slug,
@@ -300,10 +315,10 @@ func (s *Service) unlockHDHive(ctx context.Context, req HDHiveUnlockRequest) (HD
 		PointsCost: out.PointsCost,
 		Status:     "unlocked",
 		DryRun:     false,
-		Detail:     map[string]any{"message": logx.RedactInlineSecrets(out.Message)},
+		Detail:     detail,
 	}
 	saved, err := s.store.addHDHiveUnlock(ctx, rec)
-	return saved, out.ShareURL, err
+	return saved, out, err
 }
 
 // ListHDHiveUnlockHistory returns persisted HDHive unlock records with inline secrets scrubbed.

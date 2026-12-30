@@ -590,3 +590,164 @@ func TestFBZHDHiveAdapterPointsUnknownAndEffectiveZero(t *testing.T) {
 		t.Fatalf("expected cached expectedPoints=0, got %+v", lastFulfill)
 	}
 }
+
+func TestFBZHDHiveAdapterRealV102SearchAndUnlock(t *testing.T) {
+	var unlockMode string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/resource-sources/community.source.hdhive/search":
+			// Real community.source.hdhive v1.0.2 shape: string tmdbId + nullable fields + sharer + panLabel + tags.
+			_, _ = io.WriteString(w, `{
+				"ok": true,
+				"data": {
+					"mediaType": "movie",
+					"tmdbId": "550",
+					"total": 2,
+					"panCounts": {"115": 1, "123": 1},
+					"items": [
+						{
+							"slug": "real-115-slug",
+							"title": "搏击俱乐部 4K Remux",
+							"panType": "115",
+							"panLabel": "115网盘",
+							"panTone": "emerald",
+							"panHint": "支持转存",
+							"supportedByFbz": true,
+							"supportedDeliveryModes": ["transfer_full"],
+							"canPreviewFiles": true,
+							"shareSize": "58.2 GB",
+							"unlockPoints": 3,
+							"effectivePoints": 3,
+							"isUnlocked": false,
+							"isOfficial": true,
+							"validateStatus": "valid",
+							"statusBadge": {"label": "有效", "tone": "emerald"},
+							"validateMessage": null,
+							"lastValidatedAt": null,
+							"unlockedUsersCount": 42,
+							"remark": "国英双语中字",
+							"mediaUrl": "https://re0.me/resource/115/real-115-slug",
+							"sharer": {"username": "cinema_master", "nickname": "影迷"},
+							"createdAt": "2026-12-20T00:00:00Z",
+							"updatedAt": null,
+							"tags": [
+								{"category": "resolution", "label": "2160p", "tone": "blue"},
+								{"category": "source", "label": "REMUX", "tone": "violet"},
+								{"category": "codec", "label": "HEVC", "tone": "slate"}
+							],
+							"score": 399
+						},
+						{
+							"slug": "real-nullable-slug",
+							"title": "搏击俱乐部 1080p",
+							"panType": "123",
+							"panLabel": "123云盘",
+							"panTone": "indigo",
+							"panHint": "暂不支持直转",
+							"supportedByFbz": false,
+							"supportedDeliveryModes": [],
+							"canPreviewFiles": false,
+							"shareSize": null,
+							"unlockPoints": 0,
+							"effectivePoints": 0,
+							"isUnlocked": false,
+							"isOfficial": false,
+							"validateStatus": "pending",
+							"statusBadge": {"label": "待校验", "tone": "muted"},
+							"validateMessage": null,
+							"lastValidatedAt": null,
+							"unlockedUsersCount": 0,
+							"remark": null,
+							"mediaUrl": null,
+							"sharer": null,
+							"createdAt": null,
+							"updatedAt": null,
+							"tags": [],
+							"score": 120
+						}
+					]
+				}
+			}`)
+		case "/api/resource-sources/community.source.hdhive/unlock":
+			switch unlockMode {
+			case "115_with_code":
+				_, _ = io.WriteString(w, `{"ok":true,"data":{"url":"https://115cdn.com/s/sw987654","accessCode":"xy99","fullUrl":"","alreadyOwned":false}}`)
+			case "115_unwrapped_owned":
+				_, _ = io.WriteString(w, `{"url":"https://115cdn.com/s/sw111222","accessCode":"ab12","fullUrl":"https://115cdn.com/s/sw111222?password=ab12","alreadyOwned":true}`)
+			case "magnet":
+				_, _ = io.WriteString(w, `{"ok":true,"data":{"url":"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567","accessCode":"","fullUrl":"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567","alreadyOwned":false}}`)
+			case "402":
+				w.WriteHeader(http.StatusPaymentRequired)
+				_, _ = io.WriteString(w, `{"ok":false,"code":"INSUFFICIENT_POINTS","message":"积分不足"}`)
+			default:
+				http.NotFound(w, r)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	adapter := NewFBZHDHiveAdapter(emby.NewClient(srv.URL, "fbz-key", 0), nil)
+	ctx := context.Background()
+
+	items, err := adapter.Search(ctx, plugins.HDHiveSearchRequest{TMDBID: "550", MediaType: "movie"})
+	if err != nil {
+		t.Fatalf("Search with string tmdbId failed: %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("expected 2 items, got %d", len(items))
+	}
+	first := items[0]
+	if first.Slug != "real-115-slug" || first.Size != "58.2 GB" || first.PointsCost != 3 ||
+		first.Raw["pan_type"] != "115" || first.Raw["pan_label"] != "115网盘" || first.Raw["unlocked_users_count"] != 42 {
+		t.Fatalf("unexpected mapped v1.0.2 item 0: %+v", first)
+	}
+	if user, ok := first.Raw["user"].(map[string]any); !ok || user["username"] != "cinema_master" {
+		t.Fatalf("expected sharer mapped to user: %+v", first.Raw["user"])
+	}
+	if _, hasScore := first.Raw["score"]; hasScore || first.Raw["fbz_score"] != float64(399) {
+		t.Fatalf("score must be moved to fbz_score: %+v", first.Raw)
+	}
+	second := items[1]
+	if second.Slug != "real-nullable-slug" || second.Size != "" || second.Raw["pan_type"] != "123" ||
+		second.Raw["pan_label"] != "123云盘" || second.Raw["validate_status"] != "" || second.Raw["fbz_validate_status"] != "pending" {
+		t.Fatalf("unexpected mapped nullable v1.0.2 item 1: %+v", second)
+	}
+
+	// Unlock 115 share link appends accessCode when fullUrl is empty.
+	unlockMode = "115_with_code"
+	out1, err := adapter.Unlock(ctx, plugins.HDHiveUnlockRequest{Slug: "real-115-slug"})
+	if err != nil {
+		t.Fatalf("Unlock 115_with_code: %v", err)
+	}
+	if !out1.Success || out1.ShareURL != "https://115cdn.com/s/sw987654?password=xy99" || out1.AccessCode != "xy99" || out1.AlreadyOwned {
+		t.Fatalf("unexpected unlock 115 outcome: %+v", out1)
+	}
+
+	// Unlock unwrapped alreadyOwned 115 share link.
+	unlockMode = "115_unwrapped_owned"
+	out2, err := adapter.Unlock(ctx, plugins.HDHiveUnlockRequest{Slug: "real-115-slug"})
+	if err != nil {
+		t.Fatalf("Unlock 115_unwrapped_owned: %v", err)
+	}
+	if !out2.Success || out2.ShareURL != "https://115cdn.com/s/sw111222?password=ab12" || !out2.AlreadyOwned {
+		t.Fatalf("unexpected unwrapped unlock outcome: %+v", out2)
+	}
+
+	// Unlock magnet link stays intact without rejecting non-http scheme.
+	unlockMode = "magnet"
+	out3, err := adapter.Unlock(ctx, plugins.HDHiveUnlockRequest{Slug: "magnet-slug"})
+	if err != nil {
+		t.Fatalf("Unlock magnet: %v", err)
+	}
+	if !out3.Success || !strings.HasPrefix(out3.ShareURL, "magnet:?xt=urn:btih:") {
+		t.Fatalf("unexpected magnet unlock outcome: %+v", out3)
+	}
+
+	// Unlock HTTP 402 wraps ErrHDHiveInsufficientPoints.
+	unlockMode = "402"
+	if _, err := adapter.Unlock(ctx, plugins.HDHiveUnlockRequest{Slug: "paid-slug"}); !errors.Is(err, resources.ErrHDHiveInsufficientPoints) {
+		t.Fatalf("expected ErrHDHiveInsufficientPoints, got %v", err)
+	}
+}

@@ -172,10 +172,12 @@ type HDHiveCheckinOutcome struct {
 
 // HDHiveUnlockOutcome reports a live HDHive resource unlock response.
 type HDHiveUnlockOutcome struct {
-	Success    bool   `json:"success"`
-	ShareURL   string `json:"share_url,omitempty"`
-	PointsCost int    `json:"points_cost"`
-	Message    string `json:"message"`
+	Success      bool   `json:"success"`
+	ShareURL     string `json:"share_url,omitempty"`
+	AccessCode   string `json:"access_code,omitempty"`
+	AlreadyOwned bool   `json:"already_owned,omitempty"`
+	PointsCost   int    `json:"points_cost"`
+	Message      string `json:"message"`
 }
 
 // HDHiveClient decouples hdhive plugin from upstream HDHive API calls.
