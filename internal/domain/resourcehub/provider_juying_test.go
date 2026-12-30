@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -969,6 +970,181 @@ func TestJuyingReviewFixesP2NoJarFallbackErrorAndExplicitZero(t *testing.T) {
 		})
 		if cont2 != 4 || total2 != 12 || pts2 != 88 {
 			t.Fatalf("expected fallback aliases when primary missing/null/empty, got cont=%d total=%d pts=%d", cont2, total2, pts2)
+		}
+	})
+}
+
+type juyingRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f juyingRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestJuyingRound2ReviewFixesP1AAndP1B(t *testing.T) {
+	ctx := context.Background()
+
+	// P1-A: Strict same-origin + non-nil resp.Request check for x-refreshed-token persistence
+	t.Run("P1_A_StrictSameOriginAndNilRequestGuard", func(t *testing.T) {
+		var persisted []string
+		onRefresh := func(_ string, tok string) {
+			persisted = append(persisted, tok)
+		}
+
+		// 1. Same host, different port -> MUST reject persistence
+		diffPortSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("x-refreshed-token", "diff-port-token")
+			_, _ = w.Write([]byte(`{"checked_today":true}`))
+		}))
+		defer diffPortSrv.Close()
+
+		originSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, diffPortSrv.URL+"/api/app/checkin/stats/", http.StatusFound)
+		}))
+		defer originSrv.Close()
+
+		pPort := newJuyingProvider(providerRuntime{allowPrivate: true, onTokenRefreshed: onRefresh})
+		if _, err := pPort.Ping(ctx, ProviderConfig{BaseURL: originSrv.URL + "/", AppToken: "tok-init"}); err != nil {
+			t.Fatalf("diff-port ping failed: %v", err)
+		}
+		if len(persisted) != 0 {
+			t.Fatalf("expected diff-port x-refreshed-token NOT persisted, got %v", persisted)
+		}
+
+		// 2. HTTPS -> HTTP protocol downgrade -> MUST reject persistence
+		downgradeClient := &http.Client{
+			Transport: juyingRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Scheme == "https" {
+					hdr := make(http.Header)
+					hdr.Set("Location", "http://jying.example/api/app/checkin/stats/")
+					return &http.Response{
+						StatusCode: http.StatusFound,
+						Header:     hdr,
+						Body:       io.NopCloser(strings.NewReader("")),
+						Request:    r,
+					}, nil
+				}
+				hdr := make(http.Header)
+				hdr.Set("Content-Type", "application/json")
+				hdr.Set("x-refreshed-token", "downgraded-http-token")
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     hdr,
+					Body:       io.NopCloser(strings.NewReader(`{"checked_today":true}`)),
+					Request:    r,
+				}, nil
+			}),
+		}
+		pDowngrade := newJuyingProvider(providerRuntime{
+			allowPrivate:     true,
+			baseHTTPClient:   downgradeClient,
+			onTokenRefreshed: onRefresh,
+		})
+		if _, err := pDowngrade.Ping(ctx, ProviderConfig{BaseURL: "https://jying.example/", AppToken: "tok-https"}); err != nil {
+			t.Fatalf("downgrade ping failed: %v", err)
+		}
+		if len(persisted) != 0 {
+			t.Fatalf("expected HTTPS->HTTP downgraded x-refreshed-token NOT persisted, got %v", persisted)
+		}
+
+		// 3. resp.Request == nil (and resp.Request.URL == nil) -> MUST fail closed
+		baseHTTPS, _ := url.Parse("https://jying.example/")
+		hdr := make(http.Header)
+		hdr.Set("x-refreshed-token", "nil-req-token")
+		if shouldPersistJuyingRefreshedToken(juyingAuthApp, baseHTTPS, &http.Response{StatusCode: http.StatusOK, Header: hdr, Request: nil}) {
+			t.Fatal("expected resp.Request == nil to fail closed and reject persistence")
+		}
+		if shouldPersistJuyingRefreshedToken(juyingAuthApp, baseHTTPS, &http.Response{StatusCode: http.StatusOK, Header: hdr, Request: &http.Request{URL: nil}}) {
+			t.Fatal("expected resp.Request.URL == nil to fail closed and reject persistence")
+		}
+		sameReqURL, _ := url.Parse("https://jying.example/api/app/checkin/stats/")
+		if !shouldPersistJuyingRefreshedToken(juyingAuthApp, baseHTTPS, &http.Response{StatusCode: http.StatusOK, Header: hdr, Request: &http.Request{URL: sameReqURL}}) {
+			t.Fatal("expected exact same-origin 2xx App API response to permit persistence")
+		}
+	})
+
+	// P1-B: doJSON unified text-field sanitization + full origTok/rotatedTok/csrf redaction
+	t.Run("P1_B_PersonalKeyIgnoredRefreshedTokenAndAppOrigTokFullRedaction", func(t *testing.T) {
+		const (
+			secIgnoredRefreshed = "secret-ignored-refreshed-2001"
+			secOrigTok          = "secret-orig-login-tok-2002"
+			secRotatedTok       = "secret-rotated-stats-tok-2003"
+			secCSRF             = "secret-csrf-tok-2004"
+		)
+
+		var appDoFail bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/key/v1/checkin/stats/":
+				_, _ = w.Write([]byte(`{"checked_today":false}`))
+			case "/api/key/v1/checkin/do/":
+				w.Header().Set("x-refreshed-token", secIgnoredRefreshed)
+				_, _ = fmt.Fprintf(w, `{"message":"signed ok echoed=%s","data":{"detail":"nested=%s"}}`, secIgnoredRefreshed, secIgnoredRefreshed)
+			case "/api/app/login/":
+				_, _ = fmt.Fprintf(w, `{"token":"%s"}`, secOrigTok)
+			case "/api/app/checkin/stats/":
+				w.Header().Set("x-refreshed-token", secRotatedTok)
+				_, _ = w.Write([]byte(`{"checked_today":false}`))
+			case "/api/csrf/":
+				_, _ = fmt.Fprintf(w, `{"csrftoken":"%s"}`, secCSRF)
+			case "/api/app/checkin/do/":
+				if appDoFail {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = fmt.Fprintf(w, `{"detail":"failed orig=%s rot=%s csrf=%s"}`, secOrigTok, secRotatedTok, secCSRF)
+					return
+				}
+				_, _ = fmt.Fprintf(w, `{"message":"ok orig=%s rot=%s csrf=%s"}`, secOrigTok, secRotatedTok, secCSRF)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		p := newJuyingProvider(providerRuntime{allowPrivate: true})
+
+		// 1. Personal key checkin 200 echoes ignored x-refreshed-token in message -> MUST be redacted
+		pkChk, err := p.Checkin(ctx, ProviderConfig{
+			BaseURL: srv.URL + "/",
+			APIKey:  "pk-sanitize",
+		})
+		if err != nil || !pkChk.OK {
+			t.Fatalf("personal key checkin failed: res=%+v err=%v", pkChk, err)
+		}
+		if strings.Contains(pkChk.Message, secIgnoredRefreshed) {
+			t.Fatalf("ignored x-refreshed-token leaked in personal key checkin message: %q", pkChk.Message)
+		}
+
+		// 2. App login -> origTok -> stats rotates to rotatedTok -> POST checkin/do/ fails echoing origTok/rotatedTok/csrf -> ALL redacted
+		appDoFail = true
+		failChk, err := p.Checkin(ctx, ProviderConfig{
+			BaseURL:  srv.URL + "/",
+			Username: "alice",
+			Password: "pw-app-secret",
+		})
+		if err == nil || failChk == nil || failChk.OK {
+			t.Fatalf("expected app checkin failure, got res=%+v err=%v", failChk, err)
+		}
+		for _, secret := range []string{secOrigTok, secRotatedTok, secCSRF} {
+			if strings.Contains(err.Error(), secret) || strings.Contains(failChk.Message, secret) {
+				t.Fatalf("secret %q leaked in failed app checkin: err=%q msg=%q", secret, err.Error(), failChk.Message)
+			}
+		}
+
+		// 3. App checkin succeeds echoing origTok/rotatedTok/csrf -> ALL redacted
+		appDoFail = false
+		okChk, err := p.Checkin(ctx, ProviderConfig{
+			BaseURL:  srv.URL + "/",
+			Username: "alice",
+			Password: "pw-app-secret",
+		})
+		if err != nil || !okChk.OK {
+			t.Fatalf("expected app checkin success, got res=%+v err=%v", okChk, err)
+		}
+		for _, secret := range []string{secOrigTok, secRotatedTok, secCSRF} {
+			if strings.Contains(okChk.Message, secret) {
+				t.Fatalf("secret %q leaked in successful app checkin message: %q", secret, okChk.Message)
+			}
 		}
 	})
 }

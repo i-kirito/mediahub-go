@@ -93,6 +93,34 @@ func juyingSecrets(cfg ProviderConfig, extra ...string) []string {
 	return out
 }
 
+func shouldPersistJuyingRefreshedToken(authMode juyingAuthMode, base *url.URL, resp *http.Response) bool {
+	if authMode != juyingAuthApp || resp == nil {
+		return false
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return false
+	}
+	return resp.Request != nil && resp.Request.URL != nil && sameOriginURL(base, resp.Request.URL)
+}
+
+func sanitizeJuyingJSONTextFields(out map[string]any, secrets ...string) {
+	if out == nil {
+		return
+	}
+	sanitizeObj := func(obj map[string]any) {
+		if obj == nil {
+			return
+		}
+		for _, key := range []string{"message", "detail", "error"} {
+			if s, ok := obj[key].(string); ok && s != "" {
+				obj[key] = redactSecretsText(s, secrets...)
+			}
+		}
+	}
+	sanitizeObj(out)
+	sanitizeObj(nestedMap(out, "data"))
+}
+
 func (p *juyingProvider) doJSON(
 	ctx context.Context,
 	client *http.Client,
@@ -183,12 +211,10 @@ func (p *juyingProvider) doJSON(
 		return nil, appToken, redactError(err, preSecrets...)
 	}
 
-	// Token rotation via x-refreshed-token: ONLY for App API, 2xx responses, and same-site final host.
+	// Token rotation via x-refreshed-token: ONLY for App API, 2xx responses, and strict same-origin final request.
 	nextToken := appToken
 	rawRefreshed := strings.TrimSpace(resp.Header.Get("x-refreshed-token"))
-	is2xx := resp.StatusCode >= 200 && resp.StatusCode < 300
-	sameHostResp := resp.Request == nil || resp.Request.URL == nil || sameSiteHost(base, resp.Request.URL)
-	if authMode == juyingAuthApp && is2xx && sameHostResp && rawRefreshed != "" && rawRefreshed != appToken {
+	if shouldPersistJuyingRefreshedToken(authMode, base, resp) && rawRefreshed != "" && rawRefreshed != appToken {
 		nextToken = rawRefreshed
 		if p.rt.onTokenRefreshed != nil {
 			p.rt.onTokenRefreshed(p.Key(), rawRefreshed)
@@ -197,14 +223,14 @@ func (p *juyingProvider) doJSON(
 	allSecrets := juyingSecrets(cfg, appToken, nextToken, rawRefreshed, csrfToken)
 
 	if isMutating && resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		return nil, nextToken, fmt.Errorf("聚影写请求收到重定向 HTTP %d，已拒绝跟随重定向以防重发或凭据泄露", resp.StatusCode)
+		return nil, nextToken, redactError(fmt.Errorf("聚影写请求收到重定向 HTTP %d，已拒绝跟随重定向以防重发或凭据泄露", resp.StatusCode), allSecrets...)
 	}
 
 	if resp.StatusCode >= 500 {
 		if isMutating {
-			return nil, nextToken, fmt.Errorf("%w: 聚影写请求返回 HTTP %d，结果未知且严禁自动重试", ErrOutcomeUncertain, resp.StatusCode)
+			return nil, nextToken, redactError(fmt.Errorf("%w: 聚影写请求返回 HTTP %d，结果未知且严禁自动重试", ErrOutcomeUncertain, resp.StatusCode), allSecrets...)
 		}
-		return nil, nextToken, fmt.Errorf("聚影接口返回 HTTP %d", resp.StatusCode)
+		return nil, nextToken, redactError(fmt.Errorf("聚影接口返回 HTTP %d", resp.StatusCode), allSecrets...)
 	}
 	if err := rejectUnexpectedHTML(resp.StatusCode, resp.Header, string(raw)); err != nil {
 		return nil, nextToken, redactError(err, allSecrets...)
@@ -215,15 +241,16 @@ func (p *juyingProvider) doJSON(
 			return nil, nextToken, redactError(fmt.Errorf("聚影 JSON 响应解析失败: %w", err), allSecrets...)
 		}
 	}
+	sanitizeJuyingJSONTextFields(out, allSecrets...)
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		msg := firstNonEmpty(stringifyAny(out["detail"]), stringifyAny(out["message"]), fmt.Sprintf("HTTP %d", resp.StatusCode))
 		msg = redactSecretsText(msg, allSecrets...)
-		return out, nextToken, fmt.Errorf("%w: 聚影鉴权失败 (%s)", ErrAuthRequired, msg)
+		return out, nextToken, redactError(fmt.Errorf("%w: 聚影鉴权失败 (%s)", ErrAuthRequired, msg), allSecrets...)
 	}
 	if resp.StatusCode >= 400 {
 		msg := firstNonEmpty(stringifyAny(out["detail"]), stringifyAny(out["message"]), stringifyAny(out["error"]), fmt.Sprintf("HTTP %d", resp.StatusCode))
 		msg = redactSecretsText(msg, allSecrets...)
-		return out, nextToken, fmt.Errorf("聚影请求失败 (%d): %s", resp.StatusCode, msg)
+		return out, nextToken, redactError(fmt.Errorf("聚影请求失败 (%d): %s", resp.StatusCode, msg), allSecrets...)
 	}
 	return out, nextToken, nil
 }
@@ -460,18 +487,21 @@ func (p *juyingProvider) checkinWithAppAuth(ctx context.Context, base *url.URL, 
 	}
 	origTok, err := p.ensureAppToken(ctx, client, base, cfg)
 	if err != nil {
+		err = redactError(err, juyingSecrets(cfg, origTok)...)
 		return &CheckinResult{Provider: p.Key(), OK: false, Status: statusFromErr(err), Message: err.Error()}, err
 	}
 
 	// 1. Check stats first
 	stats, tok, statsErr := p.doJSON(ctx, client, base, cfg, http.MethodGet, "api/app/checkin/stats/", nil, juyingAuthApp, true, origTok, "")
+	statsSecrets := juyingSecrets(cfg, origTok, tok)
 	if statsErr != nil {
 		if errors.Is(statsErr, ErrAuthRequired) || errors.Is(statsErr, ErrBlocked) {
+			statsErr = redactError(statsErr, statsSecrets...)
 			return &CheckinResult{Provider: p.Key(), OK: false, Status: statusFromErr(statsErr), Message: statsErr.Error(), RefreshedToken: tok}, statsErr
 		}
 	} else if isJuyingCheckedToday(stats) {
 		cont, total, pts := extractJuyingCheckinNumbers(stats)
-		alreadyMsg := redactSecretsText(firstNonEmpty(stringifyAny(stats["message"]), stringifyAny(nestedMap(stats, "data")["message"]), "聚影今日已签到"), juyingSecrets(cfg, origTok, tok)...)
+		alreadyMsg := redactSecretsText(firstNonEmpty(stringifyAny(stats["message"]), stringifyAny(nestedMap(stats, "data")["message"]), "聚影今日已签到"), statsSecrets...)
 		return &CheckinResult{
 			Provider:       p.Key(),
 			OK:             true,
@@ -488,7 +518,9 @@ func (p *juyingProvider) checkinWithAppAuth(ctx context.Context, base *url.URL, 
 	// 2. Acquire CSRF token before mutating POST api/app/checkin/do/
 	csrf, _ := p.fetchCSRFToken(ctx, client, base, cfg, tok)
 	res, nextTok, err := p.doJSON(ctx, client, base, cfg, http.MethodPost, "api/app/checkin/do/", map[string]any{}, juyingAuthApp, true, tok, csrf)
+	allSecrets := juyingSecrets(cfg, origTok, tok, nextTok, csrf)
 	if err != nil {
+		err = redactError(err, allSecrets...)
 		if errors.Is(err, ErrOutcomeUncertain) {
 			return &CheckinResult{
 				Provider:       p.Key(),
@@ -502,7 +534,7 @@ func (p *juyingProvider) checkinWithAppAuth(ctx context.Context, base *url.URL, 
 		return &CheckinResult{Provider: p.Key(), OK: false, Status: statusFromErr(err), Message: err.Error(), RefreshedToken: nextTok}, err
 	}
 	cont, total, pts := extractJuyingCheckinNumbers(res)
-	msg := redactSecretsText(firstNonEmpty(stringifyAny(res["message"]), stringifyAny(nestedMap(res, "data")["message"]), "聚影签到成功"), juyingSecrets(cfg, origTok, tok, nextTok, csrf)...)
+	msg := redactSecretsText(firstNonEmpty(stringifyAny(res["message"]), stringifyAny(nestedMap(res, "data")["message"]), "聚影签到成功"), allSecrets...)
 	return &CheckinResult{
 		Provider:       p.Key(),
 		OK:             true,
