@@ -1,5 +1,12 @@
 # MediaHub 更新日志
 
+## [2.1.46] - 2026-12-30
+
+> 2.1.46 版本：优化订阅中心「洗版策略设置」卡片展示时机，改为默认隐藏、仅在选中「待洗版」筛选时显示并同步响应浏览器历史状态（PR #109）。
+
+- **优化 · 洗版策略卡片按「待洗版」筛选按需显隐（PR #109）**：订阅中心（`/subscriptions`）的 `#sc-wash-card` 默认保持 `hidden` + `aria-hidden="true"` 隐藏状态，仅当点击「待洗版」KPI 卡片或将状态下拉切换为 `wash_pending` 时显示并展开，切回其他筛选条件时自动收起并隐藏，减少首屏干扰。
+- **增强 · 浏览器回退联动与样式兜底（PR #109）**：新增 `syncWashCardVisibility` / `applyURLFiltersAndSync` 与 `popstate` 监听以在深链跳转及前进/后退时同步筛选与洗版卡片显隐，补齐 `[hidden]` / `#sc-wash-card.hidden` 显式隐藏样式与回归测试，静态资源版本递增至 `bento-v10`（CSS）/ `bento-v11`（JS）（零活跃 `backdrop-filter`）。
+
 ## [2.1.45] - 2026-12-30
 
 > 2.1.45 版本：将影巢插件（HDHive）从旧 CMS 对接切换为默认对接 FBZ 原生资源源插件（`community.source.hdhive`），并加固 R18 隔离、积分解析与演练/并发保护（PR #108）。
