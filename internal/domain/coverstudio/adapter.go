@@ -134,7 +134,7 @@ func (g *EmbyMediaGateway) ListLibraryPosterRefs(ctx context.Context, libraryID 
 		Limit:        limit * 3,
 		SortBy:       "DateCreated",
 		SortOrder:    "Descending",
-		Fields:       "PrimaryImageAspectRatio,DateCreated",
+		Fields:       "PrimaryImageAspectRatio,DateCreated,BackdropImageTags",
 	})
 	if err != nil {
 		return nil, err
@@ -147,14 +147,14 @@ func (g *EmbyMediaGateway) ListLibraryPosterRefs(ctx context.Context, libraryID 
 			Limit:     limit * 3,
 			SortBy:    "DateCreated",
 			SortOrder: "Descending",
-			Fields:    "PrimaryImageAspectRatio,DateCreated",
+			Fields:    "PrimaryImageAspectRatio,DateCreated,BackdropImageTags",
 		})
 		if fErr == nil && len(fallback) > 0 {
 			items = fallback
 		}
 	}
 
-	// Prioritize items that report a Primary image tag so poster fetches succeed on first try.
+	// Prioritize items that report Primary or Backdrop image tags so image fetches succeed on first try.
 	withTag := make([]MediaPosterRef, 0, limit)
 	withoutTag := make([]MediaPosterRef, 0, limit)
 	seen := make(map[string]bool, len(items))
@@ -169,7 +169,12 @@ func (g *EmbyMediaGateway) ListLibraryPosterRefs(ctx context.Context, libraryID 
 			Name:      strings.TrimSpace(it.Name),
 			ImagePath: "Primary",
 		}
-		if it.ImageTags != nil && strings.TrimSpace(it.ImageTags["Primary"]) != "" {
+		hasBackdrop := len(it.BackdropImageTags) > 0
+		if hasBackdrop {
+			ref.BackdropImagePath = "Backdrop/0"
+		}
+		hasPrimary := it.ImageTags != nil && strings.TrimSpace(it.ImageTags["Primary"]) != ""
+		if hasPrimary || hasBackdrop {
 			withTag = append(withTag, ref)
 		} else {
 			withoutTag = append(withoutTag, ref)

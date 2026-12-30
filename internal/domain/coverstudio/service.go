@@ -66,9 +66,9 @@ type Service struct {
 	store *Store
 	fonts *FontManager
 
-	jobsMu      sync.Mutex
-	jobCancels  map[string]context.CancelFunc
-	jobsWG      sync.WaitGroup
+	jobsMu     sync.Mutex
+	jobCancels map[string]context.CancelFunc
+	jobsWG     sync.WaitGroup
 
 	schedMu     sync.Mutex
 	schedCron   *cron.Cron
@@ -83,6 +83,16 @@ type Service struct {
 	previewCacheMu    sync.Mutex
 	previewCache      map[string]cachedPreviewArtifact
 	previewCacheBytes int64
+
+	fbzPreviewMu     sync.Mutex
+	fbzPreviewCache  map[string][]byte
+	fbzPreviewFlight map[string]*fbzPreviewCall
+}
+
+type fbzPreviewCall struct {
+	done chan struct{}
+	data []byte
+	err  error
 }
 
 type cachedLibraryPosters struct {
@@ -96,11 +106,11 @@ type cachedPreviewArtifact struct {
 }
 
 const (
-	libraryPosterCacheTTL    = 5 * time.Minute
-	libraryPosterCacheMax    = 24
-	previewArtifactCacheTTL  = 5 * time.Minute
-	previewArtifactCacheMax  = 24
-	previewArtifactMaxBytes  = 32 << 20
+	libraryPosterCacheTTL   = 5 * time.Minute
+	libraryPosterCacheMax   = 24
+	previewArtifactCacheTTL = 5 * time.Minute
+	previewArtifactCacheMax = 24
+	previewArtifactMaxBytes = 32 << 20
 )
 
 // NewService constructs a Cover Studio Service.
@@ -110,12 +120,14 @@ func NewService(opts ...Option) *Service {
 		loc = time.FixedZone("CST", 8*3600)
 	}
 	s := &Service{
-		nowFn:        func() time.Time { return time.Now().UTC() },
-		jobCancels:   make(map[string]context.CancelFunc),
-		schedLoc:     loc,
-		cronParser:   cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow),
-		posterCache:  make(map[string]cachedLibraryPosters),
-		previewCache: make(map[string]cachedPreviewArtifact),
+		nowFn:            func() time.Time { return time.Now().UTC() },
+		jobCancels:       make(map[string]context.CancelFunc),
+		schedLoc:         loc,
+		cronParser:       cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow),
+		posterCache:      make(map[string]cachedLibraryPosters),
+		previewCache:     make(map[string]cachedPreviewArtifact),
+		fbzPreviewCache:  make(map[string][]byte),
+		fbzPreviewFlight: make(map[string]*fbzPreviewCall),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -514,6 +526,14 @@ func (s *Service) DeleteFont(ctx context.Context, id string) error {
 
 // ---------------- Rendering & Preview ----------------
 
+func fbzStylePrefersBackdrop(styleID string) bool {
+	spec, ok := NormalizeFBZStyle(styleID)
+	if !ok {
+		return true
+	}
+	return !spec.PreferPoster
+}
+
 func (s *Service) invalidatePosterCache(libraryID string) {
 	if s == nil {
 		return
@@ -523,20 +543,26 @@ func (s *Service) invalidatePosterCache(libraryID string) {
 	if key == "" {
 		clear(s.posterCache)
 	} else {
+		delete(s.posterCache, key+"|backdrop")
+		delete(s.posterCache, key+"|primary")
 		delete(s.posterCache, key)
 	}
 	s.posterCacheMu.Unlock()
 }
 
-func (s *Service) fetchLibraryPostersCached(ctx context.Context, libraryID string, refresh bool) [][]byte {
+func (s *Service) fetchLibraryPostersCached(ctx context.Context, libraryID string, refresh bool, preferBackdrop bool) [][]byte {
 	key := strings.TrimSpace(libraryID)
 	if key == "" || s.gateway == nil || !s.gateway.Configured() {
 		return nil
 	}
+	cacheKey := key + "|primary"
+	if preferBackdrop {
+		cacheKey = key + "|backdrop"
+	}
 	now := s.nowFn()
 	if !refresh {
 		s.posterCacheMu.Lock()
-		if entry, ok := s.posterCache[key]; ok && now.Sub(entry.fetchedAt) < libraryPosterCacheTTL {
+		if entry, ok := s.posterCache[cacheKey]; ok && now.Sub(entry.fetchedAt) < libraryPosterCacheTTL {
 			out := make([][]byte, len(entry.posters))
 			copy(out, entry.posters)
 			s.posterCacheMu.Unlock()
@@ -552,7 +578,7 @@ func (s *Service) fetchLibraryPostersCached(ctx context.Context, libraryID strin
 		return nil
 	}
 
-	// Fetch up to 8 item posters concurrently (4 workers, bounded per-image timeout)
+	// Fetch up to 8 item images concurrently (4 workers, bounded per-image timeout)
 	// so cold previews return in ~1s instead of hitting an 8s serial waterfall.
 	results := make([][]byte, len(refs))
 	sem := make(chan struct{}, 4)
@@ -571,6 +597,12 @@ func (s *Service) fetchLibraryPostersCached(ctx context.Context, libraryID strin
 			}
 			itemCtx, itemCancel := context.WithTimeout(fetchCtx, 3500*time.Millisecond)
 			defer itemCancel()
+			if preferBackdrop && strings.TrimSpace(r.BackdropImagePath) != "" {
+				if raw, _, fErr := s.gateway.FetchItemImage(itemCtx, r.ItemID, r.BackdropImagePath, 960); fErr == nil && len(raw) > 0 {
+					results[idx] = raw
+					return
+				}
+			}
 			if raw, _, fErr := s.gateway.FetchItemImage(itemCtx, r.ItemID, r.ImagePath, 600); fErr == nil && len(raw) > 0 {
 				results[idx] = raw
 			}
@@ -601,7 +633,7 @@ func (s *Service) fetchLibraryPostersCached(ctx context.Context, libraryID strin
 		}
 		cached := make([][]byte, len(posters))
 		copy(cached, posters)
-		s.posterCache[key] = cachedLibraryPosters{posters: cached, fetchedAt: now}
+		s.posterCache[cacheKey] = cachedLibraryPosters{posters: cached, fetchedAt: now}
 		s.posterCacheMu.Unlock()
 	}
 	return posters
@@ -672,6 +704,122 @@ func (s *Service) GetPreviewArtifact(token string) (*RenderResult, bool) {
 	return entry.result, true
 }
 
+func fbzStylePreviewSubtitle(styleID string) string {
+	switch styleID {
+	case "fbz_prologue":
+		return "PROLOGUE"
+	case "fbz_imax":
+		return "IMAX CINEMA"
+	case "fbz_404":
+		return "NOT FOUND"
+	case "fbz_trailer":
+		return "TRAILER"
+	case "fbz_surround":
+		return "SURROUND"
+	case "fbz_depth":
+		return "DEPTH"
+	case "fbz_detail":
+		return "DETAIL"
+	case "fbz_fan":
+		return "FAN GALLERY"
+	default:
+		return "CINEMA"
+	}
+}
+
+// GetFBZStylePreview returns a cached 320x180 animated GIF rendered by the real
+// RenderFBZContext engine for one of the 8 FBZ styles (supporting animated_1..8).
+// Concurrent requests for the same style coalesce via single-flight.
+func (s *Service) GetFBZStylePreview(ctx context.Context, styleID string) ([]byte, error) {
+	spec, ok := NormalizeFBZStyle(styleID)
+	if !ok {
+		return nil, fmt.Errorf("%w: unknown fbz style %q", ErrInvalidArgument, styleID)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	s.fbzPreviewMu.Lock()
+	if cached, found := s.fbzPreviewCache[spec.ID]; found && len(cached) > 0 {
+		out := append([]byte(nil), cached...)
+		s.fbzPreviewMu.Unlock()
+		return out, nil
+	}
+	if inflight, busy := s.fbzPreviewFlight[spec.ID]; busy {
+		s.fbzPreviewMu.Unlock()
+		select {
+		case <-inflight.done:
+			if inflight.err != nil {
+				return nil, inflight.err
+			}
+			return append([]byte(nil), inflight.data...), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	call := &fbzPreviewCall{done: make(chan struct{})}
+	s.fbzPreviewFlight[spec.ID] = call
+	s.fbzPreviewMu.Unlock()
+
+	var (
+		data []byte
+		err  error
+	)
+	defer func() {
+		s.fbzPreviewMu.Lock()
+		delete(s.fbzPreviewFlight, spec.ID)
+		if err == nil && len(data) > 0 {
+			s.fbzPreviewCache[spec.ID] = append([]byte(nil), data...)
+		}
+		s.fbzPreviewMu.Unlock()
+		call.data = data
+		call.err = err
+		close(call.done)
+	}()
+
+	// Build 8 distinct vibrant synthetic posters (landscape for styles 1-7, portrait for fan).
+	pw, ph := 360, 203
+	if spec.PreferPoster {
+		pw, ph = 220, 330
+	}
+	posterBytes := make([][]byte, 0, max(spec.Slots, 6))
+	for i := 0; i < max(spec.Slots, 6); i++ {
+		img := GeneratePlaceholderPoster(nil, pw, ph, i+1, "")
+		raw, _, encErr := EncodeStatic(img, "jpeg")
+		if encErr == nil && len(raw) > 0 {
+			posterBytes = append(posterBytes, raw)
+		}
+	}
+
+	d := DefaultDesign()
+	d.Mode = "fbz"
+	d.FBZStyle = spec.ID
+	d.Animated = true
+	d.Format = "gif"
+	d.Frames = 12
+	d.FPS = 10
+	d.AnimDuration = 12
+	d.ReduceColors = "medium"
+	d.Title.Text = spec.Name
+	d.Subtitle.Text = fbzStylePreviewSubtitle(spec.ID)
+	d.Badge.Visible = boolPtr(false)
+
+	// Render with background context so one cancelled client doesn't abort other waiters.
+	renderCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	res, rErr := RenderFBZContext(renderCtx, s.fonts, RenderRequest{
+		Design:      d,
+		PreviewMode: "card",
+		PosterBytes: posterBytes,
+	})
+	if rErr != nil {
+		err = rErr
+		return nil, err
+	}
+	data = res.Data
+	return append([]byte(nil), data...), nil
+}
+
 // FetchCurrentLibraryCover retrieves the library's current live cover from FBZ/Emby.
 func (s *Service) FetchCurrentLibraryCover(ctx context.Context, libraryID string) ([]byte, string, error) {
 	if s.gateway == nil || !s.gateway.Configured() {
@@ -728,8 +876,9 @@ func (s *Service) RenderPreview(ctx context.Context, req RenderRequest) (*Render
 			posterSource = "custom"
 		}
 	}
+	preferBackdrop := d.Mode == "fbz" && fbzStylePrefersBackdrop(d.FBZStyle)
 	if len(req.PosterBytes) == 0 && req.RefreshPosters && req.LibraryID != "" && s.gateway != nil && s.gateway.Configured() {
-		if fetched := s.fetchLibraryPostersCached(ctx, req.LibraryID, true); len(fetched) > 0 {
+		if fetched := s.fetchLibraryPostersCached(ctx, req.LibraryID, true, preferBackdrop); len(fetched) > 0 {
 			req.PosterBytes = fetched
 			posterSource = "media"
 		}
@@ -753,7 +902,7 @@ func (s *Service) RenderPreview(ctx context.Context, req RenderRequest) (*Render
 		}
 	}
 	if len(req.PosterBytes) == 0 && !req.RefreshPosters && req.LibraryID != "" && s.gateway != nil && s.gateway.Configured() {
-		if fetched := s.fetchLibraryPostersCached(ctx, req.LibraryID, false); len(fetched) > 0 {
+		if fetched := s.fetchLibraryPostersCached(ctx, req.LibraryID, false, preferBackdrop); len(fetched) > 0 {
 			req.PosterBytes = fetched
 			posterSource = "media"
 		}

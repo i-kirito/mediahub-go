@@ -59,17 +59,33 @@ test('Zero active backdrop-filter across cover-studio.css and cover_studio.html'
   assert.doesNotMatch(html, /\bbackdrop-blur\b|backdrop-filter/i, 'cover_studio.html must not use backdrop-blur or backdrop-filter');
 });
 
-test('plugins.html and plugin-center.js share clean cover-studio-v3 cache-busting tag and allowlist standalone cover-studio assets', () => {
+test('plugins.html and plugin-center.js share clean cover-studio-v4 cache-busting tag and allowlist standalone cover-studio assets', () => {
   const tpl = fs.readFileSync(PLUGINS_HTML_PATH, 'utf8');
   const loader = fs.readFileSync(PLUGIN_CENTER_JS_PATH, 'utf8');
 
   assert.match(tpl, /EMBYPULSE_PLUGIN_CONFIG\s*=\s*\{\s*version:\s*\{\{\s*asset_version\s*\|\s*tojson\s*\}\}\s*\}/);
-  assert.doesNotMatch(tpl, /EMBYPULSE_PLUGIN_CONFIG.*cover-studio-v3/);
-  assert.match(tpl, /plugin-center\.js\?v=.*cover-studio-v3/);
-  assert.match(loader, /PLUGIN_ASSET_VERSION.*cover-studio-v3/);
-  assert.doesNotMatch(loader, /PLUGIN_ASSET_VERSION.*cover-studio-v2/);
+  assert.doesNotMatch(tpl, /EMBYPULSE_PLUGIN_CONFIG.*cover-studio-v4/);
+  assert.match(tpl, /plugin-center\.js\?v=.*cover-studio-v4/);
+  assert.match(loader, /PLUGIN_ASSET_VERSION.*cover-studio-v4/);
+  assert.doesNotMatch(loader, /PLUGIN_ASSET_VERSION.*cover-studio-v3/);
   assert.match(loader, /cover_studio/);
   assert.match(loader, /\/static\/\$\{directory\}\/cover-studio\.\$\{extension\}/);
+});
+
+test('FBZ style cards use real backend GIF preview images (no fake .cs-dm-* blocks) and expose MP native controls', () => {
+  const css = fs.readFileSync(CSS_PATH, 'utf8');
+  const js = fs.readFileSync(JS_PATH, 'utf8');
+  const html = fs.readFileSync(HTML_PATH, 'utf8');
+
+  assert.doesNotMatch(css, /\.cs-dm-/);
+  assert.doesNotMatch(js, /\bcs-dm-/);
+  assert.match(js, /cs-fbz-preview-gif/);
+  assert.match(js, /\/fbz-previews\/\$\{encodeURIComponent\(st\.id\)\}\?v=cover-studio-v4/);
+  assert.match(css, /\.cs-fbz-preview-gif\s*\{/);
+  assert.match(css, /\.cs-fbz-preview-fallback\s*\{/);
+  for (const id of ['cs-anim-duration', 'cs-reduce-colors', 'cs-title-offset-y', 'cs-color-mode', 'cs-accent-color', 'cs-color-ratio']) {
+    assert.match(html, new RegExp(`id="${id}"`), `cover_studio.html missing MP control #${id}`);
+  }
 });
 
 test('cover-studio.js registers with PluginPanelLoader, escapes XSS, sends CSRF, and guards destructive actions with showConfirm', async () => {

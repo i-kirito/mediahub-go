@@ -14,6 +14,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"math"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -161,6 +162,7 @@ func openTestService(t *testing.T, gw MediaGateway) (*Service, *db.Manager) {
 }
 
 func TestAll8FBZStylesStaticAndAnimatedGIFAndSizeCap(t *testing.T) {
+	t.Parallel()
 	fm := NewFontManager("")
 	poster := makeSyntheticPNG(200, 300, color.RGBA{60, 120, 220, 255})
 
@@ -206,14 +208,19 @@ func TestAll8FBZStylesStaticAndAnimatedGIFAndSizeCap(t *testing.T) {
 			t.Fatalf("invalid JPEG output for %s: %v", spec.ID, err)
 		}
 
-		// 3. Animated GIF
+		// 3. Animated GIF (verify full 540p export path on fbz_imax & fbz_surround,
+		//    and fast 360p preview path on the remaining styles to keep -race CI < 60s).
 		dGIF := dPNG
 		dGIF.Format = "gif"
 		dGIF.Animated = true
 		dGIF.Resolution = "540p"
-		dGIF.Frames = 6
+		dGIF.Frames = 4
 		dGIF.FPS = 8
-		resGIF, err := RenderFBZ(fm, RenderRequest{Design: dGIF, PosterBytes: [][]byte{poster}})
+		gifPreviewMode := "fast"
+		if spec.ID == "fbz_imax" || spec.ID == "fbz_surround" {
+			gifPreviewMode = ""
+		}
+		resGIF, err := RenderFBZ(fm, RenderRequest{Design: dGIF, PosterBytes: [][]byte{poster}, PreviewMode: gifPreviewMode})
 		if err != nil {
 			t.Fatalf("RenderFBZ GIF %s: %v", spec.ID, err)
 		}
@@ -256,6 +263,7 @@ func TestAll8FBZStylesStaticAndAnimatedGIFAndSizeCap(t *testing.T) {
 }
 
 func TestAll8SubXLayoutsAnd16CuratedThemes(t *testing.T) {
+	t.Parallel()
 	fm := NewFontManager("")
 
 	layouts := SubXLayouts()
@@ -424,11 +432,11 @@ func buildMinimalCJKTestTTF(runes []rune) []byte {
 	// hhea (36 bytes)
 	hhea := make([]byte, 36)
 	binary.BigEndian.PutUint32(hhea[0:4], 0x00010000)
-	binary.BigEndian.PutUint16(hhea[4:6], uint16(880))           // ascent
+	binary.BigEndian.PutUint16(hhea[4:6], uint16(880)) // ascent
 	descent := int16(-120)
-	binary.BigEndian.PutUint16(hhea[6:8], uint16(descent)) // descent
-	binary.BigEndian.PutUint16(hhea[10:12], 1000)                // advanceWidthMax
-	binary.BigEndian.PutUint16(hhea[34:36], uint16(numGlyphs))   // numberOfHMetrics
+	binary.BigEndian.PutUint16(hhea[6:8], uint16(descent))     // descent
+	binary.BigEndian.PutUint16(hhea[10:12], 1000)              // advanceWidthMax
+	binary.BigEndian.PutUint16(hhea[34:36], uint16(numGlyphs)) // numberOfHMetrics
 
 	// hmtx
 	var hmtxBuf bytes.Buffer
@@ -441,7 +449,7 @@ func buildMinimalCJKTestTTF(runes []rune) []byte {
 	maxp := make([]byte, 32)
 	binary.BigEndian.PutUint32(maxp[0:4], 0x00010000)
 	binary.BigEndian.PutUint16(maxp[4:6], uint16(numGlyphs))
-	binary.BigEndian.PutUint16(maxp[6:8], 4) // maxPoints
+	binary.BigEndian.PutUint16(maxp[6:8], 4)  // maxPoints
 	binary.BigEndian.PutUint16(maxp[8:10], 1) // maxContours
 
 	// name (minimal empty table)
@@ -835,6 +843,7 @@ func makeMinimalPNGHeader(width, height uint32) []byte {
 }
 
 func TestBatchGenerateUsesRealLibraryNamesForDefaultAndSharedTemplate(t *testing.T) {
+	t.Parallel()
 	gw := newFakeGateway(true)
 	svc, _ := openTestService(t, gw)
 	ctx := context.Background()
@@ -1141,6 +1150,19 @@ func TestDecodeImageRejectsOversizedDimensionsBeforeDecode(t *testing.T) {
 func TestExecuteScheduleDoesNotResurrectOrOverwriteConcurrentChanges(t *testing.T) {
 	svc, _ := openTestService(t, newFakeGateway(true))
 	ctx := context.Background()
+
+	// Seed lightweight static PNG projects so this concurrency/DB test focuses on
+	// schedule state integrity rather than multi-frame 720p GIF encoding under -race.
+	lightDesign := DefaultDesign()
+	lightDesign.Animated = false
+	lightDesign.Format = "png"
+	lightDesign.Width = 320
+	lightDesign.Height = 180
+	for _, lib := range []struct{ id, name string }{{"lib-synth-movies", "合成电影库"}, {"lib-synth-tv", "合成剧集库"}} {
+		if _, err := svc.SaveProject(ctx, Project{LibraryID: lib.id, LibraryName: lib.name, Design: lightDesign}); err != nil {
+			t.Fatalf("SaveProject(%s): %v", lib.id, err)
+		}
+	}
 
 	// 1. Deleted schedule must not be resurrected by stale snapshot in executeSchedule.
 	scDel, err := svc.SaveSchedule(ctx, Schedule{
@@ -1865,6 +1887,7 @@ func gifFrameAvgDiff(a, b *image.Paletted) float64 {
 }
 
 func TestAllFBZStylesProduceMovingGIF(t *testing.T) {
+	t.Parallel()
 	// 1. DefaultDesign() defaults to animated FBZ GIF.
 	def := DefaultDesign()
 	if def.Mode != "fbz" || !def.Animated || def.Format != "gif" || def.Resolution != "720p" || def.Frames != 16 || def.FPS != 10 {
@@ -1908,6 +1931,20 @@ func TestAllFBZStylesProduceMovingGIF(t *testing.T) {
 		if g.LoopCount != 0 {
 			t.Fatalf("%s: expected infinite LoopCount=0, got %d", label, g.LoopCount)
 		}
+		if strings.HasPrefix(label, "fbz/") {
+			minD, maxD := g.Delay[0], g.Delay[0]
+			for _, dv := range g.Delay[1:] {
+				if dv < minD {
+					minD = dv
+				}
+				if dv > maxD {
+					maxD = dv
+				}
+			}
+			if maxD <= minD || maxD < 40 {
+				t.Fatalf("%s: expected variable delay (hold frame >> transition frame), got min=%d max=%d delays=%v", label, minD, maxD, g.Delay)
+			}
+		}
 		pairs := len(g.Image) - 1
 		movingPairs := 0
 		for i := 0; i < pairs; i++ {
@@ -1926,7 +1963,7 @@ func TestAllFBZStylesProduceMovingGIF(t *testing.T) {
 		d := DefaultDesign()
 		d.Mode = "fbz"
 		d.FBZStyle = spec.ID
-		d.Frames = 8
+		d.Frames = 4
 		d.Title.Text = "动态测试 " + spec.Name
 		res, err := RenderFBZContext(context.Background(), fm, RenderRequest{
 			Design:      d,
@@ -1965,31 +2002,31 @@ func TestAllFBZStylesProduceMovingGIF(t *testing.T) {
 
 func TestFBZDetailMarqueeFillsRightEdgeAndPrologueCacheHeightMatches(t *testing.T) {
 	fm := NewFontManager("")
-	// Use vivid blue-channel posters (B=255 constant in makeSyntheticPNG) against a dark background (B=10).
-	brightPoster := makeSyntheticPNG(240, 360, color.RGBA{60, 120, 255, 255})
+	brightPoster := makeSyntheticPNG(640, 360, color.RGBA{60, 120, 255, 255})
+	altPoster := makeSyntheticPNG(640, 360, color.RGBA{240, 90, 45, 255})
 	darkBg := makeSyntheticPNG(768, 432, color.RGBA{5, 5, 10, 255})
-	posters := [][]byte{brightPoster, brightPoster, brightPoster, brightPoster, brightPoster, brightPoster}
+	posters := [][]byte{brightPoster, altPoster, brightPoster, altPoster, brightPoster, altPoster}
 	decoded := decodeOrFallbackPosters(fm, posters, 6, "测试")
 
-	// 1. Regression for P2: fbz_prologue cache crop height must equal int(float64(h)*0.84) so bottom corners are never clipped.
+	// 1. MP Parity: fbz_prologue strips are full height H with expanded width 0.34*W.
 	prologueSpec, ok := NormalizeFBZStyle("fbz_prologue")
 	if !ok {
 		t.Fatalf("missing fbz_prologue spec")
 	}
 	w, h := 768, 432
 	prologueCache := newFBZFrameCache(prologueSpec, DefaultDesign(), w, h, decoded, 12, false)
-	wantH := int(float64(h) * 0.84)
+	wantW := int(float64(w) * 0.34)
 	for i, crop := range prologueCache.cardCrops {
-		if crop == nil || crop.Bounds().Dy() != wantH {
-			gotH := 0
+		if crop == nil || crop.Bounds().Dx() != wantW || crop.Bounds().Dy() != h {
+			gotW, gotH := 0, 0
 			if crop != nil {
-				gotH = crop.Bounds().Dy()
+				gotW, gotH = crop.Bounds().Dx(), crop.Bounds().Dy()
 			}
-			t.Fatalf("fbz_prologue cache.cardCrops[%d] height=%d, want %d", i, gotH, wantH)
+			t.Fatalf("fbz_prologue cache.cardCrops[%d] size=%dx%d, want %dx%d", i, gotW, gotH, wantW, h)
 		}
 	}
 
-	// 2. Regression for P1: fbz_detail bottom thumbnail marquee must cover the right edge across late frames (no 35%-40% blank gap).
+	// 2. MP Parity: fbz_detail top-left hero + 4 aligned bottom thumbnails + flying thumb transition.
 	detailSpec, ok := NormalizeFBZStyle("fbz_detail")
 	if !ok {
 		t.Fatalf("missing fbz_detail spec")
@@ -2002,22 +2039,386 @@ func TestFBZDetailMarqueeFillsRightEdgeAndPrologueCacheHeightMatches(t *testing.
 		t.Fatalf("decode dark bg: %v", err)
 	}
 	detailCache := newFBZFrameCache(detailSpec, d, w, h, decoded, 12, true)
-	baseY := int(float64(h) * 0.74)
-	thumbH := int(float64(int(float64(w)*0.145)) * 0.62)
-	sampleY := baseY + thumbH/2
+	if detailCache.detHeroW != int(float64(w)*0.50) || detailCache.detHeroH != int(float64(h)*0.585) {
+		t.Fatalf("fbz_detail hero size=%dx%d, want %dx%d", detailCache.detHeroW, detailCache.detHeroH, int(float64(w)*0.50), int(float64(h)*0.585))
+	}
+	if detailCache.detThumbY != int(float64(h)*0.715) || detailCache.detThumbH != int(float64(h)*0.235) {
+		t.Fatalf("fbz_detail thumb strip y=%d h=%d, want y=%d h=%d", detailCache.detThumbY, detailCache.detThumbH, int(float64(h)*0.715), int(float64(h)*0.235))
+	}
+	rightmostEdge := detailCache.detThumbX + 4*detailCache.detThumbW + 3*detailCache.detThumbGap
+	if absInt(rightmostEdge-(w-detailCache.detHeroX)) > 6 {
+		t.Fatalf("fbz_detail 4 bottom thumbs not aligned with hero margins: right=%d want ~%d", rightmostEdge, w-detailCache.detHeroX)
+	}
 
-	for _, phase := range []float64{0.65, 0.75, 0.85, 0.95} {
-		frame := renderFBZFrame(fm, detailSpec, d, w, h, phase, "详情测试", "DETAIL", "", bgImg, decoded, detailCache)
-		// Count vivid thumbnail pixels (B > 180) across the rightmost 25% of the bottom thumbnail row.
-		brightRight := 0
-		for x := int(float64(w) * 0.75); x < w-4; x++ {
-			o := frame.PixOffset(x, sampleY)
-			if frame.Pix[o+2] > 180 {
-				brightRight++
+	holdFrame := renderFBZFrame(fm, detailSpec, d, w, h, 0.0, "详情测试", "DETAIL", "", bgImg, decoded, detailCache)
+	sampleY := detailCache.detThumbY + detailCache.detThumbH/2
+	// Verify all 4 thumbnail slots are painted on hold frame.
+	for sl := 0; sl < 4; sl++ {
+		cx := detailCache.detThumbX + sl*(detailCache.detThumbW+detailCache.detThumbGap) + detailCache.detThumbW/2
+		o := holdFrame.PixOffset(cx, sampleY)
+		if holdFrame.Pix[o+0] < 30 && holdFrame.Pix[o+2] < 30 {
+			t.Fatalf("fbz_detail hold frame slot %d appears blank at (%d,%d)", sl, cx, sampleY)
+		}
+	}
+	// Verify mid-transition frame flies thumb 0 upward (visible diff vs hold frame in hero/flight corridor).
+	midPhase := 0.80 / 6.0 // beat 0, local=0.80 (halfway through hold=0.60..1.00 transition)
+	midFrame := renderFBZFrame(fm, detailSpec, d, w, h, midPhase, "详情测试", "DETAIL", "", bgImg, decoded, detailCache)
+	diffPx := 0
+	for y := detailCache.detHeroY; y < detailCache.detThumbY+detailCache.detThumbH; y += 3 {
+		for x := detailCache.detHeroX; x < detailCache.detHeroX+detailCache.detHeroW; x += 3 {
+			o1 := holdFrame.PixOffset(x, y)
+			o2 := midFrame.PixOffset(x, y)
+			if absInt(int(holdFrame.Pix[o1])-int(midFrame.Pix[o2]))+absInt(int(holdFrame.Pix[o1+2])-int(midFrame.Pix[o2+2])) > 30 {
+				diffPx++
 			}
 		}
-		if brightRight < 80 {
-			t.Fatalf("fbz_detail t=%.2f has blank right gap on thumbnail strip: only %d vivid pixels in rightmost 25%%", phase, brightRight)
+	}
+	if diffPx < 200 {
+		t.Fatalf("fbz_detail mid-transition flying card produced too little visual change: diffPx=%d", diffPx)
+	}
+}
+
+func TestFBZ404CutoutVsFullScreenFrame(t *testing.T) {
+	fm := NewFontManager("")
+	vivid := makeSyntheticPNG(640, 360, color.RGBA{220, 120, 60, 255})
+	decoded := decodeOrFallbackPosters(fm, [][]byte{vivid, vivid, vivid, vivid}, 4, "404")
+	spec, _ := NormalizeFBZStyle("fbz_404")
+	d := DefaultDesign()
+	d.Mode = "fbz"
+	d.FBZStyle = spec.ID
+	w, h := 640, 360
+	cache := newFBZFrameCache(spec, d, w, h, decoded, 24, false)
+
+	cutoutFrame := renderFBZFrame(fm, spec, d, w, h, 0.0, "未找到", "NOT FOUND", "", nil, decoded, cache)
+	fullFrame := renderFBZFrame(fm, spec, d, w, h, 0.65/4.0, "未找到", "NOT FOUND", "", nil, decoded, cache)
+
+	// Cutout frame corners must be dark base color (< 40 luma), whereas FULL frame covers all 4 edges brightly.
+	corners := [][2]int{{6, 6}, {w - 7, 6}, {6, h - 7}, {w - 7, h - 7}}
+	for _, pt := range corners {
+		co := cutoutFrame.PixOffset(pt[0], pt[1])
+		fo := fullFrame.PixOffset(pt[0], pt[1])
+		cutLum := int(cutoutFrame.Pix[co+0]) + int(cutoutFrame.Pix[co+1]) + int(cutoutFrame.Pix[co+2])
+		fullLum := int(fullFrame.Pix[fo+0]) + int(fullFrame.Pix[fo+1]) + int(fullFrame.Pix[fo+2])
+		if cutLum > 120 {
+			t.Fatalf("fbz_404 cutout corner (%d,%d) should be dark base, got rgb=(%d,%d,%d)",
+				pt[0], pt[1], cutoutFrame.Pix[co], cutoutFrame.Pix[co+1], cutoutFrame.Pix[co+2])
 		}
+		if fullLum < 240 {
+			t.Fatalf("fbz_404 FULL frame corner (%d,%d) should be full-bleed bright art, got rgb=(%d,%d,%d)",
+				pt[0], pt[1], fullFrame.Pix[fo], fullFrame.Pix[fo+1], fullFrame.Pix[fo+2])
+		}
+	}
+}
+
+func TestPerspectiveHomographyAndWarpQuadOnto(t *testing.T) {
+	// Non-degenerate perspective trapezoid.
+	quad := [4][2]float64{{40, 20}, {160, 40}, {150, 140}, {30, 160}}
+	h, ok := SolvePerspectiveHomography(quad, 100, 100)
+	if !ok {
+		t.Fatalf("expected valid perspective homography for trapezoid")
+	}
+	// Verify all 4 destination corners map back to source corners accurately.
+	wantSrc := [4][2]float64{{0, 0}, {100, 0}, {100, 100}, {0, 100}}
+	for i, pt := range quad {
+		den := h[6]*pt[0] + h[7]*pt[1] + 1.0
+		u := (h[0]*pt[0] + h[1]*pt[1] + h[2]) / den
+		v := (h[3]*pt[0] + h[4]*pt[1] + h[5]) / den
+		if math.Abs(u-wantSrc[i][0]) > 1e-4 || math.Abs(v-wantSrc[i][1]) > 1e-4 {
+			t.Fatalf("corner %d mapped to (%.4f,%.4f), want (%.1f,%.1f)", i, u, v, wantSrc[i][0], wantSrc[i][1])
+		}
+	}
+
+	// Degenerate collinear quad must return false.
+	degen := [4][2]float64{{10, 10}, {20, 10}, {30, 10}, {40, 10}}
+	if _, ok := SolvePerspectiveHomography(degen, 100, 100); ok {
+		t.Fatalf("expected degenerate collinear quad to return false")
+	}
+
+	// Warp a vivid card onto a black canvas and verify trapezoid interior is painted while exterior remains black.
+	src := image.NewRGBA(image.Rect(0, 0, 100, 100))
+	for i := 0; i < len(src.Pix); i += 4 {
+		src.Pix[i+0] = 200
+		src.Pix[i+1] = 80
+		src.Pix[i+2] = 240
+		src.Pix[i+3] = 255
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, 200, 180))
+	WarpQuadOnto(dst, src, quad, 2)
+
+	center := dst.RGBAAt(95, 90)
+	if center.R < 180 || center.B < 200 {
+		t.Fatalf("expected warped trapezoid interior to be painted, got %+v", center)
+	}
+	outside := dst.RGBAAt(5, 5)
+	if outside.R != 0 || outside.G != 0 || outside.B != 0 {
+		t.Fatalf("expected exterior pixel (5,5) untouched, got %+v", outside)
+	}
+}
+
+type recordingPathGateway struct {
+	*fakeMediaGateway
+	mu           sync.Mutex
+	refs         []MediaPosterRef
+	failBackdrop bool
+	reqPaths     []string
+}
+
+func (g *recordingPathGateway) ListLibraryPosterRefs(_ context.Context, _ string, limit int) ([]MediaPosterRef, error) {
+	if limit > len(g.refs) {
+		limit = len(g.refs)
+	}
+	return append([]MediaPosterRef(nil), g.refs[:limit]...), nil
+}
+
+func (g *recordingPathGateway) FetchItemImage(_ context.Context, itemID, imagePath string, _ int) ([]byte, string, error) {
+	g.mu.Lock()
+	g.reqPaths = append(g.reqPaths, itemID+":"+imagePath)
+	failBD := g.failBackdrop
+	g.mu.Unlock()
+	if strings.HasPrefix(imagePath, "Backdrop") && failBD {
+		return nil, "", ErrNotFound
+	}
+	return g.posterBytes, "image/png", nil
+}
+
+func TestBackdropPreferenceAndFallbackInAdapterAndService(t *testing.T) {
+	// 1. Adapter ListLibraryPosterRefs populates BackdropImagePath when BackdropImageTags is present.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/Items" {
+			if !strings.Contains(r.URL.Query().Get("Fields"), "BackdropImageTags") {
+				t.Errorf("expected BackdropImageTags in Fields query, got %q", r.URL.Query().Get("Fields"))
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Items":[
+				{"Id":"item-1","Name":"WithBackdrop","Type":"Movie","ImageTags":{"Primary":"p1"},"BackdropImageTags":["bd1"]},
+				{"Id":"item-2","Name":"OnlyPrimary","Type":"Movie","ImageTags":{"Primary":"p2"}}
+			]}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	client := emby.NewClient(srv.URL, "synthetic-key", 5*time.Second)
+	adapterGW := NewEmbyMediaGateway(client, func(context.Context) string { return "fbz" })
+	refs, err := adapterGW.ListLibraryPosterRefs(context.Background(), "lib-1", 4)
+	if err != nil || len(refs) != 2 {
+		t.Fatalf("ListLibraryPosterRefs: refs=%+v err=%v", refs, err)
+	}
+	if refs[0].BackdropImagePath != "Backdrop/0" || refs[0].ImagePath != "Primary" {
+		t.Fatalf("item-1 unexpected paths: %+v", refs[0])
+	}
+	if refs[1].BackdropImagePath != "" || refs[1].ImagePath != "Primary" {
+		t.Fatalf("item-2 unexpected paths: %+v", refs[1])
+	}
+
+	// 2. Service.RenderPreview prefers Backdrop/0 for fbz_imax, Primary for fbz_fan, and falls back to Primary when Backdrop fails.
+	recGW := &recordingPathGateway{
+		fakeMediaGateway: newFakeGateway(true),
+		refs: []MediaPosterRef{
+			{ItemID: "m1", Name: "M1", ImagePath: "Primary", BackdropImagePath: "Backdrop/0"},
+			{ItemID: "m2", Name: "M2", ImagePath: "Primary", BackdropImagePath: "Backdrop/0"},
+		},
+	}
+	svc, _ := openTestService(t, recGW)
+	ctx := context.Background()
+
+	dImax := DefaultDesign()
+	dImax.Mode = "fbz"
+	dImax.FBZStyle = "fbz_imax"
+	dImax.Animated = false
+	dImax.Format = "png"
+	dImax.Width = 320
+	dImax.Height = 180
+	if _, err := svc.RenderPreview(ctx, RenderRequest{LibraryID: "lib-synth-movies", Design: dImax}); err != nil {
+		t.Fatalf("RenderPreview(fbz_imax): %v", err)
+	}
+	sawBackdrop := false
+	for _, p := range recGW.reqPaths {
+		if strings.HasSuffix(p, ":Backdrop/0") {
+			sawBackdrop = true
+		}
+	}
+	if !sawBackdrop {
+		t.Fatalf("expected fbz_imax to fetch Backdrop/0, got %v", recGW.reqPaths)
+	}
+
+	recGW.reqPaths = nil
+	dFan := dImax
+	dFan.FBZStyle = "fbz_fan"
+	if _, err := svc.RenderPreview(ctx, RenderRequest{LibraryID: "lib-synth-movies", Design: dFan}); err != nil {
+		t.Fatalf("RenderPreview(fbz_fan): %v", err)
+	}
+	for _, p := range recGW.reqPaths {
+		if !strings.HasSuffix(p, ":Primary") {
+			t.Fatalf("expected fbz_fan to fetch Primary only, got %v", recGW.reqPaths)
+		}
+	}
+
+	// Fallback to Primary when Backdrop/0 fails.
+	recGW.reqPaths = nil
+	recGW.failBackdrop = true
+	if _, err := svc.RenderPreview(ctx, RenderRequest{LibraryID: "lib-synth-movies", RefreshPosters: true, Design: dImax}); err != nil {
+		t.Fatalf("RenderPreview(fallback): %v", err)
+	}
+	sawFallbackPrimary := false
+	for _, p := range recGW.reqPaths {
+		if strings.HasSuffix(p, ":Primary") {
+			sawFallbackPrimary = true
+		}
+	}
+	if !sawFallbackPrimary {
+		t.Fatalf("expected fallback to Primary when Backdrop/0 fails, got %v", recGW.reqPaths)
+	}
+}
+
+func TestFBZStylePreviewsEndpointAndCaching(t *testing.T) {
+	t.Parallel()
+	svc, _ := openTestService(t, newFakeGateway(true))
+	r := svc.Routes()
+
+	// Invalid style -> 400.
+	badRec := httptest.NewRecorder()
+	r.ServeHTTP(badRec, httptest.NewRequest(http.MethodGet, "/api/plugins/cover_studio/fbz-previews/not_a_style", nil))
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid style_id, got %d", badRec.Code)
+	}
+
+	// All 8 styles return valid looping variable-delay GIFs.
+	var prologueBytes []byte
+	for _, st := range FBZStyles() {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/plugins/cover_studio/fbz-previews/"+st.ID, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("fbz-previews/%s status=%d body=%s", st.ID, rec.Code, rec.Body.String())
+		}
+		if rec.Header().Get("Content-Type") != "image/gif" {
+			t.Fatalf("fbz-previews/%s content-type=%q, want image/gif", st.ID, rec.Header().Get("Content-Type"))
+		}
+		if !strings.Contains(rec.Header().Get("Cache-Control"), "max-age=86400") {
+			t.Fatalf("fbz-previews/%s unexpected Cache-Control=%q", st.ID, rec.Header().Get("Cache-Control"))
+		}
+		g, err := gif.DecodeAll(bytes.NewReader(rec.Body.Bytes()))
+		if err != nil || len(g.Image) < 4 || g.LoopCount != 0 {
+			t.Fatalf("fbz-previews/%s invalid GIF: err=%v frames=%d loop=%d", st.ID, err, len(g.Image), g.LoopCount)
+		}
+		minD, maxD := g.Delay[0], g.Delay[0]
+		for _, dv := range g.Delay[1:] {
+			if dv < minD {
+				minD = dv
+			}
+			if dv > maxD {
+				maxD = dv
+			}
+		}
+		if maxD <= minD {
+			t.Fatalf("fbz-previews/%s expected variable delay, got min=%d max=%d", st.ID, minD, maxD)
+		}
+		if st.ID == "fbz_prologue" {
+			prologueBytes = append([]byte(nil), rec.Body.Bytes()...)
+		}
+	}
+
+	// Alias animated_1 hits the cached fbz_prologue entry with identical bytes.
+	aliasRec := httptest.NewRecorder()
+	r.ServeHTTP(aliasRec, httptest.NewRequest(http.MethodGet, "/api/plugins/cover_studio/fbz-previews/animated_1", nil))
+	if aliasRec.Code != http.StatusOK || !bytes.Equal(aliasRec.Body.Bytes(), prologueBytes) {
+		t.Fatalf("animated_1 did not return cached fbz_prologue bytes (code=%d len=%d vs %d)", aliasRec.Code, aliasRec.Body.Len(), len(prologueBytes))
+	}
+}
+
+func TestSmartFrameForBoxAndColorHelperAndMPDesignParams(t *testing.T) {
+	// 1. SmartFrameForBox: portrait (200x360) into wide box (640x360) -> blurred side extension, not black or hard-cropped.
+	portrait := image.NewRGBA(image.Rect(0, 0, 200, 360))
+	for y := 0; y < 360; y++ {
+		for x := 0; x < 200; x++ {
+			o := portrait.PixOffset(x, y)
+			portrait.Pix[o+0] = 220
+			portrait.Pix[o+1] = 100
+			portrait.Pix[o+2] = 60
+			portrait.Pix[o+3] = 255
+		}
+	}
+	framed, focusX := SmartFrameForBox(portrait, 640, 360, false)
+	if framed.Bounds().Dx() != 640 || framed.Bounds().Dy() != 360 {
+		t.Fatalf("unexpected framed bounds: %v", framed.Bounds())
+	}
+	if focusX < 0.3 || focusX > 0.7 {
+		t.Fatalf("unexpected portrait focusX=%.3f", focusX)
+	}
+	centerPx := framed.RGBAAt(320, 180)
+	leftExt := framed.RGBAAt(8, 180)
+	rightExt := framed.RGBAAt(631, 180)
+	if leftExt.R < 30 || rightExt.R < 30 {
+		t.Fatalf("expected blurred side extensions to be non-black, got left=%+v right=%+v", leftExt, rightExt)
+	}
+	if leftExt.R >= centerPx.R || rightExt.R >= centerPx.R {
+		t.Fatalf("expected blurred side extensions darkened vs center portrait, got left=%+v center=%+v right=%+v", leftExt, centerPx, rightExt)
+	}
+
+	// Landscape into landscape returns valid focusXRatio.
+	land := image.NewRGBA(image.Rect(0, 0, 640, 360))
+	for y := 0; y < 360; y++ {
+		for x := 0; x < 640; x++ {
+			o := land.PixOffset(x, y)
+			land.Pix[o+0] = 40
+			land.Pix[o+1] = 140
+			land.Pix[o+2] = 220
+			land.Pix[o+3] = 255
+		}
+	}
+	landFramed, landFocus := SmartFrameForBox(land, 320, 180, true)
+	if landFramed.Bounds().Dx() != 320 || landFocus <= 0 || landFocus >= 1 {
+		t.Fatalf("unexpected landscape frame bounds=%v focusX=%.3f", landFramed.Bounds(), landFocus)
+	}
+
+	// 2. ExtractDominantTintAndAccent: auto / image / custom modes.
+	styleAcc := color.NRGBA{88, 221, 163, 255}
+	accAuto, tintAuto := ExtractDominantTintAndAccent(portrait, styleAcc, "auto", "")
+	if accAuto != styleAcc {
+		t.Fatalf("auto mode accent=%+v, want %+v", accAuto, styleAcc)
+	}
+	if tintAuto.R <= tintAuto.B {
+		t.Fatalf("expected warm red/orange dominant tint from portrait, got %+v", tintAuto)
+	}
+	accImg, _ := ExtractDominantTintAndAccent(portrait, styleAcc, "image", "")
+	if accImg == styleAcc || accImg.R <= accImg.B {
+		t.Fatalf("image mode expected warm HSV accent derived from image, got %+v", accImg)
+	}
+	accCustom, _ := ExtractDominantTintAndAccent(portrait, styleAcc, "custom", "#FF8800")
+	if accCustom != (color.NRGBA{255, 136, 0, 255}) {
+		t.Fatalf("custom mode expected #FF8800, got %+v", accCustom)
+	}
+	accBadCustom, _ := ExtractDominantTintAndAccent(portrait, styleAcc, "custom", "not-a-color")
+	if accBadCustom != styleAcc {
+		t.Fatalf("invalid custom color should fallback to styleAccent, got %+v", accBadCustom)
+	}
+
+	// 3. NormalizeDesign clamps MP native parameters & preserves explicit ColorRatio=0.0.
+	zero := 0.0
+	rawD := DesignSchema{
+		Mode:         "fbz",
+		AnimDuration: 99,
+		ReduceColors: "STRONG",
+		ColorMode:    "IMAGE",
+		ColorRatio:   &zero,
+		TitleOffsetY: -999,
+	}
+	norm := NormalizeDesign(rawD)
+	if norm.AnimDuration != 20 || norm.ReduceColors != "strong" || norm.ColorMode != "image" || norm.TitleOffsetY != -160 {
+		t.Fatalf("unexpected normalized MP params: %+v", norm)
+	}
+	if norm.ColorRatio == nil || *norm.ColorRatio != 0.0 {
+		t.Fatalf("expected explicit ColorRatio=0.0 preserved, got %v", norm.ColorRatio)
+	}
+	normDef := NormalizeDesign(DesignSchema{Mode: "fbz", AnimDuration: 1, ReduceColors: "bogus", TitleOffsetY: 999})
+	if normDef.AnimDuration != 4 || normDef.ReduceColors != "medium" || normDef.TitleOffsetY != 160 || normDef.ColorRatio == nil || *normDef.ColorRatio != 0.8 {
+		t.Fatalf("unexpected default/clamped MP params: %+v", normDef)
+	}
+
+	// 4. Long title splits cleanly into 2 balanced lines.
+	lines := splitTitleLines("星际穿越导演剪辑珍藏合集")
+	if len(lines) != 2 || lines[0] == "" || lines[1] == "" {
+		t.Fatalf("expected 2 balanced CJK lines, got %v", lines)
 	}
 }

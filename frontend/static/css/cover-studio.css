@@ -1062,8 +1062,39 @@ body.cs-panel-open .mobile-dock {
     aspect-ratio: 16 / 9;
     border-radius: 10px;
     overflow: hidden;
-    background: linear-gradient(135deg, #0f172a, #1e1b4b);
+    background: linear-gradient(135deg, #0b0e18, #171a29);
     border: 1px solid rgba(255, 255, 255, 0.08);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.cs-fbz-preview-gif {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.cs-fbz-preview-gif.hidden {
+    display: none;
+}
+
+.cs-fbz-preview-fallback {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.1);
+    color: #e2e8f0;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+}
+
+.cs-fbz-preview-fallback.hidden {
+    display: none;
 }
 
 .cs-diorama-meta {
@@ -1114,321 +1145,6 @@ body.cs-panel-open .mobile-dock {
 
 .dark .cs-style-desc {
     color: #94a3b8;
-}
-
-/* Diorama 1: 序幕 (6-strip vertical wave) */
-.cs-dm-prologue {
-    position: absolute;
-    inset: 6px 6px 14px;
-    display: grid;
-    grid-template-columns: repeat(6, 1fr);
-    gap: 3px;
-    align-items: center;
-}
-
-.cs-dm-strip {
-    height: 78%;
-    border-radius: 3px;
-    background: linear-gradient(180deg, #818cf8, #4338ca);
-    animation: cs-dm-wave 2.4s ease-in-out infinite;
-}
-
-.cs-dm-strip:nth-child(2) { background: linear-gradient(180deg, #38bdf8, #1d4ed8); animation-delay: 0.2s; }
-.cs-dm-strip:nth-child(3) { background: linear-gradient(180deg, #a78bfa, #6d28d9); animation-delay: 0.4s; }
-.cs-dm-strip:nth-child(4) { background: linear-gradient(180deg, #f472b6, #be185d); animation-delay: 0.6s; }
-.cs-dm-strip:nth-child(5) { background: linear-gradient(180deg, #34d399, #047857); animation-delay: 0.8s; }
-.cs-dm-strip:nth-child(6) { background: linear-gradient(180deg, #fbbf24, #b45309); animation-delay: 1.0s; }
-
-@keyframes cs-dm-wave {
-    0%, 100% { transform: translateY(-4px); }
-    50% { transform: translateY(4px); }
-}
-
-.cs-dm-title-center {
-    position: absolute;
-    left: 22%;
-    right: 22%;
-    bottom: 6px;
-    height: 5px;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.9);
-}
-
-/* Diorama 2: 巨幕 (IMAX corner glass card slide-up) */
-.cs-dm-imax-bg {
-    position: absolute;
-    inset: 0;
-    background: radial-gradient(circle at 75% 40%, rgba(245, 158, 11, 0.42), transparent 60%), linear-gradient(135deg, #0b1120, #1e293b);
-}
-
-.cs-dm-imax-bar {
-    position: absolute;
-    left: 10%;
-    top: 32%;
-    width: 24%;
-    height: 3px;
-    border-radius: 999px;
-    background: #f59e0b;
-}
-
-.cs-dm-imax-text {
-    position: absolute;
-    left: 10%;
-    top: 44%;
-    width: 40%;
-    height: 7px;
-    border-radius: 3px;
-    background: rgba(255, 255, 255, 0.9);
-}
-
-.cs-dm-imax-sub {
-    position: absolute;
-    left: 10%;
-    top: 60%;
-    width: 28%;
-    height: 3px;
-    border-radius: 3px;
-    background: rgba(203, 213, 225, 0.65);
-}
-
-.cs-dm-imax-card {
-    position: absolute;
-    right: 10%;
-    top: 15%;
-    width: 26%;
-    height: 68%;
-    border-radius: 5px;
-    background: linear-gradient(160deg, #fbbf24, #d97706);
-    border: 1.5px solid rgba(255, 255, 255, 0.72);
-    transform: rotate(-4deg);
-    animation: cs-dm-slide-up 2.2s ease-in-out infinite;
-}
-
-@keyframes cs-dm-slide-up {
-    0%, 100% { transform: translateY(4px) rotate(-5deg); }
-    50% { transform: translateY(-4px) rotate(-1deg); }
-}
-
-/* Diorama 3: 404 (Cutout signal pulse) */
-.cs-dm-404-stage {
-    position: absolute;
-    inset: 0;
-    background: #07070c;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-}
-
-.cs-dm-404-glyph {
-    font-size: 26px;
-    font-weight: 900;
-    letter-spacing: 2px;
-    background: linear-gradient(90deg, #ef4444, #f59e0b, #38bdf8, #ef4444);
-    background-size: 200% 100%;
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
-    animation: cs-dm-404-flow 2s linear infinite;
-}
-
-.cs-dm-404-scan {
-    position: absolute;
-    left: 0;
-    right: 0;
-    height: 2px;
-    background: rgba(239, 68, 68, 0.85);
-    animation: cs-dm-scan 1.9s linear infinite;
-}
-
-@keyframes cs-dm-404-flow {
-    0% { background-position: 0% 50%; }
-    100% { background-position: 200% 50%; }
-}
-
-@keyframes cs-dm-scan {
-    0% { top: 12%; opacity: 0.4; }
-    50% { top: 82%; opacity: 1; }
-    100% { top: 12%; opacity: 0.4; }
-}
-
-/* Diorama 4: 预告 (Slanted parallelogram + glowing ticks) */
-.cs-dm-trailer-poly {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    right: -10%;
-    width: 66%;
-    background: linear-gradient(135deg, #059669, #0284c7);
-    transform: skewX(-14deg);
-    border-left: 2px solid #34d399;
-    animation: cs-dm-trailer-shift 2.4s ease-in-out infinite;
-}
-
-@keyframes cs-dm-trailer-shift {
-    0%, 100% { transform: skewX(-14deg) translateX(0); }
-    50% { transform: skewX(-14deg) translateX(-4px); }
-}
-
-.cs-dm-trailer-ticks {
-    position: absolute;
-    left: 8%;
-    bottom: 14%;
-    display: flex;
-    gap: 4px;
-}
-
-.cs-dm-tick {
-    width: 5px;
-    height: 11px;
-    border-radius: 1px;
-    transform: skewX(-14deg);
-    background: rgba(255, 255, 255, 0.25);
-    animation: cs-dm-tick-glow 2s ease-in-out infinite;
-}
-
-.cs-dm-tick:nth-child(2) { animation-delay: 0.4s; }
-.cs-dm-tick:nth-child(3) { animation-delay: 0.8s; }
-.cs-dm-tick:nth-child(4) { animation-delay: 1.2s; }
-
-@keyframes cs-dm-tick-glow {
-    0%, 20% { background: rgba(255, 255, 255, 0.24); }
-    45%, 75% { background: #10b981; }
-    100% { background: rgba(255, 255, 255, 0.24); }
-}
-
-/* Diorama 5: 环幕 (Curved arc glide) */
-.cs-dm-surround {
-    position: absolute;
-    inset: 10% 6% 24%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 5px;
-}
-
-.cs-dm-arc-card {
-    width: 17%;
-    height: 76%;
-    border-radius: 4px;
-    background: linear-gradient(160deg, #38bdf8, #2563eb);
-    animation: cs-dm-orbit 2.8s ease-in-out infinite;
-}
-
-.cs-dm-arc-card:nth-child(2) { height: 88%; background: linear-gradient(160deg, #818cf8, #4f46e5); animation-delay: 0.25s; }
-.cs-dm-arc-card:nth-child(3) { height: 98%; background: linear-gradient(160deg, #22d3ee, #0284c7); animation-delay: 0.5s; }
-.cs-dm-arc-card:nth-child(4) { height: 88%; background: linear-gradient(160deg, #a78bfa, #7c3aed); animation-delay: 0.75s; }
-.cs-dm-arc-card:nth-child(5) { height: 76%; background: linear-gradient(160deg, #60a5fa, #1d4ed8); animation-delay: 1s; }
-
-@keyframes cs-dm-orbit {
-    0%, 100% { transform: translateX(-4px) scale(0.95); }
-    50% { transform: translateX(4px) scale(1.06); }
-}
-
-/* Diorama 6: 景深 (Receding stacked depth fly-in) */
-.cs-dm-depth-card {
-    position: absolute;
-    border-radius: 5px;
-    border: 1px solid rgba(255, 255, 255, 0.35);
-}
-
-.cs-dm-depth-3 { right: 32%; top: 24%; width: 20%; height: 52%; background: #4c1d95; opacity: 0.6; }
-.cs-dm-depth-2 { right: 22%; top: 19%; width: 22%; height: 60%; background: #6d28d9; opacity: 0.8; }
-.cs-dm-depth-1 {
-    right: 11%;
-    top: 14%;
-    width: 24%;
-    height: 68%;
-    background: linear-gradient(160deg, #a78bfa, #6366f1);
-    animation: cs-dm-fly 2.2s ease-in-out infinite;
-}
-
-@keyframes cs-dm-fly {
-    0% { transform: translate(0, 0) scale(1); opacity: 1; }
-    65% { transform: translate(6px, 2px) scale(1.16); opacity: 0.25; }
-    66% { transform: translate(-8px, -2px) scale(0.88); opacity: 0.2; }
-    100% { transform: translate(0, 0) scale(1); opacity: 1; }
-}
-
-/* Diorama 7: 详情 (Featured card + play pill + scrolling mini thumbs) */
-.cs-dm-detail-hero {
-    position: absolute;
-    left: 10%;
-    top: 14%;
-    width: 21%;
-    height: 48%;
-    border-radius: 4px;
-    background: linear-gradient(160deg, #f472b6, #db2777);
-    border: 1px solid rgba(255, 255, 255, 0.5);
-}
-
-.cs-dm-detail-play {
-    position: absolute;
-    left: 38%;
-    top: 38%;
-    width: 28%;
-    height: 14%;
-    border-radius: 999px;
-    background: #ec4899;
-}
-
-.cs-dm-detail-track {
-    position: absolute;
-    left: 6%;
-    right: -30%;
-    bottom: 10%;
-    height: 19%;
-    display: flex;
-    gap: 4px;
-    animation: cs-dm-marquee 2.6s linear infinite;
-}
-
-.cs-dm-detail-thumb {
-    width: 22%;
-    height: 100%;
-    border-radius: 3px;
-    background: rgba(255, 255, 255, 0.32);
-    flex-shrink: 0;
-}
-
-.cs-dm-detail-thumb:nth-child(odd) {
-    background: rgba(236, 72, 153, 0.55);
-}
-
-@keyframes cs-dm-marquee {
-    0% { transform: translateX(0); }
-    100% { transform: translateX(-26%); }
-}
-
-/* Diorama 8: 扇面 (Swinging circular fan) */
-.cs-dm-fan-pivot {
-    position: absolute;
-    right: 26%;
-    bottom: -36%;
-    width: 2px;
-    height: 2px;
-    animation: cs-dm-fan-swing 2.4s ease-in-out infinite;
-}
-
-.cs-dm-fan-leaf {
-    position: absolute;
-    left: -9px;
-    bottom: 18px;
-    width: 18px;
-    height: 28px;
-    border-radius: 3px;
-    transform-origin: center 46px;
-    border: 1px solid rgba(255, 255, 255, 0.38);
-}
-
-.cs-dm-fan-leaf:nth-child(1) { transform: rotate(-30deg); background: #ea580c; }
-.cs-dm-fan-leaf:nth-child(2) { transform: rotate(-15deg); background: #f97316; }
-.cs-dm-fan-leaf:nth-child(3) { transform: rotate(0deg); background: #fb923c; }
-.cs-dm-fan-leaf:nth-child(4) { transform: rotate(15deg); background: #f59e0b; }
-.cs-dm-fan-leaf:nth-child(5) { transform: rotate(30deg); background: #fbbf24; }
-
-@keyframes cs-dm-fan-swing {
-    0%, 100% { transform: rotate(-10deg); }
-    50% { transform: rotate(10deg); }
 }
 
 /* SubX Visual Layout Mini Cards & Curated Theme Grid */
@@ -2319,17 +2035,7 @@ body.cs-panel-open .mobile-dock {
 
 /* Reduced Motion Respect */
 @media (prefers-reduced-motion: reduce) {
-    .cs-live-dot.is-live,
-    .cs-dm-strip,
-    .cs-dm-imax-card,
-    .cs-dm-404-glyph,
-    .cs-dm-404-scan,
-    .cs-dm-trailer-poly,
-    .cs-dm-tick,
-    .cs-dm-arc-card,
-    .cs-dm-depth-1,
-    .cs-dm-detail-track,
-    .cs-dm-fan-pivot {
+    .cs-live-dot.is-live {
         animation: none !important;
     }
 }

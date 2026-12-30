@@ -40,6 +40,7 @@ type FontManager struct {
 	latinSans         *loadedFont
 	latinBold         *loadedFont
 	latinSerif        *loadedFont
+	presetFonts       map[string]*loadedFont
 }
 
 // NewFontManager creates a FontManager and performs initial system + custom font discovery.
@@ -487,12 +488,36 @@ func (fm *FontManager) rebuildFallbackChainLocked() {
 	fm.latinSans = nil
 	fm.latinBold = nil
 	fm.latinSerif = nil
+	fm.presetFonts = make(map[string]*loadedFont)
+
+	normalizeFontStem := func(name string) string {
+		s := strings.ToLower(strings.TrimSpace(name))
+		s = strings.TrimSuffix(s, filepath.Ext(s))
+		s = strings.ReplaceAll(s, " ", "")
+		s = strings.ReplaceAll(s, "_", "")
+		return s
+	}
+
+	knownStems := []string{
+		"glowbold", "glowheavy", "glowcond", "serifblack", "chaohei",
+		"smiley", "notolight", "notosanscjksc-regular", "pangmen",
+		"intersemi", "interbold", "interblack", "dmserif",
+		"anton", "michroma", "caveatbrush", "josefinsans",
+	}
 
 	consider := func(lf *loadedFont) {
 		if lf == nil || lf.Parsed == nil {
 			return
 		}
 		lname := strings.ToLower(lf.Record.Name)
+		stem := normalizeFontStem(lf.Record.Name)
+		for _, k := range knownStems {
+			if stem == k || strings.Contains(stem, k) {
+				if _, exists := fm.presetFonts[k]; !exists {
+					fm.presetFonts[k] = lf
+				}
+			}
+		}
 		if lf.Record.HasCJK {
 			if strings.Contains(lname, "song") || strings.Contains(lname, "serif") || strings.Contains(lname, "kai") {
 				if fm.cjkSerif == nil {
@@ -652,27 +677,81 @@ func (fm *FontManager) resolveFontChain(fontKey string) (*opentype.Font, *openty
 		return uf.Parsed, cjkFB, latinFB, preset
 	}
 
+	pickPreset := func(keys ...string) *opentype.Font {
+		for _, k := range keys {
+			if lf, ok := fm.presetFonts[k]; ok && lf != nil && lf.Parsed != nil {
+				return lf.Parsed
+			}
+		}
+		return nil
+	}
+
 	var primary *opentype.Font
-	switch preset.StyleHint {
-	case "serif", "ink":
-		if fm.cjkSerif != nil {
-			primary = fm.cjkSerif.Parsed
-			cjkFB = fm.cjkSerif.Parsed
-		} else if fm.latinSerif != nil {
-			primary = fm.latinSerif.Parsed
+	switch preset.ID {
+	case "stream", "auto":
+		primary = pickPreset("glowbold")
+		if lf := pickPreset("intersemi", "interbold"); lf != nil {
+			latinFB = lf
 		}
-	case "bold", "condensed", "brush":
-		if fm.cjkSans != nil {
-			primary = fm.cjkSans.Parsed
+	case "cinema":
+		primary = pickPreset("serifblack")
+		if lf := pickPreset("dmserif"); lf != nil {
+			latinFB = lf
 		}
-		if fm.latinBold != nil {
-			latinFB = fm.latinBold.Parsed
+	case "poster":
+		primary = pickPreset("glowcond", "chaohei")
+		if lf := pickPreset("anton", "interblack"); lf != nil {
+			latinFB = lf
 		}
-	default:
-		if fm.cjkSans != nil {
-			primary = fm.cjkSans.Parsed
-		} else if fm.latinSans != nil {
-			primary = fm.latinSans.Parsed
+	case "heavy":
+		primary = pickPreset("glowheavy", "chaohei", "glowcond")
+		if lf := pickPreset("interblack", "interbold"); lf != nil {
+			latinFB = lf
+		}
+	case "smiley":
+		primary = pickPreset("smiley")
+		if lf := pickPreset("intersemi", "interbold"); lf != nil {
+			latinFB = lf
+		}
+	case "wide":
+		primary = pickPreset("notolight", "notosanscjksc-regular")
+		if lf := pickPreset("michroma", "intersemi"); lf != nil {
+			latinFB = lf
+		}
+	case "brush":
+		primary = pickPreset("pangmen")
+		if lf := pickPreset("caveatbrush", "dmserif"); lf != nil {
+			latinFB = lf
+		}
+	case "ink":
+		primary = pickPreset("pangmen")
+		if lf := pickPreset("josefinsans", "intersemi"); lf != nil {
+			latinFB = lf
+		}
+	}
+
+	if primary == nil {
+		switch preset.StyleHint {
+		case "serif", "ink":
+			if fm.cjkSerif != nil {
+				primary = fm.cjkSerif.Parsed
+				cjkFB = fm.cjkSerif.Parsed
+			} else if fm.latinSerif != nil {
+				primary = fm.latinSerif.Parsed
+			}
+		case "bold", "condensed", "brush":
+			if fm.cjkSans != nil {
+				primary = fm.cjkSans.Parsed
+			}
+			if fm.latinBold != nil {
+				latinFB = fm.latinBold.Parsed
+			}
+		default:
+			if fm.cjkSans != nil {
+				primary = fm.cjkSans.Parsed
+			} else if fm.latinSans != nil {
+				primary = fm.latinSans.Parsed
+			}
 		}
 	}
 	if primary == nil {
