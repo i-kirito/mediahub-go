@@ -112,8 +112,18 @@ func sanitizeJuyingJSONTextFields(out map[string]any, secrets ...string) {
 			return
 		}
 		for _, key := range []string{"message", "detail", "error"} {
-			if s, ok := obj[key].(string); ok && s != "" {
-				obj[key] = redactSecretsText(s, secrets...)
+			v, exists := obj[key]
+			if !exists || v == nil {
+				continue
+			}
+			var text string
+			if s, ok := v.(string); ok {
+				text = s
+			} else {
+				text = stringifyAny(v)
+			}
+			if text != "" {
+				obj[key] = redactSecretsText(text, secrets...)
 			}
 		}
 	}
@@ -133,6 +143,7 @@ func (p *juyingProvider) doJSON(
 	sendCookie bool,
 	appToken string,
 	csrfToken string,
+	extraSecrets ...string,
 ) (map[string]any, string, error) {
 	isMutating := method != http.MethodGet && method != http.MethodHead && method != http.MethodOptions
 	targetURL, err := resolveURL(base, relPath)
@@ -194,7 +205,10 @@ func (p *juyingProvider) doJSON(
 		execClient = &clonedClient
 	}
 
-	preSecrets := juyingSecrets(cfg, appToken, csrfToken)
+	preExtra := make([]string, 0, 2+len(extraSecrets))
+	preExtra = append(preExtra, appToken, csrfToken)
+	preExtra = append(preExtra, extraSecrets...)
+	preSecrets := juyingSecrets(cfg, preExtra...)
 	resp, err := execClient.Do(req)
 	if err != nil {
 		if isMutating {
@@ -220,7 +234,10 @@ func (p *juyingProvider) doJSON(
 			p.rt.onTokenRefreshed(p.Key(), rawRefreshed)
 		}
 	}
-	allSecrets := juyingSecrets(cfg, appToken, nextToken, rawRefreshed, csrfToken)
+	allExtra := make([]string, 0, 4+len(extraSecrets))
+	allExtra = append(allExtra, appToken, nextToken, rawRefreshed, csrfToken)
+	allExtra = append(allExtra, extraSecrets...)
+	allSecrets := juyingSecrets(cfg, allExtra...)
 
 	if isMutating && resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		return nil, nextToken, redactError(fmt.Errorf("聚影写请求收到重定向 HTTP %d，已拒绝跟随重定向以防重发或凭据泄露", resp.StatusCode), allSecrets...)
@@ -492,7 +509,7 @@ func (p *juyingProvider) checkinWithAppAuth(ctx context.Context, base *url.URL, 
 	}
 
 	// 1. Check stats first
-	stats, tok, statsErr := p.doJSON(ctx, client, base, cfg, http.MethodGet, "api/app/checkin/stats/", nil, juyingAuthApp, true, origTok, "")
+	stats, tok, statsErr := p.doJSON(ctx, client, base, cfg, http.MethodGet, "api/app/checkin/stats/", nil, juyingAuthApp, true, origTok, "", origTok)
 	statsSecrets := juyingSecrets(cfg, origTok, tok)
 	if statsErr != nil {
 		if errors.Is(statsErr, ErrAuthRequired) || errors.Is(statsErr, ErrBlocked) {
@@ -517,7 +534,7 @@ func (p *juyingProvider) checkinWithAppAuth(ctx context.Context, base *url.URL, 
 
 	// 2. Acquire CSRF token before mutating POST api/app/checkin/do/
 	csrf, _ := p.fetchCSRFToken(ctx, client, base, cfg, tok)
-	res, nextTok, err := p.doJSON(ctx, client, base, cfg, http.MethodPost, "api/app/checkin/do/", map[string]any{}, juyingAuthApp, true, tok, csrf)
+	res, nextTok, err := p.doJSON(ctx, client, base, cfg, http.MethodPost, "api/app/checkin/do/", map[string]any{}, juyingAuthApp, true, tok, csrf, origTok, tok, csrf)
 	allSecrets := juyingSecrets(cfg, origTok, tok, nextTok, csrf)
 	if err != nil {
 		err = redactError(err, allSecrets...)

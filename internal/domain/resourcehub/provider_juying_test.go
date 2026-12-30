@@ -1148,3 +1148,98 @@ func TestJuyingRound2ReviewFixesP1AAndP1B(t *testing.T) {
 		}
 	})
 }
+
+func TestJuyingRound3ReviewFixesNonStringFieldsAnd400RuneBoundary(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. P1: Non-string message (JSON array & JSON object) echoing ignored x-refreshed-token MUST be redacted
+	t.Run("P1_NonStringMessageArrayAndObjectRedacted", func(t *testing.T) {
+		const secIgnored = "secret-nonstring-refreshed-3001"
+		var responseBody string
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/key/v1/checkin/stats/":
+				_, _ = w.Write([]byte(`{"checked_today":false}`))
+			case "/api/key/v1/checkin/do/":
+				w.Header().Set("x-refreshed-token", secIgnored)
+				_, _ = w.Write([]byte(responseBody))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		p := newJuyingProvider(providerRuntime{allowPrivate: true})
+		cfg := ProviderConfig{BaseURL: srv.URL + "/", APIKey: "pk-nonstring"}
+
+		// Case A: message is JSON array containing rawRefreshed
+		responseBody = fmt.Sprintf(`{"message":["%s","ok"]}`, secIgnored)
+		resArr, err := p.Checkin(ctx, cfg)
+		if err != nil || !resArr.OK {
+			t.Fatalf("array message checkin failed: res=%+v err=%v", resArr, err)
+		}
+		if strings.Contains(resArr.Message, secIgnored) {
+			t.Fatalf("rawRefreshed leaked from JSON array message: %q", resArr.Message)
+		}
+
+		// Case B: message is JSON object containing rawRefreshed
+		responseBody = fmt.Sprintf(`{"message":{"info":"%s"}}`, secIgnored)
+		resObj, err := p.Checkin(ctx, cfg)
+		if err != nil || !resObj.OK {
+			t.Fatalf("object message checkin failed: res=%+v err=%v", resObj, err)
+		}
+		if strings.Contains(resObj.Message, secIgnored) {
+			t.Fatalf("rawRefreshed leaked from JSON object message: %q", resObj.Message)
+		}
+	})
+
+	// 2. P2: origTok straddling the 400-rune truncation boundary in POST checkin/do/ error MUST be redacted before truncation
+	t.Run("P2_OrigTokStraddling400RuneBoundaryRedactedBeforeTruncation", func(t *testing.T) {
+		const (
+			secOrigTok    = "ORIGTOKBOUNDARYSECRET99887766"
+			secRotatedTok = "ROTATEDTOK3002"
+			secCSRF       = "CSRFTOK3003"
+		)
+		// Prefix length chosen so "聚影请求失败 (400): " (~14 runes) + pad places secOrigTok straddling rune 400.
+		pad := strings.Repeat("x", 380)
+		longDetail := pad + secOrigTok + strings.Repeat("y", 60)
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/app/login/":
+				_, _ = fmt.Fprintf(w, `{"token":"%s"}`, secOrigTok)
+			case "/api/app/checkin/stats/":
+				w.Header().Set("x-refreshed-token", secRotatedTok)
+				_, _ = w.Write([]byte(`{"checked_today":false}`))
+			case "/api/csrf/":
+				_, _ = fmt.Fprintf(w, `{"csrftoken":"%s"}`, secCSRF)
+			case "/api/app/checkin/do/":
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = fmt.Fprintf(w, `{"detail":"%s"}`, longDetail)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		p := newJuyingProvider(providerRuntime{allowPrivate: true})
+		chk, err := p.Checkin(ctx, ProviderConfig{
+			BaseURL:  srv.URL + "/",
+			Username: "alice",
+			Password: "pw-boundary-secret",
+		})
+		if err == nil || chk == nil || chk.OK {
+			t.Fatalf("expected checkin error, got res=%+v err=%v", chk, err)
+		}
+		prefix8 := secOrigTok[:8]
+		if strings.Contains(err.Error(), secOrigTok) || strings.Contains(err.Error(), prefix8) {
+			t.Fatalf("origTok or its prefix %q leaked across 400-rune boundary in error: %q", prefix8, err.Error())
+		}
+		if strings.Contains(chk.Message, secOrigTok) || strings.Contains(chk.Message, prefix8) {
+			t.Fatalf("origTok or its prefix %q leaked across 400-rune boundary in CheckinResult.Message: %q", prefix8, chk.Message)
+		}
+	})
+}
