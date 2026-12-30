@@ -89,8 +89,11 @@
         popularLoading: false,
         popularLoadSeq: 0,
         popularMutationSeq: 0,
+        popularConfigWriteSeq: 0,
         popularAbortCtrl: null,
         popularTogglingKeys: new Set(),
+        popularExpandedKeys: new Set(),
+        popularParamDrafts: {},
         popularGlobalSaving: false,
         popularSyncing: false,
         mpMode: 'json',
@@ -141,6 +144,8 @@
         rhDraftInitialized: false,
         rhVerifyResults: {},
         rhVerifyInFlight: 0,
+        rhDisabledFoldOpen: false,
+        rhModalLegacy: false,
         sources: [],
         autoConfig: null,
         washConfig: null,
@@ -1752,7 +1757,15 @@
     function getPopularSourceState(chartKey, fallbackCfg) {
         const cfg = state.popularConfig || {};
         const sources = cfg.sources || {};
-        const saved = sources[chartKey] || fallbackCfg || {};
+        let saved = sources[chartKey];
+        if (!saved) {
+            if (fallbackCfg && typeof fallbackCfg === 'object') {
+                saved = fallbackCfg;
+            } else {
+                const ch = (state.popularCharts || []).find(item => item && item.chart_key === chartKey);
+                saved = (ch && ch.config && typeof ch.config === 'object') ? ch.config : {};
+            }
+        }
         return {
             enabled: !!saved.enabled,
             min_rating: Number.isFinite(Number(saved.min_rating)) ? Math.max(0, Math.min(10, Number(saved.min_rating))) : 0,
@@ -1765,6 +1778,25 @@
         const s = String(raw || '').trim();
         if (!s) return '';
         return s.slice(0, 16).replace('T', ' ');
+    }
+
+    function formatShortTimeHHMM(raw) {
+        const s = String(raw || '').trim();
+        if (!s) return '';
+        const m = s.match(/(?:T|\s)(\d{2}:\d{2})/);
+        if (m) return m[1];
+        return formatShortTimestamp(s);
+    }
+
+    function formatPopularThresholdSummary(sc) {
+        if (!sc) return '';
+        const parts = [];
+        if (Number(sc.min_rating) > 0) parts.push('≥' + Number(sc.min_rating) + '分');
+        if (Number(sc.min_year) > 0) parts.push('≥' + Math.floor(Number(sc.min_year)) + '年');
+        if (Number(sc.max_items) > 0 && Number(sc.max_items) !== POPULAR_DEFAULT_FETCH_LIMIT) {
+            parts.push('限' + Math.floor(Number(sc.max_items)) + '条');
+        }
+        return parts.join(' · ');
     }
 
     function popularChartNameMap() {
@@ -1814,7 +1846,7 @@
         if (!metaEl) return;
         const cat = state.popularCatalog;
         if (state.popularLoading && !cat) {
-            metaEl.textContent = '正在从 FBZ 获取实时榜单目录...';
+            metaEl.textContent = '正在从 FBZ 获取榜单目录...';
             return;
         }
         if (!cat) {
@@ -1830,10 +1862,8 @@
             return;
         }
         const stats = computePopularChartStats();
-        const syncedLabel = formatShortTimestamp(cat.fetched_at);
-        metaEl.innerHTML = '<span class="sc-chip sc-chip-success">FBZ 实时榜单</span>'
-            + '<span>共 ' + escapeHTML(stats.total) + ' 个榜单 · 已开启 ' + escapeHTML(stats.enabled) + ' 个 · 单榜抓取上限 ' + escapeHTML(cat.limit_max || POPULAR_MAX_FETCH_LIMIT) + ' 条</span>'
-            + (syncedLabel ? '<span>拉取时间 ' + escapeHTML(syncedLabel) + (cat.cached ? '（缓存）' : '') + '</span>' : '');
+        const syncedTime = formatShortTimeHHMM(cat.fetched_at);
+        metaEl.textContent = stats.total + ' 个榜单 · 已开启 ' + stats.enabled + ' 个' + (syncedTime ? ' · 同步于 ' + syncedTime : '');
     }
 
     function setPopularFilter(filterKey) {
@@ -1848,11 +1878,24 @@
         renderPopularChartsGrid();
     }
 
+    function getPopularParamDraft(chartKey, fallbackCfg) {
+        const persisted = getPopularSourceState(chartKey, fallbackCfg);
+        const draft = (state.popularParamDrafts && state.popularParamDrafts[chartKey]) || null;
+        if (!draft) return persisted;
+        return {
+            enabled: persisted.enabled,
+            min_rating: Number.isFinite(Number(draft.min_rating)) ? Math.max(0, Math.min(10, Number(draft.min_rating))) : persisted.min_rating,
+            min_year: Number.isFinite(Number(draft.min_year)) ? Math.max(0, Math.min(2100, Math.floor(Number(draft.min_year)))) : persisted.min_year,
+            max_items: clampPopularLimit(draft.max_items != null ? draft.max_items : persisted.max_items),
+        };
+    }
+
     function syncPopularDraftInput(chartKey, field, rawValue) {
         if (!chartKey) return;
-        if (!state.popularConfig) state.popularConfig = { sources: {} };
-        if (!state.popularConfig.sources) state.popularConfig.sources = {};
-        const cur = getPopularSourceState(chartKey);
+        if (!state.popularParamDrafts || typeof state.popularParamDrafts !== 'object') {
+            state.popularParamDrafts = {};
+        }
+        const cur = getPopularParamDraft(chartKey);
         if (field === 'min_rating') {
             const v = Number(rawValue);
             cur.min_rating = Number.isFinite(v) ? Math.max(0, Math.min(10, v)) : 0;
@@ -1862,9 +1905,11 @@
         } else if (field === 'max_items') {
             cur.max_items = clampPopularLimit(rawValue);
         }
-        state.popularConfig.sources[chartKey] = cur;
-        const ch = (state.popularCharts || []).find(item => item.chart_key === chartKey);
-        if (ch) ch.config = Object.assign({}, cur);
+        state.popularParamDrafts[chartKey] = {
+            min_rating: cur.min_rating,
+            min_year: cur.min_year,
+            max_items: cur.max_items,
+        };
     }
 
     async function loadPopularTab(forceRefresh) {
@@ -2014,35 +2059,170 @@
             const sc = getPopularSourceState(key, ch.config);
             const kindMeta = popularKindMeta(ch.kind);
             const toggling = state.popularTogglingKeys.has(key);
-            const syncedAt = formatShortTimestamp(ch.synced_at);
+            const isExpanded = state.popularExpandedKeys.has(key);
+            const draft = isExpanded ? getPopularParamDraft(key, ch.config) : sc;
             const desc = String(ch.description || '').trim();
-            return '<div class="sc-source-card" data-sc-source-card="' + escapeHTML(key) + '">'
-                + '<label class="sc-source-card-head">'
+            const thresholdSummary = formatPopularThresholdSummary(sc);
+            const subHTML = (desc || thresholdSummary)
+                ? ('<div class="sc-source-card-sub">'
+                    + (desc ? '<span class="sc-source-card-desc" title="' + escapeHTML(desc) + '">' + escapeHTML(desc) + '</span>' : '<span class="sc-source-card-desc"></span>')
+                    + (thresholdSummary ? '<span class="sc-source-param-badge" title="自定义过滤参数：' + escapeHTML(thresholdSummary) + '">' + escapeHTML(thresholdSummary) + '</span>' : '')
+                    + '</div>')
+                : '';
+            const drawerHTML = isExpanded
+                ? ('<div class="sc-source-params-drawer" data-sc-pop-drawer="' + escapeHTML(key) + '">'
+                    + '<div class="sc-source-metrics">'
+                    + '<div class="sc-source-metric-cell"><label class="sc-source-metric-label">最低评分</label><input type="number" step="0.1" min="0" max="10" data-sc-src-field="min_rating" data-sc-chart-key="' + escapeHTML(key) + '" class="sc-input sc-input--sm sc-source-metric-input" placeholder="不限" value="' + escapeHTML(draft.min_rating || 0) + '"></div>'
+                    + '<div class="sc-source-metric-cell"><label class="sc-source-metric-label">最早年份</label><input type="number" min="0" max="2100" data-sc-src-field="min_year" data-sc-chart-key="' + escapeHTML(key) + '" class="sc-input sc-input--sm sc-source-metric-input" placeholder="不限" value="' + escapeHTML(draft.min_year || 0) + '"></div>'
+                    + '<div class="sc-source-metric-cell"><label class="sc-source-metric-label">抓取上限</label><input type="number" min="1" max="100" data-sc-src-field="max_items" data-sc-chart-key="' + escapeHTML(key) + '" class="sc-input sc-input--sm sc-source-metric-input" value="' + escapeHTML(draft.max_items || POPULAR_DEFAULT_FETCH_LIMIT) + '"></div>'
+                    + '</div>'
+                    + '<div class="sc-source-params-actions">'
+                    + '<button type="button" class="ra-act-btn ra-act-btn--slate sc-source-params-btn" data-sc-pop-params-close="' + escapeHTML(key) + '">收起</button>'
+                    + '<button type="button" class="ra-act-btn ra-act-btn--violet sc-source-params-btn" data-sc-pop-params-save="' + escapeHTML(key) + '"' + (toggling ? ' disabled' : '') + '>保存参数</button>'
+                    + '</div>'
+                    + '</div>')
+                : '';
+            return '<div class="sc-source-card' + (isExpanded ? ' is-expanded' : '') + '" data-sc-source-card="' + escapeHTML(key) + '">'
+                + '<div class="sc-source-card-head">'
                 + '<span class="sc-source-card-title-wrap">'
                 + '<span class="' + kindMeta.cls + '">' + escapeHTML(kindMeta.label) + '</span>'
                 + '<span class="sc-source-card-name" title="' + escapeHTML(ch.name || key) + '">' + escapeHTML(ch.name || key) + '</span>'
+                + '<span class="sc-source-count-badge">' + escapeHTML(Number(ch.item_count || 0)) + ' 条</span>'
                 + '</span>'
+                + '<span class="sc-source-card-head-actions">'
+                + '<button type="button" class="sc-source-gear-btn' + (isExpanded ? ' is-open' : '') + (thresholdSummary ? ' has-custom' : '') + '" data-sc-pop-gear="' + escapeHTML(key) + '" aria-expanded="' + (isExpanded ? 'true' : 'false') + '" aria-label="设置 ' + escapeHTML(ch.name || key) + ' 过滤参数" title="过滤参数"><i class="fa-solid fa-gear" aria-hidden="true"></i></button>'
                 + '<input type="checkbox" data-sc-src-field="enabled" data-sc-chart-key="' + escapeHTML(key) + '"'
                 + (sc.enabled ? ' checked' : '') + (toggling ? ' disabled' : '')
                 + ' aria-label="开启或关闭 ' + escapeHTML(ch.name || key) + ' 自动订阅">'
-                + '</label>'
-                + '<div class="sc-source-card-meta">'
-                + '<span class="sc-source-meta-tag">' + escapeHTML(Number(ch.item_count || 0)) + ' 条</span>'
-                + (ch.source_plugin ? '<span class="sc-source-meta-tag">' + escapeHTML(ch.source_plugin) + '</span>' : '')
-                + (syncedAt ? '<span>同步 ' + escapeHTML(syncedAt) + '</span>' : '')
+                + '</span>'
                 + '</div>'
-                + (desc ? '<div class="sc-source-card-desc" title="' + escapeHTML(desc) + '">' + escapeHTML(desc) + '</div>' : '')
-                + '<div class="sc-source-metrics">'
-                + '<div class="sc-source-metric-cell"><label class="sc-source-metric-label">最低评分</label><input type="number" step="0.1" min="0" max="10" data-sc-src-field="min_rating" data-sc-chart-key="' + escapeHTML(key) + '" class="sc-input sc-input--sm sc-source-metric-input" placeholder="不限" value="' + escapeHTML(sc.min_rating || 0) + '"></div>'
-                + '<div class="sc-source-metric-cell"><label class="sc-source-metric-label">最早年份</label><input type="number" min="0" max="2100" data-sc-src-field="min_year" data-sc-chart-key="' + escapeHTML(key) + '" class="sc-input sc-input--sm sc-source-metric-input" placeholder="不限" value="' + escapeHTML(sc.min_year || 0) + '"></div>'
-                + '<div class="sc-source-metric-cell"><label class="sc-source-metric-label">抓取上限</label><input type="number" min="1" max="100" data-sc-src-field="max_items" data-sc-chart-key="' + escapeHTML(key) + '" class="sc-input sc-input--sm sc-source-metric-input" value="' + escapeHTML(sc.max_items || POPULAR_DEFAULT_FETCH_LIMIT) + '"></div>'
-                + '</div></div>';
+                + subHTML
+                + drawerHTML
+                + '</div>';
         }).join('');
     }
 
+    function closePopularChartParams(chartKey) {
+        const key = String(chartKey || '').trim();
+        if (!key) return;
+        state.popularExpandedKeys.delete(key);
+        if (state.popularParamDrafts) delete state.popularParamDrafts[key];
+        renderPopularChartsGrid();
+    }
+
+    function togglePopularChartParams(chartKey) {
+        const key = String(chartKey || '').trim();
+        if (!key) return;
+        if (state.popularExpandedKeys.has(key)) {
+            closePopularChartParams(key);
+            return;
+        }
+        state.popularExpandedKeys.add(key);
+        renderPopularChartsGrid();
+    }
+
+    function syncChartParamsSaveBtnDOM(chartKey, fallbackBtn, disabled) {
+        const seen = new Set();
+        if (fallbackBtn) {
+            seen.add(fallbackBtn);
+            fallbackBtn.disabled = !!disabled;
+        }
+        if (global.document && typeof global.document.querySelectorAll === 'function') {
+            const nodes = global.document.querySelectorAll('[data-sc-pop-params-save]');
+            if (nodes && typeof nodes.forEach === 'function') {
+                nodes.forEach(btn => {
+                    if (!btn || seen.has(btn) || typeof btn.getAttribute !== 'function') return;
+                    if (btn.getAttribute('data-sc-pop-params-save') !== chartKey) return;
+                    seen.add(btn);
+                    btn.disabled = !!disabled;
+                });
+            }
+        }
+    }
+
+    async function savePopularChartParams(chartKey, triggerEl) {
+        const key = String(chartKey || '').trim();
+        if (!key) return;
+        if (state.popularTogglingKeys.has(key)) return;
+
+        const mutSeq = ++state.popularMutationSeq;
+        const cfgWriteSeq = state.popularConfigWriteSeq;
+        const cardEl = triggerEl && typeof triggerEl.closest === 'function' ? triggerEl.closest('[data-sc-source-card]') : null;
+        const cur = getPopularSourceState(key);
+        const thresholds = readCardThresholds(key, cardEl);
+
+        state.popularTogglingKeys.add(key);
+        syncChartToggleCheckboxDOM(key, null, undefined, true);
+        syncChartParamsSaveBtnDOM(key, triggerEl, true);
+        let shouldRerender = false;
+        try {
+            const res = await apiFetch('/popular/charts/toggle', {
+                method: 'POST',
+                body: {
+                    chart_key: key,
+                    enabled: !!cur.enabled,
+                    min_rating: thresholds.min_rating,
+                    min_year: thresholds.min_year,
+                    max_items: thresholds.max_items,
+                    auto_enable_scheduler: false,
+                },
+            });
+            const data = res.data || {};
+            const latestChart = (state.popularCharts || []).find(c => c && c.chart_key === key) || null;
+            const chartName = (latestChart && latestChart.name) ? latestChart.name : key;
+
+            if (cfgWriteSeq === state.popularConfigWriteSeq) {
+                if (!state.popularConfig || typeof state.popularConfig !== 'object') {
+                    state.popularConfig = { sources: {} };
+                }
+                if (!state.popularConfig.sources || typeof state.popularConfig.sources !== 'object') {
+                    state.popularConfig.sources = {};
+                }
+                const nextSource = (data.source && typeof data.source === 'object')
+                    ? Object.assign({}, data.source)
+                    : Object.assign({ enabled: !!cur.enabled }, thresholds);
+                state.popularConfig.sources[key] = nextSource;
+                if (latestChart) {
+                    latestChart.config = Object.assign({}, nextSource);
+                }
+                if (data.config && typeof data.config === 'object' && mutSeq === state.popularMutationSeq) {
+                    const topFields = Object.assign({}, data.config);
+                    delete topFields.sources;
+                    Object.assign(state.popularConfig, topFields);
+                }
+                if (mutSeq === state.popularMutationSeq && byId('sc-pop-enabled')) {
+                    byId('sc-pop-enabled').checked = !!(state.popularConfig && state.popularConfig.enabled);
+                }
+                if (state.popularParamDrafts) delete state.popularParamDrafts[key];
+                state.popularExpandedKeys.delete(key);
+                shouldRerender = true;
+            }
+            notify('success', '过滤参数已保存', chartName);
+        } catch (err) {
+            notify('error', '保存过滤参数失败', err ? err.message : '');
+        } finally {
+            state.popularTogglingKeys.delete(key);
+            if (shouldRerender) {
+                renderPopularCatalogMeta();
+                renderPopularFilterPills();
+                renderPopularChartsGrid();
+            }
+            const latestChart = (state.popularCharts || []).find(c => c && c.chart_key === key) || null;
+            const finalEnabled = getPopularSourceState(key, latestChart && latestChart.config).enabled;
+            syncChartToggleCheckboxDOM(key, null, finalEnabled, false);
+            syncChartParamsSaveBtnDOM(key, triggerEl, false);
+        }
+    }
+
     function readCardThresholds(chartKey, cardEl) {
-        const fallback = getPopularSourceState(chartKey);
-        if (!cardEl || typeof cardEl.querySelector !== 'function') return fallback;
+        const fallback = getPopularParamDraft(chartKey);
+        if (!cardEl || typeof cardEl.querySelector !== 'function') {
+            return {
+                min_rating: fallback.min_rating,
+                min_year: fallback.min_year,
+                max_items: fallback.max_items,
+            };
+        }
         const rEl = cardEl.querySelector('[data-sc-src-field="min_rating"]');
         const yEl = cardEl.querySelector('[data-sc-src-field="min_year"]');
         const mEl = cardEl.querySelector('[data-sc-src-field="max_items"]');
@@ -2082,46 +2262,54 @@
             return;
         }
         const mutSeq = ++state.popularMutationSeq;
-        const chart = (state.popularCharts || []).find(c => c.chart_key === key);
-        const chartName = (chart && chart.name) ? chart.name : key;
-        const cardEl = inputEl && typeof inputEl.closest === 'function' ? inputEl.closest('[data-sc-source-card]') : null;
-        const thresholds = readCardThresholds(key, cardEl);
+        const cfgWriteSeq = state.popularConfigWriteSeq;
+        const persisted = getPopularSourceState(key);
 
         state.popularTogglingKeys.add(key);
         syncChartToggleCheckboxDOM(key, inputEl, undefined, true);
+        syncChartParamsSaveBtnDOM(key, null, true);
         try {
             const res = await apiFetch('/popular/charts/toggle', {
                 method: 'POST',
                 body: {
                     chart_key: key,
                     enabled: !!nextEnabled,
-                    min_rating: thresholds.min_rating,
-                    min_year: thresholds.min_year,
-                    max_items: thresholds.max_items,
+                    min_rating: persisted.min_rating,
+                    min_year: persisted.min_year,
+                    max_items: persisted.max_items,
                     auto_enable_scheduler: !!nextEnabled,
                 },
             });
             const data = res.data || {};
-            if (!state.popularConfig || typeof state.popularConfig !== 'object') {
-                state.popularConfig = { sources: {} };
-            }
-            if (!state.popularConfig.sources || typeof state.popularConfig.sources !== 'object') {
-                state.popularConfig.sources = {};
-            }
-            const nextSource = (data.source && typeof data.source === 'object')
-                ? Object.assign({}, data.source)
-                : Object.assign({ enabled: !!nextEnabled }, thresholds);
-            state.popularConfig.sources[key] = nextSource;
-            if (data.config && typeof data.config === 'object' && mutSeq === state.popularMutationSeq) {
-                const topFields = Object.assign({}, data.config);
-                delete topFields.sources;
-                Object.assign(state.popularConfig, topFields);
-            }
-            if (chart) {
-                chart.config = Object.assign({}, nextSource);
-            }
-            if (mutSeq === state.popularMutationSeq && byId('sc-pop-enabled')) {
-                byId('sc-pop-enabled').checked = !!(state.popularConfig && state.popularConfig.enabled);
+            const latestChart = (state.popularCharts || []).find(c => c && c.chart_key === key) || null;
+            const chartName = (latestChart && latestChart.name) ? latestChart.name : key;
+
+            if (cfgWriteSeq === state.popularConfigWriteSeq) {
+                if (!state.popularConfig || typeof state.popularConfig !== 'object') {
+                    state.popularConfig = { sources: {} };
+                }
+                if (!state.popularConfig.sources || typeof state.popularConfig.sources !== 'object') {
+                    state.popularConfig.sources = {};
+                }
+                const nextSource = (data.source && typeof data.source === 'object')
+                    ? Object.assign({}, data.source)
+                    : Object.assign({ enabled: !!nextEnabled }, {
+                        min_rating: persisted.min_rating,
+                        min_year: persisted.min_year,
+                        max_items: persisted.max_items,
+                    });
+                state.popularConfig.sources[key] = nextSource;
+                if (data.config && typeof data.config === 'object' && mutSeq === state.popularMutationSeq) {
+                    const topFields = Object.assign({}, data.config);
+                    delete topFields.sources;
+                    Object.assign(state.popularConfig, topFields);
+                }
+                if (latestChart) {
+                    latestChart.config = Object.assign({}, nextSource);
+                }
+                if (mutSeq === state.popularMutationSeq && byId('sc-pop-enabled')) {
+                    byId('sc-pop-enabled').checked = !!(state.popularConfig && state.popularConfig.enabled);
+                }
             }
             renderPopularCatalogMeta();
             renderPopularFilterPills();
@@ -2138,14 +2326,26 @@
                 notify('info', '已关闭榜单', '已关闭「' + chartName + '」自动订阅');
             }
         } catch (err) {
-            const rollbackEnabled = getPopularSourceState(key, chart && chart.config).enabled;
+            const latestChart = (state.popularCharts || []).find(c => c && c.chart_key === key) || null;
+            const rollbackEnabled = getPopularSourceState(key, latestChart && latestChart.config).enabled;
             syncChartToggleCheckboxDOM(key, inputEl, rollbackEnabled, false);
             notify('error', '切换榜单开关失败', err ? err.message : '');
         } finally {
             state.popularTogglingKeys.delete(key);
-            const finalEnabled = getPopularSourceState(key, chart && chart.config).enabled;
+            const latestChart = (state.popularCharts || []).find(c => c && c.chart_key === key) || null;
+            const finalEnabled = getPopularSourceState(key, latestChart && latestChart.config).enabled;
             syncChartToggleCheckboxDOM(key, inputEl, finalEnabled, false);
+            syncChartParamsSaveBtnDOM(key, null, false);
         }
+    }
+
+    function syncChartsConfigFromPopularConfig() {
+        const sources = (state.popularConfig && state.popularConfig.sources) || {};
+        (state.popularCharts || []).forEach(ch => {
+            if (ch && ch.chart_key && sources[ch.chart_key]) {
+                ch.config = Object.assign({}, sources[ch.chart_key]);
+            }
+        });
     }
 
     async function togglePopularGlobalEnabled(nextEnabled, inputEl) {
@@ -2154,6 +2354,7 @@
             return;
         }
         const mutSeq = ++state.popularMutationSeq;
+        state.popularConfigWriteSeq++;
         state.popularGlobalSaving = true;
         if (inputEl) inputEl.disabled = true;
         try {
@@ -2163,6 +2364,7 @@
             const nextCfg = res.data || payload;
             if (mutSeq === state.popularMutationSeq) {
                 state.popularConfig = nextCfg;
+                syncChartsConfigFromPopularConfig();
                 if (byId('sc-pop-enabled')) byId('sc-pop-enabled').checked = !!state.popularConfig.enabled;
             }
             if (nextCfg.enabled) {
@@ -2213,6 +2415,11 @@
 
     function collectPopularConfig() {
         const sources = {};
+        (state.popularCharts || []).forEach(ch => {
+            if (ch && ch.chart_key) {
+                sources[ch.chart_key] = getPopularSourceState(ch.chart_key, ch.config);
+            }
+        });
         const existing = (state.popularConfig && state.popularConfig.sources) ? state.popularConfig.sources : {};
         Object.keys(existing).forEach(k => {
             sources[k] = getPopularSourceState(k, existing[k]);
@@ -2221,15 +2428,13 @@
             global.document.querySelectorAll('[data-sc-source-card]').forEach(card => {
                 const key = card.getAttribute('data-sc-source-card');
                 if (!key) return;
+                const fallback = sources[key] || getPopularSourceState(key);
                 const enabledEl = card.querySelector('[data-sc-src-field="enabled"]');
-                const minRatingEl = card.querySelector('[data-sc-src-field="min_rating"]');
-                const minYearEl = card.querySelector('[data-sc-src-field="min_year"]');
-                const maxItemsEl = card.querySelector('[data-sc-src-field="max_items"]');
                 sources[key] = {
-                    enabled: enabledEl ? !!enabledEl.checked : false,
-                    min_rating: minRatingEl ? Math.max(0, Math.min(10, Number(minRatingEl.value || 0) || 0)) : 0,
-                    min_year: minYearEl ? Math.max(0, Math.min(2100, Math.floor(Number(minYearEl.value || 0) || 0))) : 0,
-                    max_items: maxItemsEl ? clampPopularLimit(maxItemsEl.value) : POPULAR_DEFAULT_FETCH_LIMIT,
+                    enabled: enabledEl ? !!enabledEl.checked : fallback.enabled,
+                    min_rating: fallback.min_rating,
+                    min_year: fallback.min_year,
+                    max_items: fallback.max_items,
                 };
             });
         }
@@ -2251,10 +2456,12 @@
 
     async function savePopularConfig() {
         const mutSeq = ++state.popularMutationSeq;
+        state.popularConfigWriteSeq++;
         try {
             const res = await apiFetch('/popular/config', { method: 'PUT', body: collectPopularConfig() });
             if (mutSeq === state.popularMutationSeq && res.data) {
                 state.popularConfig = res.data;
+                syncChartsConfigFromPopularConfig();
             }
             renderPopularCatalogMeta();
             renderPopularFilterPills();
@@ -2561,6 +2768,26 @@
                 return;
             }
 
+            const popGearBtn = ev.target.closest ? ev.target.closest('[data-sc-pop-gear]') : null;
+            if (popGearBtn) {
+                togglePopularChartParams(popGearBtn.getAttribute('data-sc-pop-gear') || '');
+                return;
+            }
+
+            const popParamsCloseBtn = ev.target.closest ? ev.target.closest('[data-sc-pop-params-close]') : null;
+            if (popParamsCloseBtn) {
+                const key = popParamsCloseBtn.getAttribute('data-sc-pop-params-close') || '';
+                if (key) closePopularChartParams(key);
+                return;
+            }
+
+            const popParamsSaveBtn = ev.target.closest ? ev.target.closest('[data-sc-pop-params-save]') : null;
+            if (popParamsSaveBtn) {
+                const key = popParamsSaveBtn.getAttribute('data-sc-pop-params-save') || '';
+                if (key) savePopularChartParams(key, popParamsSaveBtn);
+                return;
+            }
+
             const ptSiteFilterBtn = ev.target.closest ? ev.target.closest('[data-sc-pt-site-filter]') : null;
             if (ptSiteFilterBtn) {
                 setPTSitesFilter(ptSiteFilterBtn.getAttribute('data-sc-pt-site-filter') || 'all');
@@ -2744,18 +2971,11 @@
                 const key = rhProvAct.getAttribute('data-sc-rh-key') || '';
                 const prov = state.rhProviders.find(p => p.provider_key === key);
                 const source = state.sources.find(p => p.key === key);
-                if (action === 'config' && prov) openRHProviderModal(prov);
-                if (action === 'toggle' && source) saveSourceSettings(rhProvAct, { key, enabled: !source.enabled });
-                if (action === 'priority' && source) {
-                    const card = rhProvAct.closest('.sc-rh-provider-card');
-                    const priority = card.querySelector('[data-sc-source-priority]');
-                    const credit = card.querySelector('[data-sc-source-credit]');
-                    if (priority.reportValidity() && (!credit || credit.reportValidity())) {
-                        const body = { key, priority: Number(priority.value) };
-                        if (credit) body.max_credit = Number(credit.value);
-                        saveSourceSettings(rhProvAct, body);
-                    }
+                if (action === 'config') {
+                    if (prov) openRHProviderModal(prov);
+                    else if (source && source.legacy) openRHProviderModal(source);
                 }
+                if (action === 'toggle' && source) saveSourceSettings(rhProvAct, { key, enabled: !source.enabled });
                 if (action === 'ping' && prov) pingRHProvider(prov);
                 if (action === 'checkin' && prov) checkinRHProvider(prov);
                 return;
@@ -2798,6 +3018,15 @@
                     box.classList.add('hidden');
                 }
             }
+        });
+
+        doc.addEventListener('input', ev => {
+            const t = ev && ev.target;
+            if (!t || !t.hasAttribute || !t.hasAttribute('data-sc-src-field')) return;
+            const field = t.getAttribute('data-sc-src-field') || '';
+            if (field !== 'min_rating' && field !== 'min_year' && field !== 'max_items') return;
+            const chartKey = t.getAttribute('data-sc-chart-key') || (t.closest && t.closest('[data-sc-source-card]') ? t.closest('[data-sc-source-card]').getAttribute('data-sc-source-card') : '');
+            if (chartKey) syncPopularDraftInput(chartKey, field, t.value);
         });
 
         doc.addEventListener('change', ev => {
@@ -2987,6 +3216,13 @@
             });
         }
 
+        doc.addEventListener('toggle', ev => {
+            const t = ev && ev.target;
+            if (t && t.classList && t.classList.contains('sc-rh-disabled-fold')) {
+                state.rhDisabledFoldOpen = Boolean(t.open);
+            }
+        }, true);
+
         const onClick = (id, fn) => { const el = byId(id); if (el) el.addEventListener('click', fn); };
         onClick('sc-btn-refresh-contents', refreshContentsFromButton);
         onClick('sc-btn-add-content', () => openContentModal(null));
@@ -3017,7 +3253,6 @@
         onClick('sc-page-next', () => { if (state.page * state.pageSize < state.total) { state.page++; loadContents(); } });
         onClick('sc-btn-add-template', () => openTemplateModal(null));
         onClick('sc-btn-save-template', saveTemplateFromModal);
-        onClick('sc-btn-popular-refresh-charts', () => loadPopularTab(true));
         onClick('sc-btn-popular-sync-charts', syncFBZPopularCharts);
         onClick('sc-btn-popular-save', savePopularConfig);
         onClick('sc-btn-popular-run', () => triggerPopularRun());
@@ -5953,6 +6188,98 @@
         return s.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
     }
 
+    function renderRHEnabledStatusChip(p, source) {
+        if (source && source.legacy) return '';
+        const errTitle = p && p.last_error ? (' title="' + escapeHTML(p.last_error) + '"') : '';
+        switch (p && p.last_status) {
+            case 'ok':
+                return '<span class="sc-chip sc-chip-success">正常</span>';
+            case 'already_checked':
+                return '<span class="sc-chip sc-chip-success">已签到</span>';
+            case 'blocked':
+                return '<span class="sc-chip sc-chip-danger"' + errTitle + '>CF/验证拦截</span>';
+            case 'auth_required':
+                return '<span class="sc-chip sc-chip-warning"' + errTitle + '>需凭据</span>';
+            case 'region_blocked':
+                return '<span class="sc-chip sc-chip-warning"' + errTitle + '>地区受限</span>';
+            case 'uncertain':
+                return '<span class="sc-chip sc-chip-warning"' + errTitle + '>结果未知</span>';
+            case 'error':
+                return '<span class="sc-chip sc-chip-danger"' + errTitle + '>异常</span>';
+            default:
+                return '';
+        }
+    }
+
+    function renderRHProviderCard(source, idx, providers, isDisabledCompact) {
+        const p = Object.assign({}, providers.get(source.key), {
+            provider_key: source.key,
+            display_name: source.name,
+            enabled: source.enabled,
+            priority: source.priority,
+            max_credit: source.max_credit,
+            legacy: Boolean(source.legacy),
+        });
+        const caps = p.capabilities || {};
+        const mono = rhProviderMonogram(p, idx);
+        const displayName = p.display_name || p.provider_key;
+        const domainHTML = p.base_url
+            ? '<div class="sc-rh-card-domain font-mono" title="' + escapeHTML(p.base_url) + '">' + escapeHTML(formatProviderHost(p.base_url)) + '</div>'
+            : (!source.legacy && p.provider_key === 'hhkan' ? '<div class="sc-rh-card-domain">内置协议直连</div>' : '');
+        const headHTML = '<div class="sc-rh-card-head">'
+            + '<span class="sc-rh-monogram ' + escapeHTML(mono.toneClass) + '" aria-hidden="true">' + escapeHTML(mono.label) + '</span>'
+            + '<div class="sc-rh-card-meta">'
+            + '<div class="sc-rh-card-title-row">'
+            + '<span class="sc-rh-card-title" title="' + escapeHTML(displayName) + '">' + escapeHTML(displayName) + '</span>'
+            + '<span class="sc-rh-priority-badge" title="优先级 ' + escapeHTML(source.priority) + '">P' + escapeHTML(source.priority) + '</span>'
+            + '</div>'
+            + domainHTML
+            + '</div>'
+            + '<button type="button" class="sc-rh-status-toggle ' + (p.enabled ? 'is-on' : 'is-off') + '" data-sc-rh-action="toggle" data-sc-rh-key="' + escapeHTML(p.provider_key) + '">'
+            + '<span class="sc-status-dot ' + (p.enabled ? 'is-on' : 'is-off') + '" aria-hidden="true"></span>'
+            + '<span>' + (p.enabled ? '已启用' : '已停用') + '</span></button>'
+            + '</div>';
+
+        if (isDisabledCompact) {
+            const cardTitleAttr = p.last_error ? (' title="' + escapeHTML(p.last_error) + '"') : '';
+            return '<div class="sc-rh-provider-card is-disabled-compact"' + cardTitleAttr + '>'
+                + headHTML
+                + '<div class="sc-rh-card-actions sc-rh-card-actions--compact">'
+                + '<button type="button" class="ra-act-btn ra-act-btn--violet sc-rh-act-pill" data-sc-rh-action="config" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-sliders"></i><span>配置</span></button>'
+                + '</div>'
+                + '</div>';
+        }
+
+        const chips = [];
+        const statusChip = renderRHEnabledStatusChip(p, source);
+        if (statusChip) chips.push(statusChip);
+        if (Number(p.max_credit) > 0) {
+            chips.push('<span class="sc-chip sc-chip-primary">上限 ' + escapeHTML(p.max_credit) + ' 积分</span>');
+        }
+        const chipsHTML = chips.length ? '<div class="sc-rh-card-chips">' + chips.join('') + '</div>' : '';
+        const errHTML = (!source.legacy && p.last_error)
+            ? '<div class="sc-rh-card-error" title="' + escapeHTML(p.last_error) + '">' + escapeHTML(p.last_error) + '</div>'
+            : '';
+        const checkinBtn = (!source.legacy && caps.checkin)
+            ? '<button type="button" class="ra-act-btn ra-act-btn--emerald sc-rh-act-pill" data-sc-rh-action="checkin" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-calendar-check"></i><span>签到</span></button>'
+            : '';
+        const secondaryActions = source.legacy
+            ? '<a href="/plugins" class="ra-act-btn ra-act-btn--slate sc-rh-act-pill sc-rh-plugin-link"><i class="fa-solid fa-puzzle-piece"></i><span>插件中心</span></a>'
+            : '<button type="button" class="ra-act-btn ra-act-btn--slate sc-rh-act-pill" data-sc-rh-action="ping" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-plug"></i><span>测试</span></button>' + checkinBtn;
+
+        return '<div class="sc-rh-provider-card is-enabled">'
+            + '<div class="space-y-2">'
+            + headHTML
+            + chipsHTML
+            + errHTML
+            + '</div>'
+            + '<div class="sc-rh-card-actions">'
+            + '<button type="button" class="ra-act-btn ra-act-btn--violet sc-rh-act-pill" data-sc-rh-action="config" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-sliders"></i><span>配置</span></button>'
+            + secondaryActions
+            + '</div>'
+            + '</div>';
+    }
+
     function renderRHProviders() {
         const grid = byId('sc-rh-providers-grid');
         if (!grid) return;
@@ -5961,67 +6288,27 @@
             return;
         }
         const providers = new Map(state.rhProviders.map(p => [p.provider_key, p]));
-        grid.innerHTML = state.sources.map((source, idx) => {
-            const p = Object.assign({}, providers.get(source.key), {
-                provider_key: source.key, display_name: source.name, enabled: source.enabled, max_credit: source.max_credit,
-            });
-            const caps = p.capabilities || {};
-            const mono = rhProviderMonogram(p, idx);
-            const creds = [];
-            if (p.has_cookie) creds.push('Cookie ' + escapeHTML(p.cookie_masked || '****'));
-            if (p.has_password) creds.push('密码已配');
-            if (p.has_api_id && p.has_api_key) creds.push('Dev API 已配');
-            else if (p.has_api_key) creds.push('个人 API Key 已配');
-            else if (p.has_api_id) creds.push('API ID 已配');
-            if (p.has_app_token) creds.push('Token 已配');
-            const credHTML = source.legacy
-                ? '<a href="/plugins" class="sc-chip sc-chip-indigo sc-rh-plugin-link">在插件中心配置</a>'
-                : (creds.length
-                    ? creds.map(c => '<span class="sc-chip sc-chip-indigo">' + c + '</span>').join(' ')
-                    : (p.provider_key === 'hhkan' && !p.base_url
-                        ? '<span class="sc-chip sc-chip-success">内置协议免鉴权</span>'
-                        : '<span class="sc-chip sc-chip-neutral">未配置凭据</span>'));
-            const checkinBtn = caps.checkin
-                ? '<button type="button" class="ra-act-btn ra-act-btn--emerald sc-rh-act-pill" data-sc-rh-action="checkin" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-calendar-check"></i><span>签到</span></button>'
-                : '';
-            return '<div class="sc-rh-provider-card ' + (p.enabled ? 'is-enabled' : '') + '">'
-                + '<div class="space-y-2.5">'
-                + '<div class="sc-rh-card-head">'
-                + '<span class="sc-rh-monogram ' + escapeHTML(mono.toneClass) + '" aria-hidden="true">' + escapeHTML(mono.label) + '</span>'
-                + '<div class="sc-rh-card-meta">'
-                + '<div class="sc-rh-card-title" title="' + escapeHTML(p.display_name || p.provider_key) + '">' + escapeHTML(p.display_name || p.provider_key) + '</div>'
-                + (p.base_url
-                    ? '<div class="sc-rh-card-domain font-mono" title="' + escapeHTML(p.base_url) + '">' + escapeHTML(formatProviderHost(p.base_url)) + '</div>'
-                    : (source.legacy
-                        ? '<div class="sc-rh-card-domain">内置插件源</div>'
-                        : (p.provider_key === 'hhkan' ? '<div class="sc-rh-card-domain">内置协议直连</div>' : '')))
+        const enabledSources = [];
+        const disabledSources = [];
+        state.sources.forEach(src => {
+            if (src && src.enabled) enabledSources.push(src);
+            else if (src) disabledSources.push(src);
+        });
+        const enabledHTML = enabledSources.map((source, idx) => renderRHProviderCard(source, idx, providers, false)).join('');
+        let disabledHTML = '';
+        if (disabledSources.length > 0) {
+            const foldOpen = enabledSources.length === 0 ? true : Boolean(state.rhDisabledFoldOpen);
+            disabledHTML = '<details class="sc-rh-disabled-fold"' + (foldOpen ? ' open' : '') + '>'
+                + '<summary class="sc-rh-disabled-summary">'
+                + '<span>已停用资源源（' + escapeHTML(disabledSources.length) + ' 个）</span>'
+                + '<i class="fa-solid fa-chevron-down sc-rh-disabled-chevron" aria-hidden="true"></i>'
+                + '</summary>'
+                + '<div class="sc-providers-grid sc-rh-disabled-grid">'
+                + disabledSources.map((source, idx) => renderRHProviderCard(source, enabledSources.length + idx, providers, true)).join('')
                 + '</div>'
-                + '<button type="button" class="sc-rh-status-toggle ' + (p.enabled ? 'is-on' : 'is-off') + '" data-sc-rh-action="toggle" data-sc-rh-key="' + escapeHTML(p.provider_key) + '">'
-                + '<span class="sc-status-dot ' + (p.enabled ? 'is-on' : 'is-off') + '" aria-hidden="true"></span>'
-                + '<span>' + (p.enabled ? '已启用' : '已停用') + '</span></button>'
-                + '</div>'
-                + '<div class="sc-rh-card-chips">'
-                + (source.legacy ? '<span class="sc-chip sc-chip-neutral">插件源</span>' : renderRHStatusBadge(p.last_status))
-                + (caps.requires_tmdb ? '<span class="sc-chip sc-chip-neutral">TMDB索引</span>' : '')
-                + (caps.checkin ? '<span class="sc-chip sc-chip-success">支持签到</span>' : '')
-                + (p.max_credit > 0 ? '<span class="sc-chip sc-chip-primary">上限 ' + escapeHTML(p.max_credit) + ' 积分</span>' : '')
-                + credHTML
-                + '</div>'
-                + (p.last_error ? '<div class="text-[11px] sc-danger-text line-clamp-2" title="' + escapeHTML(p.last_error) + '">' + escapeHTML(p.last_error) + '</div>' : '')
-                + '</div>'
-                + '<div class="sc-rh-card-controls">'
-                + '<label class="sc-source-setting"><span>优先级</span><input class="sc-input sc-input--sm sc-source-num-input" type="number" required min="0" max="9999" data-sc-source-priority value="' + escapeHTML(source.priority) + '"></label>'
-                + (source.key === 'hdhive' ? '<label class="sc-source-setting"><span>积分上限</span><input class="sc-input sc-input--sm sc-source-num-input" type="number" required min="0" data-sc-source-credit value="' + escapeHTML(source.max_credit) + '"></label>' : '')
-                + '<button type="button" class="ra-act-btn ra-act-btn--slate sc-rh-save-pill" data-sc-rh-action="priority" data-sc-rh-key="' + escapeHTML(p.provider_key) + '">保存</button>'
-                + '</div>'
-                + (source.legacy ? '' : (
-                '<div class="sc-rh-card-actions">'
-                + '<button type="button" class="ra-act-btn ra-act-btn--violet sc-rh-act-pill" data-sc-rh-action="config" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-sliders"></i><span>配置</span></button>'
-                + '<button type="button" class="ra-act-btn ra-act-btn--slate sc-rh-act-pill" data-sc-rh-action="ping" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-plug"></i><span>测试连通</span></button>'
-                + checkinBtn
-                + '</div>'))
-                + '</div>';
-        }).join('');
+                + '</details>';
+        }
+        grid.innerHTML = enabledHTML + disabledHTML;
     }
 
     function getRHProviderEffectiveStatus(prov) {
@@ -6330,17 +6617,55 @@
         const setText = (id, v) => { const el = byId(id); if (el) el.textContent = v || ''; };
         const setHidden = (id, hide) => { const el = byId(id); if (el && el.classList) el.classList.toggle('hidden', Boolean(hide)); };
 
-        const isHHKan = String(prov.provider_key || '').toLowerCase() === 'hhkan';
+        const key = String(prov.provider_key || prov.key || '').trim();
+        const sourceRec = (state.sources || []).find(s => s && s.key === key) || null;
+        const isLegacy = Boolean(prov.legacy)
+            || (Boolean(sourceRec && sourceRec.legacy) && !state.rhProviders.some(p => p && p.provider_key === key));
+        state.rhModalLegacy = isLegacy;
 
-        setText('sc-rh-modal-title', '配置资源站 · ' + (prov.display_name || prov.provider_key));
-        setVal('sc-rh-f-key', prov.provider_key);
+        const displayName = prov.display_name || prov.name || (sourceRec && sourceRec.name) || key;
+        const errBanner = byId('sc-rh-modal-error-banner');
+        const errMsg = !isLegacy && prov.last_error ? String(prov.last_error).trim() : '';
+        if (errBanner) {
+            errBanner.textContent = errMsg ? ('最近异常：' + errMsg) : '';
+            errBanner.classList.toggle('hidden', !errMsg);
+        }
+
+        setVal('sc-rh-f-key', key);
+        setChk('sc-rh-f-enabled', prov.enabled);
+
+        if (isLegacy) {
+            const isHDHive = key.toLowerCase() === 'hdhive';
+            setText('sc-rh-modal-title', '配置插件源 · ' + displayName);
+            setText('sc-rh-f-enabled-label', '启用该内置插件源');
+            setVal('sc-rh-f-legacy-priority', prov.priority != null ? prov.priority : (sourceRec ? sourceRec.priority : 10));
+            setVal('sc-rh-f-legacy-credit', prov.max_credit != null ? prov.max_credit : (sourceRec ? sourceRec.max_credit : 0));
+            setHidden('sc-rh-legacy-fields', false);
+            setHidden('sc-rh-wrap-legacy-credit', !isHDHive);
+            setHidden('sc-rh-wrap-base-url', true);
+            setHidden('sc-rh-wrap-creds', true);
+            setHidden('sc-rh-wrap-advanced', true);
+            setHidden('sc-rh-hhkan-fields', true);
+            openModal('sc-rh-provider-modal');
+            return;
+        }
+
+        const isHHKan = key.toLowerCase() === 'hhkan';
+
+        setText('sc-rh-modal-title', '配置资源站 · ' + displayName);
+        setText('sc-rh-f-enabled-label', '启用该资源站参与聚合搜索');
+        setHidden('sc-rh-legacy-fields', true);
+        setHidden('sc-rh-wrap-legacy-credit', true);
+        setHidden('sc-rh-wrap-base-url', false);
+        setHidden('sc-rh-wrap-creds', false);
+        setHidden('sc-rh-wrap-advanced', false);
+
         setVal('sc-rh-f-base-url', prov.base_url || '');
         setVal('sc-rh-f-mirrors', Array.isArray(prov.mirror_urls) ? prov.mirror_urls.join('\n') : '');
         setVal('sc-rh-f-proxy-url', prov.proxy_url || '');
         setVal('sc-rh-f-username', prov.username || '');
         setVal('sc-rh-f-priority', prov.priority != null ? prov.priority : 100);
         setVal('sc-rh-f-max-credit', prov.max_credit != null ? prov.max_credit : 0);
-        setChk('sc-rh-f-enabled', prov.enabled);
 
         setHidden('sc-rh-hhkan-fields', !isHHKan);
         [
@@ -6385,12 +6710,31 @@
     async function saveRHProviderFromModal() {
         const key = (byId('sc-rh-f-key') && byId('sc-rh-f-key').value.trim()) || '';
         if (!key) return;
-        const isHHKan = key.toLowerCase() === 'hhkan';
         const clampInt = (raw, def, minV, maxV) => {
             const n = parseInt(String(raw != null ? raw : ''), 10);
             if (!Number.isFinite(n)) return def;
             return Math.max(minV, Math.min(maxV, n));
         };
+        if (state.rhModalLegacy) {
+            const body = {
+                key,
+                enabled: Boolean(byId('sc-rh-f-enabled') && byId('sc-rh-f-enabled').checked),
+                priority: clampInt(byId('sc-rh-f-legacy-priority') ? byId('sc-rh-f-legacy-priority').value : 10, 10, 0, 9999),
+            };
+            if (key.toLowerCase() === 'hdhive') {
+                body.max_credit = clampInt(byId('sc-rh-f-legacy-credit') ? byId('sc-rh-f-legacy-credit').value : 0, 0, 0, 999999);
+            }
+            try {
+                await apiFetch('/sources', { method: 'PUT', body });
+                notify('success', '插件源配置已保存', key);
+                closeModal('sc-rh-provider-modal');
+                await loadRHProviders({ preserveSelection: true });
+            } catch (err) {
+                notify('error', '保存插件源配置失败', err.message);
+            }
+            return;
+        }
+        const isHHKan = key.toLowerCase() === 'hhkan';
         const payload = {
             enabled: Boolean(byId('sc-rh-f-enabled') && byId('sc-rh-f-enabled').checked),
             base_url: (byId('sc-rh-f-base-url') && byId('sc-rh-f-base-url').value.trim()) || '',
@@ -6948,6 +7292,7 @@
         getRHProviderEffectiveStatus,
         isRHSelectionDirty,
         syncRHSelectionUI,
+        renderRHProviders,
         renderRHProviderChips,
         renderRHVerifySummary,
         verifySelectedRHProviders,
@@ -6968,6 +7313,10 @@
         loadPopularTab,
         renderPopularConfig,
         renderPopularChartsGrid,
+        togglePopularChartParams,
+        closePopularChartParams,
+        savePopularChartParams,
+        syncPopularDraftInput,
         collectPopularConfig,
         savePopularConfig,
         togglePopularChart,

@@ -574,7 +574,7 @@ test('Subscription Center template, CSS and layout sidebar entry exist with 5 ta
   assert.equal(js.includes(retiredApi), false, 'retired automation API must be absent from JS');
   assert.doesNotMatch(js, /['"`]\/automation\//);
 
-  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v12/);
+  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v13/);
   assert.doesNotMatch(tpl, /\/api\/download-center/);
   assert.match(css, /var\(--ra-card\)/);
   assert.match(css, /var\(--ra-subtle\)/);
@@ -687,9 +687,9 @@ test('Apple Bento rewrite regression: CSS load order, zero missing CSS classes, 
 
   // 1. requests-admin.css MUST be loaded BEFORE subscriptions.css
   const raIdx = tpl.indexOf('/static/css/requests-admin.css?v={{ asset_version }}-20261223-full');
-  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-v12');
+  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-v13');
   assert.ok(raIdx !== -1, 'requests-admin.css link must exist');
-  assert.ok(subIdx !== -1, 'subscriptions.css bento-v12 link must exist');
+  assert.ok(subIdx !== -1, 'subscriptions.css bento-v13 link must exist');
   assert.ok(raIdx < subIdx, 'requests-admin.css must be loaded before subscriptions.css');
 
   // 2. Zero missing Tailwind/CSS classes across subscriptions.html and subscriptions.js
@@ -1036,7 +1036,7 @@ test('Phase 1B 资源站 tab: provider cards, masked modal + explicit clear, sea
 
   // Provider card + subscription selector + snapshot viewer rendered
   assert.match(elements['sc-rh-providers-grid'].innerHTML, /帧影/);
-  assert.match(elements['sc-rh-providers-grid'].innerHTML, /测试连通/);
+  assert.match(elements['sc-rh-providers-grid'].innerHTML, /data-sc-rh-action="ping"/);
   assert.match(elements['sc-rh-providers-grid'].innerHTML, /签到/);
   assert.match(elements['sc-rh-search-sub'].innerHTML, /沙丘2.*TMDB:693134/);
   assert.match(elements['sc-rh-snapshots-tbody'].innerHTML, /#5/);
@@ -2093,9 +2093,9 @@ test('Apple Bento Tabs 2-5 polish regression: header glow, lowered Bento breakpo
   assert.match(sitePillMatch[1], /border-radius\s*:\s*9999px/);
   assert.match(css, /\.sc-pt-site-actions\s*\{[^}]*flex-wrap\s*:\s*nowrap/);
 
-  // 5. Tab 5 subtitle fixed (no hardcoded "8 个资源站") and monogram squircle rendered
+  // 5. Tab 5 subtitle simplified (no hardcoded "8 个资源站" or engineering jargon) and monogram squircle rendered
   assert.doesNotMatch(tpl, /洁净室原生适配\s*8\s*个资源站/);
-  assert.match(tpl, /洁净室原生适配多源资源站/);
+  assert.match(tpl, /按优先级自动检索与转存，凭据加密存储/);
 
   const elements = {
     'sc-root': makeElement('sc-root'),
@@ -2406,17 +2406,19 @@ test('PR #70 + PR #72 fusion regression: Tab 1 source filter, 115 auto-runner, p
   assert.match(elements['sc-content-edit-summary'].innerHTML, /<progress class="sc-library-progress"/);
   assert.match(elements['sc-content-edit-summary'].innerHTML, /申请人 Alice/);
 
-  // 4. Tab 5 renders all 13 sources with Bento monograms, priority/credit inputs, and PUT /sources updates
+  // 4. Tab 5 renders all 13 sources (enabled pinned top, disabled inside fold), 0 exposed inputs, and config action on both native & legacy
   await sc.loadRHProviders();
   const provHTML = elements['sc-rh-providers-grid'].innerHTML;
   const cardCount = (provHTML.match(/class="sc-rh-provider-card/g) || []).length;
   assert.equal(cardCount, 13, 'Tab 5 must render all 13 unified sources (3 legacy + 10 native)');
-  assert.match(provHTML, /href="\/plugins"[^>]*>在插件中心配置<\/a>/);
-  assert.match(provHTML, /data-sc-source-credit/);
-  assert.match(provHTML, /data-sc-rh-action="priority" data-sc-rh-key="hdhive"/);
+  assert.match(provHTML, /class="sc-rh-disabled-fold"/);
+  assert.doesNotMatch(provHTML, /data-sc-source-priority/);
+  assert.doesNotMatch(provHTML, /data-sc-source-credit/);
+  assert.doesNotMatch(provHTML, /data-sc-rh-action="priority"/);
   assert.match(provHTML, /data-sc-rh-action="config" data-sc-rh-key="framehdr"/);
   assert.match(provHTML, /data-sc-rh-action="config" data-sc-rh-key="hhkan"/, 'hhkan is now a native resourcehub provider with config button');
-  assert.doesNotMatch(provHTML, /data-sc-rh-action="config" data-sc-rh-key="aiying"/, 'legacy source must not render config button');
+  assert.match(provHTML, /data-sc-rh-action="config" data-sc-rh-key="aiying"/, 'legacy source opens compact plugin-source config modal');
+  assert.match(provHTML, />P10</);
 
   const fakeBtn = { disabled: false };
   await sc.saveSourceSettings(fakeBtn, { key: 'hdhive', priority: 15, max_credit: 30 });
@@ -4292,7 +4294,7 @@ test('FBZ dynamic popular rankings: renders live charts without hardcoded defaul
 
   // 1. No hardcoded legacy popular chart copy or POPULAR_SOURCES_META remains
   assert.doesNotMatch(tplHtml, /支持 TMDB、豆瓣热门、Bangumi 放送表/);
-  assert.match(tplHtml, /FBZ 排行榜榜单/);
+  assert.match(tplHtml, /id="sc-pop-catalog-meta"/);
   assert.doesNotMatch(jsSource, /POPULAR_SOURCES_META/);
 
   // 2. Zero active backdrop-filter declarations in subscriptions.css
@@ -4457,12 +4459,15 @@ test('FBZ dynamic popular rankings: renders live charts without hardcoded defaul
   assert.equal(sc.posterProxyURL('/Items/abc-123/Images/Primary?api_key=secret', 'w185'), '/api/proxy/image/abc-123/primary');
   assert.equal(sc.posterProxyURL('/api/proxy/image/abc-123/primary', 'w185'), '/api/proxy/image/abc-123/primary');
 
-  // Load dynamic FBZ charts
+  // Load dynamic FBZ charts (0 exposed number inputs by default; gear expands inline drawer with max="100")
   await sc.loadPopularTab(false);
   const gridHTML = elements['sc-pop-sources-grid'].innerHTML;
   assert.match(gridHTML, /data-sc-source-card="fbz_hot_movies"/);
   assert.match(gridHTML, /data-sc-source-card="bangumi_today"/);
-  assert.match(gridHTML, /max="100"/);
+  assert.doesNotMatch(gridHTML, /<input[^>]+type="number"/, 'popular chart cards must hide threshold inputs by default');
+  sc.togglePopularChartParams('bangumi_today');
+  assert.match(elements['sc-pop-sources-grid'].innerHTML, /max="100"/);
+  sc.togglePopularChartParams('bangumi_today');
   assert.doesNotMatch(gridHTML, /<script>/, 'chart names must be XSS-escaped');
   assert.match(gridHTML, /&lt;script&gt;/);
   assert.doesNotMatch(gridHTML, /tmdb_trending_movie/, 'legacy hardcoded default charts must not appear');
@@ -5747,7 +5752,7 @@ test('Subscriptions Center full simplification: clean Chinese options, default-c
   );
 });
 
-test('JuYing personal API Key labels and provider card credential badges', async () => {
+test('JuYing personal API Key labels and redacted modal credential hints without noisy card badges', async () => {
   const tpl = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
   const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
 
@@ -5766,6 +5771,14 @@ test('JuYing personal API Key labels and provider card credential badges', async
     'sc-rh-selected-count': makeElement('sc-rh-selected-count'),
     'sc-rh-unsaved-badge': makeElement('sc-rh-unsaved-badge'),
     'sc-rh-verify-summary': makeElement('sc-rh-verify-summary'),
+    'sc-rh-provider-modal': makeElement('sc-rh-provider-modal', { classes: ['hidden'] }),
+    'sc-rh-modal-title': makeElement('sc-rh-modal-title'),
+    'sc-rh-f-key': makeElement('sc-rh-f-key'),
+    'sc-rh-f-enabled': makeElement('sc-rh-f-enabled'),
+    'sc-rh-f-api-id': makeElement('sc-rh-f-api-id'),
+    'sc-rh-f-api-key': makeElement('sc-rh-f-api-key'),
+    'sc-rh-f-api-id-hint': makeElement('sc-rh-f-api-id-hint'),
+    'sc-rh-f-api-key-hint': makeElement('sc-rh-f-api-key-hint'),
   };
 
   let currentProviders = [];
@@ -5803,7 +5816,7 @@ test('JuYing personal API Key labels and provider card credential badges', async
   vm.runInNewContext(jsSource, ctx);
   const sc = ctx.SubscriptionCenter;
 
-  // 1. Only has_api_key -> 个人 API Key 已配
+  // 1. Only has_api_key -> card stays clean without credential noise; modal shows masked hint
   currentProviders = [{
     provider_key: 'juying',
     display_name: '聚影 (Juying)',
@@ -5811,40 +5824,30 @@ test('JuYing personal API Key labels and provider card credential badges', async
     base_url: 'https://www.jying.top/',
     has_api_id: false,
     has_api_key: true,
+    api_key_masked: 'jy****88',
     capabilities: { search: true, ping: true, checkin: true },
   }];
   await sc.loadRHProviders();
-  assert.match(elements['sc-rh-providers-grid'].innerHTML, /个人 API Key 已配/);
-  assert.doesNotMatch(elements['sc-rh-providers-grid'].innerHTML, /Dev API 已配/);
+  assert.doesNotMatch(elements['sc-rh-providers-grid'].innerHTML, /个人 API Key 已配|未配置凭据|支持签到/);
+  sc.openRHProviderModal(currentProviders[0]);
+  assert.equal(elements['sc-rh-f-api-id-hint'].textContent, '当前未配置');
+  assert.match(elements['sc-rh-f-api-key-hint'].textContent, /jy\*\*\*\*88/);
 
-  // 2. Both has_api_id && has_api_key -> Dev API 已配
+  // 2. Both has_api_id && has_api_key -> modal shows both masked hints
   currentProviders = [{
     provider_key: 'juying',
     display_name: '聚影 (Juying)',
     enabled: true,
     base_url: 'https://www.jying.top/',
     has_api_id: true,
+    api_id_masked: 'id****11',
     has_api_key: true,
+    api_key_masked: 'jy****88',
     capabilities: { search: true, ping: true, checkin: true },
   }];
-  await sc.loadRHProviders();
-  assert.match(elements['sc-rh-providers-grid'].innerHTML, /Dev API 已配/);
-  assert.doesNotMatch(elements['sc-rh-providers-grid'].innerHTML, /个人 API Key 已配/);
-
-  // 3. Only has_api_id -> API ID 已配
-  currentProviders = [{
-    provider_key: 'juying',
-    display_name: '聚影 (Juying)',
-    enabled: true,
-    base_url: 'https://www.jying.top/',
-    has_api_id: true,
-    has_api_key: false,
-    capabilities: { search: true, ping: true, checkin: true },
-  }];
-  await sc.loadRHProviders();
-  assert.match(elements['sc-rh-providers-grid'].innerHTML, /API ID 已配/);
-  assert.doesNotMatch(elements['sc-rh-providers-grid'].innerHTML, /Dev API 已配/);
-  assert.doesNotMatch(elements['sc-rh-providers-grid'].innerHTML, /个人 API Key 已配/);
+  sc.openRHProviderModal(currentProviders[0]);
+  assert.match(elements['sc-rh-f-api-id-hint'].textContent, /id\*\*\*\*11/);
+  assert.match(elements['sc-rh-f-api-key-hint'].textContent, /jy\*\*\*\*88/);
 });
 
 test('Poster wall mixed view hides wash footer to prevent blank white boxes while wash_pending view and table view retain wash actions', async () => {
