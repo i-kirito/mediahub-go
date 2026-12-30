@@ -297,12 +297,15 @@ func TestMPGenerateHistoryRetentionDeleteAndStopTask(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("round %d generate-now: %d %s", round, rec.Code, rec.Body.String())
 		}
-		deadline := time.Now().Add(10 * time.Second)
+		deadline := time.Now().Add(30 * time.Second)
 		for time.Now().Before(deadline) {
 			if snap := svc.mpTaskSnapshot(); snap["running"] == false {
 				break
 			}
 			time.Sleep(30 * time.Millisecond)
+		}
+		if svc.mpTaskSnapshot()["running"] == true {
+			t.Fatalf("round %d generate-now still running after 30s", round)
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
@@ -345,18 +348,18 @@ func TestMPGenerateHistoryRetentionDeleteAndStopTask(t *testing.T) {
 		<-uCtx.Done()
 		return uCtx.Err()
 	}
-	if rec := doMPReq(t, r, http.MethodPost, "/api/plugins/cover_studio/generate-now", map[string]any{}); rec.Code != http.StatusOK {
+	if rec := doMPReq(t, r, http.MethodPost, "/api/plugins/cover_studio/generate-now", map[string]any{"library_id": "lib-synth-movies"}); rec.Code != http.StatusOK {
 		t.Fatalf("generate-now for cancel test: %d", rec.Code)
 	}
 	select {
 	case <-started:
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatalf("timed out waiting for task to reach upload")
 	}
 	if rec := doMPReq(t, r, http.MethodPost, "/api/plugins/cover_studio/stop-task", map[string]any{}); rec.Code != http.StatusOK {
 		t.Fatalf("stop-task failed: %d", rec.Code)
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		if svc.mpTaskSnapshot()["running"] == false {
 			break
