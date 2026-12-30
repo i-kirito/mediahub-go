@@ -1087,3 +1087,68 @@ func TestCloud115IsDirStrictlyEmpty(t *testing.T) {
 		}
 	}
 }
+
+func TestCloud115ShareReceiveRiskControl4200041(t *testing.T) {
+	const cookie = "UID=4200041_A1_170000; CID=cidsecret4200041; SEID=seidsecret4200041"
+
+	cases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "errno_4200041_with_msg",
+			body: `{"state":false,"errno":4200041,"msg":"你已被限制接收，如有疑问请联系客服"}`,
+		},
+		{
+			name: "risk_message_without_known_errno",
+			body: `{"state":false,"errno":1,"msg":"你已被限制接收，如有疑问请联系客服"}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/share/receive" {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			bt := throttle.NewBatchThrottle(throttle.Config{
+				BatchSize:            5,
+				BatchCooldown:        time.Second,
+				CircuitBreakDuration: 2 * time.Minute,
+			})
+			client, err := NewClientWithOptions(Options{
+				Cookie:     cookie,
+				Throttle:   bt,
+				BaseURL:    srv.URL,
+				HTTPClient: srv.Client(),
+			})
+			if err != nil {
+				t.Fatalf("NewClientWithOptions: %v", err)
+			}
+
+			_, err = client.TransferShare(context.Background(), TransferShareRequest{
+				ShareCode:   "sw3limit",
+				ReceiveCode: "1234",
+				TargetCID:   "9001",
+			})
+			if !errors.Is(err, ErrRiskControl) || !errors.Is(err, throttle.ErrRateLimited) {
+				t.Fatalf("expected ErrRiskControl and throttle.ErrRateLimited, got %v", err)
+			}
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) || !apiErr.RiskControl || !strings.Contains(apiErr.Message, "你已被限制接收") {
+				t.Fatalf("expected RiskControl APIError with message, got %+v", apiErr)
+			}
+			stats := client.ThrottleStats()
+			if stats.State != throttle.StateCircuitOpen || stats.TotalTrips != 1 || stats.ConsecutiveRateLimits != 1 {
+				t.Fatalf("expected circuit breaker tripped on 4200041 risk error, got %+v", stats)
+			}
+		})
+	}
+}

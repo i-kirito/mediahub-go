@@ -806,11 +806,13 @@ func (c *HTTPClient) TransferShare(ctx context.Context, req TransferShareRequest
 
 func (c *HTTPClient) parseMutateResponse(method, path string, body []byte) (string, bool, error) {
 	var raw struct {
-		State   any    `json:"state"`
-		ErrNo   any    `json:"errNo"`
-		Errno   any    `json:"errno"`
-		Error   string `json:"error"`
-		Message string `json:"message"`
+		State    any    `json:"state"`
+		ErrNo    any    `json:"errNo"`
+		Errno    any    `json:"errno"`
+		Error    string `json:"error"`
+		ErrorMsg string `json:"error_msg"`
+		Message  string `json:"message"`
+		Msg      string `json:"msg"`
 	}
 	if len(strings.TrimSpace(string(body))) == 0 {
 		return "", false, nil
@@ -820,7 +822,7 @@ func (c *HTTPClient) parseMutateResponse(method, path string, body []byte) (stri
 	}
 	errNo, _ := strconv.Atoi(strings.TrimSpace(rawStringValue(raw.ErrNo)))
 	errno, _ := strconv.Atoi(strings.TrimSpace(rawStringValue(raw.Errno)))
-	msg := firstNonEmpty(raw.Error, raw.Message)
+	msg := firstNonEmpty(raw.Error, raw.ErrorMsg, raw.Message, raw.Msg)
 	if err := c.checkAPIState(method, path, http.StatusOK, nil, raw.State, firstNonZero(errNo, errno), msg, true); err != nil {
 		return "", false, err
 	}
@@ -1226,7 +1228,7 @@ func isRiskHTTPStatus(code int) bool {
 
 func isRiskErrno(errno int) bool {
 	switch errno {
-	case 405, 911, 50003, 91002, 990001, 990002, 4100012, 4100013:
+	case 405, 911, 50003, 91002, 990001, 990002, 4100012, 4100013, 4200041:
 		return true
 	default:
 		return false
@@ -1235,7 +1237,7 @@ func isRiskErrno(errno int) bool {
 
 func looksLikeRiskMessage(msg string) bool {
 	lower := strings.ToLower(msg)
-	for _, kw := range []string{"rate limit", "too many", "captcha", "risk", "blocked", "风控", "频繁", "验证码", "操作异常"} {
+	for _, kw := range []string{"rate limit", "too many", "captcha", "risk", "blocked", "风控", "频繁", "验证码", "操作异常", "限制接收", "已被限制"} {
 		if strings.Contains(lower, kw) {
 			return true
 		}
