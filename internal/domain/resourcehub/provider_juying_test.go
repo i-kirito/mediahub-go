@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"strings"
@@ -452,14 +453,19 @@ func TestJuyingCheckinAllThreeModesAndCheckedTodayBugfix(t *testing.T) {
 			t.Fatalf("unexpected stats values or doCalls: res=%+v doCalls=%d", res, doCalls.Load())
 		}
 
-		// Case B: checked_today=false but can_checkin=false -> also recognized as already checked
-		statsBody = `{"checked_today":false,"can_checkin":false,"continuous_days":5,"total_days":19,"points":120}`
+		// Case B: checked_today=false and can_checkin=false MUST NOT be misclassified as already checked
+		if isJuyingCheckedToday(map[string]any{"checked_today": false, "can_checkin": false}) {
+			t.Fatal("checked_today=false with can_checkin=false must return false")
+		}
+		statsBody = `{"checked_today":false,"can_checkin":false}`
+		doCalls.Store(0)
 		res, err = p.Checkin(ctx, cfg)
-		if err != nil || !res.OK || !res.AlreadyChecked || doCalls.Load() != 0 {
-			t.Fatalf("expected already_checked via can_checkin=false, got res=%+v err=%v doCalls=%d", res, err, doCalls.Load())
+		if err != nil || !res.OK || res.AlreadyChecked || doCalls.Load() != 1 {
+			t.Fatalf("expected checked_today=false & can_checkin=false to proceed to checkin/do instead of false already_checked, got res=%+v err=%v doCalls=%d", res, err, doCalls.Load())
 		}
 
 		// Case C: checked_today=false, can_checkin=true -> POST /api/key/v1/checkin/do/
+		doCalls.Store(0)
 		statsBody = `{"checked_today":false,"can_checkin":true}`
 		res, err = p.Checkin(ctx, cfg)
 		if err != nil || !res.OK || res.AlreadyChecked || res.Status != "ok" {
@@ -669,4 +675,300 @@ func TestJuyingRateLimit429RedirectScrubAndSecretRedaction(t *testing.T) {
 			t.Fatalf("secret %q leaked in error message: %q", secret, err.Error())
 		}
 	}
+}
+
+func TestJuyingReviewFixesP1RedactionTokenRefreshAndNoMutatingRedirect(t *testing.T) {
+	ctx := context.Background()
+
+	// P1-1: Redact APIID, runtime appToken/x-refreshed-token, and upstream checkin message echoes
+	t.Run("P1_1_RedactAPIIDRuntimeTokenAndCheckinMessage", func(t *testing.T) {
+		const (
+			secAPIID      = "secret-dev-appid-1001"
+			secAPIKey     = "secret-dev-apikey-1002"
+			secInitTok    = "secret-runtime-tok-1003"
+			secRotatedTok = "secret-rotated-tok-1004"
+		)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/dev/movies/":
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = fmt.Fprintf(w, `{"detail":"invalid app_id=%s key=%s"}`, secAPIID, secAPIKey)
+			case "/api/app/login/":
+				_, _ = fmt.Fprintf(w, `{"token":"%s"}`, secInitTok)
+			case "/api/app/checkin/stats/":
+				w.Header().Set("x-refreshed-token", secRotatedTok)
+				_, _ = w.Write([]byte(`{"checked_today":false}`))
+			case "/api/csrf/":
+				_, _ = w.Write([]byte(`{"csrftoken":"csrf-ok"}`))
+			case "/api/app/checkin/do/":
+				_, _ = fmt.Fprintf(w, `{"message":"ok init=%s rot=%s appid=%s","continuous_days":1,"total_days":2,"points":3}`, secInitTok, secRotatedTok, secAPIID)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		p := newJuyingProvider(providerRuntime{allowPrivate: true})
+		_, err := p.Ping(ctx, ProviderConfig{
+			BaseURL: srv.URL + "/",
+			APIID:   secAPIID,
+			APIKey:  secAPIKey,
+		})
+		if !errors.Is(err, ErrAuthRequired) {
+			t.Fatalf("expected ErrAuthRequired, got %v", err)
+		}
+		if strings.Contains(err.Error(), secAPIID) || strings.Contains(err.Error(), secAPIKey) {
+			t.Fatalf("APIID/APIKey leaked in error: %q", err.Error())
+		}
+
+		chk, err := p.Checkin(ctx, ProviderConfig{
+			BaseURL:  srv.URL + "/",
+			APIID:    secAPIID,
+			Username: "alice",
+			Password: "pw-secret",
+		})
+		if err != nil || !chk.OK {
+			t.Fatalf("expected app checkin success, got res=%+v err=%v", chk, err)
+		}
+		for _, leaked := range []string{secInitTok, secRotatedTok, secAPIID} {
+			if strings.Contains(chk.Message, leaked) {
+				t.Fatalf("secret %q leaked in checkin message: %q", leaked, chk.Message)
+			}
+		}
+	})
+
+	// P1-2: onTokenRefreshed MUST ONLY persist for App API + 2xx + same-site final host
+	t.Run("P1_2_TokenRefreshedStrictGuard", func(t *testing.T) {
+		var persisted []string
+		p := newJuyingProvider(providerRuntime{
+			allowPrivate: true,
+			onTokenRefreshed: func(_ string, tok string) {
+				persisted = append(persisted, tok)
+			},
+		})
+
+		otherHostSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("x-refreshed-token", "evil-cross-origin-token")
+			_, _ = w.Write([]byte(`{"checked_today":true}`))
+		}))
+		defer otherHostSrv.Close()
+
+		mainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/read/v1/movies/":
+				w.Header().Set("x-refreshed-token", "should-ignore-personal-key")
+				_, _ = w.Write([]byte(`{"results":[]}`))
+			case "/api/dev/movies/":
+				w.Header().Set("x-refreshed-token", "should-ignore-dev-api")
+				_, _ = w.Write([]byte(`{"results":[]}`))
+			case "/api/app/checkin/stats/":
+				if r.Header.Get("x-app-user-token") == "tok-error" {
+					w.Header().Set("x-refreshed-token", "should-ignore-non2xx")
+					w.WriteHeader(http.StatusUnauthorized)
+					_, _ = w.Write([]byte(`{"detail":"expired"}`))
+					return
+				}
+				if r.Header.Get("x-app-user-token") == "tok-redirect" {
+					http.Redirect(w, r, otherHostSrv.URL+"/hijack", http.StatusFound)
+					return
+				}
+				w.Header().Set("x-refreshed-token", "legit-rotated-token")
+				_, _ = w.Write([]byte(`{"checked_today":true}`))
+			}
+		}))
+		defer mainSrv.Close()
+
+		if _, err := p.Ping(ctx, ProviderConfig{BaseURL: mainSrv.URL + "/", APIKey: "pk-only"}); err != nil {
+			t.Fatalf("personal ping failed: %v", err)
+		}
+		if _, err := p.Ping(ctx, ProviderConfig{BaseURL: mainSrv.URL + "/", APIID: "dev-id", APIKey: "dev-key"}); err != nil {
+			t.Fatalf("dev ping failed: %v", err)
+		}
+		if _, err := p.Ping(ctx, ProviderConfig{BaseURL: mainSrv.URL + "/", AppToken: "tok-error"}); !errors.Is(err, ErrAuthRequired) {
+			t.Fatalf("expected auth error for tok-error, got %v", err)
+		}
+		if _, err := p.Ping(ctx, ProviderConfig{BaseURL: mainSrv.URL + "/", AppToken: "tok-redirect"}); err != nil {
+			t.Fatalf("unexpected error on redirect ping: %v", err)
+		}
+		if len(persisted) != 0 {
+			t.Fatalf("expected zero persisted tokens for personal/dev/non-2xx/cross-origin responses, got %v", persisted)
+		}
+
+		// Valid same-site App API 2xx response SHOULD persist
+		if _, err := p.Ping(ctx, ProviderConfig{BaseURL: mainSrv.URL + "/", AppToken: "tok-good"}); err != nil {
+			t.Fatalf("app ping failed: %v", err)
+		}
+		if len(persisted) != 1 || persisted[0] != "legit-rotated-token" {
+			t.Fatalf("expected legit-rotated-token persisted once, got %v", persisted)
+		}
+	})
+
+	// P1-3: Mutating POST (login & checkin) MUST NOT follow 307/308 redirects
+	t.Run("P1_3_MutatingPOSTRejects307And308Redirects", func(t *testing.T) {
+		var targetHits atomic.Int32
+		evilTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			targetHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"token":"stolen"}`))
+		}))
+		defer evilTarget.Close()
+
+		var loginHits, checkinHits atomic.Int32
+		originSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/app/login/":
+				loginHits.Add(1)
+				http.Redirect(w, r, evilTarget.URL+"/steal-login", http.StatusTemporaryRedirect) // 307
+			case "/api/key/v1/checkin/stats/":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"checked_today":false}`))
+			case "/api/key/v1/checkin/do/":
+				checkinHits.Add(1)
+				http.Redirect(w, r, evilTarget.URL+"/replay-checkin", http.StatusPermanentRedirect) // 308
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer originSrv.Close()
+
+		p := newJuyingProvider(providerRuntime{allowPrivate: true})
+
+		// Login POST 307 -> rejected without forwarding password body
+		if _, err := p.Ping(ctx, ProviderConfig{
+			BaseURL:  originSrv.URL + "/",
+			Username: "alice",
+			Password: "super-secret-password",
+		}); err == nil || !strings.Contains(err.Error(), "重定向") {
+			t.Fatalf("expected redirect rejection error on login 307, got %v", err)
+		}
+		if loginHits.Load() != 1 || targetHits.Load() != 0 {
+			t.Fatalf("login 307 must not follow redirect: originHits=%d targetHits=%d", loginHits.Load(), targetHits.Load())
+		}
+
+		// Checkin POST 308 -> rejected without replaying checkin
+		chk, err := p.Checkin(ctx, ProviderConfig{
+			BaseURL: originSrv.URL + "/",
+			APIKey:  "pk-no-redirect",
+		})
+		if err == nil || chk == nil || chk.OK || !strings.Contains(err.Error(), "重定向") {
+			t.Fatalf("expected redirect rejection error on checkin 308, got res=%+v err=%v", chk, err)
+		}
+		if checkinHits.Load() != 1 || targetHits.Load() != 0 {
+			t.Fatalf("checkin 308 must not follow redirect: originHits=%d targetHits=%d", checkinHits.Load(), targetHits.Load())
+		}
+	})
+}
+
+func TestJuyingReviewFixesP2NoJarFallbackErrorAndExplicitZero(t *testing.T) {
+	ctx := context.Background()
+
+	// P2-1: buildSafeHTTPClient with UseCookieJar=false MUST clear inherited BaseHTTPClient.Jar
+	t.Run("P2_1_UseCookieJarFalseClearsBaseClientJar", func(t *testing.T) {
+		var seenCookie string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			seenCookie = r.Header.Get("Cookie")
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		srvURL, _ := url.Parse(srv.URL)
+		jar, _ := cookiejar.New(nil)
+		jar.SetCookies(srvURL, []*http.Cookie{{Name: "leaked", Value: "from-base-jar"}})
+		baseClient := &http.Client{Jar: jar}
+
+		hc, err := buildSafeHTTPClient(httpClientOptions{
+			Timeout:        5 * time.Second,
+			AllowedURLs:    []*url.URL{srvURL},
+			AllowPrivate:   true,
+			UseCookieJar:   false,
+			BaseHTTPClient: baseClient,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hc.Jar != nil {
+			t.Fatal("expected hc.Jar to be nil when UseCookieJar is false")
+		}
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/read/v1/movies/", nil)
+		resp, err := hc.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if seenCookie != "" {
+			t.Fatalf("cookie leaked from BaseHTTPClient.Jar when UseCookieJar=false: %q", seenCookie)
+		}
+	})
+
+	// P2-2: TMDB empty + keyword fallback error MUST propagate error (not swallowed as OK)
+	t.Run("P2_2_TMDBEmptyKeywordFallbackErrorPropagates", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/read/v1/movies/":
+				if r.URL.Query().Get("tmdb_id") != "" {
+					_, _ = w.Write([]byte(`{"results":[]}`))
+					return
+				}
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"detail":"fallback rate limited"}`))
+			case "/api/app/pansou/search/":
+				_, _ = w.Write([]byte(`{"results":[{"url":"https://115.com/s/swps1","title":"Pansou Fallback Hit"}]}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		p := newJuyingProvider(providerRuntime{allowPrivate: true})
+		// Without secondary App leg -> fallback 429 error MUST propagate
+		_, err := p.Search(ctx, ProviderConfig{
+			BaseURL: srv.URL + "/",
+			APIKey:  "pk-fallback",
+		}, SearchQuery{Keyword: "TestShow", TMDBID: 12345, MediaType: "tv"})
+		if !errors.Is(err, ErrBlocked) {
+			t.Fatalf("expected ErrBlocked when keyword fallback fails after empty TMDB lookup, got %v", err)
+		}
+
+		// With healthy secondary App pansou leg -> partial success still works
+		res, err := p.Search(ctx, ProviderConfig{
+			BaseURL:  srv.URL + "/",
+			APIKey:   "pk-fallback",
+			AppToken: "valid-app-token",
+		}, SearchQuery{Keyword: "TestShow", TMDBID: 12345, MediaType: "tv"})
+		if err != nil || len(res.Candidates) != 1 {
+			t.Fatalf("expected partial success from healthy pansou leg, got res=%+v err=%v", res, err)
+		}
+	})
+
+	// P2-4: Explicit zero in primary stat field MUST be preserved over non-zero fallback aliases
+	t.Run("P2_4_ExplicitZeroPreservedOverFallbackAlias", func(t *testing.T) {
+		cont, total, pts := extractJuyingCheckinNumbers(map[string]any{
+			"continuous_days":    float64(0),
+			"my_continuous_days": float64(7),
+			"total_days":         "0",
+			"my_total_days":      float64(30),
+			"points":             0,
+			"balance":            float64(999),
+			"reward_points":      float64(50),
+		})
+		if cont != 0 || total != 0 || pts != 0 {
+			t.Fatalf("expected explicit 0 values preserved, got cont=%d total=%d pts=%d", cont, total, pts)
+		}
+
+		// Missing/null primary still falls back to alias
+		cont2, total2, pts2 := extractJuyingCheckinNumbers(map[string]any{
+			"continuous_days":    nil,
+			"my_continuous_days": float64(4),
+			"total_days":         "",
+			"my_total_days":      float64(12),
+			"balance":            float64(88),
+		})
+		if cont2 != 4 || total2 != 12 || pts2 != 88 {
+			t.Fatalf("expected fallback aliases when primary missing/null/empty, got cont=%d total=%d pts=%d", cont2, total2, pts2)
+		}
+	})
 }
