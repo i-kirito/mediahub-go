@@ -156,6 +156,7 @@ func (s *Service) httpClientForSite(site PTSite, timeout time.Duration) *http.Cl
 			req.Header.Del("Cookie")
 			req.Header.Del("Authorization")
 			req.Header.Del("x-api-key")
+			req.Header.Del("Referer")
 		}
 		return nil
 	}
@@ -606,7 +607,13 @@ func ParseNexusPHPTorrentsHTML(htmlBytes []byte, site PTSite) ([]TorrentCandidat
 	if err != nil {
 		return nil, fmt.Errorf("NexusPHP HTML 解析失败: %w", err)
 	}
-	baseURL, _ := url.Parse(strings.TrimRight(strings.TrimSpace(site.SiteURL), "/") + "/")
+	baseRaw := strings.TrimRight(strings.TrimSpace(site.SiteURL), "/")
+	if baseRaw == "" {
+		if dom := NormalizeDomain(site.Domain); dom != "" {
+			baseRaw = "https://" + dom
+		}
+	}
+	baseURL, _ := url.Parse(baseRaw + "/")
 
 	table := findElement(doc, func(n *html.Node) bool {
 		return n.Type == html.ElementNode && n.Data == "table" && hasClass(n, "torrents")
@@ -622,7 +629,7 @@ func ParseNexusPHPTorrentsHTML(htmlBytes []byte, site PTSite) ([]TorrentCandidat
 		if len(tds) < 3 {
 			continue
 		}
-		var title, subtitle, dlHref, torrentID string
+		var title, subtitle, dlHref, magnetHref, formDLAction, formDLMethod, torrentID string
 		var isFree, is2xFree bool
 		var discount string
 		var sizeBytes int64
@@ -631,7 +638,7 @@ func ParseNexusPHPTorrentsHTML(htmlBytes []byte, site PTSite) ([]TorrentCandidat
 
 		// 1. Inspect every td for torrent details / download link / promotion icons / size.
 		for idx, td := range tds {
-			// Check for details.php / download.php anchors
+			// Check for details.php / download.php anchors and fallback download.php forms.
 			walkNode(td, func(n *html.Node) {
 				if n.Type != html.ElementNode {
 					return
@@ -655,6 +662,15 @@ func ParseNexusPHPTorrentsHTML(htmlBytes []byte, site PTSite) ([]TorrentCandidat
 						if m := idQueryRe.FindStringSubmatch(href); len(m) == 2 {
 							torrentID = m[1]
 						}
+					}
+					if strings.HasPrefix(lowerHref, "magnet:") && magnetHref == "" {
+						magnetHref = href
+					}
+				case "form":
+					action := strings.TrimSpace(getAttr(n, "action"))
+					if strings.Contains(strings.ToLower(action), "download.php") && formDLAction == "" {
+						formDLAction = action
+						formDLMethod = strings.TrimSpace(getAttr(n, "method"))
 					}
 				case "img":
 					cls := strings.ToLower(getAttr(n, "class"))
@@ -720,6 +736,17 @@ func ParseNexusPHPTorrentsHTML(htmlBytes []byte, site PTSite) ([]TorrentCandidat
 			}
 		}
 
+		dlMethod := ""
+		if dlHref == "" && magnetHref == "" && formDLAction != "" {
+			dlHref = formDLAction
+			if strings.EqualFold(formDLMethod, http.MethodPost) {
+				dlMethod = http.MethodPost
+			}
+			if m := idQueryRe.FindStringSubmatch(formDLAction); len(m) == 2 && torrentID == "" {
+				torrentID = m[1]
+			}
+		}
+
 		resolvedDL := ""
 		if dlHref != "" {
 			if baseURL != nil {
@@ -737,15 +764,17 @@ func ParseNexusPHPTorrentsHTML(htmlBytes []byte, site PTSite) ([]TorrentCandidat
 			guid = fmt.Sprintf("nexusphp:%s:%s", site.Domain, torrentID)
 		}
 		cand := TorrentCandidate{
-			SiteID:      site.ID,
-			SiteName:    site.Name,
-			SiteDomain:  site.Domain,
-			AdapterType: site.AdapterType,
-			TorrentID:   torrentID,
-			Title:       title,
-			Subtitle:    subtitle,
-			DownloadURL: resolvedDL,
-			GUID:        guid,
+			SiteID:         site.ID,
+			SiteName:       site.Name,
+			SiteDomain:     site.Domain,
+			AdapterType:    site.AdapterType,
+			TorrentID:      torrentID,
+			Title:          title,
+			Subtitle:       subtitle,
+			DownloadURL:    resolvedDL,
+			DownloadMethod: dlMethod,
+			MagnetURL:      magnetHref,
+			GUID:           guid,
 			SizeBytes:   sizeBytes,
 			Seeders:     seeders,
 			Leechers:    leechers,
@@ -805,9 +834,49 @@ func (s *Service) searchTorznab(ctx context.Context, site PTSite, keyword string
 
 // ---------------- Torrent File Fetcher & InfoHash Extractor ----------------
 
-// FetchTorrentFile downloads a .torrent file using the site's authentication credentials and proxy settings.
+// FetchTorrentFile downloads a .torrent file using HTTP GET with the site's authentication credentials and proxy settings.
 // It validates the response is not an HTML login/CF page and does not exceed MaxTorrentBytes (20 MiB).
 func (s *Service) FetchTorrentFile(ctx context.Context, site PTSite, downloadURL string) ([]byte, string, error) {
+	return s.FetchTorrentFileWithMethod(ctx, site, downloadURL, http.MethodGet)
+}
+
+func siteRefererURL(site PTSite, target *url.URL) string {
+	if base := strings.TrimRight(strings.TrimSpace(site.SiteURL), "/"); base != "" {
+		if u, err := validateHTTPURL(base); err == nil {
+			if u.Path == "" || u.Path == "/" {
+				return base + "/torrents.php"
+			}
+			return base
+		}
+	}
+	if domain := NormalizeDomain(site.Domain); domain != "" {
+		scheme := "https"
+		if target != nil && strings.EqualFold(target.Scheme, "http") {
+			scheme = "http"
+		}
+		return scheme + "://" + domain + "/torrents.php"
+	}
+	return ""
+}
+
+func isValidBencodeTorrent(raw []byte) bool {
+	if len(raw) < 4 || raw[0] != 'd' {
+		return false
+	}
+	endPos, ok := skipBencodeValue(raw, 0)
+	if !ok || endPos <= 2 {
+		return false
+	}
+	if len(bytes.TrimSpace(raw[endPos:])) != 0 {
+		return false
+	}
+	return ExtractTorrentInfoHash(raw) != ""
+}
+
+// FetchTorrentFileWithMethod downloads a .torrent file using GET (default) or POST (for form-based NexusPHP sites
+// such as HDSky), sending Cookie/User-Agent/Referer and configured proxy settings, and validates the payload is a
+// valid bencoded torrent file rather than an HTML login/error page.
+func (s *Service) FetchTorrentFileWithMethod(ctx context.Context, site PTSite, downloadURL, method string) ([]byte, string, error) {
 	target := strings.TrimSpace(downloadURL)
 	if target == "" {
 		return nil, "", fmt.Errorf("%w: 缺少种子下载链接", ErrInvalidArgument)
@@ -815,23 +884,47 @@ func (s *Service) FetchTorrentFile(ctx context.Context, site PTSite, downloadURL
 	if _, err := validateHTTPURL(target); err != nil {
 		return nil, "", err
 	}
+	reqMethod := http.MethodGet
+	if m := strings.ToUpper(strings.TrimSpace(method)); m != "" {
+		switch m {
+		case http.MethodGet:
+			reqMethod = http.MethodGet
+		case http.MethodPost:
+			reqMethod = http.MethodPost
+		default:
+			return nil, "", fmt.Errorf("%w: 不支持的种子下载 HTTP 方法 %q", ErrInvalidArgument, m)
+		}
+	}
+
 	hc := s.httpClientForSite(site, 30*time.Second)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	var reqBody io.Reader
+	if reqMethod == http.MethodPost {
+		reqBody = http.NoBody
+	}
+	req, err := http.NewRequestWithContext(ctx, reqMethod, target, reqBody)
 	if err != nil {
-		return nil, "", redactError(err, target, site.Cookie, site.APIKey, site.RSSURL)
+		return nil, "", redactError(stripURLQueryFromError(err), target, site.Cookie, site.APIKey, site.RSSURL)
+	}
+	if reqMethod == http.MethodPost {
+		req.ContentLength = 0
 	}
 	applySiteHeaders(req, site, site.AdapterType == AdapterMTeamV2)
+	if reqMethod == http.MethodPost && req.URL != nil && urlBelongsToSite(req.URL, site) {
+		if ref := siteRefererURL(site, req.URL); ref != "" {
+			req.Header.Set("Referer", ref)
+		}
+	}
 
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, "", redactError(fmt.Errorf("下载种子文件失败: %w", err), target, site.Cookie, site.APIKey, site.RSSURL)
+		return nil, "", redactError(fmt.Errorf("下载种子文件失败: %w", stripURLQueryFromError(err)), target, site.Cookie, site.APIKey, site.RSSURL)
 	}
 	defer resp.Body.Close()
 
 	// Read up to MaxTorrentBytes + 1 to detect oversized files.
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxTorrentBytes+1))
 	if err != nil {
-		return nil, "", redactError(fmt.Errorf("读取种子字节失败: %w", err), target, site.Cookie, site.APIKey, site.RSSURL)
+		return nil, "", redactError(fmt.Errorf("读取种子字节失败: %w", stripURLQueryFromError(err)), target, site.Cookie, site.APIKey, site.RSSURL)
 	}
 	if len(raw) == 0 {
 		return nil, "", fmt.Errorf("下载到的种子文件为空")
@@ -858,10 +951,11 @@ func (s *Service) FetchTorrentFile(ctx context.Context, site PTSite, downloadURL
 
 	ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
 	trimmedHead := strings.ToLower(strings.TrimSpace(preview))
-	if strings.Contains(ct, "text/html") || strings.HasPrefix(trimmedHead, "<!doctype html") || strings.HasPrefix(trimmedHead, "<html") {
+	if strings.Contains(ct, "text/html") || strings.Contains(ct, "application/xhtml") ||
+		strings.HasPrefix(trimmedHead, "<!doctype html") || strings.HasPrefix(trimmedHead, "<html") {
 		return nil, "", fmt.Errorf("%w（种子下载链接返回了 HTML 页面而非 .torrent 文件）", ErrSiteAuthRequired)
 	}
-	if raw[0] != 'd' {
+	if !isValidBencodeTorrent(raw) {
 		return nil, "", fmt.Errorf("下载内容不是有效的 bencode .torrent 文件")
 	}
 

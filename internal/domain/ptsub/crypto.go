@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"mediahub-go/internal/platform/logx"
@@ -107,15 +108,21 @@ var sensitiveQueryKeys = map[string]struct{}{
 	"key":         {},
 	"token":       {},
 	"auth":        {},
-	"authkey":     {},
-	"sign":        {},
-	"dl":          {},
-	"dlkey":       {},
-	"secret":      {},
-	"password":    {},
-	"rsskey":      {},
+	"authkey":      {},
+	"sign":         {},
+	"par":          {},
+	"dl":           {},
+	"dlkey":        {},
+	"secret":       {},
+	"password":     {},
+	"rsskey":       {},
 	"torrent_pass": {},
 }
+
+var (
+	rePTQuerySecret = regexp.MustCompile(`(?i)([?&;](?:passkey|rsskey|authkey|torrent_pass|dlkey|auth|sign|par|dl|key|token|apikey|api_key|secret)(?:=|%3d))([^&;\s"'<>\]\)\}]+)`)
+	rePTKVSecret    = regexp.MustCompile(`(?i)\b((?:passkey|rsskey|authkey|torrent_pass|dlkey|sign|par)\s*[=:]\s*)(\[REDACTED\]|[^\s&;,"'#<>\]\)\}]+)`)
+)
 
 func maskRSSURL(raw string) string {
 	trimmed := strings.TrimSpace(raw)
@@ -260,15 +267,22 @@ func redactSecretsText(msg string, secrets ...string) string {
 					for _, v := range vals {
 						if len(v) >= 6 {
 							out = strings.ReplaceAll(out, v, logx.RedactedValue)
+							if escV := url.QueryEscape(v); escV != "" && escV != v {
+								out = strings.ReplaceAll(out, escV, logx.RedactedValue)
+							}
 						}
 					}
 				}
 			}
 		} else if strings.Contains(s, "=") {
-			// If secret is a Cookie header ("k1=v1; k2=v2"), also redact individual cookie values.
+			// If secret is a Cookie header ("k1=v1; k2=v2"), also redact individual cookie pairs and values.
 			for _, part := range strings.Split(s, ";") {
-				if idx := strings.IndexByte(part, '='); idx > 0 {
-					val := strings.TrimSpace(part[idx+1:])
+				trimmedPart := strings.TrimSpace(part)
+				if idx := strings.IndexByte(trimmedPart, '='); idx > 0 {
+					val := strings.TrimSpace(trimmedPart[idx+1:])
+					if val != "" {
+						out = strings.ReplaceAll(out, trimmedPart, logx.RedactedValue)
+					}
 					if len(val) >= 6 {
 						out = strings.ReplaceAll(out, val, logx.RedactedValue)
 					}
@@ -276,7 +290,42 @@ func redactSecretsText(msg string, secrets ...string) string {
 			}
 		}
 	}
+	out = rePTQuerySecret.ReplaceAllString(out, "${1}"+logx.RedactedValue)
+	out = rePTKVSecret.ReplaceAllString(out, "${1}"+logx.RedactedValue)
 	return logx.RedactInlineSecrets(out)
+}
+
+func stripURLQuery(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		if idx := strings.IndexByte(trimmed, '?'); idx >= 0 {
+			return trimmed[:idx]
+		}
+		return trimmed
+	}
+	u.RawQuery = ""
+	u.Fragment = ""
+	u.User = nil
+	return u.String()
+}
+
+func stripURLQueryFromError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) && ue != nil {
+		return &url.Error{
+			Op:  ue.Op,
+			URL: stripURLQuery(ue.URL),
+			Err: stripURLQueryFromError(ue.Err),
+		}
+	}
+	return err
 }
 
 func redactError(err error, secrets ...string) error {

@@ -573,6 +573,7 @@ func NewSubscriptionWashPTHandler(ptSvc *ptsub.Service) func(context.Context, su
 				TorrentID:      cand.TorrentID,
 				Title:          cand.Title,
 				DownloadURL:    cand.DownloadURL,
+				DownloadMethod: cand.DownloadMethod,
 				MagnetURL:      cand.MagnetURL,
 				GUID:           cand.GUID,
 				InfoHash:       cand.InfoHash,

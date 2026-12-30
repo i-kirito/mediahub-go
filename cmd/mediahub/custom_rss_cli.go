@@ -35,7 +35,7 @@ const (
 )
 
 var (
-	reCustomRSSQuerySecret = regexp.MustCompile(`(?i)([?&;](?:passkey|rsskey|authkey|torrent_pass|dlkey|auth|sign|dl|key|token|apikey|api_key|secret)(?:=|%3d))([^&;\s"'<>]+)`)
+	reCustomRSSQuerySecret = regexp.MustCompile(`(?i)([?&;](?:passkey|rsskey|authkey|torrent_pass|dlkey|auth|sign|par|dl|key|token|apikey|api_key|secret)(?:=|%3d))([^&;\s"'<>]+)`)
 	reCustomRSSJSONSecret  = regexp.MustCompile(`(?i)(["'](?:passkey|rsskey|authkey|torrent_pass|dlkey)["']\s*:\s*["'])([^"'\r\n]+)(["'])`)
 	reCustomRSSKVSecret    = regexp.MustCompile(`(?i)\b((?:passkey|rsskey|authkey|torrent_pass|dlkey)\s*[=:]\s*)(\[REDACTED\]|[^\s&;,"'\]\)\}]+)`)
 )

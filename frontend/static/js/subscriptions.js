@@ -5725,6 +5725,7 @@
             rule_score: c.rule_score || 0,
             dry_run: Boolean(dryRun),
         };
+        if (c.download_method) payload.download_method = c.download_method;
         const clientRaw = (byId('sc-pt-push-client') && byId('sc-pt-push-client').value.trim()) || '';
         const savePathRaw = (byId('sc-pt-push-save-path') && byId('sc-pt-push-save-path').value.trim()) || '';
         const categoryRaw = (byId('sc-pt-push-category') && byId('sc-pt-push-category').value.trim()) || '';
