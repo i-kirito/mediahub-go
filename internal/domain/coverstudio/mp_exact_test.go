@@ -713,3 +713,160 @@ func TestMPGenerateNowInvalidJSONAndPartialSettingsPut(t *testing.T) {
 		t.Fatalf("expected unspecified fields preserved from baseline defaults, got %+v", saved)
 	}
 }
+
+func TestMPLibraryThumbVersioningAndETagCache(t *testing.T) {
+	t.Parallel()
+	gw := newFakeGateway(true)
+	svc, _ := openTestService(t, gw)
+	r := svc.Routes()
+	ctx := context.Background()
+
+	// Use fast static 480p settings so two generation rounds finish quickly.
+	cfg := DefaultMPSettings()
+	cfg.CoverStyleVariant = "static"
+	cfg.Resolution = "480p"
+	if _, err := svc.SaveMPSettings(ctx, cfg); err != nil {
+		t.Fatalf("SaveMPSettings: %v", err)
+	}
+
+	runOnce := func() string {
+		rec := doMPReq(t, r, http.MethodPost, "/api/plugins/cover_studio/generate-now", map[string]any{"library_id": "lib-synth-movies"})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("generate-now status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		deadline := time.Now().Add(30 * time.Second)
+		for time.Now().Before(deadline) {
+			if snap := svc.mpTaskSnapshot(); snap["running"] == false {
+				break
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		if svc.mpTaskSnapshot()["running"] == true {
+			t.Fatalf("generate-now still running after 30s")
+		}
+
+		psRec := doMPReq(t, r, http.MethodGet, "/api/plugins/cover_studio/page-state", nil)
+		if psRec.Code != http.StatusOK {
+			t.Fatalf("GET page-state status=%d body=%s", psRec.Code, psRec.Body.String())
+		}
+		var env struct {
+			Data struct {
+				Libraries []struct {
+					ID           string `json:"id"`
+					Thumb        string `json:"thumb"`
+					ThumbVersion string `json:"thumb_version"`
+				} `json:"libraries"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(psRec.Body.Bytes(), &env); err != nil {
+			t.Fatalf("unmarshal page-state: %v", err)
+		}
+		for _, lib := range env.Data.Libraries {
+			if lib.ID == "lib-synth-movies" {
+				if lib.ThumbVersion == "" {
+					t.Fatalf("expected non-empty thumb_version after generation, got %+v", lib)
+				}
+				return lib.Thumb
+			}
+		}
+		t.Fatalf("lib-synth-movies missing from page-state")
+		return ""
+	}
+
+	// 1. First generation produces ?v=...; second generation strictly changes thumb URL.
+	thumb1 := runOnce()
+	if !strings.Contains(thumb1, "/api/plugins/cover_studio/libraries/lib-synth-movies/thumb?v=") {
+		t.Fatalf("expected thumb1 to contain ?v= version param, got %q", thumb1)
+	}
+	thumb2 := runOnce()
+	if !strings.Contains(thumb2, "/api/plugins/cover_studio/libraries/lib-synth-movies/thumb?v=") {
+		t.Fatalf("expected thumb2 to contain ?v= version param, got %q", thumb2)
+	}
+	if thumb1 == thumb2 {
+		t.Fatalf("expected thumb URL to strictly change between generations, both were %q", thumb1)
+	}
+
+	// 2. Unversioned GET .../thumb returns private, no-cache + ETag; If-None-Match returns 304;
+	// uploading new cover bytes invalidates old ETag and returns 200 with a new ETag.
+	req1 := httptest.NewRequest(http.MethodGet, "/api/plugins/cover_studio/libraries/lib-synth-movies/thumb", nil)
+	rec1 := httptest.NewRecorder()
+	r.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("unversioned GET thumb status=%d, want 200", rec1.Code)
+	}
+	if cc := rec1.Header().Get("Cache-Control"); cc != "private, no-cache" {
+		t.Fatalf("unversioned GET thumb Cache-Control=%q, want %q", cc, "private, no-cache")
+	}
+	etag1 := rec1.Header().Get("ETag")
+	if etag1 == "" {
+		t.Fatalf("expected non-empty ETag on GET thumb")
+	}
+
+	req304 := httptest.NewRequest(http.MethodGet, "/api/plugins/cover_studio/libraries/lib-synth-movies/thumb", nil)
+	req304.Header.Set("If-None-Match", etag1)
+	rec304 := httptest.NewRecorder()
+	r.ServeHTTP(rec304, req304)
+	if rec304.Code != http.StatusNotModified {
+		t.Fatalf("GET thumb with matching If-None-Match status=%d, want 304", rec304.Code)
+	}
+	if rec304.Body.Len() != 0 {
+		t.Fatalf("expected empty body on 304 response, got %d bytes", rec304.Body.Len())
+	}
+
+	// Weak ETag and multi-value If-None-Match also match.
+	reqWeak := httptest.NewRequest(http.MethodGet, "/api/plugins/cover_studio/libraries/lib-synth-movies/thumb", nil)
+	reqWeak.Header.Set("If-None-Match", `"other", W/`+etag1)
+	recWeak := httptest.NewRecorder()
+	r.ServeHTTP(recWeak, reqWeak)
+	if recWeak.Code != http.StatusNotModified {
+		t.Fatalf("GET thumb with weak multi If-None-Match status=%d, want 304", recWeak.Code)
+	}
+
+	// Upload distinct cover bytes -> old ETag returns 200 with a new ETag.
+	newCover := makeSyntheticPNG(96, 54, color.RGBA{210, 90, 45, 255})
+	if _, err := gw.UploadLibraryCover(ctx, "lib-synth-movies", newCover, "image/png"); err != nil {
+		t.Fatalf("UploadLibraryCover: %v", err)
+	}
+	reqUpdated := httptest.NewRequest(http.MethodGet, "/api/plugins/cover_studio/libraries/lib-synth-movies/thumb", nil)
+	reqUpdated.Header.Set("If-None-Match", etag1)
+	recUpdated := httptest.NewRecorder()
+	r.ServeHTTP(recUpdated, reqUpdated)
+	if recUpdated.Code != http.StatusOK {
+		t.Fatalf("GET thumb after cover update with stale If-None-Match status=%d, want 200", recUpdated.Code)
+	}
+	etag2 := recUpdated.Header().Get("ETag")
+	if etag2 == "" || etag2 == etag1 {
+		t.Fatalf("expected new ETag after cover bytes changed: old=%q new=%q", etag1, etag2)
+	}
+
+	// 3. Versioned GET .../thumb?v=abc uses private, max-age=300;
+	// manual refresh ?v=abc&rt=1 forces private, no-cache.
+	recVer := doMPReq(t, r, http.MethodGet, "/api/plugins/cover_studio/libraries/lib-synth-movies/thumb?v=abc", nil)
+	if recVer.Code != http.StatusOK {
+		t.Fatalf("GET thumb?v=abc status=%d, want 200", recVer.Code)
+	}
+	if cc := recVer.Header().Get("Cache-Control"); cc != "private, max-age=300" {
+		t.Fatalf("GET thumb?v=abc Cache-Control=%q, want %q", cc, "private, max-age=300")
+	}
+
+	recRT := doMPReq(t, r, http.MethodGet, "/api/plugins/cover_studio/libraries/lib-synth-movies/thumb?v=abc&rt=1", nil)
+	if recRT.Code != http.StatusOK {
+		t.Fatalf("GET thumb?v=abc&rt=1 status=%d, want 200", recRT.Code)
+	}
+	if cc := recRT.Header().Get("Cache-Control"); cc != "private, no-cache" {
+		t.Fatalf("GET thumb?v=abc&rt=1 Cache-Control=%q, want %q", cc, "private, no-cache")
+	}
+
+	// Compat /cover endpoint also returns private, no-cache + ETag and honors If-None-Match.
+	covRec := doMPReq(t, r, http.MethodGet, "/api/plugins/cover_studio/libraries/lib-synth-movies/cover", nil)
+	if covRec.Code != http.StatusOK || covRec.Header().Get("Cache-Control") != "private, no-cache" || covRec.Header().Get("ETag") == "" {
+		t.Fatalf("GET cover unexpected response: code=%d cc=%q etag=%q", covRec.Code, covRec.Header().Get("Cache-Control"), covRec.Header().Get("ETag"))
+	}
+	covReq304 := httptest.NewRequest(http.MethodGet, "/api/plugins/cover_studio/libraries/lib-synth-movies/cover", nil)
+	covReq304.Header.Set("If-None-Match", covRec.Header().Get("ETag"))
+	covRec304 := httptest.NewRecorder()
+	r.ServeHTTP(covRec304, covReq304)
+	if covRec304.Code != http.StatusNotModified {
+		t.Fatalf("GET cover with matching If-None-Match status=%d, want 304", covRec304.Code)
+	}
+}

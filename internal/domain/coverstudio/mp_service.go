@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"image/draw"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -242,6 +243,11 @@ func (s *Service) ClearLibraryStyle(ctx context.Context, libraryID string) error
 func (s *Service) updateLibraryStatus(libID string, st LibraryRunStatus) {
 	s.mpStateMu.Lock()
 	statuses := s.getLibraryStatuses(context.Background())
+	if st.ThumbVersion == "" {
+		if prev, ok := statuses[libID]; ok && prev.ThumbVersion != "" {
+			st.ThumbVersion = prev.ThumbVersion
+		}
+	}
 	statuses[libID] = st
 	_ = s.saveLibraryStatuses(context.Background(), statuses)
 	s.mpStateMu.Unlock()
@@ -518,9 +524,10 @@ func (s *Service) runMPGenerateTask(ctx context.Context, jobID string, cfg MPSet
 
 		okCount++
 		s.updateLibraryStatus(lib.ID, LibraryRunStatus{
-			OK:    true,
-			Time:  nowDisplay,
-			Style: StyleLabel(styleIdx, variant),
+			OK:           true,
+			Time:         nowDisplay,
+			Style:        StyleLabel(styleIdx, variant),
+			ThumbVersion: s.nextThumbVersion(),
 		})
 
 		s.mpTaskMu.Lock()
@@ -898,6 +905,19 @@ func (s *Service) GetPageState(ctx context.Context) map[string]any {
 		serverLabel = "FBZ"
 	}
 
+	// Query and sort history newest first upfront so both library thumb fallback versions
+	// and the history tab share one consistent snapshot.
+	allHistory, _ := s.store.ListHistory(ctx, cfg.CoversPageHistoryLimit)
+	sort.SliceStable(allHistory, func(i, j int) bool {
+		return allHistory[i].CreatedAt > allHistory[j].CreatedAt
+	})
+	latestHistByLib := make(map[string]string, len(allHistory))
+	for _, h := range allHistory {
+		if _, exists := latestHistByLib[h.LibraryID]; !exists && h.LibraryID != "" && h.ID != "" {
+			latestHistByLib[h.LibraryID] = h.ID
+		}
+	}
+
 	activeCount := 0
 	libRows := make([]map[string]any, 0, len(libs))
 	for _, l := range libs {
@@ -906,19 +926,33 @@ func (s *Service) GetPageState(ctx context.Context) map[string]any {
 			activeCount++
 		}
 		ov, hasOwn := libStyles[l.ID]
-		row := map[string]any{
-			"id":          l.ID,
-			"key":         l.ID,
-			"name":        l.Name,
-			"server":      serverLabel,
-			"item_count":  l.ItemCount,
-			"active":      active,
-			"own_style":   hasOwn,
-			"own_index":   ov.Index,
-			"own_variant": ov.Variant,
-			"thumb":       fmt.Sprintf("/api/plugins/cover_studio/libraries/%s/thumb", l.ID),
+		st, hasStatus := libStatuses[l.ID]
+		thumbVer := ""
+		if hasStatus && strings.TrimSpace(st.ThumbVersion) != "" {
+			thumbVer = strings.TrimSpace(st.ThumbVersion)
+		} else if hid := strings.TrimSpace(latestHistByLib[l.ID]); hid != "" {
+			thumbVer = hid
+		} else if hasStatus && strings.TrimSpace(st.Time) != "" {
+			thumbVer = strings.TrimSpace(st.Time)
 		}
-		if st, ok := libStatuses[l.ID]; ok {
+		thumbURL := fmt.Sprintf("/api/plugins/cover_studio/libraries/%s/thumb", l.ID)
+		if thumbVer != "" {
+			thumbURL += "?v=" + url.QueryEscape(thumbVer)
+		}
+		row := map[string]any{
+			"id":            l.ID,
+			"key":           l.ID,
+			"name":          l.Name,
+			"server":        serverLabel,
+			"item_count":    l.ItemCount,
+			"active":        active,
+			"own_style":     hasOwn,
+			"own_index":     ov.Index,
+			"own_variant":   ov.Variant,
+			"thumb":         thumbURL,
+			"thumb_version": thumbVer,
+		}
+		if hasStatus {
 			row["status"] = st
 		}
 		libRows = append(libRows, row)
@@ -947,11 +981,7 @@ func (s *Service) GetPageState(ctx context.Context) map[string]any {
 		})
 	}
 
-	// Build history items sorted newest first, bounded by CoversPageHistoryLimit.
-	allHistory, _ := s.store.ListHistory(ctx, cfg.CoversPageHistoryLimit)
-	sort.SliceStable(allHistory, func(i, j int) bool {
-		return allHistory[i].CreatedAt > allHistory[j].CreatedAt
-	})
+	// Build history items from the sorted snapshot above, bounded by CoversPageHistoryLimit.
 	historyItems := make([]map[string]any, 0, len(allHistory))
 	for _, h := range allHistory {
 		mtime := h.CreatedAt

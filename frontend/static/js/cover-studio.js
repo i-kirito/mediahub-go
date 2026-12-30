@@ -22,6 +22,7 @@
         styleTarget: '', // '' = all libraries, otherwise library ID
         historyShown: HISTORY_PAGE_STEP,
         cleanArmed: '', // '' | 'images' | 'fonts'
+        thumbRefreshToken: '',
         pageState: null,
         form: null,
         pollTimer: null,
@@ -40,6 +41,12 @@
             .replace(/>/g, '&gt;')
             .replace(/"/g, '&quot;')
             .replace(/'/g, '&#39;');
+    }
+
+    function withThumbRefresh(url) {
+        if (!url || !state.thumbRefreshToken) return url || '';
+        const sep = url.includes('?') ? '&' : '?';
+        return `${url}${sep}rt=${encodeURIComponent(state.thumbRefreshToken)}`;
     }
 
     function getCsrfToken() {
@@ -403,10 +410,30 @@
         if (!container) return;
         const libs = Array.isArray(ctx.libraries) ? ctx.libraries : [];
         if (!libs.length) {
+            if (container.dataset) container.dataset.mcgRenderKey = 'empty';
             container.innerHTML = '<div class="mcg-empty"><i class="fa-regular fa-folder-open mcg-empty-icon"></i><div>还没有可用的媒体库。请在设置中选择媒体服务器并保存。</div></div>';
             return;
         }
-        const rows = libs.map(lib => {
+        const items = libs.map(lib => ({
+            lib,
+            thumbSrc: withThumbRefresh(lib.thumb || ''),
+        }));
+        const renderKey = JSON.stringify(items.map(({ lib, thumbSrc }) => ({
+            key: lib.key,
+            name: lib.name,
+            server: lib.server,
+            active: Boolean(lib.active),
+            own_style: Boolean(lib.own_style),
+            own_index: lib.own_index || 0,
+            own_variant: lib.own_variant || '',
+            thumbSrc,
+            status: lib.status || null,
+        })));
+        if (container.dataset && container.dataset.mcgRenderKey === renderKey && container.innerHTML) {
+            return;
+        }
+        if (container.dataset) container.dataset.mcgRenderKey = renderKey;
+        const rows = items.map(({ lib, thumbSrc }) => {
             const chips = [];
             if (lib.own_style) {
                 chips.push(`<span class="mcg-chip mcg-chip-gold">${escapeHtml(styleLabel(lib.own_index, lib.own_variant))}</span>`);
@@ -428,7 +455,7 @@
             }
             return `<div class="mcg-lib">
                 <div class="mcg-lib-art-wrap">
-                    <img class="mcg-lib-art" data-mcg-thumb="1" src="${escapeHtml(lib.thumb)}" alt="${escapeHtml(lib.name)}" loading="lazy">
+                    <img class="mcg-lib-art" data-mcg-thumb="1" src="${escapeHtml(thumbSrc)}" alt="${escapeHtml(lib.name)}" loading="lazy">
                     <i class="fa-regular fa-image mcg-lib-art-placeholder hidden"></i>
                 </div>
                 <div class="mcg-lib-info">
@@ -961,6 +988,7 @@
         const action = actBtn.dataset.mcgAction;
         try {
             if (action === 'refresh') {
+                state.thumbRefreshToken = String(Date.now());
                 await refreshPageState(true);
                 showToast('状态已刷新');
             } else if (action === 'generate-all') {

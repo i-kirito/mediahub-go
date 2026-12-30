@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -93,6 +94,7 @@ type Service struct {
 	typoPreviewFlight map[string]*fbzPreviewCall
 
 	mpStateMu sync.Mutex
+	thumbSeq  atomic.Uint64
 
 	mpTaskMu      sync.Mutex
 	mpTaskRunning bool
@@ -1228,6 +1230,7 @@ func (s *Service) runGenerateJob(ctx context.Context, job Job, req GenerateReque
 			}
 			applied = true
 			uploadTarget = target
+			s.bumpLibraryThumbVersion(libID)
 		}
 
 		ext := mimeToExt(res.MimeType)
@@ -1390,6 +1393,7 @@ func (s *Service) RestoreBackup(ctx context.Context, id string) (BackupRecord, s
 	if err != nil {
 		return BackupRecord{}, "", err
 	}
+	s.bumpLibraryThumbVersion(b.LibraryID)
 	_ = s.store.MarkBackupRestored(ctx, b.ID)
 	b.RestoredAt = s.nowFn().UTC().Format(SQLiteTimeLayout)
 	return *b, target, nil
@@ -1587,6 +1591,26 @@ func (s *Service) executeSchedule(sc Schedule) {
 		lastStatus = "triggered:" + job.ID
 	}
 	_ = s.store.UpdateScheduleRunStatus(context.Background(), sc.ID, lastRunAt, lastStatus, lastError)
+}
+
+func (s *Service) nextThumbVersion() string {
+	return fmt.Sprintf("%d-%d", s.nowFn().UnixNano(), s.thumbSeq.Add(1))
+}
+
+func (s *Service) bumpLibraryThumbVersion(libID string) {
+	s.mpStateMu.Lock()
+	defer s.mpStateMu.Unlock()
+	statuses := s.getLibraryStatuses(context.Background())
+	st, ok := statuses[libID]
+	if !ok {
+		st = LibraryRunStatus{
+			OK:   true,
+			Time: s.nowFn().In(s.schedLoc).Format("01-02 15:04"),
+		}
+	}
+	st.ThumbVersion = s.nextThumbVersion()
+	statuses[libID] = st
+	_ = s.saveLibraryStatuses(context.Background(), statuses)
 }
 
 func mimeToExt(mime string) string {

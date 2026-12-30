@@ -80,15 +80,15 @@ test('Strict CSP & hygiene: zero blob: URLs, zero inline <script> or on*= attrib
   assert.doesNotMatch(js, /\son(?:click|change|input|error|load)\s*=/i, 'cover-studio.js must not emit inline on*= handlers');
 });
 
-test('plugins.html and plugin-center.js bump cache-busting tag to cover-studio-v5', () => {
+test('plugins.html and plugin-center.js bump cache-busting tag to cover-studio-v6', () => {
   const tpl = fs.readFileSync(PLUGINS_HTML_PATH, 'utf8');
   const loader = fs.readFileSync(PLUGIN_CENTER_JS_PATH, 'utf8');
 
   assert.match(tpl, /EMBYPULSE_PLUGIN_CONFIG\s*=\s*\{\s*version:\s*\{\{\s*asset_version\s*\|\s*tojson\s*\}\}\s*\}/);
-  assert.match(tpl, /plugin-center\.js\?v=.*cover-studio-v5/);
-  assert.doesNotMatch(tpl, /cover-studio-v4/);
-  assert.match(loader, /PLUGIN_ASSET_VERSION.*cover-studio-v5/);
-  assert.doesNotMatch(loader, /cover-studio-v4/);
+  assert.match(tpl, /plugin-center\.js\?v=.*cover-studio-v6/);
+  assert.doesNotMatch(tpl, /cover-studio-v5/);
+  assert.match(loader, /PLUGIN_ASSET_VERSION.*cover-studio-v6/);
+  assert.doesNotMatch(loader, /cover-studio-v5/);
   assert.match(loader, /cover_studio/);
   assert.match(loader, /\/static\/\$\{directory\}\/cover-studio\.\$\{extension\}/);
 });
@@ -603,4 +603,185 @@ test('form view preserves unsaved edits during polling and typography presets, a
   });
   await new Promise(r => setTimeout(r, 10));
   assert.equal(previewBtn.disabled, false);
+});
+
+test('renderLibrariesPanel renders versioned thumb URL, skips redundant DOM rewrites on poll, updates on version change, and appends rt on manual refresh', async () => {
+  const js = fs.readFileSync(JS_PATH, 'utf8');
+  const elements = {};
+  const makeEl = (id, extra = {}) => {
+    const classes = new Set();
+    const listeners = new Map();
+    const attrs = new Map();
+    const el = {
+      id,
+      value: '',
+      checked: false,
+      disabled: false,
+      tagName: 'DIV',
+      src: '',
+      innerHTML: '',
+      textContent: '',
+      title: '',
+      style: {},
+      dataset: {},
+      scrollTop: 0,
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        contains(c) { return classes.has(c); },
+        toggle(c, force) {
+          if (force === undefined) classes.has(c) ? classes.delete(c) : classes.add(c);
+          else if (force) classes.add(c);
+          else classes.delete(c);
+        },
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      addEventListener(ev, fn) {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push(fn);
+      },
+      async trigger(ev, eventObj) {
+        for (const fn of (listeners.get(ev) || [])) {
+          await fn(eventObj);
+        }
+      },
+      querySelectorAll: () => [],
+      querySelector: () => null,
+      closest: () => null,
+      ...extra,
+    };
+    elements[id] = el;
+    return el;
+  };
+
+  const modal = makeEl('cover-studio-modal');
+  modal.classList.add('hidden');
+  for (const id of [
+    'mcg-scroll-body', 'mcg-page-view', 'mcg-form-view', 'mcg-settings-fab', 'mcg-modal-crumb',
+    'mcg-toast', 'mcg-toast-text', 'mcg-toast-close', 'mcg-close-btn',
+    'mcg-hero-art', 'mcg-hero-actions', 'mcg-stat-status', 'mcg-stat-style', 'mcg-stat-libs', 'mcg-stat-lastrun',
+    'mcg-progress', 'mcg-progress-bar', 'mcg-progress-note',
+    'mcg-panel-style', 'mcg-warnings', 'mcg-warnings-text', 'mcg-style-heading-note',
+    'mcg-targets', 'mcg-target-bar', 'mcg-local-bar', 'mcg-style-gallery',
+    'mcg-libs-container', 'mcg-history-container', 'mcg-history-heading-note',
+    'mcg-checks-list', 'mcg-cache-images-chip', 'mcg-cache-fonts-chip',
+    'mcg-clean-images-actions', 'mcg-clean-fonts-actions',
+  ]) {
+    makeEl(id);
+  }
+
+  let libsInnerHTMLWrites = 0;
+  let libsRawHtml = '';
+  Object.defineProperty(elements['mcg-libs-container'], 'innerHTML', {
+    get() { return libsRawHtml; },
+    set(val) {
+      libsInnerHTMLWrites += 1;
+      libsRawHtml = String(val);
+    },
+    enumerable: true,
+    configurable: true,
+  });
+
+  let currentThumb = '/api/plugins/cover_studio/libraries/lib-1/thumb?v=ver-1';
+  const buildPageState = () => ({
+    enabled: true,
+    style_index: 2,
+    style_variant: 'animated',
+    style_label: '巨幕 · 动态',
+    hero_image: '/api/plugins/cover_studio/fbz-previews/fbz_imax?variant=static',
+    warnings: [],
+    task: { running: false, total: 0, done: 0, current: '' },
+    last_run_text: '12-30 11:27',
+    last_result: '上次结果：成功生成 1 个媒体库封面',
+    library_active: 1,
+    libraries: [
+      {
+        id: 'lib-1',
+        key: 'lib-1',
+        name: '电影',
+        server: 'FBZ',
+        active: true,
+        own_style: false,
+        own_index: 0,
+        own_variant: '',
+        thumb: currentThumb,
+        thumb_version: currentThumb.split('v=')[1] || '',
+        status: { ok: true, time: '12-30 11:27', style: '巨幕 · 动态', thumb_version: currentThumb.split('v=')[1] || '' },
+      },
+    ],
+    styles: [
+      { index: 2, id: 'fbz_imax', name: '巨幕', desc: '全屏巨幕', motion: '景深呼吸', preview_static: '/s', preview_animated: '/a' },
+    ],
+    local_preview: null,
+    history: [],
+    history_total: 0,
+    history_limit: 10,
+    checks: [],
+    cache_images: '0 B',
+    cache_fonts: '0 B',
+    title_from_libraries: '',
+    title_example: '',
+    typography_presets: [],
+    font_items: [],
+    server_items: [],
+    settings: {},
+  });
+
+  let registeredLifecycle = null;
+  const ctx = {
+    console,
+    Date,
+    setTimeout: () => 0,
+    clearTimeout() {},
+    PluginPanelLoader: {
+      register(_id, lifecycle) {
+        registeredLifecycle = lifecycle;
+      },
+    },
+    document: {
+      cookie: 'csrftoken=test_csrf_token_v6',
+      body: { classList: { add() {}, remove() {} } },
+      getElementById: id => elements[id] || null,
+      querySelector: sel => sel === 'meta[name="csrf-token"]' ? { content: 'test_csrf_token_v6' } : null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    async fetch(url) {
+      if (url.endsWith('/page-state')) {
+        return { ok: true, status: 200, async json() { return { status: 'success', success: true, data: buildPageState() }; } };
+      }
+      return { ok: true, status: 200, async json() { return { status: 'success', success: true, data: buildPageState() }; } };
+    },
+  };
+  ctx.window = ctx;
+
+  vm.runInNewContext(js, ctx);
+  await registeredLifecycle.open();
+
+  // 1. Initial render includes versioned ?v= thumb URL.
+  assert.equal(libsInnerHTMLWrites, 1);
+  assert.match(elements['mcg-libs-container'].innerHTML, /src="\/api\/plugins\/cover_studio\/libraries\/lib-1\/thumb\?v=ver-1"/);
+
+  // 2. Polling refresh with identical data must NOT rewrite mcg-libs-container.innerHTML.
+  await ctx.window.CoverStudioPanel.refreshPageState(false);
+  await ctx.window.CoverStudioPanel.refreshPageState(false);
+  assert.equal(libsInnerHTMLWrites, 1, 'identical polling payload must skip innerHTML rewrite');
+
+  // 3. Changing lib.thumb version immediately rewrites innerHTML with updated src.
+  currentThumb = '/api/plugins/cover_studio/libraries/lib-1/thumb?v=ver-2';
+  await ctx.window.CoverStudioPanel.refreshPageState(false);
+  assert.equal(libsInnerHTMLWrites, 2, 'changed thumb version must immediately rewrite innerHTML');
+  assert.match(elements['mcg-libs-container'].innerHTML, /src="\/api\/plugins\/cover_studio\/libraries\/lib-1\/thumb\?v=ver-2"/);
+
+  // 4. Clicking data-mcg-action="refresh" appends &rt=... cache-busting query param.
+  const refreshBtn = { dataset: { mcgAction: 'refresh' } };
+  await modal.trigger('click', {
+    target: {
+      closest: sel => (sel === '[data-mcg-action]' ? refreshBtn : null),
+    },
+  });
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(libsInnerHTMLWrites, 3, 'manual refresh must update thumb src with rt token');
+  assert.match(elements['mcg-libs-container'].innerHTML, /src="\/api\/plugins\/cover_studio\/libraries\/lib-1\/thumb\?v=ver-2&amp;rt=\d+"/);
 });
