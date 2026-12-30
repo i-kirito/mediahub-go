@@ -6082,32 +6082,44 @@ html.dark .sc-wash-seg-btn.is-active {
 }
 
 .sc-wash-controls-row {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
     gap: 10px;
-    align-items: end;
     min-width: 0;
 }
 
-@media (min-width: 768px) {
-    .sc-wash-controls-row {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
+.sc-wash-controls-row .sc-wash-seg {
+    flex: 1 1 280px;
+    min-width: 0;
+}
 
-    .sc-wash-controls-row .sc-wash-switch,
-    .sc-wash-controls-row .sc-wash-actions {
-        grid-column: 1 / -1;
-    }
+.sc-wash-quality-select {
+    flex: 0 1 132px;
+    min-width: 112px;
+    height: 36px;
+    box-sizing: border-box;
+}
+
+.sc-wash-controls-row .sc-wash-switch {
+    flex: 0 0 auto;
+    height: 36px;
+    padding: 0 11px;
+    box-sizing: border-box;
+}
+
+.sc-wash-controls-row .sc-wash-actions {
+    margin-left: auto;
+    flex: 0 0 auto;
 }
 
 @media (min-width: 1180px) {
     .sc-wash-controls-row {
-        grid-template-columns: minmax(220px, 1.4fr) minmax(110px, 0.65fr) minmax(96px, 0.55fr) minmax(0, auto);
+        flex-wrap: nowrap;
     }
 
-    .sc-wash-controls-row .sc-wash-switch,
-    .sc-wash-controls-row .sc-wash-actions {
-        grid-column: auto;
+    .sc-wash-controls-row .sc-wash-seg {
+        flex: 1 1 320px;
     }
 }
 
@@ -6229,13 +6241,17 @@ html.dark .sc-wash-switch input[type="checkbox"]:checked {
 
 /* Wash-Pending Card Quick Action Footer */
 .sc-poster-wash-actions {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 5px;
-    padding: 7px 7px 8px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px;
     background-color: var(--ra-card);
-    border-top: 1px solid var(--ra-border);
+    border-top: 1px solid rgba(15, 23, 42, 0.06);
     min-width: 0;
+}
+
+html.dark .sc-poster-wash-actions {
+    border-top-color: rgba(255, 255, 255, 0.08);
 }
 
 .sc-poster-wash-btn {
@@ -6243,64 +6259,113 @@ html.dark .sc-wash-switch input[type="checkbox"]:checked {
     align-items: center;
     justify-content: center;
     gap: 4px;
-    height: 27px;
-    padding: 0 6px;
-    border-radius: 8px;
-    border: 1px solid var(--ra-border);
-    font-size: 11px;
-    font-weight: 700;
+    height: 30px;
+    border-radius: 9999px;
+    border: 1px solid transparent;
+    font-size: 11.5px;
+    font-weight: 600;
     line-height: 1;
+    letter-spacing: 0.01em;
     cursor: pointer;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    min-width: 0;
-    transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+    transition: transform 0.16s cubic-bezier(0.2, 0, 0, 1), background-color 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.sc-poster-wash-btn i {
+    font-size: 10.5px;
+    flex-shrink: 0;
 }
 
 .sc-poster-wash-btn:disabled {
     opacity: 0.55;
     cursor: not-allowed;
+    transform: none;
+}
+
+.sc-poster-wash-btn:focus-visible {
+    outline: 2px solid #7c3aed;
+    outline-offset: 2px;
 }
 
 .sc-poster-wash-btn--primary {
-    background-color: rgba(124, 58, 237, 0.11);
-    border-color: rgba(124, 58, 237, 0.28);
-    color: #6d28d9;
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 0 10px;
+    background: linear-gradient(135deg, #7c3aed 0%, #6366f1 100%);
+    color: #ffffff;
+    box-shadow: 0 2px 8px rgba(109, 40, 217, 0.24);
 }
 
 .sc-poster-wash-btn--primary:hover:not(:disabled) {
-    background-color: rgba(124, 58, 237, 0.18);
-    border-color: rgba(124, 58, 237, 0.45);
+    background: linear-gradient(135deg, #6d28d9 0%, #4f46e5 100%);
+    box-shadow: 0 4px 12px rgba(109, 40, 217, 0.34);
+    transform: translateY(-1px);
+}
+
+.sc-poster-wash-btn--primary:active:not(:disabled) {
+    transform: translateY(0);
 }
 
 html.dark .sc-poster-wash-btn--primary {
-    background-color: rgba(139, 92, 246, 0.2);
-    border-color: rgba(167, 139, 250, 0.34);
-    color: #ddd6fe;
+    background: linear-gradient(135deg, #8b5cf6 0%, #6366f1 100%);
+    color: #ffffff;
+    box-shadow: 0 2px 10px rgba(139, 92, 246, 0.32);
 }
 
 html.dark .sc-poster-wash-btn--primary:hover:not(:disabled) {
-    background-color: rgba(139, 92, 246, 0.3);
-    border-color: rgba(167, 139, 250, 0.52);
+    background: linear-gradient(135deg, #7c3aed 0%, #4f46e5 100%);
+    box-shadow: 0 4px 14px rgba(139, 92, 246, 0.42);
+    transform: translateY(-1px);
+}
+
+html.dark .sc-poster-wash-btn--primary:active:not(:disabled) {
+    transform: translateY(0);
 }
 
 .sc-poster-wash-btn--done {
-    background-color: var(--ra-subtle);
-    border-color: var(--ra-border);
+    flex: 0 0 auto;
+    padding: 0 10px;
+    background-color: rgba(15, 23, 42, 0.055);
     color: var(--ra-text-2);
 }
 
 .sc-poster-wash-btn--done:hover:not(:disabled) {
-    background-color: rgba(16, 185, 129, 0.12);
-    border-color: rgba(16, 185, 129, 0.34);
+    background-color: rgba(16, 185, 129, 0.14);
     color: #047857;
+    transform: translateY(-1px);
+}
+
+.sc-poster-wash-btn--done:active:not(:disabled) {
+    transform: translateY(0);
+}
+
+html.dark .sc-poster-wash-btn--done {
+    background-color: rgba(255, 255, 255, 0.08);
+    color: #cbd5e1;
 }
 
 html.dark .sc-poster-wash-btn--done:hover:not(:disabled) {
-    background-color: rgba(16, 185, 129, 0.2);
-    border-color: rgba(52, 211, 153, 0.38);
+    background-color: rgba(16, 185, 129, 0.22);
     color: #6ee7b7;
+    transform: translateY(-1px);
+}
+
+html.dark .sc-poster-wash-btn--done:active:not(:disabled) {
+    transform: translateY(0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .sc-poster-wash-btn {
+        transition: background-color 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+    }
+    .sc-poster-wash-btn--primary:hover:not(:disabled),
+    html.dark .sc-poster-wash-btn--primary:hover:not(:disabled),
+    .sc-poster-wash-btn--done:hover:not(:disabled),
+    html.dark .sc-poster-wash-btn--done:hover:not(:disabled) {
+        transform: none;
+    }
 }
 
 @media (max-width: 640px) {
@@ -6309,5 +6374,178 @@ html.dark .sc-poster-wash-btn--done:hover:not(:disabled) {
     }
     .sc-wash-actions {
         justify-content: flex-start;
+    }
+    .sc-wash-controls-row .sc-wash-actions {
+        margin-left: 0;
+        width: 100%;
+    }
+    .sc-wash-quality-select {
+        flex: 1 1 120px;
+    }
+    .sc-poster-wash-actions {
+        gap: 5px;
+        padding: 7px 6px;
+    }
+    .sc-poster-wash-btn--primary,
+    .sc-poster-wash-btn--done {
+        padding: 0 8px;
+    }
+}
+
+/* ==========================================================================
+   Unified Collapsible Advanced Fold & Simplified Tab Controls (Zero backdrop-filter)
+   ========================================================================== */
+.sc-advanced-fold {
+    border-radius: 12px;
+    border: 1px solid var(--ra-border);
+    background-color: var(--ra-subtle);
+    overflow: hidden;
+    min-width: 0;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+
+html.dark .sc-advanced-fold {
+    background-color: rgba(255, 255, 255, 0.03);
+    border-color: rgba(255, 255, 255, 0.09);
+}
+
+.sc-advanced-fold[open] {
+    border-color: var(--ra-border-strong);
+    background-color: var(--ra-card);
+}
+
+html.dark .sc-advanced-fold[open] {
+    border-color: rgba(255, 255, 255, 0.15);
+    background-color: rgba(255, 255, 255, 0.045);
+}
+
+.sc-advanced-fold-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.35;
+    color: var(--ra-text-2);
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+    transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.sc-advanced-fold-summary::-webkit-details-marker {
+    display: none;
+}
+
+.sc-advanced-fold-summary:hover {
+    background-color: rgba(15, 23, 42, 0.04);
+    color: var(--ra-text-1);
+}
+
+html.dark .sc-advanced-fold-summary:hover {
+    background-color: rgba(255, 255, 255, 0.055);
+    color: #f1f5f9;
+}
+
+.sc-advanced-fold-summary:focus-visible {
+    outline: 2px solid #6366f1;
+    outline-offset: -2px;
+    border-radius: 11px;
+}
+
+.sc-advanced-fold-chevron {
+    font-size: 10px;
+    color: var(--ra-text-3);
+    flex-shrink: 0;
+    transition: transform 0.18s cubic-bezier(0.2, 0, 0, 1), color 0.15s ease;
+}
+
+.sc-advanced-fold[open] > .sc-advanced-fold-summary .sc-advanced-fold-chevron {
+    transform: rotate(180deg);
+    color: var(--ra-text-2);
+}
+
+.sc-advanced-fold-body {
+    padding: 12px;
+    border-top: 1px solid var(--ra-divider);
+    min-width: 0;
+}
+
+.sc-pop-head-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 32px;
+    padding: 0 11px;
+    border-radius: 9999px;
+    border: 1px solid var(--ra-border);
+    background-color: var(--ra-subtle);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ra-text-1);
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+}
+
+html.dark .sc-pop-head-toggle {
+    background-color: rgba(255, 255, 255, 0.06);
+    border-color: rgba(255, 255, 255, 0.1);
+}
+
+.sc-pop-head-toggle input[type="checkbox"] {
+    margin: 0;
+    accent-color: #6366f1;
+    cursor: pointer;
+}
+
+.sc-toggles-grid--2 {
+    grid-template-columns: repeat(1, minmax(0, 1fr));
+}
+
+@media (min-width: 640px) {
+    .sc-toggles-grid--2 {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+.sc-pt-engine-core {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+    align-items: stretch;
+}
+
+@media (min-width: 768px) {
+    .sc-pt-engine-core {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}
+
+.sc-pt-engine-client-field {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    padding: 8px 12px;
+    border-radius: 12px;
+    background-color: var(--ra-subtle);
+    border: 1px solid var(--ra-border);
+    min-width: 0;
+}
+
+html.dark .sc-pt-engine-client-field {
+    background-color: rgba(255, 255, 255, 0.04);
+    border-color: rgba(255, 255, 255, 0.09);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .sc-advanced-fold,
+    .sc-advanced-fold-summary,
+    .sc-advanced-fold-chevron {
+        transition: none;
     }
 }
