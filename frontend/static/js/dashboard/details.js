@@ -1352,12 +1352,14 @@
     function open(kind, card) {
         const config = CONFIG[kind];
         if (!config) return;
+        const reopening = Boolean(state.closeTimer || state.kind);
         clearTimeout(state.closeTimer);
         state.closeTimer = null;
         if (state.abortController) {
             try { state.abortController.abort(); } catch (_) {}
             state.abortController = null;
         }
+        $('dashboard-detail-refresh')?.querySelector('i')?.classList.remove('fa-spin');
         const modal = $('dashboard-detail-modal'), panel = $('dashboard-detail-panel');
         state.kind = kind;
         state.period = config.defaultPeriod || '';
@@ -1366,8 +1368,10 @@
         state.downloadsMounted = false;
         state.downloadsRoot = null;
         if (kind === 'system') state.samples = [];
-        state.previousFocus = document.activeElement;
-        state.bodyOverflow = document.body.style.overflow;
+        if (!reopening) {
+            state.previousFocus = document.activeElement;
+            state.bodyOverflow = document.body.style.overflow;
+        }
         document.body.style.overflow = 'hidden';
         setTheme(config); renderPeriods(config); renderFooter(config);
         const rect = card.getBoundingClientRect();
@@ -1409,6 +1413,7 @@
             state.abortController = null;
         }
         state.requestId += 1;
+        $('dashboard-detail-refresh')?.querySelector('i')?.classList.remove('fa-spin');
         state.downloadsFingerprint = null;
         state.downloadsMounted = false;
         state.downloadsRoot = null;

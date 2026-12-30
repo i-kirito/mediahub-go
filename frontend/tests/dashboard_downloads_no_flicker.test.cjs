@@ -678,6 +678,112 @@ test('detail modal: opening when card already has cached snapshot hydrates immed
   assert.equal(env.dom.stats.loadingInserted, 0);
 });
 
+test('detail modal: reopening during 230ms close transition preserves initial body overflow and previousFocus', async () => {
+  const env = loadDashboardEnv(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ status: 'success', data: makeSnapshot() }),
+  }));
+
+  const modal = env.dom.byId.get('dashboard-detail-modal');
+  env.dom.doc.body.style.overflow = '';
+  env.dom.dlCard.focus();
+  assert.equal(env.dom.doc.activeElement, env.dom.dlCard);
+
+  // 1. Open downloads detail modal and let focus move to the refresh button
+  env.ctx.openDashboardDetail('downloads', env.dom.dlCard);
+  await new Promise(r => setImmediate(r));
+  const focusTimer = env.timeouts.find(t => !t.cleared && t.ms === 260);
+  assert.ok(focusTimer, 'expected 260ms focus timer after open');
+  focusTimer.fn();
+  assert.equal(env.dom.doc.activeElement, env.dom.detailRefreshBtn);
+  assert.equal(env.dom.doc.body.style.overflow, 'hidden');
+
+  // 2. Start closing, then immediately reopen before the 230ms close timer fires
+  env.ctx.closeDashboardDetail();
+  const firstCloseTimer = env.timeouts.find(t => !t.cleared && t.ms === 230);
+  assert.ok(firstCloseTimer, 'expected 230ms close timer');
+  assert.equal(env.dom.doc.body.style.overflow, 'hidden');
+
+  env.ctx.openDashboardDetail('downloads', env.dom.dlCard);
+  assert.equal(firstCloseTimer.cleared, true, 'reopening must cancel pending close timer');
+  await new Promise(r => setImmediate(r));
+  assert.equal(env.dom.doc.body.style.overflow, 'hidden');
+
+  // 3. Close again and run the close timer; overflow and focus must restore to initial pre-open values
+  env.ctx.closeDashboardDetail();
+  const secondCloseTimer = [...env.timeouts].reverse().find(t => !t.cleared && t.ms === 230);
+  assert.ok(secondCloseTimer, 'expected second 230ms close timer');
+  secondCloseTimer.fn();
+
+  assert.equal(env.dom.doc.body.style.overflow, '', 'body overflow must restore to initial empty value, never hidden');
+  assert.equal(env.dom.doc.activeElement, env.dom.dlCard, 'previousFocus must restore to originally focused element');
+  assert.equal(modal.classList.contains('is-open'), false);
+  assert.equal(modal.getAttribute('aria-hidden'), 'true');
+});
+
+test('detail modal: closing mid-refresh immediately clears fa-spin and keeps it off across abort rejection and cached reopen', async () => {
+  const pending = [];
+  let queueMode = false;
+  const env = loadDashboardEnv(async (_url, opts = {}) => {
+    if (queueMode) {
+      return new Promise((resolve, reject) => {
+        pending.push({ resolve, reject, signal: opts.signal });
+      });
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ status: 'success', data: makeSnapshot() }),
+    };
+  });
+
+  const refreshIcon = env.dom.detailRefreshBtn.querySelector('i');
+  assert.ok(refreshIcon, 'expected refresh icon element');
+
+  // 1. Prime cache and open downloads detail modal
+  await env.ctx.fetchDownloadsOverview(false);
+  env.ctx.openDashboardDetail('downloads', env.dom.dlCard);
+  await new Promise(r => setImmediate(r));
+  assert.equal(refreshIcon.classList.contains('fa-spin'), false);
+
+  // 2. Trigger manual refresh and verify fa-spin is active while request is in flight
+  queueMode = true;
+  env.dom.detailRefreshBtn.dispatchClick();
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].signal.aborted, false);
+  assert.equal(refreshIcon.classList.contains('fa-spin'), true, 'manual refresh must add fa-spin');
+
+  // 3. Close modal before request finishes -> fa-spin must be cleared immediately
+  env.ctx.closeDashboardDetail();
+  assert.equal(pending[0].signal.aborted, true, 'close must abort in-flight request');
+  assert.equal(refreshIcon.classList.contains('fa-spin'), false, 'close must clear fa-spin immediately');
+
+  // 4. Aborted request rejects asynchronously -> fa-spin must remain cleared
+  const abortErr = new Error('The operation was aborted');
+  abortErr.name = 'AbortError';
+  pending[0].reject(abortErr);
+  await new Promise(r => setImmediate(r));
+  assert.equal(refreshIcon.classList.contains('fa-spin'), false, 'fa-spin must stay cleared after aborted rejection');
+
+  // 5. Complete close transition, then reopen from cache (silent refresh) -> fa-spin must stay cleared
+  const closeTimer = [...env.timeouts].reverse().find(t => !t.cleared && t.ms === 230);
+  assert.ok(closeTimer, 'expected 230ms close timer');
+  closeTimer.fn();
+
+  env.ctx.openDashboardDetail('downloads', env.dom.dlCard);
+  assert.equal(pending.length, 2, 'cached reopen should trigger silent background refresh');
+  assert.equal(refreshIcon.classList.contains('fa-spin'), false, 'cached reopen silent refresh must not spin icon');
+
+  pending[1].resolve({
+    ok: true,
+    status: 200,
+    json: async () => ({ status: 'success', data: makeSnapshot({ updated_at: '2026-12-30T10:05:00Z' }) }),
+  });
+  await new Promise(r => setImmediate(r));
+  assert.equal(refreshIcon.classList.contains('fa-spin'), false, 'fa-spin must remain cleared after silent refresh resolves');
+});
+
 test('CSS & cache-busting audit: tabular-nums on dynamic counters, zero active backdrop-filter, cache suffixes bumped', () => {
   const css = fs.readFileSync(DASHBOARD_CSS_PATH, 'utf8');
   const indexHtml = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
