@@ -1191,7 +1191,7 @@ func warpQuadOntoShaded(dst *image.RGBA, src *image.RGBA, quad [4][2]float64, su
 			cDenom := h[6]*cx + h[7]*cy + 1.0
 			var sr, sg, sbl, sa float64
 			useSingle := false
-			if supersample == 1 || math.Abs(cDenom) >= 1e-9 {
+			if math.Abs(cDenom) >= 1e-9 {
 				cu := (h[0]*cx + h[1]*cy + h[2]) / cDenom
 				cv := (h[3]*cx + h[4]*cy + h[5]) / cDenom
 				// Outside bounding margin of source quad -> skip immediately.
@@ -1220,6 +1220,8 @@ func warpQuadOntoShaded(dst *image.RGBA, src *image.RGBA, quad [4][2]float64, su
 					sa = (a00*w00 + a10*w10 + a01*w01 + a11*w11) * aMul
 					useSingle = true
 				}
+			} else if supersample == 1 {
+				continue
 			}
 			if !useSingle {
 				var accR, accG, accB, accA float64
@@ -1466,6 +1468,10 @@ func BlendZoomedInto(dst, a, b *image.RGBA, factorA, factorB, ratio float64) {
 	}
 	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
 	if w <= 0 || h <= 0 {
+		return
+	}
+	if w < 2 || h < 2 || a.Bounds().Dx() < w || a.Bounds().Dy() < h || b.Bounds().Dx() < w || b.Bounds().Dy() < h {
+		draw.Draw(dst, dst.Bounds(), BlendRGBA(a, b, ratio), image.Point{}, draw.Src)
 		return
 	}
 	rInt := uint32(math.Round(clampFloat(ratio, 0, 1) * 256.0))

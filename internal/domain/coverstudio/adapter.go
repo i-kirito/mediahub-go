@@ -169,7 +169,7 @@ func (g *EmbyMediaGateway) ListLibraryPosterRefs(ctx context.Context, libraryID 
 			Name:      strings.TrimSpace(it.Name),
 			ImagePath: "Primary",
 		}
-		hasBackdrop := len(it.BackdropImageTags) > 0
+		hasBackdrop := len(it.BackdropImageTags) > 0 && strings.TrimSpace(it.BackdropImageTags[0]) != ""
 		if hasBackdrop {
 			ref.BackdropImagePath = "Backdrop/0"
 		}

@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"golang.org/x/image/font/opentype"
 
 	"mediahub-go/internal/domain/auth"
 	"mediahub-go/internal/gateway/emby"
@@ -2295,8 +2296,9 @@ func TestFBZStylePreviewsEndpointAndCaching(t *testing.T) {
 		if rec.Header().Get("Content-Type") != "image/gif" {
 			t.Fatalf("fbz-previews/%s content-type=%q, want image/gif", st.ID, rec.Header().Get("Content-Type"))
 		}
-		if !strings.Contains(rec.Header().Get("Cache-Control"), "max-age=86400") {
-			t.Fatalf("fbz-previews/%s unexpected Cache-Control=%q", st.ID, rec.Header().Get("Cache-Control"))
+		cc := rec.Header().Get("Cache-Control")
+		if !strings.Contains(cc, "private") || !strings.Contains(cc, "max-age=86400") || strings.Contains(cc, "public") {
+			t.Fatalf("fbz-previews/%s unexpected Cache-Control=%q", st.ID, cc)
 		}
 		g, err := gif.DecodeAll(bytes.NewReader(rec.Body.Bytes()))
 		if err != nil || len(g.Image) < 4 || g.LoopCount != 0 {
@@ -2420,5 +2422,61 @@ func TestSmartFrameForBoxAndColorHelperAndMPDesignParams(t *testing.T) {
 	lines := splitTitleLines("星际穿越导演剪辑珍藏合集")
 	if len(lines) != 2 || lines[0] == "" || lines[1] == "" {
 		t.Fatalf("expected 2 balanced CJK lines, got %v", lines)
+	}
+}
+
+func TestBlendZoomedIntoEdgeSizes(t *testing.T) {
+	t.Parallel()
+
+	// 1x1 destination and sources must not panic.
+	dst1 := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	a1 := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	b1 := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	a1.SetRGBA(0, 0, color.RGBA{200, 100, 50, 255})
+	b1.SetRGBA(0, 0, color.RGBA{40, 200, 150, 255})
+	BlendZoomedInto(dst1, a1, b1, 1.0, 1.09, 0.5)
+	if dst1.RGBAAt(0, 0).A == 0 {
+		t.Fatalf("expected non-transparent blended 1x1 pixel, got %+v", dst1.RGBAAt(0, 0))
+	}
+
+	// Source smaller than destination (mismatched bounds) must fall back safely without panicking.
+	dstLarge := image.NewRGBA(image.Rect(0, 0, 64, 36))
+	smallA := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	smallB := image.NewRGBA(image.Rect(0, 0, 32, 20))
+	smallA.SetRGBA(2, 2, color.RGBA{180, 60, 40, 255})
+	smallB.SetRGBA(2, 2, color.RGBA{20, 140, 220, 255})
+	BlendZoomedInto(dstLarge, smallA, smallB, 1.05, 1.02, 0.5)
+	if px := dstLarge.RGBAAt(2, 2); px.A == 0 {
+		t.Fatalf("expected blended pixel at (2,2), got %+v", px)
+	}
+}
+
+func TestHyphenatedFontFilenamesMatchPresetFonts(t *testing.T) {
+	t.Parallel()
+
+	fm := &FontManager{
+		disableSystemScan: true,
+		userFonts:         make(map[string]*loadedFont),
+	}
+	interParsed := new(opentype.Font)
+	notoParsed := new(opentype.Font)
+	fm.systemFonts = []*loadedFont{
+		{Record: FontRecord{ID: "sys:inter", Name: "Inter-SemiBold.ttf", HasCJK: false}, Parsed: interParsed},
+		{Record: FontRecord{ID: "sys:noto", Name: "NotoSansCJKsc-Regular.otf", HasCJK: true}, Parsed: notoParsed},
+	}
+	fm.rebuildFallbackChainLocked()
+
+	if fm.presetFonts["intersemi"] == nil || fm.presetFonts["intersemi"].Parsed != interParsed {
+		t.Fatalf("expected Inter-SemiBold.ttf to match presetFonts[intersemi], got %v", fm.presetFonts["intersemi"])
+	}
+	if fm.presetFonts["notosanscjkscregular"] == nil || fm.presetFonts["notosanscjkscregular"].Parsed != notoParsed {
+		t.Fatalf("expected NotoSansCJKsc-Regular.otf to match presetFonts[notosanscjkscregular], got %v", fm.presetFonts["notosanscjkscregular"])
+	}
+	primary, _, latinFB, _ := fm.resolveFontChain("wide")
+	if primary != notoParsed {
+		t.Fatalf("expected wide preset primary to resolve NotoSansCJKsc-Regular.otf")
+	}
+	if latinFB != interParsed {
+		t.Fatalf("expected wide preset latinFB to resolve Inter-SemiBold.ttf")
 	}
 }

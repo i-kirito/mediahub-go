@@ -718,7 +718,10 @@
     function renderPickers() {
         const fbzGrid = document.getElementById('cs-fbz-grid');
         if (fbzGrid) {
-            fbzGrid.innerHTML = (state.catalog.fbz_styles || []).map(st => `
+            const fbzStyles = state.catalog.fbz_styles || [];
+            const fbzKey = fbzStyles.map(st => `${st.id}:${st.name}:${st.slots || 4}`).join('|');
+            if (!fbzGrid.dataset || fbzGrid.dataset.renderedKey !== fbzKey || !fbzGrid.innerHTML) {
+                fbzGrid.innerHTML = fbzStyles.map(st => `
                 <button type="button" data-cs-fbz="${escapeHtml(st.id)}" class="cs-diorama-card ${state.design.fbz_style === st.id ? 'is-selected' : ''}" title="${escapeHtml(st.description)}">
                     ${renderFBZPreviewMarkup(st)}
                     <div class="cs-diorama-meta">
@@ -729,25 +732,33 @@
                         <div class="cs-style-desc">${escapeHtml(st.description)}</div>
                     </div>
                 </button>`).join('');
-            fbzGrid.querySelectorAll('.cs-fbz-preview-gif').forEach(img => {
-                img.addEventListener('error', () => {
-                    img.classList.add('hidden');
-                    img.parentElement?.querySelector('.cs-fbz-preview-fallback')?.classList.remove('hidden');
+                if (fbzGrid.dataset) {
+                    fbzGrid.dataset.renderedKey = fbzKey;
+                }
+                fbzGrid.querySelectorAll('.cs-fbz-preview-gif').forEach(img => {
+                    img.addEventListener('error', () => {
+                        img.classList.add('hidden');
+                        img.parentElement?.querySelector('.cs-fbz-preview-fallback')?.classList.remove('hidden');
+                    });
                 });
-            });
-            fbzGrid.querySelectorAll('[data-cs-fbz]').forEach(btn => {
-                btn.addEventListener('click', () => {
-                    state.design.mode = 'fbz';
-                    state.design.fbz_style = btn.dataset.csFbz;
-                    if (!state.fbzStaticOptOut) {
-                        state.design.animated = true;
-                        state.design.format = 'gif';
-                    }
-                    switchStageView('preview');
-                    syncControlsFromDesign();
-                    schedulePreview(80);
+                fbzGrid.querySelectorAll('[data-cs-fbz]').forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        state.design.mode = 'fbz';
+                        state.design.fbz_style = btn.dataset.csFbz;
+                        if (!state.fbzStaticOptOut) {
+                            state.design.animated = true;
+                            state.design.format = 'gif';
+                        }
+                        switchStageView('preview');
+                        syncControlsFromDesign();
+                        schedulePreview(80);
+                    });
                 });
-            });
+            } else {
+                fbzGrid.querySelectorAll('[data-cs-fbz]').forEach(btn => {
+                    btn.classList.toggle('is-selected', btn.dataset.csFbz === state.design.fbz_style);
+                });
+            }
         }
 
         const layoutGrid = document.getElementById('cs-layout-grid');

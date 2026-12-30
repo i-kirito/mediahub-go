@@ -1864,7 +1864,7 @@ func renderFBZFrame(
 		// 2. 巨幕 (Titan): full-bleed hero zoom crossfade + bottom-right glass card vertical slide-up.
 		cur, next, progress := mpBeats(t, n, 0.58, mpEaseInOut)
 		if bgImg != nil {
-			copy(dst.Pix, bgImg.Pix)
+			draw.Draw(dst, dst.Bounds(), bgImg, image.Point{}, draw.Src)
 		} else {
 			heroCur := cache.fullHero[cur]
 			if heroCur == nil {

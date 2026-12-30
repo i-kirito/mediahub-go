@@ -495,12 +495,13 @@ func (fm *FontManager) rebuildFallbackChainLocked() {
 		s = strings.TrimSuffix(s, filepath.Ext(s))
 		s = strings.ReplaceAll(s, " ", "")
 		s = strings.ReplaceAll(s, "_", "")
+		s = strings.ReplaceAll(s, "-", "")
 		return s
 	}
 
 	knownStems := []string{
 		"glowbold", "glowheavy", "glowcond", "serifblack", "chaohei",
-		"smiley", "notolight", "notosanscjksc-regular", "pangmen",
+		"smiley", "notolight", "notosanscjkscregular", "pangmen",
 		"intersemi", "interbold", "interblack", "dmserif",
 		"anton", "michroma", "caveatbrush", "josefinsans",
 	}
@@ -714,7 +715,7 @@ func (fm *FontManager) resolveFontChain(fontKey string) (*opentype.Font, *openty
 			latinFB = lf
 		}
 	case "wide":
-		primary = pickPreset("notolight", "notosanscjksc-regular")
+		primary = pickPreset("notolight", "notosanscjkscregular")
 		if lf := pickPreset("michroma", "intersemi"); lf != nil {
 			latinFB = lf
 		}
