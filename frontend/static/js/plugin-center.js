@@ -179,6 +179,13 @@
 
     window.PluginPanelLoader = PluginPanelLoader;
 
+    const _pluginCenterState = {
+        statusFilter: 'all',
+        searchQuery: '',
+        controlsBound: false,
+        gridBound: false
+    };
+
     function normalizeIconGrad(raw) {
         return String(raw || 'from-violet-500 to-purple-600')
             .replace(/\bfrom-sky-500\b/g, 'from-cyan-500')
@@ -186,102 +193,250 @@
             .replace(/\bfrom-gray-500\b/g, 'from-slate-400');
     }
 
+    function getActivePlugins(list) {
+        return (Array.isArray(list) ? list : []).filter(item => item && !item.retired);
+    }
+
+    function filterPluginsList(plugins, statusFilter = 'all', searchQuery = '') {
+        const active = getActivePlugins(plugins);
+        const query = String(searchQuery || '').trim().toLowerCase();
+        return active.filter(p => {
+            if (statusFilter === 'enabled' && !p.enabled) return false;
+            if (statusFilter === 'disabled' && p.enabled) return false;
+            if (!query) return true;
+            const hay = `${p.name || ''} ${p.description || ''} ${p.id || ''}`.toLowerCase();
+            return hay.includes(query);
+        });
+    }
+
+    function updatePluginFilterCounts(activeList) {
+        const all = activeList.length;
+        const enabled = activeList.filter(item => Boolean(item.enabled)).length;
+        const disabled = all - enabled;
+        const countMap = { all, enabled, disabled };
+        Object.keys(countMap).forEach(key => {
+            const el = document.getElementById(`pc-count-${key}`);
+            if (el) el.textContent = String(countMap[key]);
+        });
+        document.querySelectorAll('[data-pc-filter]').forEach(btn => {
+            const isActive = btn.dataset.pcFilter === _pluginCenterState.statusFilter;
+            btn.classList.toggle('pc-filter-active', isActive);
+            btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+        });
+        const clearBtn = document.getElementById('plugin-search-clear');
+        if (clearBtn) {
+            clearBtn.classList.toggle('hidden', !_pluginCenterState.searchQuery);
+        }
+    }
+
     function renderActivePluginCard(p) {
         const iconGrad = normalizeIconGrad(p.icon_color);
         const safeId = escapeHtml(p.id);
-        const panelHover = PANEL_BUTTON_HOVER[p.panel?.button_color] || 'hover:text-brand-500';
+        const safeName = escapeHtml(p.name || p.id || '');
+        const safeDesc = escapeHtml(p.description || '');
+        const safeVersion = escapeHtml(p.version || '1.0.0');
+        const safeIcon = /^fa-[a-z0-9-]+$/.test(p.icon || '') ? p.icon : 'fa-puzzle-piece';
+        const errorCount = Math.max(0, Number(p.runtime?.errors_24h || 0) || 0);
+        const errorBadge = errorCount > 0
+            ? `<span class="pc-error-badge" data-plugin-error-badge="${safeId}">${errorCount} 异常</span>`
+            : '';
         const panelIcon = /^fa-[a-z0-9-]+$/.test(p.panel?.button_icon || '') ? p.panel.button_icon : 'fa-window-maximize';
         const panelButton = (p.enabled || p.id === 'aiying') && p.panel ? `
-            <button type="button" data-plugin-panel="${safeId}" class="text-[12px] font-bold text-gray-500 ${panelHover} transition-colors px-3 py-1.5 rounded-lg hover:bg-gray-50 dark:hover:bg-white/5">
-                <i class="fa-solid ${panelIcon} mr-1.5"></i>${escapeHtml(p.panel.button_text)}
+            <button type="button" data-plugin-panel="${safeId}" class="pc-btn pc-btn-primary">
+                <i class="fa-solid ${panelIcon}"></i><span>${escapeHtml(p.panel.button_text || '面板')}</span>
             </button>` : '';
         const configButton = p.panel?.hide_config ? '' : `
-            <button type="button" data-plugin-config="${safeId}" class="text-[12px] font-bold text-gray-500 hover:text-brand-500 transition-colors px-3 py-1.5 rounded-lg hover:bg-gray-50 dark:hover:bg-white/5"><i class="fa-solid fa-gear mr-1.5"></i>配置</button>`;
+            <button type="button" data-plugin-config="${safeId}" class="pc-btn pc-btn-secondary">
+                <i class="fa-solid fa-gear"></i><span>配置</span>
+            </button>`;
+        const enabled = Boolean(p.enabled);
         return `
-        <div class="plugin-lazy-card bg-white dark:bg-[#1C1C1E] rounded-2xl border border-gray-100 dark:border-white/5 shadow-sm hover:shadow-md transition-all p-5 flex flex-col gap-4 relative overflow-hidden">
-            <div class="flex items-start gap-3.5">
-                <div class="w-12 h-12 rounded-2xl bg-gradient-to-br ${escapeHtml(iconGrad)} flex items-center justify-center shrink-0 shadow-lg">
-                    <i class="fa-solid ${escapeHtml(p.icon)} text-white text-[18px]"></i>
+        <article class="plugin-lazy-card pc-card${enabled ? '' : ' pc-card-disabled'} h-full flex flex-col" data-plugin-card="${safeId}" data-plugin-enabled="${enabled ? 'true' : 'false'}">
+            <div class="pc-card-head">
+                <div class="pc-card-icon rounded-[14px] bg-gradient-to-br ${escapeHtml(iconGrad)} flex items-center justify-center shrink-0">
+                    <i class="fa-solid ${safeIcon} text-white text-[17px]"></i>
                 </div>
-                <div class="flex-1 min-w-0">
-                    <div class="flex items-center gap-2">
-                        <h3 class="text-[15px] font-bold text-gray-900 dark:text-white truncate">${escapeHtml(p.name)}</h3>
-                        <span class="text-[9px] font-mono text-gray-400 bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 rounded shrink-0">v${escapeHtml(p.version)}</span>
+                <div class="pc-card-meta">
+                    <h3 class="pc-card-title truncate" title="${safeName}">${safeName}</h3>
+                    <div class="pc-card-badges">
+                        <span class="pc-status-dot ${enabled ? 'pc-status-dot-on' : 'pc-status-dot-off'}" title="${enabled ? '已启用' : '未启用'}"></span>
+                        <span class="pc-version-badge">v${safeVersion}</span>
                     </div>
-                    <p class="text-[12px] text-gray-500 mt-1 line-clamp-2 leading-relaxed">${escapeHtml(p.description)}</p>
-                    ${p.author ? `<p class="text-[10px] text-gray-400 mt-1.5"><i class="fa-solid fa-code-branch text-[8px] mr-1"></i>${escapeHtml(p.author)}</p>` : ''}
                 </div>
-            </div>
-            <div class="grid grid-cols-2 gap-2 text-[10px]">
-                <div class="rounded-xl bg-gray-50 dark:bg-black/20 p-2.5"><div class="text-gray-400 mb-1">权限</div><div class="font-bold text-gray-700 dark:text-gray-200 truncate" title="${escapeHtml((p.permissions || []).join('、'))}">${escapeHtml((p.permissions || []).join('、'))}</div></div>
-                <div class="rounded-xl bg-gray-50 dark:bg-black/20 p-2.5"><div class="text-gray-400 mb-1">兼容版本</div><div class="font-bold text-emerald-600">MediaHub ${escapeHtml(p.compatibility || '当前版本')}</div></div>
-                <div class="rounded-xl bg-gray-50 dark:bg-black/20 p-2.5"><div class="text-gray-400 mb-1">最后运行</div><div class="font-bold text-gray-700 dark:text-gray-200 truncate">${escapeHtml(p.runtime?.last_run || '暂无记录')}</div></div>
-                <div class="rounded-xl bg-gray-50 dark:bg-black/20 p-2.5"><div class="text-gray-400 mb-1">下次运行</div><div class="font-bold text-indigo-600">${escapeHtml(p.runtime?.next_run || '未配置')}</div></div>
-            </div>
-            <div class="flex items-center justify-between text-[10px] text-gray-400 px-1" title="插件与主程序同进程运行，无法准确拆分单插件内存和 CPU">
-                <span><i class="fa-solid fa-gauge-high mr-1"></i>24h 日志 ${Number(p.runtime?.logs_24h || 0)} · 错误 ${Number(p.runtime?.errors_24h || 0)}</span>
-                <span>${Number(p.runtime?.route_count || 0)} 个接口 · 共享进程资源</span>
-            </div>
-            <div class="flex items-center justify-between pt-3 border-t border-gray-100 dark:border-white/5">
-                <div class="flex gap-1">
-                    ${configButton}
-                    <button type="button" data-plugin-logs="${safeId}" class="text-[12px] font-bold text-gray-500 hover:text-blue-500 transition-colors px-3 py-1.5 rounded-lg hover:bg-gray-50 dark:hover:bg-white/5"><i class="fa-solid fa-file-lines mr-1.5"></i>日志</button>
-                    ${panelButton}
-                </div>
-                <label class="relative inline-flex items-center cursor-pointer">
-                    <input type="checkbox" data-plugin-toggle="${safeId}" class="sr-only peer" ${p.enabled ? 'checked' : ''}>
-                    <div class="w-10 h-5 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all dark:border-gray-600 peer-checked:bg-brand-500 shadow-inner"></div>
+                <label class="pc-toggle shrink-0" title="${enabled ? '点击禁用插件' : '点击启用插件'}">
+                    <input type="checkbox" data-plugin-toggle="${safeId}" class="sr-only pc-toggle-input" aria-label="切换 ${safeName}" ${enabled ? 'checked' : ''}>
+                    <span class="pc-toggle-track"></span>
                 </label>
             </div>
-            <div id="plugin-logs-${safeId}" class="hidden mt-3 pt-3 border-t border-gray-100 dark:border-white/5">
-                <div class="bg-gray-50 dark:bg-black/20 rounded-xl p-3 max-h-[200px] overflow-y-auto mac-scrollbar">
-                    <div class="flex items-center justify-between mb-2">
-                        <span class="text-[11px] font-bold text-gray-500 dark:text-gray-400">运行日志</span>
-                        <div class="flex gap-2">
-                            <button type="button" onclick="refreshPluginLogs('${safeId}')" class="text-[10px] text-gray-400 hover:text-brand-500 transition-colors"><i class="fa-solid fa-rotate mr-1"></i>刷新</button>
-                            <button type="button" onclick="clearPluginLogs('${safeId}')" class="text-[10px] text-gray-400 hover:text-red-500 transition-colors"><i class="fa-solid fa-trash mr-1"></i>清空</button>
-                        </div>
-                    </div>
-                    <div id="plugin-logs-content-${safeId}" class="space-y-1.5 text-[11px] font-mono">
-                        <div class="text-gray-400 text-center py-2">点击刷新加载日志</div>
+            <p class="pc-card-desc line-clamp-2" title="${safeDesc}">${safeDesc || '暂无插件简介'}</p>
+            <div class="pc-card-footer mt-auto pt-3 border-t border-gray-100 dark:border-white/5">
+                ${panelButton}
+                ${configButton}
+                <button type="button" data-plugin-logs="${safeId}" class="pc-btn pc-btn-secondary">
+                    <i class="fa-solid fa-file-lines"></i><span>日志</span>${errorBadge}
+                </button>
+            </div>
+            <div id="plugin-logs-${safeId}" class="pc-log-drawer hidden">
+                <div class="pc-log-toolbar">
+                    <span class="pc-log-title">运行日志</span>
+                    <div class="pc-log-actions">
+                        <button type="button" data-plugin-logs-refresh="${safeId}" class="pc-log-action"><i class="fa-solid fa-rotate"></i><span>刷新</span></button>
+                        <button type="button" data-plugin-logs-clear="${safeId}" class="pc-log-action pc-log-action-danger"><i class="fa-solid fa-trash"></i><span>清空</span></button>
                     </div>
                 </div>
+                <div id="plugin-logs-content-${safeId}" class="pc-log-body mac-scrollbar space-y-1.5 text-[11px] font-mono">
+                    <div class="text-gray-400 text-center py-2">点击刷新加载日志</div>
+                </div>
             </div>
-        </div>`;
+        </article>`;
+    }
+
+    function resetPluginFilters() {
+        _pluginCenterState.statusFilter = 'all';
+        _pluginCenterState.searchQuery = '';
+        const searchInput = document.getElementById('plugin-search-input');
+        if (searchInput) searchInput.value = '';
+        renderPluginGrid();
+    }
+
+    function renderPluginGrid() {
+        const grid = document.getElementById('plugins-grid');
+        if (!grid) return;
+        const activeList = getActivePlugins(_cachedPlugins);
+        updatePluginFilterCounts(activeList);
+
+        if (activeList.length === 0) {
+            grid.innerHTML = `
+            <div class="pc-empty-state col-span-full">
+                <div class="pc-empty-icon"><i class="fa-solid fa-puzzle-piece"></i></div>
+                <p class="text-[14px] font-bold text-gray-700 dark:text-gray-200">暂无可用插件</p>
+                <p class="text-[12px] text-gray-400">插件会在后端注册表中自动发现</p>
+            </div>`;
+            return;
+        }
+
+        const filtered = filterPluginsList(activeList, _pluginCenterState.statusFilter, _pluginCenterState.searchQuery);
+        if (filtered.length === 0) {
+            grid.innerHTML = `
+            <div class="pc-empty-state col-span-full" data-pc-empty-filtered>
+                <div class="pc-empty-icon"><i class="fa-solid fa-filter-circle-xmark"></i></div>
+                <p class="text-[14px] font-bold text-gray-700 dark:text-gray-200">没有找到匹配的插件</p>
+                <p class="text-[12px] text-gray-400">尝试切换状态筛选或清空搜索关键词</p>
+                <button type="button" data-pc-reset-filters class="pc-btn pc-btn-secondary mt-2">
+                    <i class="fa-solid fa-rotate-left"></i><span>重置筛选</span>
+                </button>
+            </div>`;
+            return;
+        }
+
+        grid.innerHTML = filtered.map(renderActivePluginCard).join('');
+    }
+
+    function bindPluginCenterEvents() {
+        if (!_pluginCenterState.controlsBound) {
+            document.querySelectorAll('[data-pc-filter]').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    _pluginCenterState.statusFilter = btn.dataset.pcFilter || 'all';
+                    renderPluginGrid();
+                });
+            });
+            const searchInput = document.getElementById('plugin-search-input');
+            if (searchInput) {
+                searchInput.addEventListener('input', () => {
+                    _pluginCenterState.searchQuery = searchInput.value || '';
+                    renderPluginGrid();
+                });
+                searchInput.addEventListener('keydown', event => {
+                    if (event.key === 'Escape' && searchInput.value) {
+                        searchInput.value = '';
+                        _pluginCenterState.searchQuery = '';
+                        renderPluginGrid();
+                    }
+                });
+            }
+            const clearBtn = document.getElementById('plugin-search-clear');
+            if (clearBtn) {
+                clearBtn.addEventListener('click', () => {
+                    if (searchInput) {
+                        searchInput.value = '';
+                        searchInput.focus();
+                    }
+                    _pluginCenterState.searchQuery = '';
+                    renderPluginGrid();
+                });
+            }
+            _pluginCenterState.controlsBound = true;
+        }
+
+        const grid = document.getElementById('plugins-grid');
+        if (grid && !_pluginCenterState.gridBound) {
+            grid.addEventListener('click', event => {
+                const target = event.target;
+                if (!target || typeof target.closest !== 'function') return;
+
+                const resetBtn = target.closest('[data-pc-reset-filters]');
+                if (resetBtn) {
+                    resetPluginFilters();
+                    return;
+                }
+                const panelBtn = target.closest('[data-plugin-panel]');
+                if (panelBtn) {
+                    PluginPanelLoader.open(panelBtn.dataset.pluginPanel, panelBtn);
+                    return;
+                }
+                const configBtn = target.closest('[data-plugin-config]');
+                if (configBtn) {
+                    openPluginConfig(configBtn.dataset.pluginConfig);
+                    return;
+                }
+                const logsBtn = target.closest('[data-plugin-logs]');
+                if (logsBtn) {
+                    const pid = logsBtn.dataset.pluginLogs;
+                    togglePluginLogs(pid);
+                    const drawer = document.getElementById(`plugin-logs-${pid}`);
+                    logsBtn.classList.toggle('pc-btn-active', Boolean(drawer && !drawer.classList.contains('hidden')));
+                    return;
+                }
+                const refreshBtn = target.closest('[data-plugin-logs-refresh]');
+                if (refreshBtn) {
+                    refreshPluginLogs(refreshBtn.dataset.pluginLogsRefresh);
+                    return;
+                }
+                const clearLogsBtn = target.closest('[data-plugin-logs-clear]');
+                if (clearLogsBtn) {
+                    clearPluginLogs(clearLogsBtn.dataset.pluginLogsClear);
+                }
+            });
+
+            grid.addEventListener('change', event => {
+                const target = event.target;
+                if (!target || typeof target.closest !== 'function') return;
+                const toggleInput = target.closest('[data-plugin-toggle]');
+                if (toggleInput) {
+                    togglePlugin(toggleInput.dataset.pluginToggle, toggleInput.checked, toggleInput);
+                }
+            });
+            _pluginCenterState.gridBound = true;
+        }
     }
 
     async function loadPlugins() {
+        bindPluginCenterEvents();
         const grid = document.getElementById('plugins-grid');
         try {
             const response = await fetch('/api/plugins', { cache: 'no-store' });
             const res = await response.json();
             if (!isApiSuccess(response, res) || !Array.isArray(res.data) || res.data.length === 0) {
-                grid.innerHTML = `
-                <div class="col-span-full flex flex-col items-center justify-center py-20 text-center">
-                    <div class="w-20 h-20 rounded-full bg-gray-100 dark:bg-gray-800 flex items-center justify-center mb-4"><i class="fa-solid fa-puzzle-piece text-3xl text-gray-300 dark:text-gray-600"></i></div>
-                    <p class="text-[15px] font-semibold text-gray-500 dark:text-gray-400">暂无可用插件</p>
-                    <p class="text-[12px] text-gray-400 mt-1">插件会在后端注册表中自动发现</p>
-                </div>`;
+                _cachedPlugins = [];
+                renderPluginGrid();
                 return;
             }
-            const activeList = res.data.filter(item => !item.retired);
-            grid.innerHTML = activeList.map(renderActivePluginCard).join('');
             _cachedPlugins = res.data;
-
-            grid.querySelectorAll('[data-plugin-panel]').forEach(button => {
-                button.addEventListener('click', () => PluginPanelLoader.open(button.dataset.pluginPanel, button));
-            });
-            grid.querySelectorAll('[data-plugin-config]').forEach(button => {
-                button.addEventListener('click', () => openPluginConfig(button.dataset.pluginConfig));
-            });
-            grid.querySelectorAll('[data-plugin-logs]').forEach(button => {
-                button.addEventListener('click', () => togglePluginLogs(button.dataset.pluginLogs));
-            });
-            grid.querySelectorAll('[data-plugin-toggle]').forEach(input => {
-                input.addEventListener('change', () => togglePlugin(input.dataset.pluginToggle, input.checked, input));
-            });
+            renderPluginGrid();
         } catch (e) {
-            grid.innerHTML = '<div class="col-span-full text-center py-16 text-gray-400">加载失败，请刷新重试</div>';
+            if (grid) {
+                grid.innerHTML = '<div class="col-span-full text-center py-16 text-gray-400">加载失败，请刷新重试</div>';
+            }
         }
     }
 
