@@ -1788,9 +1788,15 @@ html.dark .ra-act-btn--rose:hover:not(:disabled) {
     }
 }
 
-@container sc-wall (min-width: 1140px) {
+@container sc-wall (min-width: 1200px) {
     .sc-poster-wall {
-        grid-template-columns: repeat(8, minmax(0, 1fr));
+        grid-template-columns: repeat(9, minmax(0, 1fr));
+        gap: 10px;
+    }
+}
+
+@container sc-wall (min-width: 1380px) {
+    .sc-poster-wall {
         gap: 12px;
     }
 }
@@ -6306,7 +6312,7 @@ html.dark .sc-poster-wash-btn--done:active:not(:disabled) {
     }
 }
 
-@container sc-wall (min-width: 1140px) and (max-width: 1419.98px) {
+@container sc-wall (min-width: 1200px) and (max-width: 1599.98px) {
     .sc-poster-wash-actions {
         gap: 4px;
         padding: 6px;

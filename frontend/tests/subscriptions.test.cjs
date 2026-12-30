@@ -282,7 +282,7 @@ test('SubscriptionCenter JS escapes XSS, renders contents, rule templates, and M
   assert.match(elements['sc-contents-tbody'].innerHTML, /\/api\/proxy\/tmdb_poster\?path=%2Fdune2Poster\.jpg&amp;size=w185/);
   assert.doesNotMatch(elements['sc-contents-grid'].innerHTML, /<script>/);
   assert.match(elements['sc-contents-grid'].innerHTML, /\/api\/proxy\/tmdb_poster\?path=%2Fdune2Poster\.jpg&amp;size=w185/);
-  assert.equal(sc.state.pageSize, 24);
+  assert.equal(sc.state.pageSize, 36);
   assert.equal(sc.state.viewMode, 'grid');
   assert.equal(elements['sc-contents-grid-wrap'].classList.contains('hidden'), false);
   assert.equal(elements['sc-contents-table-wrap'].classList.contains('hidden'), true);
@@ -574,7 +574,7 @@ test('Subscription Center template, CSS and layout sidebar entry exist with 5 ta
   assert.equal(js.includes(retiredApi), false, 'retired automation API must be absent from JS');
   assert.doesNotMatch(js, /['"`]\/automation\//);
 
-  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v11/);
+  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v12/);
   assert.doesNotMatch(tpl, /\/api\/download-center/);
   assert.match(css, /var\(--ra-card\)/);
   assert.match(css, /var\(--ra-subtle\)/);
@@ -687,9 +687,9 @@ test('Apple Bento rewrite regression: CSS load order, zero missing CSS classes, 
 
   // 1. requests-admin.css MUST be loaded BEFORE subscriptions.css
   const raIdx = tpl.indexOf('/static/css/requests-admin.css?v={{ asset_version }}-20261223-full');
-  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-v11');
+  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-v12');
   assert.ok(raIdx !== -1, 'requests-admin.css link must exist');
-  assert.ok(subIdx !== -1, 'subscriptions.css bento-v11 link must exist');
+  assert.ok(subIdx !== -1, 'subscriptions.css bento-v12 link must exist');
   assert.ok(raIdx < subIdx, 'requests-admin.css must be loaded before subscriptions.css');
 
   // 2. Zero missing Tailwind/CSS classes across subscriptions.html and subscriptions.js
@@ -1363,8 +1363,8 @@ test('Poster Wall view toggle persistence, poster_path normalization, and comple
   await sc.triggerPopularRun();
   assert.ok(popularRunBody && popularRunBody.dry_run === false);
 
-  // Compact poster wall priority & pageSize=24: first 6 eager+high, index 6+ lazy, all w185 + is-loaded
-  assert.equal(sc.state.pageSize, 24);
+  // Compact poster wall priority & pageSize=36: first 6 eager+high, index 6+ lazy, all w185 + is-loaded
+  assert.equal(sc.state.pageSize, 36);
   const loadedClasses = new Set();
   const mockImgComplete = {
     complete: true,
@@ -1900,7 +1900,7 @@ test('MoviePilot PT filter toolbar: same-dim OR / cross-dim AND filtering, sorti
   assert.equal(elements['sc-pt-mp-all-panel'].classList.contains('hidden'), true);
 });
 
-test('Poster wall grid fill & zero backdrop-filter regression: @container sc-wall columns divide 24 evenly, pageSize stays 24, #sc-root padding converged, zero active backdrop-filter', () => {
+test('Poster wall grid fill & zero backdrop-filter regression: @container sc-wall columns divide 36 evenly, pageSize stays 36, #sc-root padding converged, zero active backdrop-filter', () => {
   const tpl = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
   const css = fs.readFileSync(path.join(__dirname, '../static/css/subscriptions.css'), 'utf8');
   const twCss = fs.readFileSync(path.join(__dirname, '../static/css/tailwind.min.css'), 'utf8');
@@ -1913,14 +1913,15 @@ test('Poster wall grid fill & zero backdrop-filter regression: @container sc-wal
   const wallBlock = css.slice(wallSectionStart, wallSectionEnd);
   const colMatches = [...wallBlock.matchAll(/grid-template-columns\s*:\s*repeat\((\d+),\s*minmax\(0,\s*1fr\)\)/g)];
   const cols = colMatches.map(m => Number(m[1]));
-  assert.deepEqual(cols, [2, 3, 4, 6, 8, 12], 'poster wall breakpoints must use exact divisors of 24: [2, 3, 4, 6, 8, 12]');
+  assert.deepEqual(cols, [2, 3, 4, 6, 9, 12], 'poster wall breakpoints must use exact divisors of 36: [2, 3, 4, 6, 9, 12]');
   for (const n of cols) {
-    assert.equal(24 % n, 0, `column count ${n} must divide pageSize 24 evenly`);
+    assert.equal(36 % n, 0, `column count ${n} must divide pageSize 36 evenly`);
   }
   assert.doesNotMatch(wallBlock, /min-width:\s*760px/, '5-column breakpoint (760px) must be removed');
   assert.doesNotMatch(wallBlock, /min-width:\s*1160px/, '7-column breakpoint (1160px) must be removed');
+  assert.doesNotMatch(wallBlock, /min-width:\s*1140px/, '8-column breakpoint (1140px) must be replaced by 9-column 1200px');
 
-  // 2. state.pageSize stays fixed at 24
+  // 2. state.pageSize stays fixed at 36
   const ctx = {
     URLSearchParams,
     console,
@@ -1932,7 +1933,7 @@ test('Poster wall grid fill & zero backdrop-filter regression: @container sc-wal
   };
   ctx.window = ctx;
   vm.runInNewContext(jsSource, ctx);
-  assert.equal(ctx.SubscriptionCenter.state.pageSize, 24);
+  assert.equal(ctx.SubscriptionCenter.state.pageSize, 36);
 
   // 3. #sc-root bottom padding converged to pb-28 md:pb-8 (and both exist in tailwind.min.css)
   const rootMatch = tpl.match(/<div\s+id="sc-root"\s+class="([^"]+)"/);
