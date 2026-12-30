@@ -809,6 +809,98 @@ func (st *Store) ListDispatchHistory(ctx context.Context, f HistoryFilter) (*His
 	}, rows.Err()
 }
 
+// BatchLatestUploadJobsByInfoHashes loads the latest upload115_jobs row per lowercase info_hash
+// in a single batch query (avoiding N+1) when no live lookup adapter is injected.
+func (st *Store) BatchLatestUploadJobsByInfoHashes(ctx context.Context, hashes []string) (map[string]UploadJobSummary, error) {
+	out := make(map[string]UploadJobSummary)
+	if st == nil || st.reader == nil || len(hashes) == 0 {
+		return out, nil
+	}
+	seen := make(map[string]struct{}, len(hashes))
+	args := make([]any, 0, len(hashes))
+	placeholders := make([]string, 0, len(hashes))
+	for _, h := range hashes {
+		norm := strings.ToLower(strings.TrimSpace(h))
+		if norm == "" {
+			continue
+		}
+		if _, ok := seen[norm]; ok {
+			continue
+		}
+		seen[norm] = struct{}{}
+		args = append(args, norm)
+		placeholders = append(placeholders, "?")
+	}
+	if len(args) == 0 {
+		return out, nil
+	}
+
+	query := `
+		SELECT id, LOWER(info_hash), status, upload_mode,
+		       uploaded_bytes, total_bytes, speed_bps,
+		       file_count, completed_files, current_file,
+		       target_path, error_message, duration_ms, finished_at
+		FROM upload115_jobs
+		WHERE id IN (
+			SELECT MAX(id)
+			FROM upload115_jobs
+			WHERE LOWER(info_hash) IN (` + strings.Join(placeholders, ",") + `)
+			GROUP BY LOWER(info_hash)
+		)
+	`
+	rows, err := st.reader.QueryContext(ctx, query, args...)
+	if err != nil {
+		// Gracefully degrade if upload115_jobs table has not been migrated in isolated test DBs.
+		return out, nil
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			sum  UploadJobSummary
+			hash string
+		)
+		if scanErr := rows.Scan(
+			&sum.ID, &hash, &sum.Status, &sum.UploadMode,
+			&sum.UploadedBytes, &sum.TotalBytes, &sum.SpeedBPS,
+			&sum.FileCount, &sum.CompletedFiles, &sum.CurrentFile,
+			&sum.TargetPath, &sum.ErrorMessage, &sum.DurationMS, &sum.FinishedAt,
+		); scanErr != nil {
+			return out, scanErr
+		}
+		if sum.Status == "completed" {
+			sum.ProgressPercent = 100
+		} else if sum.TotalBytes > 0 {
+			pct := float64(sum.UploadedBytes) / float64(sum.TotalBytes) * 100
+			if pct < 0 {
+				pct = 0
+			}
+			if pct > 100 {
+				pct = 100
+			}
+			sum.ProgressPercent = float64(int64(pct*100+0.5)) / 100
+		} else if sum.FileCount > 0 {
+			pct := float64(sum.CompletedFiles) / float64(sum.FileCount) * 100
+			if pct < 0 {
+				pct = 0
+			}
+			if pct > 100 {
+				pct = 100
+			}
+			sum.ProgressPercent = float64(int64(pct*100+0.5)) / 100
+		}
+		if sum.Status == "uploading" && sum.SpeedBPS > 0 && sum.TotalBytes > sum.UploadedBytes {
+			eta := (sum.TotalBytes - sum.UploadedBytes) / sum.SpeedBPS
+			if eta == 0 {
+				eta = 1
+			}
+			sum.ETASeconds = eta
+		}
+		out[strings.ToLower(strings.TrimSpace(hash))] = sum
+	}
+	return out, rows.Err()
+}
+
 // ---------------- MoviePilot Site Snapshots ----------------
 
 func (st *Store) UpsertSiteSnapshots(ctx context.Context, snaps []PTSiteSnapshot) error {

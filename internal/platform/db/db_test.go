@@ -46,17 +46,17 @@ func TestOpenDualWALAndMigrationsIdempotent(t *testing.T) {
 	if status.Telemetry.AutoVacuum != 2 {
 		t.Fatalf("expected telemetry auto_vacuum=2 (INCREMENTAL), got %d", status.Telemetry.AutoVacuum)
 	}
-	if status.MediaHub.SchemaVersion != "0010" || status.Telemetry.SchemaVersion != "0002" {
-		t.Fatalf("unexpected schema versions: mh=%q tel=%q (expected mh=0010 tel=0002)", status.MediaHub.SchemaVersion, status.Telemetry.SchemaVersion)
+	if status.MediaHub.SchemaVersion != "0011" || status.Telemetry.SchemaVersion != "0002" {
+		t.Fatalf("unexpected schema versions: mh=%q tel=%q (expected mh=0011 tel=0002)", status.MediaHub.SchemaVersion, status.Telemetry.SchemaVersion)
 	}
 
-	// Verify 0001 -> 0002 -> 0003 -> 0004 -> 0005 -> 0006 -> 0007 -> 0008 -> 0009 -> 0010 applied in order on mediahub and 0001 -> 0002 on telemetry.
+	// Verify 0001 -> 0002 -> 0003 -> 0004 -> 0005 -> 0006 -> 0007 -> 0008 -> 0009 -> 0010 -> 0011 applied in order on mediahub and 0001 -> 0002 on telemetry.
 	for _, pair := range []struct {
 		name     string
 		s        *SQLiteDB
 		expected []string
 	}{
-		{"mediahub", mgr.MediaHub, []string{"0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010"}},
+		{"mediahub", mgr.MediaHub, []string{"0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011"}},
 		{"telemetry", mgr.Telemetry, []string{"0001", "0002"}},
 	} {
 		rows, err := pair.s.Reader.QueryContext(ctx, `SELECT version FROM schema_migrations ORDER BY version ASC`)
@@ -396,7 +396,7 @@ func TestLegacyMediaHubDBUpgradeTo0003QuickCheckOK(t *testing.T) {
 	defer mgr.Close()
 
 	st := mgr.Status(ctx)
-	if st.MediaHub.SchemaVersion != "0010" || st.Telemetry.SchemaVersion != "0002" {
+	if st.MediaHub.SchemaVersion != "0011" || st.Telemetry.SchemaVersion != "0002" {
 		t.Fatalf("unexpected schema versions after legacy upgrade: mh=%q tel=%q", st.MediaHub.SchemaVersion, st.Telemetry.SchemaVersion)
 	}
 	var qc string
@@ -451,8 +451,8 @@ func TestLegacyMediaHubDBUpgradeTo0004QuickCheckOK(t *testing.T) {
 	defer mgr.Close()
 
 	st := mgr.Status(ctx)
-	if st.MediaHub.SchemaVersion != "0010" || st.Telemetry.SchemaVersion != "0002" {
-		t.Fatalf("expected mh=0010 tel=0002 after legacy upgrade, got mh=%q tel=%q", st.MediaHub.SchemaVersion, st.Telemetry.SchemaVersion)
+	if st.MediaHub.SchemaVersion != "0011" || st.Telemetry.SchemaVersion != "0002" {
+		t.Fatalf("expected mh=0011 tel=0002 after legacy upgrade, got mh=%q tel=%q", st.MediaHub.SchemaVersion, st.Telemetry.SchemaVersion)
 	}
 	var qc string
 	if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `PRAGMA quick_check`).Scan(&qc); err != nil || qc != "ok" {

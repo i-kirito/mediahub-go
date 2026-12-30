@@ -515,25 +515,45 @@ type SiteTestResult struct {
 	Samples     []SiteTestSample `json:"samples"`
 }
 
+// UploadJobSummary holds read-only 115 upload progress metadata joined onto pt_dispatch_history rows.
+type UploadJobSummary struct {
+	ID              int64   `json:"id"`
+	Status          string  `json:"status"`
+	UploadMode      string  `json:"upload_mode"`
+	ProgressPercent float64 `json:"progress_percent"`
+	UploadedBytes   int64   `json:"uploaded_bytes"`
+	TotalBytes      int64   `json:"total_bytes"`
+	SpeedBPS        int64   `json:"speed_bps"`
+	ETASeconds      int64   `json:"eta_seconds"`
+	FileCount       int     `json:"file_count"`
+	CompletedFiles  int     `json:"completed_files"`
+	CurrentFile     string  `json:"current_file"`
+	TargetPath      string  `json:"target_path"`
+	ErrorMessage    string  `json:"error_message"`
+	DurationMS      int64   `json:"duration_ms"`
+	FinishedAt      string  `json:"finished_at"`
+}
+
 // DispatchHistoryItem represents a row in pt_dispatch_history.
 type DispatchHistoryItem struct {
-	ID             int64  `json:"id"`
-	SubscriptionID *int64 `json:"subscription_id,omitempty"`
-	SiteID         *int64 `json:"site_id,omitempty"`
-	SiteName       string `json:"site_name"`
-	TorrentTitle   string `json:"torrent_title"`
-	TorrentGUID    string `json:"torrent_guid"`
-	InfoHash       string `json:"info_hash"`
-	SizeBytes      int64  `json:"size_bytes"`
-	Season         int    `json:"season"`
-	Episode        int    `json:"episode"`
-	RuleScore      int    `json:"rule_score"`
-	TargetClientID *int64 `json:"target_client_id,omitempty"`
-	TargetSavePath string `json:"target_save_path"`
-	DryRun         bool   `json:"dry_run"`
-	Status         string `json:"status"`
-	Message        string `json:"message"`
-	CreatedAt      string `json:"created_at"`
+	ID             int64             `json:"id"`
+	SubscriptionID *int64            `json:"subscription_id,omitempty"`
+	SiteID         *int64            `json:"site_id,omitempty"`
+	SiteName       string            `json:"site_name"`
+	TorrentTitle   string            `json:"torrent_title"`
+	TorrentGUID    string            `json:"torrent_guid"`
+	InfoHash       string            `json:"info_hash"`
+	SizeBytes      int64             `json:"size_bytes"`
+	Season         int               `json:"season"`
+	Episode        int               `json:"episode"`
+	RuleScore      int               `json:"rule_score"`
+	TargetClientID *int64            `json:"target_client_id,omitempty"`
+	TargetSavePath string            `json:"target_save_path"`
+	DryRun         bool              `json:"dry_run"`
+	Status         string            `json:"status"`
+	Message        string            `json:"message"`
+	CreatedAt      string            `json:"created_at"`
+	UploadJob      *UploadJobSummary `json:"upload_job,omitempty"`
 }
 
 // HistoryFilter filters GET /pt/history queries.

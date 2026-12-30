@@ -341,6 +341,26 @@ func (s *Service) EnsureSchema(ctx context.Context) error {
 	return nil
 }
 
+// GetCloud115Cookie returns the currently stored and decrypted 115 cookie from the cloud115 plugin.
+// Intended solely for internal Go services (never serialized to HTTP responses or logs).
+func (s *Service) GetCloud115Cookie(ctx context.Context) string {
+	if s == nil || s.store == nil {
+		return ""
+	}
+	row, err := s.store.getRawConfig(ctx, "cloud115")
+	if err != nil {
+		return ""
+	}
+	for _, key := range []string{"cookie", "cloud115_cookie", "115_cookie"} {
+		if raw, ok := row.Config[key].(string); ok && strings.TrimSpace(raw) != "" {
+			if plain := s.decryptCloud115Secret(raw); plain != "" {
+				return plain
+			}
+		}
+	}
+	return ""
+}
+
 // HydrateRuntimeCookies decrypts persisted cloud115/quark115 cookies (supporting enc:v1: and ENC2:)
 // and pushes non-empty values to registered runtime observers without overwriting startup env values
 // when the stored row is still an empty seed.

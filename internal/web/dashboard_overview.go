@@ -202,6 +202,38 @@ type dashboardTransfer115Summary struct {
 	Items     []dashboardTransfer115Item `json:"items"`
 }
 
+type dashboardUpload115Item struct {
+	ID              int64   `json:"id"`
+	Title           string  `json:"title"`
+	MediaType       string  `json:"media_type"`
+	Status          string  `json:"status"`
+	UploadMode      string  `json:"upload_mode"`
+	ProgressPercent float64 `json:"progress_percent"`
+	UploadedBytes   int64   `json:"uploaded_bytes"`
+	TotalBytes      int64   `json:"total_bytes"`
+	SpeedBPS        int64   `json:"speed_bps"`
+	ETASeconds      int64   `json:"eta_seconds"`
+	FileCount       int     `json:"file_count"`
+	CompletedFiles  int     `json:"completed_files"`
+	CurrentFile     string  `json:"current_file,omitempty"`
+	TargetPath      string  `json:"target_path"`
+	ErrorMessage    string  `json:"error_message,omitempty"`
+	DurationMS      int64   `json:"duration_ms"`
+	CreatedAt       string  `json:"created_at,omitempty"`
+	FinishedAt      string  `json:"finished_at,omitempty"`
+}
+
+type dashboardUpload115Summary struct {
+	Enabled     bool                     `json:"enabled"`
+	ActiveCount int                      `json:"active_count"`
+	QueuedCount int                      `json:"queued_count"`
+	SpeedBPS    int64                    `json:"speed_bps"`
+	Total       int                      `json:"total"`
+	Recent24h   int                      `json:"recent_24h"`
+	ActiveJobs  []dashboardUpload115Item `json:"active_jobs"`
+	RecentJobs  []dashboardUpload115Item `json:"recent_jobs"`
+}
+
 type dashboardDownloadsData struct {
 	DlSpeed           int64                       `json:"dl_speed"`
 	UpSpeed           int64                       `json:"up_speed"`
@@ -216,6 +248,7 @@ type dashboardDownloadsData struct {
 	Tasks             []dashboardDownloadTask     `json:"tasks"`
 	PTPushes          []dashboardPTPush           `json:"pt_pushes"`
 	Transfers115      dashboardTransfer115Summary `json:"transfers_115"`
+	Upload115         *dashboardUpload115Summary  `json:"upload_115,omitempty"`
 	UpdatedAt         string                      `json:"updated_at"`
 }
 
@@ -654,6 +687,7 @@ func (h *dashboardOverviewHandler) buildDownloadsData(ctx context.Context, now t
 		data.PTPushes = queryRecentPTPushes(ctx, reader, dashboardMaxDownloadPTPushes)
 		data.Transfers115 = queryRecent115Transfers(ctx, reader, now, dashboardMax115Transfers)
 	}
+	data.Upload115 = h.queryDashboardUpload115(ctx, reader, now, dashboardMax115Transfers)
 
 	return data
 }
@@ -944,6 +978,154 @@ func sanitizeDashboardClientError(err error, cfg ingestion.DownloadClientConfig)
 	return msg
 }
 
+func (h *dashboardOverviewHandler) queryDashboardUpload115(ctx context.Context, reader *sql.DB, now time.Time, limit int) *dashboardUpload115Summary {
+	if limit <= 0 {
+		limit = dashboardMax115Transfers
+	}
+	if h.deps.Upload115 != nil {
+		sum, err := h.deps.Upload115.GetDashboardSummary(ctx, limit)
+		if err == nil && sum != nil {
+			out := &dashboardUpload115Summary{
+				Enabled:     sum.Enabled,
+				ActiveCount: sum.ActiveCount,
+				QueuedCount: sum.QueuedCount,
+				SpeedBPS:    sum.SpeedBPS,
+				Total:       sum.Total,
+				Recent24h:   sum.Recent24h,
+				ActiveJobs:  make([]dashboardUpload115Item, 0, len(sum.ActiveJobs)),
+				RecentJobs:  make([]dashboardUpload115Item, 0, len(sum.RecentJobs)),
+			}
+			for _, aj := range sum.ActiveJobs {
+				out.ActiveJobs = append(out.ActiveJobs, dashboardUpload115Item{
+					ID:              aj.ID,
+					Title:           aj.Title,
+					MediaType:       aj.MediaType,
+					Status:          aj.Status,
+					UploadMode:      aj.UploadMode,
+					ProgressPercent: aj.ProgressPercent,
+					UploadedBytes:   aj.UploadedBytes,
+					TotalBytes:      aj.TotalBytes,
+					SpeedBPS:        aj.SpeedBPS,
+					ETASeconds:      aj.ETASeconds,
+					FileCount:       aj.FileCount,
+					CompletedFiles:  aj.CompletedFiles,
+					CurrentFile:     aj.CurrentFile,
+					TargetPath:      aj.TargetPath,
+					ErrorMessage:    aj.ErrorMessage,
+					DurationMS:      aj.DurationMS,
+					FinishedAt:      aj.FinishedAt,
+				})
+			}
+			for _, rj := range sum.RecentJobs {
+				out.RecentJobs = append(out.RecentJobs, dashboardUpload115Item{
+					ID:              rj.ID,
+					Title:           rj.Title,
+					MediaType:       rj.MediaType,
+					Status:          rj.Status,
+					UploadMode:      rj.UploadMode,
+					ProgressPercent: rj.ProgressPercent,
+					UploadedBytes:   rj.UploadedBytes,
+					TotalBytes:      rj.TotalBytes,
+					SpeedBPS:        rj.SpeedBPS,
+					ETASeconds:      rj.ETASeconds,
+					FileCount:       rj.FileCount,
+					CompletedFiles:  rj.CompletedFiles,
+					CurrentFile:     rj.CurrentFile,
+					TargetPath:      rj.TargetPath,
+					ErrorMessage:    rj.ErrorMessage,
+					DurationMS:      rj.DurationMS,
+					CreatedAt:       rj.CreatedAt,
+					FinishedAt:      rj.FinishedAt,
+				})
+			}
+			return out
+		}
+	}
+	if reader == nil {
+		return nil
+	}
+	var enabledInt int
+	if err := reader.QueryRowContext(ctx, `SELECT COALESCE(enabled, 0) FROM upload115_config WHERE id = 1`).Scan(&enabledInt); err != nil {
+		return nil
+	}
+	out := &dashboardUpload115Summary{
+		Enabled:    enabledInt != 0,
+		ActiveJobs: make([]dashboardUpload115Item, 0),
+		RecentJobs: make([]dashboardUpload115Item, 0),
+	}
+	cutoff := now.Add(-24 * time.Hour).UTC().Format(time.RFC3339)
+	_ = reader.QueryRowContext(ctx, `
+		SELECT
+			COUNT(*),
+			COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END), 0)
+		FROM upload115_jobs
+	`, cutoff).Scan(&out.Total, &out.Recent24h, &out.QueuedCount)
+
+	scanRows := func(rows *sql.Rows) []dashboardUpload115Item {
+		defer rows.Close()
+		list := make([]dashboardUpload115Item, 0)
+		for rows.Next() {
+			var it dashboardUpload115Item
+			if sErr := rows.Scan(
+				&it.ID, &it.Title, &it.MediaType, &it.Status, &it.UploadMode,
+				&it.UploadedBytes, &it.TotalBytes, &it.SpeedBPS,
+				&it.FileCount, &it.CompletedFiles, &it.CurrentFile,
+				&it.TargetPath, &it.ErrorMessage, &it.DurationMS,
+				&it.CreatedAt, &it.FinishedAt,
+			); sErr == nil {
+				if it.Status == "completed" {
+					it.ProgressPercent = 100
+				} else if it.TotalBytes > 0 {
+					pct := float64(it.UploadedBytes) / float64(it.TotalBytes) * 100
+					if pct > 100 {
+						pct = 100
+					}
+					it.ProgressPercent = float64(int64(pct*100+0.5)) / 100
+				}
+				if it.Status == "uploading" && it.SpeedBPS > 0 && it.TotalBytes > it.UploadedBytes {
+					it.ETASeconds = (it.TotalBytes - it.UploadedBytes) / it.SpeedBPS
+					if it.ETASeconds == 0 {
+						it.ETASeconds = 1
+					}
+				}
+				list = append(list, it)
+			}
+		}
+		return list
+	}
+
+	if activeRows, err := reader.QueryContext(ctx, `
+		SELECT id, COALESCE(title, ''), COALESCE(media_type, 'movie'), COALESCE(status, ''), COALESCE(upload_mode, ''),
+		       COALESCE(uploaded_bytes, 0), COALESCE(total_bytes, 0), COALESCE(speed_bps, 0),
+		       COALESCE(file_count, 0), COALESCE(completed_files, 0), COALESCE(current_file, ''),
+		       COALESCE(target_path, ''), COALESCE(error_message, ''), COALESCE(duration_ms, 0),
+		       COALESCE(created_at, ''), COALESCE(finished_at, '')
+		FROM upload115_jobs
+		WHERE status IN ('hashing', 'uploading')
+		ORDER BY id ASC
+	`); err == nil {
+		out.ActiveJobs = scanRows(activeRows)
+		out.ActiveCount = len(out.ActiveJobs)
+		for _, aj := range out.ActiveJobs {
+			out.SpeedBPS += aj.SpeedBPS
+		}
+	}
+	if recentRows, err := reader.QueryContext(ctx, `
+		SELECT id, COALESCE(title, ''), COALESCE(media_type, 'movie'), COALESCE(status, ''), COALESCE(upload_mode, ''),
+		       COALESCE(uploaded_bytes, 0), COALESCE(total_bytes, 0), COALESCE(speed_bps, 0),
+		       COALESCE(file_count, 0), COALESCE(completed_files, 0), COALESCE(current_file, ''),
+		       COALESCE(target_path, ''), COALESCE(error_message, ''), COALESCE(duration_ms, 0),
+		       COALESCE(created_at, ''), COALESCE(finished_at, '')
+		FROM upload115_jobs
+		ORDER BY id DESC
+		LIMIT ?
+	`, limit); err == nil {
+		out.RecentJobs = scanRows(recentRows)
+	}
+	return out
+}
+
 func cloneDashboardDownloadsData(src *dashboardDownloadsData) *dashboardDownloadsData {
 	if src == nil {
 		return nil
@@ -956,6 +1138,12 @@ func cloneDashboardDownloadsData(src *dashboardDownloadsData) *dashboardDownload
 		Total:     src.Transfers115.Total,
 		Recent24h: src.Transfers115.Recent24h,
 		Items:     append([]dashboardTransfer115Item(nil), src.Transfers115.Items...),
+	}
+	if src.Upload115 != nil {
+		uCopy := *src.Upload115
+		uCopy.ActiveJobs = append([]dashboardUpload115Item(nil), src.Upload115.ActiveJobs...)
+		uCopy.RecentJobs = append([]dashboardUpload115Item(nil), src.Upload115.RecentJobs...)
+		cp.Upload115 = &uCopy
 	}
 	return &cp
 }
