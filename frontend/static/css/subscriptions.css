@@ -1808,25 +1808,6 @@ html.dark .ra-act-btn--rose:hover:not(:disabled) {
     }
 }
 
-@container sc-wall (min-width: 1620px) and (max-width: 1959.98px) {
-    .sc-poster-wash-actions {
-        gap: 4px;
-        padding: 6px;
-    }
-    .sc-poster-wash-btn {
-        height: 27px;
-        font-size: 10.5px;
-        gap: 3px;
-    }
-    .sc-poster-wash-btn--primary,
-    .sc-poster-wash-btn--done {
-        padding: 0 6px;
-    }
-    .sc-poster-wash-btn--done i {
-        display: none;
-    }
-}
-
 .sc-poster-empty {
     grid-column: 1 / -1;
     text-align: center;
@@ -6322,6 +6303,44 @@ html.dark .sc-poster-wash-btn--done:active:not(:disabled) {
     .sc-poster-wash-btn--primary,
     .sc-poster-wash-btn--done {
         padding: 0 8px;
+    }
+}
+
+@container sc-wall (min-width: 1140px) and (max-width: 1419.98px) {
+    .sc-poster-wash-actions {
+        gap: 4px;
+        padding: 6px;
+    }
+    .sc-poster-wash-btn {
+        height: 27px;
+        font-size: 10.5px;
+        gap: 3px;
+    }
+    .sc-poster-wash-btn--primary,
+    .sc-poster-wash-btn--done {
+        padding: 0 6px;
+    }
+    .sc-poster-wash-btn--done i {
+        display: none;
+    }
+}
+
+@container sc-wall (min-width: 1620px) and (max-width: 2135.98px) {
+    .sc-poster-wash-actions {
+        gap: 4px;
+        padding: 6px;
+    }
+    .sc-poster-wash-btn {
+        height: 27px;
+        font-size: 10.5px;
+        gap: 3px;
+    }
+    .sc-poster-wash-btn--primary,
+    .sc-poster-wash-btn--done {
+        padding: 0 6px;
+    }
+    .sc-poster-wash-btn--done i {
+        display: none;
     }
 }
 

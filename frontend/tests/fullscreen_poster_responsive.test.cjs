@@ -39,7 +39,56 @@ test('Subscriptions poster wall fullscreen responsive breakpoints, ultrawide cap
   assert.match(wallBlock, /@container\s+sc-wall\s*\(min-width:\s*1140px\)[\s\S]*?repeat\(8,\s*minmax\(0,\s*1fr\)\)/);
   assert.match(wallBlock, /@container\s+sc-wall\s*\(min-width:\s*1620px\)[\s\S]*?repeat\(12,\s*minmax\(0,\s*1fr\)\)/);
   assert.match(wallBlock, /@container\s+sc-wall\s*\(min-width:\s*1960px\)[\s\S]*?gap\s*:\s*12px;/);
-  assert.match(wallBlock, /@container\s+sc-wall\s*\(min-width:\s*1620px\)\s*and\s*\(max-width:\s*1959\.98px\)[\s\S]*?\.sc-poster-wash-actions/);
+  assert.doesNotMatch(
+    wallBlock,
+    /\.sc-poster-wash-actions\b/,
+    'compact .sc-poster-wash-actions overrides must not be placed before base .sc-poster-wash-* rules'
+  );
+
+  // 4b. Cascade order: compact @container overrides for narrow 8-col and 12-col cards must appear after base and mobile wash rules
+  const washActionsIdx = css.indexOf('.sc-poster-wash-actions {');
+  const washBtnIdx = css.indexOf('.sc-poster-wash-btn {');
+  const washPrimaryIdx = css.indexOf('.sc-poster-wash-btn--primary {');
+  const washDoneIdx = css.indexOf('.sc-poster-wash-btn--done {');
+  assert.ok(washActionsIdx !== -1, 'expected base .sc-poster-wash-actions rule');
+  assert.ok(washBtnIdx > washActionsIdx, 'expected base .sc-poster-wash-btn rule');
+  assert.ok(washPrimaryIdx > washBtnIdx, 'expected base .sc-poster-wash-btn--primary rule');
+  assert.ok(washDoneIdx > washPrimaryIdx, 'expected base .sc-poster-wash-btn--done rule');
+
+  const mobileWashMatch = css
+    .slice(washDoneIdx)
+    .match(/@media\s*\(max-width:\s*640px\)\s*\{(?:[^{}]|\{[^{}]*\})*\}/);
+  assert.ok(mobileWashMatch, 'expected mobile @media (max-width: 640px) block after base wash rules');
+  assert.match(mobileWashMatch[0], /\.sc-poster-wash-actions\s*\{/, 'expected .sc-poster-wash-actions inside mobile @media (max-width: 640px)');
+  const mobileWashDoneOffset = mobileWashMatch[0].indexOf('.sc-poster-wash-btn--done');
+  assert.ok(mobileWashDoneOffset !== -1, 'expected .sc-poster-wash-btn--done inside mobile @media (max-width: 640px)');
+  const mobileWashDoneIdx = washDoneIdx + mobileWashMatch.index + mobileWashDoneOffset;
+
+  const compactRanges = [
+    {
+      label: '8-col narrow (1140px..1419.98px)',
+      re: /@container\s+sc-wall\s*\(min-width:\s*1140px\)\s*and\s*\(max-width:\s*1419\.98px\)\s*\{(?:[^{}]|\{[^{}]*\})*\}/,
+    },
+    {
+      label: '12-col narrow (1620px..2135.98px)',
+      re: /@container\s+sc-wall\s*\(min-width:\s*1620px\)\s*and\s*\(max-width:\s*2135\.98px\)\s*\{(?:[^{}]|\{[^{}]*\})*\}/,
+    },
+  ];
+  for (const { label, re } of compactRanges) {
+    const match = css.match(re);
+    assert.ok(match, `expected compact wash-action @container block for ${label}`);
+    assert.match(match[0], /\.sc-poster-wash-actions\s*\{/, `expected .sc-poster-wash-actions in ${label}`);
+    assert.match(match[0], /\.sc-poster-wash-btn\s*\{/, `expected .sc-poster-wash-btn in ${label}`);
+    assert.match(match[0], /\.sc-poster-wash-btn--done\s+i\s*\{/, `expected .sc-poster-wash-btn--done i in ${label}`);
+    assert.ok(
+      match.index > washDoneIdx,
+      `compact block for ${label} must appear after base .sc-poster-wash-btn--done rule`
+    );
+    assert.ok(
+      match.index > mobileWashDoneIdx,
+      `compact block for ${label} must appear after mobile @media (max-width: 640px) .sc-poster-wash-btn--done rule`
+    );
+  }
 
   // 5. Zero active backdrop-filter in subscriptions.css
   const bfMatches = [...css.matchAll(/backdrop-filter\s*:\s*([^;]+);/gi)];
