@@ -117,20 +117,22 @@ func parseRequestStatus(raw any) (int, bool) {
 // ---------------- TMDB & Library ----------------
 
 type TMDBSearchItem struct {
-	TMDBID        int64   `json:"tmdb_id"`
-	MediaType     string  `json:"media_type"`
-	Title         string  `json:"title"`
-	OriginalTitle string  `json:"original_title,omitempty"`
-	Year          string  `json:"year,omitempty"`
-	ReleaseDate   string  `json:"release_date,omitempty"`
-	PosterPath    string  `json:"poster_path,omitempty"`
-	BackdropPath  string  `json:"backdrop_path,omitempty"`
-	Overview      string  `json:"overview,omitempty"`
-	VoteAverage   float64 `json:"vote_average,omitempty"`
-	InLibrary     bool    `json:"in_library"`
-	LocalStatus   int     `json:"local_status,omitempty"`
-	Requested     bool    `json:"requested"`
-	RequestStatus *int    `json:"request_status,omitempty"`
+	TMDBID             int64   `json:"tmdb_id"`
+	MediaType          string  `json:"media_type"`
+	Title              string  `json:"title"`
+	OriginalTitle      string  `json:"original_title,omitempty"`
+	Year               string  `json:"year,omitempty"`
+	ReleaseDate        string  `json:"release_date,omitempty"`
+	PosterPath         string  `json:"poster_path,omitempty"`
+	BackdropPath       string  `json:"backdrop_path,omitempty"`
+	Overview           string  `json:"overview,omitempty"`
+	VoteAverage        float64 `json:"vote_average,omitempty"`
+	InLibrary          bool    `json:"in_library"`
+	LocalStatus        int     `json:"local_status,omitempty"`
+	IsUnreleased       bool    `json:"is_unreleased"`
+	AvailabilityStatus string  `json:"availability_status,omitempty"`
+	Requested          bool    `json:"requested"`
+	RequestStatus      *int    `json:"request_status,omitempty"`
 }
 
 // PortalLatestMediaItem matches the card shape consumed by the portal explore tab.

@@ -88,7 +88,7 @@ func TestEmbyCommunityAdapterFetchLibraryLinksSnapshotPaginatesBeyond500(t *test
 	if pages < 2 {
 		t.Fatalf("expected >=2 paginated fetches, got %d", pages)
 	}
-	if link, ok := snap[96738]; !ok || !link.Exists || link.ItemID != "series-96738" {
-		t.Fatalf("expected page-2 item 96738 in snapshot, got ok=%v link=%+v", ok, link)
+	if links, ok := snap[96738]; !ok || len(links) == 0 || !links[0].Exists || links[0].ItemID != "series-96738" {
+		t.Fatalf("expected page-2 item 96738 in snapshot, got ok=%v links=%+v", ok, links)
 	}
 }
