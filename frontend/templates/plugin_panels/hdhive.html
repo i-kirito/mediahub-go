@@ -69,7 +69,7 @@
                         <div class="min-w-0 flex-1">
                             <div class="flex flex-wrap items-center gap-2">
                                 <h4 class="text-[15px] font-black text-gray-800 dark:text-gray-100">解锁设置</h4>
-                                <span id="hdhive-settings-source-chip" class="hdhive-settings-chip"><i class="fa-solid fa-shuffle"></i>CMS 复用</span>
+                                <span id="hdhive-settings-source-chip" class="hdhive-settings-chip"><i class="fa-solid fa-shuffle"></i>FBZ 插件</span>
                                 <span id="hdhive-settings-auto-chip" class="hdhive-settings-chip"><i class="fa-regular fa-calendar-check"></i>自动签到未开启</span>
                                 <span id="hdhive-settings-rate-chip" class="hdhive-settings-chip"><i class="fa-solid fa-gauge-high"></i>3 次/分钟</span>
                             </div>
@@ -83,12 +83,12 @@
                         <div class="hdhive-setting-head">
                             <div class="hdhive-setting-icon is-emerald"><i class="fa-solid fa-shuffle"></i></div>
                             <div class="min-w-0 flex-1"><h5 class="hdhive-setting-title">账号复用来源</h5><p class="hdhive-setting-sub">选择本地直连或复用已授权的影巢（RE0）账号。</p></div>
-                            <span id="hdhive-settings-source-badge" class="hdhive-setting-badge">CMS</span>
+                            <span id="hdhive-settings-source-badge" class="hdhive-setting-badge">FBZ 插件</span>
                         </div>
                         <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
                             <label class="hdhive-field"><span class="hdhive-field-label">复用来源</span>
                                 <select id="hdhive-account-source" onchange="hdhiveToggleSymediaFields()" class="hdhive-input">
-                                    <option value="cms">CMS（默认）</option>
+                                    <option value="fbz">FBZ 插件（默认）</option>
                                     <option value="symedia">Symedia</option>
                                     <option value="direct">本地 / 原生直连</option>
                                 </select>
@@ -134,6 +134,7 @@
                             <button type="button" onclick="hdhiveAuthorize()" class="hdhive-secondary-btn"><i class="fa-solid fa-key"></i>OAuth 2.0 一键授权（RE0）</button>
                             <span class="text-[10px] text-gray-400">填好“RE0 中转网关地址”（或自己的 Client ID + 应用 Secret）并点击“保存设置”，再点授权即可自动换取并保存 Token。</span>
                         </div>
+                        <p class="hdhive-setting-note" data-hdhive-fbz-field><i class="fa-solid fa-circle-info mr-1"></i>由 FBZ 原生插件（<code>community.source.hdhive</code>）统一托管影巢 OAuth 授权、账号与解锁入库；如需授权或换绑账号，请前往 <strong>FBZ → 插件中心 → HDHive (RE:0)</strong>。</p>
                         <p class="hdhive-setting-note hidden" data-hdhive-direct-field><i class="fa-solid fa-circle-info mr-1"></i>推荐使用自建 RE0 中转网关（<code>cmd/re0-relay</code>），服务端托管 Secret 且固定出口 IP，客户端只需填网关地址即可 OAuth 授权与自动续期；未填中转地址时自动走原生直连。已保存的凭据留空即可保留。</p>
                         <p class="hdhive-setting-note hidden" data-hdhive-symedia-field><i class="fa-solid fa-circle-info mr-1"></i>可选：填写 Symedia 登录账密后，可同步影巢账号名、今日签到状态、签到历史并支持触发签到。总积分与 VIP 仍受 Symedia 代理接口限制，需原生直连获取。</p>
                     </div>

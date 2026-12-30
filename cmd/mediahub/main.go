@@ -552,11 +552,11 @@ func run() error {
 	})
 
 	// 5b. Initialize Stage 2 domain services: library, ingestion, and ops (strictly enforcing stage2DryRun).
-	// The quality-wash (洗版) page shares the 影巢 client with the hdhive plugin.
-	refinerHDHive := web.NewCMSHDHiveAdapter(cmsClient, tmdbClient)
+	// The quality-wash (洗版) page shares the 影巢 client with the hdhive plugin (backed by FBZ native plugin).
+	fbzHDHive := web.NewFBZHDHiveAdapter(embyClient, tmdbClient)
 	refinerAdapter := web.NewRefinerResourceAdapter(
-		refinerHDHive,
-		refinerHDHive,
+		fbzHDHive,
+		fbzHDHive,
 		web.NewCloud115PluginAdapter(cloud115Client, stage3DryRun),
 		"",
 	)
@@ -808,7 +808,7 @@ func run() error {
 		plugins.WithCloud115CookieObserver(cloud115Client.SetCookie),
 		plugins.WithQuarkCookieObserver(quarkClient.SetCookie),
 		plugins.WithCMSClient(web.NewCMSPluginAdapter(cmsClient, stage3DryRun)),
-		plugins.WithHDHiveClient(refinerHDHive),
+		plugins.WithHDHiveClient(fbzHDHive),
 		plugins.WithUserDirectory(web.NewEmbyUserDirAdapter(embyClient, stage3DryRun)),
 		plugins.WithTelegramClient(web.NewTGChannelAdapter(cfg.ProxyURL)),
 		plugins.WithGapMatcher(web.NewTGChannelGapMatcher(
@@ -864,7 +864,7 @@ func run() error {
 
 	// Symedia-owned HDHive account reuse. The adapter reads its connection
 	// settings from the hdhive plugin config on every request, so switching the
-	// reuse source between CMS and Symedia takes effect without a restart.
+	// reuse source between FBZ, Symedia, and Direct takes effect without a restart.
 	symediaHDHive := web.NewSymediaHDHiveAdapter(func(ctx context.Context) web.SymediaHDHiveConfig {
 		baseURL, apiKey, username, password, timeoutSeconds := pluginsSvc.HDHiveSymediaSettings(ctx)
 		return web.SymediaHDHiveConfig{
@@ -877,7 +877,7 @@ func run() error {
 	})
 	symediaHDHive.SetLogger(logger)
 	pluginsSvc.SetHDHiveSymediaClient(symediaHDHive)
-	directHDHive := web.NewDirectHDHiveAdapter(pluginsSvc.HDHiveDirectSettings, refinerHDHive)
+	directHDHive := web.NewDirectHDHiveAdapter(pluginsSvc.HDHiveDirectSettings, fbzHDHive)
 	directHDHive.SetRelayProvider(pluginsSvc.HDHiveDirectRelaySettings)
 	directHDHive.SetProxyProvider(pluginsSvc.HDHiveDirectProxy)
 	directHDHive.SetTokenRefresher(pluginsSvc.RefreshHDHiveDirectToken)
@@ -961,7 +961,7 @@ func run() error {
 		}
 		return ""
 	})
-	librarySvc.AttachRefinerTMDBResolver(web.NewRefinerTMDBResolver(refinerHDHive))
+	librarySvc.AttachRefinerTMDBResolver(web.NewRefinerTMDBResolver(fbzHDHive))
 	librarySvc.AttachRefinerNativeTransfer(web.NewRefinerNativeTransferer(
 		pluginsSvc,
 		librarySvc,

@@ -238,7 +238,7 @@ func defaultPluginConfig(pluginID string) map[string]any {
 			"access_token":                   "",
 			"refresh_token":                  "",
 			"client_secret":                  "",
-			"account_source":                 "cms",
+			"account_source":                 "fbz",
 			"direct_base_url":                "https://re0.me",
 			"direct_relay_url":               "",
 			"direct_relay_token":             "",

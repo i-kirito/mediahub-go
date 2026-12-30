@@ -25,6 +25,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/platform/logx"
 )
 
@@ -322,7 +323,7 @@ func (s *Service) buildHDHiveDashboard(ctx context.Context, refreshed bool) (map
 
 	// The selected provider owns the active RE0 credential and account snapshot.
 	accountSource := s.HDHiveSource(ctx)
-	providerLabel := "CMS"
+	providerLabel := "FBZ 插件"
 	switch accountSource {
 	case "symedia":
 		providerLabel = "Symedia"
@@ -799,16 +800,42 @@ func classifyHDHiveShareTarget(rawURL string) string {
 	return ""
 }
 
+func parseFlexibleTMDBID(raw json.RawMessage) int64 {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return 0
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			n, _ := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+			if n > 0 {
+				return n
+			}
+		}
+		return 0
+	}
+	var n int64
+	if json.Unmarshal(raw, &n) == nil && n > 0 {
+		return n
+	}
+	return 0
+}
+
 // POST /api/plugins/hdhive/transfer
 func (s *Service) handleHDHiveTransfer(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Slug            string `json:"slug"`
-		ResourceID      string `json:"resource_id"`
-		Title           string `json:"title"`
-		FolderID        string `json:"folder_id"`
-		TargetCID       string `json:"target_cid"`
-		DryRun          *bool  `json:"dry_run"`
-		RequireTransfer bool   `json:"require_transfer,omitempty"`
+		Slug            string          `json:"slug"`
+		ResourceID      string          `json:"resource_id"`
+		Title           string          `json:"title"`
+		FolderID        string          `json:"folder_id"`
+		TargetCID       string          `json:"target_cid"`
+		MediaType       string          `json:"media_type"`
+		TMDBID          json.RawMessage `json:"tmdb_id"`
+		PanType         string          `json:"pan_type"`
+		ExpectedPoints  *int            `json:"expected_points"`
+		DryRun          *bool           `json:"dry_run"`
+		RequireTransfer bool            `json:"require_transfer,omitempty"`
 	}
 	if err := decodeRequiredJSON(r, &req); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
@@ -833,6 +860,121 @@ func (s *Service) handleHDHiveTransfer(w http.ResponseWriter, r *http.Request) {
 	} else {
 		effectiveDryRun = s.dryRun || s.configBool(r.Context(), "hdhive", "dry_run", true)
 	}
+
+	client := s.activeHDHiveClient(r.Context())
+	if fulfiller, ok := client.(HDHiveFBZFulfiller); ok {
+		folderID := firstNonEmpty(req.FolderID, req.TargetCID, s.configString(r.Context(), "hdhive", "default_folder_id", ""))
+		if effectiveDryRun {
+			rec := HDHiveUnlockRecord{
+				Slug:       slug,
+				Title:      strings.TrimSpace(req.Title),
+				ResourceID: strings.TrimSpace(req.ResourceID),
+				Status:     "dry_run_preview",
+				DryRun:     true,
+				Detail:     map[string]any{"message": "dry_run active: FBZ fulfill skipped"},
+			}
+			saved, sErr := s.store.addHDHiveUnlock(r.Context(), rec)
+			if sErr != nil {
+				writeDomainError(w, sErr)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"status":    "success",
+				"success":   true,
+				"dry_run":   true,
+				"slug":      slug,
+				"folder_id": folderID,
+				"unlock":    saved,
+				"transfer":  nil,
+				"message":   "dry_run 模式：已预览 FBZ 影巢解锁与入库",
+			})
+			return
+		}
+		if client == nil || !client.Configured() {
+			writeDomainError(w, ErrDependencyNotConfigured)
+			return
+		}
+		releaseSlot, slotErr := s.reserveGapUnlockSlot(r.Context(), slug, req.Title, false, false)
+		if slotErr != nil {
+			writeDomainError(w, fmt.Errorf("%w: 该影巢资源正在转存中，请稍后重试", ErrInvalidStateTransition))
+			return
+		}
+		defer releaseSlot()
+		outcome, fErr := fulfiller.FulfillHDHive(r.Context(), HDHiveFBZFulfillRequest{
+			Slug:           slug,
+			Title:          strings.TrimSpace(req.Title),
+			ResourceTitle:  strings.TrimSpace(req.Title),
+			MediaType:      strings.TrimSpace(req.MediaType),
+			TMDBID:         parseFlexibleTMDBID(req.TMDBID),
+			PanType:        strings.TrimSpace(req.PanType),
+			ExpectedPoints: req.ExpectedPoints,
+			TargetCID:      folderID,
+		})
+		if fErr != nil {
+			if errors.Is(fErr, resources.ErrHDHiveInsufficientPoints) || errors.Is(fErr, resources.InsufficientPoints) || resources.IsInsufficientPointsError(fErr) {
+				s.markHDHiveInsufficientPoints(r.Context())
+			}
+			writeDomainError(w, fErr)
+			return
+		}
+		summary := ""
+		pointsCost := 0
+		var transferRes map[string]any
+		if outcome != nil {
+			summary = logx.RedactInlineSecrets(strings.TrimSpace(outcome.Summary))
+			pointsCost = outcome.PointsCost
+			transferRes = map[string]any{
+				"backend":       "fbz",
+				"job_id":        outcome.JobID,
+				"delivery_mode": outcome.DeliveryMode,
+				"account_id":    outcome.AccountID,
+				"account_name":  outcome.AccountName,
+				"library_id":    outcome.LibraryID,
+				"library_name":  outcome.LibraryName,
+				"already_owned": outcome.AlreadyOwned,
+				"summary":       summary,
+			}
+		}
+		if summary == "" {
+			summary = "已通过 FBZ 影巢插件完成解锁并提交入库"
+		}
+		rec := HDHiveUnlockRecord{
+			Slug:       slug,
+			Title:      strings.TrimSpace(req.Title),
+			ResourceID: strings.TrimSpace(req.ResourceID),
+			PointsCost: pointsCost,
+			Status:     "unlocked",
+			DryRun:     false,
+			Detail: map[string]any{
+				"message": summary,
+				"backend": "fbz",
+			},
+		}
+		if outcome != nil {
+			rec.Detail["job_id"] = outcome.JobID
+			rec.Detail["delivery_mode"] = outcome.DeliveryMode
+			rec.Detail["library_id"] = outcome.LibraryID
+			rec.Detail["library_name"] = outcome.LibraryName
+		}
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+		defer cancel()
+		saved, _ := s.store.addHDHiveUnlock(writeCtx, rec)
+		if s.onHDHiveIngestSuccess != nil {
+			s.onHDHiveIngestSuccess("fbz_hdhive")
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":    "success",
+			"success":   true,
+			"dry_run":   false,
+			"slug":      slug,
+			"folder_id": folderID,
+			"unlock":    saved,
+			"transfer":  transferRes,
+			"message":   summary,
+		})
+		return
+	}
+
 	if !effectiveDryRun && req.RequireTransfer {
 		cloud115Def, _ := s.GetPlugin(r.Context(), "cloud115")
 		quarkDef, _ := s.GetPlugin(r.Context(), "quark115")

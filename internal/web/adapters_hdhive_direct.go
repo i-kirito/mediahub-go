@@ -382,7 +382,80 @@ func (a *DirectHDHiveAdapter) Search(ctx context.Context, req plugins.HDHiveSear
 	if err != nil {
 		return nil, err
 	}
-	return hdhiveItemsFromProxy(out, mediaType, req.TMDBID), nil
+	return hdhiveItemsFromDirectAPI(out, mediaType, req.TMDBID), nil
+}
+
+func hdhiveItemsFromDirectAPI(resp map[string]any, mediaType, tmdbID string) []plugins.HDHiveSearchItem {
+	var data []any
+	switch v := resp["data"].(type) {
+	case []any:
+		data = v
+	case map[string]any:
+		if list, ok := v["list"].([]any); ok {
+			data = list
+		}
+	}
+	items := make([]plugins.HDHiveSearchItem, 0, len(data))
+	for _, entry := range data {
+		raw, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		item := plugins.HDHiveSearchItem{
+			Slug:        hdhiveStr(raw, "slug"),
+			ResourceID:  hdhiveStr(raw, "resource_id", "id"),
+			Title:       hdhiveStr(raw, "title"),
+			MediaType:   mediaType,
+			TMDBID:      tmdbID,
+			Size:        hdhiveStr(raw, "share_size", "size"),
+			PointsCost:  hdhiveInt(raw, "unlock_points"),
+			Unlocked:    hdhiveBool(raw, "is_unlocked"),
+			SourceGroup: hdhiveStr(raw, "source_group", "remark"),
+			Raw:         raw,
+		}
+		if mt := hdhiveStr(raw, "media_type", "type"); mt != "" {
+			item.MediaType = mt
+		}
+		items = append(items, item)
+	}
+	return items
+}
+
+func hdhiveStr(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if v, ok := m[k]; ok {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+func hdhiveInt(m map[string]any, keys ...string) int {
+	for _, k := range keys {
+		switch v := m[k].(type) {
+		case int:
+			return v
+		case int64:
+			return int(v)
+		case float64:
+			if v > 0 && v < 1 {
+				return 1
+			}
+			return int(v)
+		}
+	}
+	return 0
+}
+
+func hdhiveBool(m map[string]any, keys ...string) bool {
+	for _, k := range keys {
+		if v, ok := m[k].(bool); ok {
+			return v
+		}
+	}
+	return false
 }
 
 func (a *DirectHDHiveAdapter) Checkin(ctx context.Context, _ string, mode string) (*plugins.HDHiveCheckinOutcome, error) {
