@@ -5706,11 +5706,21 @@ test('Subscriptions Center full simplification: clean Chinese options, default-c
     assert.ok(tab3Fold.includes(`id="${id}"`), `Tab 3 advanced fold must contain #${id}`);
   }
 
-  // 6. Tab 4 engine folds 5 advanced params & preserves all IDs
+  // 6. Tab 4 engine folds 5 advanced params & preserves all IDs, and push override fold avoids .sc-pt-push-opts double padding
   const tab4 = tpl.slice(tpl.indexOf('id="sc-panel-pt"'), tpl.indexOf('id="sc-panel-providers"'));
   for (const id of ['sc-pt-push-client', 'sc-pt-push-save-path', 'sc-pt-push-category', 'sc-pt-skip-lib', 'sc-pt-rss-interval', 'sc-pt-save-path', 'sc-pt-category', 'sc-pt-max-push', 'sc-pt-snap-base-url', 'sc-pt-snap-token']) {
     assert.ok(tab4.includes(`id="${id}"`), `Tab 4 must retain #${id}`);
   }
+  assert.match(tab4, /<details class="sc-advanced-fold">\s*<summary class="sc-advanced-fold-summary">\s*<span>推送覆盖选项/, 'Tab 4 push override fold must use plain .sc-advanced-fold without .sc-pt-push-opts');
+  assert.doesNotMatch(tab4, /\bsc-pt-push-opts\b/, 'Tab 4 must not reference deprecated .sc-pt-push-opts');
+  assert.doesNotMatch(css, /\.sc-pt-push-opts\s*\{[^}]*padding\s*:/, 'subscriptions.css must not define padding on deprecated .sc-pt-push-opts');
+
+  // 6b. Tab 2 .sc-advanced-fold-body > .sc-auto-fields resets top margin, padding, and divider
+  assert.match(
+    css,
+    /\.sc-advanced-fold-body\s*>\s*\.sc-auto-fields\s*\{[^}]*margin-top\s*:\s*0;[^}]*padding-top\s*:\s*0;[^}]*border-top\s*:\s*none;/,
+    'subscriptions.css must reset margin-top/padding-top/border-top on .sc-advanced-fold-body > .sc-auto-fields'
+  );
 
   // 7. All 4 target modals + MP PT import modal include closed .sc-advanced-fold and preserve every form field ID
   for (const modalId of ['sc-content-modal', 'sc-template-modal', 'sc-pt-site-modal', 'sc-pt-mp-import-modal', 'sc-rh-provider-modal']) {
@@ -5719,4 +5729,10 @@ test('Subscriptions Center full simplification: clean Chinese options, default-c
     const block = tpl.slice(start, nextModal !== -1 ? nextModal : tpl.length);
     assert.match(block, /<details class="sc-advanced-fold">/, `#${modalId} must contain a default-closed .sc-advanced-fold`);
   }
+  const rhModalStart = tpl.indexOf('id="sc-rh-provider-modal"');
+  const rhModalBlock = tpl.slice(rhModalStart);
+  assert.ok(
+    rhModalBlock.includes('<span>高级参数（代理 / 镜像 / 用户名 / 优先级 / 积分 / 抓取与离线）</span>'),
+    '#sc-rh-provider-modal advanced fold summary must surface 用户名 and 积分'
+  );
 });
