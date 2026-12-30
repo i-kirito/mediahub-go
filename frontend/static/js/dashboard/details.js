@@ -54,6 +54,9 @@
         kind: null, period: null, source: null, requestId: 0, timer: null,
         closeTimer: null, abortController: null,
         downloadsFingerprint: null, downloadsMounted: false, downloadsRoot: null,
+        downloadsHistoryTab: 'upload115', downloadsUploadItems: null,
+        downloadsUploadSummary: null, downloadsUploadHistoryFp: null,
+        downloadsLastData: null, downloadsRetryingIds: new Set(),
         samples: [], previousFocus: null, bodyOverflow: ''
     };
     let chartUid = 0;
@@ -535,6 +538,145 @@
         return dlDedupeKey(`t115title:${String(it.title || '').trim()}::${String(it.created_at || '').trim()}`, seen);
     }
 
+    function dlUpload115Key(item, seen) {
+        if (window.DashboardDownloadsOverview && typeof window.DashboardDownloadsOverview.getUpload115Key === 'function') {
+            return window.DashboardDownloadsOverview.getUpload115Key(item, seen);
+        }
+        const it = item && typeof item === 'object' ? item : {};
+        if (it.id !== undefined && it.id !== null && String(it.id).trim() !== '') {
+            return dlDedupeKey(`u115:${String(it.id).trim()}`, seen);
+        }
+        return dlDedupeKey(`u115title:${String(it.title || '').trim()}::${String(it.created_at || '').trim()}`, seen);
+    }
+
+    function readCSRFCookie() {
+        try {
+            const cookie = document && document.cookie ? String(document.cookie) : '';
+            const match = cookie.match(/(?:^|;\s*)ep_csrf=([^;]+)/);
+            return match ? decodeURIComponent(match[1]) : '';
+        } catch (_) {
+            return '';
+        }
+    }
+
+    function redactUploadErrorText(raw) {
+        const text = String(raw == null ? '' : raw).trim();
+        if (!text) return '';
+        return text
+            .replace(/(Authorization\s*[:=]\s*Bearer\s+|Bearer\s+)[^\s,;]+/gi, '$1***')
+            .replace(/(UID|CID|SEID|KID)=([^;\s]+)/gi, '$1=***')
+            .replace(/(Authorization|Bearer|SecurityToken|OSSAccessKeyId|Signature|AccessKeyId|AccessKeySecret|Cookie)\s*[:=]\s*[^\s,;]+/gi, '$1=***')
+            .replace(/([?&](?:token|key|secret|signature|cookie)=)[^&\s]+/gi, '$1***');
+    }
+
+    function formatUploadDurationMS(ms) {
+        const n = Math.max(0, Math.round(finite(ms)));
+        if (n <= 0) return '';
+        if (n < 1000) return `${n}ms`;
+        const totalSec = Math.round(n / 1000);
+        if (totalSec < 60) return `${(n / 1000).toFixed(n < 10000 ? 1 : 0)}s`;
+        const mins = Math.floor(totalSec / 60);
+        const secs = totalSec % 60;
+        if (mins < 60) return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+        const hrs = Math.floor(mins / 60);
+        const remMins = mins % 60;
+        return remMins > 0 ? `${hrs}h ${remMins}m` : `${hrs}h`;
+    }
+
+    function formatUploadETASeconds(sec) {
+        const s = Math.max(0, Math.round(finite(sec)));
+        if (s <= 0) return '';
+        if (s < 60) return `${s}s`;
+        const m = Math.floor(s / 60);
+        const remS = s % 60;
+        if (m < 60) return remS > 0 ? `${m}m ${remS}s` : `${m}m`;
+        const h = Math.floor(m / 60);
+        const remM = m % 60;
+        return remM > 0 ? `${h}h ${remM}m` : `${h}h`;
+    }
+
+    function uploadMediaTypeMeta(mediaType) {
+        const t = String(mediaType || '').trim().toLowerCase();
+        if (t === 'tv' || t === 'series' || t === 'show') return ['剧集', 'is-tv'];
+        if (t === 'movie' || t === 'film') return ['电影', 'is-movie'];
+        return ['媒体', 'is-other'];
+    }
+
+    function uploadStatusMeta(job) {
+        const j = job && typeof job === 'object' ? job : {};
+        const st = String(j.status || '').trim().toLowerCase();
+        const mode = String(j.upload_mode || '').trim().toLowerCase();
+        const pct = Math.max(0, Math.min(100, Math.round(finite(j.progress_percent) * 10) / 10));
+        if (st === 'queued') return ['排队中', 'is-amber', 'fa-clock'];
+        if (st === 'hashing') return ['校验秒传', 'is-indigo', 'fa-fingerprint'];
+        if (st === 'uploading') {
+            const pctTxt = `${pct.toFixed(pct >= 100 ? 0 : 1)}%`;
+            const speedTxt = finite(j.speed_bps) > 0 ? ` · ${formatSpeedText(j.speed_bps)}` : '';
+            return [`上传中 ${pctTxt}${speedTxt}`, 'is-sky', 'fa-cloud-arrow-up'];
+        }
+        if (st === 'completed') {
+            if (mode === 'rapid') return ['秒传完成', 'is-emerald', 'fa-bolt'];
+            if (mode === 'multipart') return ['上传完成', 'is-emerald', 'fa-circle-check'];
+            return ['上传完成', 'is-emerald', 'fa-circle-check'];
+        }
+        if (st === 'failed') return ['失败', 'is-rose', 'fa-triangle-exclamation'];
+        if (st === 'skipped') return ['已跳过', 'is-neutral', 'fa-forward'];
+        return [st || '未知', 'is-neutral', 'fa-cloud-arrow-up'];
+    }
+
+    function mergeUpload115Jobs(summary, historyItems) {
+        const s = summary && typeof summary === 'object' ? summary : null;
+        const active = s && Array.isArray(s.active_jobs) ? s.active_jobs : [];
+        const base = Array.isArray(historyItems) && historyItems.length > 0
+            ? historyItems
+            : (s && Array.isArray(s.recent_jobs) ? s.recent_jobs : []);
+        const byId = new Map();
+        const out = [];
+        for (const item of active) {
+            if (!item || typeof item !== 'object') continue;
+            const key = item.id !== undefined && item.id !== null ? String(item.id) : '';
+            if (key && !byId.has(key)) {
+                byId.set(key, item);
+                out.push(item);
+            } else if (!key) {
+                out.push(item);
+            }
+        }
+        for (const item of base) {
+            if (!item || typeof item !== 'object') continue;
+            const key = item.id !== undefined && item.id !== null ? String(item.id) : '';
+            if (key && byId.has(key)) continue;
+            if (key) byId.set(key, item);
+            out.push(item);
+        }
+        return out;
+    }
+
+    function computeUpload115ListFingerprint(items) {
+        const seen = new Map();
+        return JSON.stringify((Array.isArray(items) ? items : []).map(it => [
+            dlUpload115Key(it, seen),
+            String(it.title || ''),
+            String(it.media_type || ''),
+            String(it.status || '').toLowerCase(),
+            String(it.upload_mode || '').toLowerCase(),
+            Math.max(0, Math.min(100, Math.round(finite(it.progress_percent) * 10) / 10)),
+            finite(it.uploaded_bytes),
+            finite(it.total_bytes),
+            finite(it.speed_bps),
+            finite(it.eta_seconds),
+            finite(it.completed_files),
+            finite(it.file_count),
+            String(it.current_file || ''),
+            String(it.target_path || ''),
+            String(it.error_message || ''),
+            finite(it.duration_ms),
+            String(it.finished_at || ''),
+            String(it.created_at || ''),
+            state.downloadsRetryingIds.has(Number(it.id) || 0),
+        ]));
+    }
+
     function dlReconcile(container, items, getKey, createNode, updateNode) {
         if (window.DashboardDownloadsOverview && typeof window.DashboardDownloadsOverview.reconcileKeyedChildren === 'function') {
             return window.DashboardDownloadsOverview.reconcileKeyedChildren(container, items, getKey, createNode, updateNode);
@@ -589,7 +731,20 @@
         const pushes = Array.isArray(d.pt_pushes) ? d.pt_pushes : [];
         const t115 = d.transfers_115 || {};
         const t115Items = Array.isArray(t115.items) ? t115.items : [];
+        const u115 = d.upload_115 && typeof d.upload_115 === 'object' ? d.upload_115 : null;
+        const u115Active = u115 && Array.isArray(u115.active_jobs) ? u115.active_jobs : [];
+        const u115Recent = u115 && Array.isArray(u115.recent_jobs) ? u115.recent_jobs : [];
         const cSeen = new Map(), tSeen = new Map(), pSeen = new Map(), xSeen = new Map();
+        const uActiveSeen = new Map(), uRecentSeen = new Map();
+        const mapU = (it, seenMap) => [
+            dlUpload115Key(it, seenMap), String(it.title || ''), String(it.media_type || ''),
+            String(it.status || '').toLowerCase(), String(it.upload_mode || '').toLowerCase(),
+            Math.max(0, Math.min(100, Math.round(finite(it.progress_percent) * 10) / 10)),
+            finite(it.uploaded_bytes), finite(it.total_bytes), finite(it.speed_bps),
+            finite(it.eta_seconds), finite(it.completed_files), finite(it.file_count),
+            String(it.current_file || ''), String(it.target_path || ''),
+            String(it.error_message || ''), finite(it.duration_ms), String(it.finished_at || ''),
+        ];
         return JSON.stringify({
             dl: finite(d.dl_speed),
             up: finite(d.up_speed),
@@ -608,6 +763,16 @@
                 recent24h: finite(t115.recent_24h),
                 items: t115Items.map(it => [dlT115Key(it, xSeen), String(it.title || ''), String(it.status || 'pending'), Boolean(it.dry_run), finite(it.processed_items), finite(it.total_items), String(it.created_at || '')]),
             },
+            u115: u115 ? {
+                enabled: Boolean(u115.enabled),
+                activeCount: finite(u115.active_count),
+                queuedCount: finite(u115.queued_count),
+                speedBps: finite(u115.speed_bps),
+                total: finite(u115.total),
+                recent24h: finite(u115.recent_24h),
+                active: u115Active.map(it => mapU(it, uActiveSeen)),
+                recent: u115Recent.map(it => mapU(it, uRecentSeen)),
+            } : null,
         });
     }
 
@@ -885,6 +1050,242 @@
         dlSetText(refs.pillEl, st);
     }
 
+    async function retryDashboardUploadJob(jobId, btnEl) {
+        const id = Number(jobId) || 0;
+        if (id <= 0 || state.downloadsRetryingIds.has(id)) return;
+        state.downloadsRetryingIds.add(id);
+        if (btnEl) {
+            btnEl.disabled = true;
+            dlSetText(btnEl, '重试中...');
+        }
+        try {
+            const headers = { 'Content-Type': 'application/json' };
+            const csrf = readCSRFCookie();
+            if (csrf) headers['X-CSRF-Token'] = csrf;
+            const res = await fetch(`/api/upload115/jobs/${encodeURIComponent(String(id))}/retry`, {
+                method: 'POST',
+                headers,
+            });
+            let payload = {};
+            try { payload = await res.json(); } catch (_) {}
+            if (!res.ok || payload.status === 'error') {
+                throw new Error(redactUploadErrorText(payload.message || payload.error || `HTTP ${res.status}`));
+            }
+            if (typeof window.showToast === 'function') {
+                try { window.showToast('success', '已重新加入 115 上传队列', ''); } catch (_) {}
+            }
+            state.downloadsUploadHistoryFp = null;
+            if (state.kind === 'downloads') {
+                await render(true, true);
+            }
+        } catch (err) {
+            if (typeof window.showToast === 'function') {
+                try { window.showToast('error', '重试失败', redactUploadErrorText(err && err.message)); } catch (_) {}
+            }
+        } finally {
+            state.downloadsRetryingIds.delete(id);
+            if (btnEl) {
+                btnEl.disabled = false;
+                dlSetText(btnEl, '重试');
+            }
+        }
+    }
+
+    function createDetailUploadRowNode() {
+        const row = document.createElement('div');
+        row.className = 'detail-list-row detail-dl-upload-row';
+
+        const iconWrap = document.createElement('span');
+        iconWrap.className = 'detail-list-icon detail-dl-upload-icon';
+        const icon = document.createElement('i');
+        icon.className = 'fa-solid fa-cloud-arrow-up';
+        iconWrap.appendChild(icon);
+
+        const main = document.createElement('span');
+        main.className = 'detail-list-main';
+
+        const topLine = document.createElement('span');
+        topLine.className = 'detail-dl-upload-title-line';
+        const titleEl = document.createElement('strong');
+        titleEl.className = 'detail-list-title';
+        const catEl = document.createElement('span');
+        catEl.className = 'detail-dl-cat-tag is-movie';
+        topLine.appendChild(titleEl);
+        topLine.appendChild(catEl);
+
+        const subEl = document.createElement('small');
+        subEl.className = 'detail-list-sub';
+
+        const errEl = document.createElement('small');
+        errEl.className = 'detail-dl-upload-err';
+
+        const progTrack = document.createElement('span');
+        progTrack.className = 'detail-dl-progress detail-dl-upload-progress';
+        const progFill = document.createElement('i');
+        progTrack.appendChild(progFill);
+
+        main.appendChild(topLine);
+        main.appendChild(subEl);
+
+        const side = document.createElement('span');
+        side.className = 'detail-dl-upload-side';
+        const pillEl = document.createElement('span');
+        pillEl.className = 'detail-pill is-neutral';
+        const retryBtn = document.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.className = 'detail-dl-retry-btn';
+        retryBtn.textContent = '重试';
+        retryBtn.addEventListener('click', ev => {
+            if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+            const jobId = row._dlRefs ? row._dlRefs.jobId : 0;
+            if (jobId > 0) retryDashboardUploadJob(jobId, retryBtn);
+        });
+        side.appendChild(pillEl);
+
+        row.appendChild(iconWrap);
+        row.appendChild(main);
+        row.appendChild(side);
+
+        row._dlRefs = {
+            jobId: 0,
+            iconWrap,
+            icon,
+            main,
+            titleEl,
+            catEl,
+            subEl,
+            errEl,
+            errAttached: false,
+            progTrack,
+            progFill,
+            progAttached: false,
+            side,
+            pillEl,
+            retryBtn,
+            retryAttached: false,
+        };
+        return row;
+    }
+
+    function updateDetailUploadRowNode(row, job) {
+        const refs = row._dlRefs;
+        const j = job && typeof job === 'object' ? job : {};
+        const jobId = Number(j.id) || 0;
+        refs.jobId = jobId;
+
+        const st = String(j.status || '').trim().toLowerCase();
+        const [catLabel, catCls] = uploadMediaTypeMeta(j.media_type);
+        const [statusLabel, statusCls, iconName] = uploadStatusMeta(j);
+        const parsed = typeof window.parseTorrentDisplay === 'function'
+            ? window.parseTorrentDisplay(j.title || j.current_file || '未命名上传任务')
+            : { title: j.title || j.current_file || '未命名上传任务', raw: j.title || '' };
+        const displayTitle = parsed.title || j.title || '未命名上传任务';
+
+        dlSetAttr(row, 'title', j.title || displayTitle);
+        dlSetText(refs.titleEl, displayTitle);
+        dlSetClass(refs.catEl, `detail-dl-cat-tag ${catCls}`);
+        dlSetText(refs.catEl, catLabel);
+        dlSetClass(refs.icon, `fa-solid ${iconName}`);
+        dlSetClass(refs.iconWrap, `detail-list-icon detail-dl-upload-icon ${statusCls}`);
+
+        const subParts = [];
+        if (finite(j.total_bytes) > 0) subParts.push(formatBytesText(j.total_bytes));
+        if (finite(j.file_count) > 1) subParts.push(`${finite(j.completed_files)}/${finite(j.file_count)} 文件`);
+        if (st === 'uploading' && finite(j.eta_seconds) > 0) {
+            subParts.push(`剩余 ${formatUploadETASeconds(j.eta_seconds)}`);
+        } else if (finite(j.duration_ms) > 0) {
+            subParts.push(`耗时 ${formatUploadDurationMS(j.duration_ms)}`);
+        }
+        const ts = j.finished_at || j.created_at;
+        if (ts) subParts.push(dateText(ts));
+        dlSetText(refs.subEl, subParts.join(' · ') || '等待处理');
+
+        const isActiveProg = st === 'uploading' || st === 'hashing';
+        if (isActiveProg) {
+            const pct = st === 'hashing'
+                ? Math.max(8, Math.min(100, Math.round(finite(j.progress_percent) * 10) / 10))
+                : Math.max(0, Math.min(100, Math.round(finite(j.progress_percent) * 10) / 10));
+            dlSetClass(refs.progFill, statusCls);
+            dlSetStyleWidth(refs.progFill, `${pct}%`);
+            if (!refs.progAttached) {
+                refs.main.appendChild(refs.progTrack);
+                refs.progAttached = true;
+            }
+        } else if (refs.progAttached) {
+            if (typeof refs.progTrack.remove === 'function') refs.progTrack.remove();
+            else if (typeof refs.main.removeChild === 'function') refs.main.removeChild(refs.progTrack);
+            refs.progAttached = false;
+        }
+
+        const safeErr = st === 'failed' ? redactUploadErrorText(j.error_message) : '';
+        if (safeErr) {
+            dlSetAttr(refs.errEl, 'title', safeErr);
+            dlSetText(refs.errEl, safeErr);
+            if (!refs.errAttached) {
+                refs.main.appendChild(refs.errEl);
+                refs.errAttached = true;
+            }
+        } else if (refs.errAttached) {
+            if (typeof refs.errEl.remove === 'function') refs.errEl.remove();
+            else if (typeof refs.main.removeChild === 'function') refs.main.removeChild(refs.errEl);
+            refs.errAttached = false;
+        }
+
+        dlSetClass(refs.pillEl, `detail-pill detail-dl-upload-pill ${statusCls}`);
+        dlSetText(refs.pillEl, statusLabel);
+
+        const canRetry = st === 'failed' && jobId > 0;
+        if (canRetry) {
+            dlSetAttr(refs.retryBtn, 'data-dl-upload-retry', String(jobId));
+            const busy = state.downloadsRetryingIds.has(jobId);
+            refs.retryBtn.disabled = busy;
+            dlSetText(refs.retryBtn, busy ? '重试中...' : '重试');
+            if (!refs.retryAttached) {
+                refs.side.appendChild(refs.retryBtn);
+                refs.retryAttached = true;
+            }
+        } else if (refs.retryAttached) {
+            if (typeof refs.retryBtn.remove === 'function') refs.retryBtn.remove();
+            else if (typeof refs.side.removeChild === 'function') refs.side.removeChild(refs.retryBtn);
+            refs.retryAttached = false;
+        }
+    }
+
+    function applyDownloadsHistoryTabUI(root) {
+        if (!root || !root._dlDetailRefs) return;
+        const refs = root._dlDetailRefs;
+        const activeTab = state.downloadsHistoryTab === 'pt' ? 'pt' : 'upload115';
+        const isUpload = activeTab === 'upload115';
+
+        dlSetClass(refs.tabUploadBtn, `detail-dl-seg-tab${isUpload ? ' is-active' : ''}`);
+        dlSetAttr(refs.tabUploadBtn, 'aria-selected', isUpload ? 'true' : 'false');
+        dlSetClass(refs.tabPtBtn, `detail-dl-seg-tab${!isUpload ? ' is-active' : ''}`);
+        dlSetAttr(refs.tabPtBtn, 'aria-selected', !isUpload ? 'true' : 'false');
+
+        if (refs.uploadHost.style) refs.uploadHost.style.display = isUpload ? '' : 'none';
+        if (refs.pushesHost.style) refs.pushesHost.style.display = isUpload ? 'none' : '';
+        refs.uploadHost.classList.toggle('hidden', !isUpload);
+        refs.pushesHost.classList.toggle('hidden', isUpload);
+
+        dlSetText(refs.historyNote, isUpload ? refs.uploadNoteText : refs.ptNoteText);
+    }
+
+    function setDownloadsHistoryTab(tab) {
+        const next = tab === 'pt' ? 'pt' : 'upload115';
+        if (state.downloadsHistoryTab === next) return;
+        const body = $('dashboard-detail-body');
+        const prevScrollTop = body ? (Number(body.scrollTop) || 0) : 0;
+        const prevScrollLeft = body ? (Number(body.scrollLeft) || 0) : 0;
+        state.downloadsHistoryTab = next;
+        if (state.downloadsRoot) {
+            applyDownloadsHistoryTabUI(state.downloadsRoot);
+        }
+        if (body) {
+            if (body.scrollTop !== prevScrollTop) body.scrollTop = prevScrollTop;
+            if (body.scrollLeft !== prevScrollLeft) body.scrollLeft = prevScrollLeft;
+        }
+    }
+
     function ensureDownloadsDetailRoot(body) {
         if (state.downloadsRoot && state.downloadsRoot.parentNode === body) {
             return state.downloadsRoot;
@@ -945,26 +1346,63 @@
         tasksSection.appendChild(tasksHead);
         tasksSection.appendChild(tasksHost);
 
-        const pushesSection = document.createElement('section');
-        pushesSection.className = 'detail-section';
-        const pushesHead = document.createElement('div');
-        pushesHead.className = 'detail-section-head';
-        const pushesTitle = document.createElement('h3');
-        pushesTitle.className = 'detail-section-title';
-        pushesTitle.textContent = '近期 PT 推种历史';
-        const pushesNote = document.createElement('span');
-        pushesNote.className = 'detail-section-note';
-        pushesHead.appendChild(pushesTitle);
-        pushesHead.appendChild(pushesNote);
+        const historySection = document.createElement('section');
+        historySection.className = 'detail-section';
+        const historyHead = document.createElement('div');
+        historyHead.className = 'detail-section-head detail-dl-history-head';
+
+        const segTabs = document.createElement('div');
+        segTabs.className = 'detail-dl-seg-tabs';
+        dlSetAttr(segTabs, 'role', 'tablist');
+        dlSetAttr(segTabs, 'aria-label', '近期记录切换');
+
+        const tabUploadBtn = document.createElement('button');
+        tabUploadBtn.type = 'button';
+        tabUploadBtn.className = 'detail-dl-seg-tab is-active';
+        dlSetAttr(tabUploadBtn, 'role', 'tab');
+        dlSetAttr(tabUploadBtn, 'aria-selected', 'true');
+        dlSetAttr(tabUploadBtn, 'data-dl-history-tab', 'upload115');
+        tabUploadBtn.textContent = '近期上传历史';
+        tabUploadBtn.addEventListener('click', () => setDownloadsHistoryTab('upload115'));
+
+        const tabPtBtn = document.createElement('button');
+        tabPtBtn.type = 'button';
+        tabPtBtn.className = 'detail-dl-seg-tab';
+        dlSetAttr(tabPtBtn, 'role', 'tab');
+        dlSetAttr(tabPtBtn, 'aria-selected', 'false');
+        dlSetAttr(tabPtBtn, 'data-dl-history-tab', 'pt');
+        tabPtBtn.textContent = '近期 PT 推种';
+        tabPtBtn.addEventListener('click', () => setDownloadsHistoryTab('pt'));
+
+        segTabs.appendChild(tabUploadBtn);
+        segTabs.appendChild(tabPtBtn);
+
+        const historyNote = document.createElement('span');
+        historyNote.className = 'detail-section-note';
+        historyHead.appendChild(segTabs);
+        historyHead.appendChild(historyNote);
+
+        const uploadHost = document.createElement('div');
+        uploadHost.className = 'detail-dl-history-panel';
+        dlSetAttr(uploadHost, 'data-dl-history-panel', 'upload115');
+        const uploadList = document.createElement('div');
+        uploadList.className = 'detail-list';
+        const uploadEmpty = createDetailEmptyNode('fa-cloud-arrow-up', '暂无近期 115 上传记录', '开启 115 本地直传后，待上传任务进度与结果会实时显示');
+
         const pushesHost = document.createElement('div');
+        pushesHost.className = 'detail-dl-history-panel hidden';
+        if (pushesHost.style) pushesHost.style.display = 'none';
+        dlSetAttr(pushesHost, 'data-dl-history-panel', 'pt');
         const pushesList = document.createElement('div');
         pushesList.className = 'detail-list';
         const pushesEmpty = createDetailEmptyNode('fa-paper-plane', '暂无近期 PT 推种记录', '执行 PT 自动或手动推种后会显示历史记录');
-        pushesSection.appendChild(pushesHead);
-        pushesSection.appendChild(pushesHost);
+
+        historySection.appendChild(historyHead);
+        historySection.appendChild(uploadHost);
+        historySection.appendChild(pushesHost);
 
         splitGrid.appendChild(tasksSection);
-        splitGrid.appendChild(pushesSection);
+        splitGrid.appendChild(historySection);
 
         const t115Section = document.createElement('section');
         t115Section.className = 'detail-section';
@@ -1005,7 +1443,16 @@
             tasksList,
             tasksEmpty,
             tasksMode: '',
-            pushesNote,
+            tabUploadBtn,
+            tabPtBtn,
+            historyNote,
+            uploadNoteText: '',
+            ptNoteText: '',
+            uploadHost,
+            uploadList,
+            uploadEmpty,
+            uploadMode: '',
+            uploadFp: null,
             pushesHost,
             pushesList,
             pushesEmpty,
@@ -1037,8 +1484,62 @@
         return nextMode;
     }
 
+    function patchDownloadsUploadSection(body, summary, historyItems) {
+        if (!state.downloadsRoot || state.downloadsRoot.parentNode !== body) return { changed: false };
+        const refs = state.downloadsRoot._dlDetailRefs;
+        const merged = mergeUpload115Jobs(summary, historyItems);
+        const uFp = computeUpload115ListFingerprint(merged);
+        const activeCount = summary ? finite(summary.active_count) : merged.filter(j => j.status === 'uploading' || j.status === 'hashing').length;
+        const queuedCount = summary ? finite(summary.queued_count) : merged.filter(j => j.status === 'queued').length;
+        const totalCount = summary && finite(summary.total) > 0 ? finite(summary.total) : merged.length;
+        const noteParts = [];
+        if (activeCount > 0) noteParts.push(`上传中 ${number(activeCount)}`);
+        if (queuedCount > 0) noteParts.push(`排队 ${number(queuedCount)}`);
+        noteParts.push(totalCount > 0 ? `共 ${number(totalCount)} 条` : '最新 0 条');
+        const nextNote = noteParts.join(' · ');
+
+        if (refs.uploadFp === uFp && refs.uploadNoteText === nextNote && refs.uploadMode) {
+            return { changed: false };
+        }
+
+        const prevScrollTop = Number(body.scrollTop) || 0;
+        const prevScrollLeft = Number(body.scrollLeft) || 0;
+
+        refs.uploadNoteText = nextNote;
+        if (merged.length > 0) {
+            refs.uploadMode = setHostMode(refs.uploadHost, refs.uploadList, refs.uploadMode, 'list');
+            const uSeen = new Map();
+            dlReconcile(
+                refs.uploadList,
+                merged,
+                j => dlUpload115Key(j, uSeen),
+                createDetailUploadRowNode,
+                updateDetailUploadRowNode
+            );
+        } else {
+            const enabled = summary ? Boolean(summary.enabled) : false;
+            dlSetText(
+                refs.uploadEmpty._dlEmptyRefs.note,
+                enabled
+                    ? '当前暂无 115 本地直传记录，监控目录检测到新文件后将自动入队'
+                    : '前往「系统设置 -> 115 本地直传」启用后，可在此实时追踪上传进度'
+            );
+            refs.uploadMode = setHostMode(refs.uploadHost, refs.uploadEmpty, refs.uploadMode, 'empty');
+        }
+        refs.uploadFp = uFp;
+        applyDownloadsHistoryTabUI(state.downloadsRoot);
+
+        if (body.scrollTop !== prevScrollTop) body.scrollTop = prevScrollTop;
+        if (body.scrollLeft !== prevScrollLeft) body.scrollLeft = prevScrollLeft;
+        return { changed: true };
+    }
+
     function patchDownloadsDetail(body, rawData) {
         const data = rawData && typeof rawData === 'object' ? rawData : {};
+        state.downloadsLastData = data;
+        if (data.upload_115 && typeof data.upload_115 === 'object') {
+            state.downloadsUploadSummary = data.upload_115;
+        }
         const fp = computeDetailDownloadsFingerprint(data);
         const alreadyMounted = state.downloadsMounted && state.downloadsRoot && state.downloadsRoot.parentNode === body;
         if (alreadyMounted && fp === state.downloadsFingerprint) {
@@ -1086,7 +1587,7 @@
             refs.tasksMode = setHostMode(refs.tasksHost, refs.tasksEmpty, refs.tasksMode, 'empty');
         }
 
-        dlSetText(refs.pushesNote, `最新 ${pushes.length} 条`);
+        refs.ptNoteText = `最新 ${pushes.length} 条`;
         if (pushes.length > 0) {
             refs.pushesMode = setHostMode(refs.pushesHost, refs.pushesList, refs.pushesMode, 'list');
             const pSeen = new Map();
@@ -1100,6 +1601,9 @@
         } else {
             refs.pushesMode = setHostMode(refs.pushesHost, refs.pushesEmpty, refs.pushesMode, 'empty');
         }
+
+        patchDownloadsUploadSection(body, data.upload_115 || state.downloadsUploadSummary, state.downloadsUploadItems);
+        applyDownloadsHistoryTabUI(root);
 
         if (t115Items.length > 0) {
             dlSetText(refs.t115Note, `近 24h ${number(t115.recent_24h)} · 共 ${number(t115.total)} 条`);
@@ -1128,6 +1632,19 @@
         state.downloadsFingerprint = fp;
         state.downloadsMounted = true;
         return { changed: true, skipped: false };
+    }
+
+    async function loadDownloadsUpload115History(signal) {
+        const res = await fetchJSON('/api/upload115/history?limit=20', { noCache: true, signal });
+        if (!res || res.status === 'error') return null;
+        const d = res.data && typeof res.data === 'object' ? res.data : res;
+        const items = Array.isArray(d.items) ? d.items : (Array.isArray(res.items) ? res.items : null);
+        if (!items) return null;
+        return {
+            items,
+            total: finite(d.total !== undefined ? d.total : res.total),
+            activeSummary: d.active_summary || res.active_summary || null,
+        };
     }
 
     async function loadDownloadsData(force, signal) {
@@ -1287,11 +1804,40 @@
                 if (requestId !== state.requestId || state.kind !== 'downloads' || (controller && controller.signal && controller.signal.aborted)) {
                     return;
                 }
-                patchDownloadsDetail(body, data);
+                const patchRes = patchDownloadsDetail(body, data);
                 if (window.DashboardDownloadsOverview && typeof window.DashboardDownloadsOverview.applyData === 'function') {
                     window.DashboardDownloadsOverview.applyData(data);
                 }
                 dlSetText($('dashboard-detail-updated'), `更新于 ${new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})}`);
+                if (data && data.upload_115 && typeof data.upload_115 === 'object') {
+                    const summaryFp = JSON.stringify([
+                        Boolean(data.upload_115.enabled),
+                        finite(data.upload_115.active_count),
+                        finite(data.upload_115.queued_count),
+                        finite(data.upload_115.speed_bps),
+                        finite(data.upload_115.total),
+                        finite(data.upload_115.recent_24h),
+                    ]);
+                    if (patchRes.changed || (!poll && force) || state.downloadsUploadHistoryFp !== summaryFp) {
+                        try {
+                            const hist = await loadDownloadsUpload115History(controller ? controller.signal : undefined);
+                            if (hist && requestId === state.requestId && state.kind === 'downloads' && !(controller && controller.signal && controller.signal.aborted)) {
+                                state.downloadsUploadItems = hist.items;
+                                state.downloadsUploadHistoryFp = summaryFp;
+                                const mergedSummary = Object.assign({}, data.upload_115, {
+                                    total: hist.total || finite(data.upload_115.total),
+                                    active_count: hist.activeSummary ? finite(hist.activeSummary.active_count) : finite(data.upload_115.active_count),
+                                    queued_count: hist.activeSummary ? finite(hist.activeSummary.queued_count) : finite(data.upload_115.queued_count),
+                                    active_jobs: hist.activeSummary && Array.isArray(hist.activeSummary.active_jobs) ? hist.activeSummary.active_jobs : data.upload_115.active_jobs,
+                                });
+                                state.downloadsUploadSummary = mergedSummary;
+                                patchDownloadsUploadSection(body, mergedSummary, hist.items);
+                            }
+                        } catch (_) {
+                            // Keep summary-backed upload history silently if /api/upload115/history is temporarily unavailable
+                        }
+                    }
+                }
                 return;
             }
 
@@ -1367,6 +1913,11 @@
         state.downloadsFingerprint = null;
         state.downloadsMounted = false;
         state.downloadsRoot = null;
+        state.downloadsHistoryTab = 'upload115';
+        state.downloadsUploadItems = null;
+        state.downloadsUploadSummary = null;
+        state.downloadsUploadHistoryFp = null;
+        state.downloadsLastData = null;
         if (kind === 'system') state.samples = [];
         if (!reopening) {
             state.previousFocus = document.activeElement;
@@ -1417,6 +1968,10 @@
         state.downloadsFingerprint = null;
         state.downloadsMounted = false;
         state.downloadsRoot = null;
+        state.downloadsUploadItems = null;
+        state.downloadsUploadSummary = null;
+        state.downloadsUploadHistoryFp = null;
+        state.downloadsLastData = null;
         modal.classList.add('is-closing');
         modal.classList.remove('is-visible');
         state.closeTimer = setTimeout(() => {
@@ -1488,4 +2043,10 @@
     else init();
     window.openDashboardDetail = open;
     window.closeDashboardDetail = close;
+    window.DashboardDetailDownloads = {
+        setHistoryTab: setDownloadsHistoryTab,
+        getHistoryTab: () => state.downloadsHistoryTab,
+        retryUploadJob: retryDashboardUploadJob,
+        redactUploadErrorText,
+    };
 })();
