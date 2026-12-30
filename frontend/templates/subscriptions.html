@@ -5,7 +5,7 @@
 
 {% block head %}
 <link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261223-full">
-<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v9">
+<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v10">
 {% endblock %}
 
 {% block content %}
@@ -100,8 +100,8 @@
             </section>
         </div>
 
-        <!-- Compact Collapsible Wash Strategy Bento Card -->
-        <div id="sc-wash-card" class="apple-card sc-card sc-wash-card">
+        <!-- Compact Collapsible Wash Strategy Bento Card (visible only when filtering wash_pending) -->
+        <div id="sc-wash-card" class="apple-card sc-card sc-wash-card hidden" hidden aria-hidden="true">
             <div class="sc-wash-head">
                 <div class="sc-card-title-wrap">
                     <span class="sc-card-icon sc-card-icon--violet"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i></span>
@@ -1890,6 +1890,6 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v10"></script>
+<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v11"></script>
 <script src="/static/js/pt-custom-rss.js?v={{ asset_version }}-crss-v1"></script>
 {% endblock %}

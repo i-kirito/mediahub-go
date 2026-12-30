@@ -574,7 +574,7 @@ test('Subscription Center template, CSS and layout sidebar entry exist with 5 ta
   assert.equal(js.includes(retiredApi), false, 'retired automation API must be absent from JS');
   assert.doesNotMatch(js, /['"`]\/automation\//);
 
-  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v10/);
+  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v11/);
   assert.doesNotMatch(tpl, /\/api\/download-center/);
   assert.match(css, /var\(--ra-card\)/);
   assert.match(css, /var\(--ra-subtle\)/);
@@ -687,9 +687,9 @@ test('Apple Bento rewrite regression: CSS load order, zero missing CSS classes, 
 
   // 1. requests-admin.css MUST be loaded BEFORE subscriptions.css
   const raIdx = tpl.indexOf('/static/css/requests-admin.css?v={{ asset_version }}-20261223-full');
-  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-v9');
+  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-v10');
   assert.ok(raIdx !== -1, 'requests-admin.css link must exist');
-  assert.ok(subIdx !== -1, 'subscriptions.css bento-v9 link must exist');
+  assert.ok(subIdx !== -1, 'subscriptions.css bento-v10 link must exist');
   assert.ok(raIdx < subIdx, 'requests-admin.css must be loaded before subscriptions.css');
 
   // 2. Zero missing Tailwind/CSS classes across subscriptions.html and subscriptions.js
@@ -5921,4 +5921,271 @@ test('Poster wall mixed view hides wash footer to prevent blank white boxes whil
   assert.equal(washFooterCount, washOnlyItems.length, 'dedicated wash_pending view must render .sc-poster-wash-actions for every wash_pending card');
   assert.match(washGridHtml, /data-sc-action="wash-now"[^>]*>[\s\S]*?<span>立即洗版<\/span>/);
   assert.match(washGridHtml, /data-sc-action="mark-completed"[^>]*>[\s\S]*?<span>完成<\/span>/);
+});
+
+test('Wash strategy card (#sc-wash-card) visibility strictly bound to status === wash_pending with SSR hidden & popstate sync', async () => {
+  const tpl = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../static/css/subscriptions.css'), 'utf8');
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+
+  // 1. SSR HTML defaults: #sc-wash-card carries hidden class, hidden attribute, and aria-hidden="true"
+  const washCardTagMatch = tpl.match(/<div\b[^>]*id="sc-wash-card"[^>]*>/);
+  assert.ok(washCardTagMatch, 'subscriptions.html must render #sc-wash-card');
+  const washCardTag = washCardTagMatch[0];
+  assert.match(washCardTag, /\bclass="[^"]*\bhidden\b[^"]*"/, '#sc-wash-card must have default hidden class for zero-flicker SSR');
+  assert.match(washCardTag, /\bhidden(?:\s|>|=)/, '#sc-wash-card must carry default hidden attribute');
+  assert.match(washCardTag, /\baria-hidden="true"/, '#sc-wash-card must carry default aria-hidden="true"');
+
+  // 2. CSS specificity & cascade: explicit display: none !important rule follows .sc-card.sc-wash-card { display: flex }
+  const flexIdx = css.indexOf('.sc-card.sc-wash-card {');
+  const hiddenRuleMatch = css.match(/#sc-wash-card\.hidden[\s\S]*?\.sc-wash-card\[hidden\]\s*\{\s*display:\s*none\s*!important;\s*\}/);
+  assert.ok(flexIdx !== -1, 'subscriptions.css must define .sc-card.sc-wash-card');
+  assert.ok(hiddenRuleMatch, 'subscriptions.css must enforce display: none !important on #sc-wash-card/.sc-wash-card .hidden and [hidden]');
+  assert.ok(hiddenRuleMatch.index > flexIdx, 'wash card hidden override must appear after .sc-card.sc-wash-card { display: flex }');
+  assert.match(css, /\.sc-page\s+\[hidden\]/, 'strict hidden enforcement must cover .sc-page [hidden]');
+  const activeBackdrop = [...css.matchAll(/backdrop-filter\s*:\s*([^;]+);/gi)]
+    .map(m => m[1].trim().toLowerCase())
+    .filter(v => v !== 'none');
+  assert.deepEqual(activeBackdrop, [], 'subscriptions.css must keep zero active backdrop-filter');
+
+  // 3. Helper to boot SubscriptionCenter with full attribute + popstate support
+  async function bootWashVisibility(initialSearch) {
+    const elements = {};
+    const makeEl = (id, init = {}) => {
+      const classes = new Set(init.classes || []);
+      const attrs = Object.assign({}, init.attrs || {});
+      const listeners = {};
+      const el = {
+        id,
+        value: init.value != null ? init.value : '',
+        checked: Boolean(init.checked),
+        hidden: Boolean(init.hidden),
+        disabled: false,
+        textContent: '',
+        innerHTML: '',
+        classList: {
+          add: (...c) => c.forEach(x => classes.add(x)),
+          remove: (...c) => c.forEach(x => classes.delete(x)),
+          toggle: (c, force) => {
+            if (force === undefined) {
+              if (classes.has(c)) classes.delete(c);
+              else classes.add(c);
+            } else if (force) classes.add(c);
+            else classes.delete(c);
+          },
+          contains: c => classes.has(c),
+        },
+        getAttribute: k => (k in attrs ? attrs[k] : null),
+        setAttribute: (k, v) => { attrs[k] = String(v); },
+        removeAttribute: k => { delete attrs[k]; },
+        hasAttribute: k => k in attrs,
+        addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
+        trigger: (ev, payload = {}) => (listeners[ev] || []).forEach(fn => fn(Object.assign({ target: el }, payload))),
+        querySelectorAll: () => [],
+      };
+      if (id) elements[id] = el;
+      return el;
+    };
+
+    makeEl('sc-root');
+    makeEl('sc-panel-contents');
+    makeEl('sc-filter-q', { value: '' });
+    makeEl('sc-filter-media-type', { value: '' });
+    makeEl('sc-filter-status', { value: 'active' });
+    makeEl('sc-filter-source', { value: '' });
+    makeEl('sc-filter-sort', { value: 'updated_desc' });
+    makeEl('sc-contents-grid');
+    makeEl('sc-contents-tbody');
+    makeEl('sc-contents-page-info');
+    makeEl('sc-contents-count-pill');
+    makeEl('sc-batch-bar', { classes: ['hidden'] });
+    makeEl('sc-batch-count');
+    makeEl('sc-wash-card', {
+      classes: ['apple-card', 'sc-card', 'sc-wash-card', 'hidden'],
+      hidden: true,
+      attrs: { hidden: '', 'aria-hidden': 'true' },
+    });
+    makeEl('sc-wash-toggle-btn', { attrs: { 'aria-expanded': 'false' } });
+    makeEl('sc-wash-body', { classes: ['sc-wash-body', 'hidden'] });
+    makeEl('sc-wash-target-quality', { value: '4k' });
+    makeEl('sc-wash-enabled', { checked: false });
+    makeEl('sc-wash-summary-source');
+    makeEl('sc-wash-summary-quality');
+    makeEl('sc-wash-summary-auto');
+    makeEl('sc-wash-save-btn');
+    makeEl('sc-wash-run-btn');
+    makeEl('sc-wash-result-banner', { classes: ['hidden'] });
+
+    const kpiBtns = ['all', 'active', 'wash_pending', 'movie', 'tv'].map(kind => makeEl('kpi-' + kind, {
+      classes: kind === 'active' ? ['is-active'] : [],
+      attrs: { 'data-sc-kpi': kind },
+    }));
+    const docListeners = {};
+    const winListeners = {};
+    const syntheticItems = [
+      { id: 801, title: 'Synthetic Movie Alpha', media_type: 'movie', year: 2025, status: 'wash_pending', enabled: false, source_tag: 'manual' },
+      { id: 802, title: 'Synthetic Series Beta', media_type: 'tv', year: 2026, season: 1, total_episodes: 12, downloaded_episodes: [1, 2], status: 'active', enabled: true, source_tag: 'manual' },
+    ];
+
+    const ctx = vm.createContext({
+      console,
+      setTimeout,
+      clearTimeout,
+      URLSearchParams,
+      __EP_NAV_IS_ADMIN: true,
+      location: { search: initialSearch || '' },
+      addEventListener: (ev, fn) => { (winListeners[ev] = winListeners[ev] || []).push(fn); },
+      showToast() {},
+      fetch: async url => {
+        if (url.endsWith('/wash/config')) {
+          return { ok: true, json: async () => ({ status: 'success', data: { enabled: false, source: 'cloud_first', target_quality: '4k', interval_minutes: 180, max_per_run: 10 } }) };
+        }
+        if (url.includes('/contents?')) {
+          const isWash = url.includes('status=wash_pending');
+          const items = isWash ? [syntheticItems[0]] : syntheticItems;
+          return {
+            ok: true,
+            json: async () => ({
+              status: 'success',
+              data: { items, total: items.length, page: 1, page_size: 24, stats: { total: 2, active: 1, paused: 0, wash_pending: 1, completed: 0, movies: 1, tv_shows: 1 } },
+            }),
+          };
+        }
+        if (url.endsWith('/rule-templates')) {
+          return { ok: true, json: async () => ({ status: 'success', data: [] }) };
+        }
+        return { ok: true, json: async () => ({ status: 'success', data: {} }) };
+      },
+      document: {
+        readyState: 'complete',
+        cookie: 'ep_csrf=synthetic-csrf-token',
+        getElementById: id => elements[id] || null,
+        querySelectorAll: sel => (sel === '[data-sc-kpi]' ? kpiBtns : []),
+        addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); },
+      },
+    });
+    ctx.window = ctx;
+    ctx.globalThis = ctx;
+
+    vm.runInNewContext(jsSource, ctx);
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+
+    const assertCardHidden = label => {
+      assert.equal(elements['sc-wash-card'].classList.contains('hidden'), true, label + ' (#sc-wash-card.hidden)');
+      assert.equal(elements['sc-wash-card'].hidden, true, label + ' (#sc-wash-card.hidden prop)');
+      assert.equal(elements['sc-wash-card'].hasAttribute('hidden'), true, label + ' (#sc-wash-card[hidden])');
+      assert.equal(elements['sc-wash-card'].getAttribute('aria-hidden'), 'true', label + ' (aria-hidden=true)');
+      assert.equal(elements['sc-wash-card'].classList.contains('is-highlighted'), false, label + ' (not highlighted)');
+      assert.equal(elements['sc-wash-body'].classList.contains('hidden'), true, label + ' (#sc-wash-body collapsed)');
+      assert.equal(elements['sc-wash-toggle-btn'].getAttribute('aria-expanded'), 'false', label + ' (aria-expanded=false)');
+      assert.equal(ctx.SubscriptionCenter.state.washPanelOpen, false, label + ' (state.washPanelOpen=false)');
+    };
+
+    const assertCardVisible = label => {
+      assert.equal(elements['sc-wash-card'].classList.contains('hidden'), false, label + ' (#sc-wash-card visible)');
+      assert.equal(elements['sc-wash-card'].hidden, false, label + ' (#sc-wash-card.hidden prop=false)');
+      assert.equal(elements['sc-wash-card'].hasAttribute('hidden'), false, label + ' (#sc-wash-card no [hidden] attr)');
+      assert.equal(elements['sc-wash-card'].getAttribute('aria-hidden'), 'false', label + ' (aria-hidden=false)');
+      assert.equal(elements['sc-wash-card'].classList.contains('is-highlighted'), true, label + ' (highlighted)');
+    };
+
+    const triggerDocChange = el => (docListeners.change || []).forEach(fn => fn({ target: el }));
+    const triggerPopstate = nextSearch => {
+      ctx.location.search = nextSearch;
+      (winListeners.popstate || []).forEach(fn => fn({}));
+    };
+
+    return {
+      sc: ctx.SubscriptionCenter,
+      elements,
+      assertCardHidden,
+      assertCardVisible,
+      triggerDocChange,
+      triggerPopstate,
+    };
+  }
+
+  // 4. Default load (/subscriptions -> status=active): #sc-wash-card hidden
+  const fresh = await bootWashVisibility('');
+  fresh.assertCardHidden('default initial active view');
+
+  // 5. Clicking movie / tv KPI while on active view keeps #sc-wash-card hidden
+  await fresh.sc.applyKPIFilter('movie');
+  fresh.assertCardHidden('movie KPI on active view');
+  await fresh.sc.applyKPIFilter('tv');
+  fresh.assertCardHidden('tv KPI on active view');
+  await fresh.sc.applyKPIFilter('all');
+  fresh.assertCardHidden('all KPI reset');
+
+  // 6. Clicking wash_pending KPI shows #sc-wash-card and expands #sc-wash-body; manual toggle collapses/re-expands while keeping card visible
+  await fresh.sc.applyKPIFilter('wash_pending');
+  fresh.assertCardVisible('after clicking wash_pending KPI');
+  assert.equal(fresh.elements['sc-wash-body'].classList.contains('hidden'), false, 'body auto-expands on wash_pending KPI');
+  assert.equal(fresh.elements['sc-wash-toggle-btn'].getAttribute('aria-expanded'), 'true');
+  fresh.elements['sc-wash-toggle-btn'].trigger('click');
+  fresh.assertCardVisible('after collapsing body via toggle button');
+  assert.equal(fresh.elements['sc-wash-body'].classList.contains('hidden'), true);
+  assert.equal(fresh.elements['sc-wash-toggle-btn'].getAttribute('aria-expanded'), 'false');
+  fresh.elements['sc-wash-toggle-btn'].trigger('click');
+  fresh.assertCardVisible('after re-expanding body via toggle button');
+  assert.equal(fresh.elements['sc-wash-body'].classList.contains('hidden'), false);
+
+  // 7. Superimposing media_type / source / sort / search keyword while status === wash_pending keeps #sc-wash-card visible
+  fresh.elements['sc-filter-media-type'].value = 'movie';
+  fresh.triggerDocChange(fresh.elements['sc-filter-media-type']);
+  fresh.assertCardVisible('wash_pending + media_type=movie');
+
+  fresh.elements['sc-filter-source'].value = 'manual';
+  fresh.triggerDocChange(fresh.elements['sc-filter-source']);
+  fresh.assertCardVisible('wash_pending + source=manual');
+
+  fresh.elements['sc-filter-sort'].value = 'created_desc';
+  fresh.triggerDocChange(fresh.elements['sc-filter-sort']);
+  fresh.assertCardVisible('wash_pending + sort=created_desc');
+
+  fresh.elements['sc-filter-q'].value = 'Alpha';
+  await fresh.sc.loadContents();
+  fresh.assertCardVisible('wash_pending + keyword search');
+
+  // 8. Leaving wash_pending via active / all / wash_pending toggle-off KPI or status dropdown immediately hides entire #sc-wash-card & collapses body
+  await fresh.sc.applyKPIFilter('active');
+  fresh.assertCardHidden('after clicking active KPI');
+
+  await fresh.sc.applyKPIFilter('wash_pending');
+  fresh.assertCardVisible('re-enter wash_pending before all reset');
+  await fresh.sc.applyKPIFilter('all');
+  fresh.assertCardHidden('after clicking all KPI');
+
+  await fresh.sc.applyKPIFilter('wash_pending');
+  fresh.assertCardVisible('re-enter wash_pending before toggle off');
+  await fresh.sc.applyKPIFilter('wash_pending');
+  fresh.assertCardHidden('after toggling wash_pending KPI off');
+
+  for (const nonWashStatus of ['', 'active', 'paused', 'completed']) {
+    fresh.elements['sc-filter-status'].value = 'wash_pending';
+    fresh.triggerDocChange(fresh.elements['sc-filter-status']);
+    fresh.assertCardVisible('dropdown -> wash_pending before ' + (nonWashStatus || 'all'));
+    assert.equal(fresh.elements['sc-wash-body'].classList.contains('hidden'), false);
+
+    fresh.elements['sc-filter-status'].value = nonWashStatus;
+    fresh.triggerDocChange(fresh.elements['sc-filter-status']);
+    fresh.assertCardHidden('dropdown -> ' + (nonWashStatus || 'all'));
+  }
+
+  // 9. Popstate browser navigation toggles #sc-wash-card cleanly
+  fresh.triggerPopstate('?status=wash_pending');
+  await new Promise(r => setImmediate(r));
+  fresh.assertCardVisible('popstate -> ?status=wash_pending');
+  assert.equal(fresh.elements['sc-wash-body'].classList.contains('hidden'), false);
+
+  fresh.triggerPopstate('');
+  await new Promise(r => setImmediate(r));
+  fresh.assertCardHidden('popstate -> default active');
+
+  // 10. Direct URL access (/subscriptions?status=wash_pending) shows #sc-wash-card on load
+  const directWash = await bootWashVisibility('?status=wash_pending');
+  directWash.assertCardVisible('direct URL ?status=wash_pending');
+  assert.equal(directWash.elements['sc-wash-body'].classList.contains('hidden'), false);
+  assert.equal(directWash.elements['sc-wash-toggle-btn'].getAttribute('aria-expanded'), 'true');
 });
