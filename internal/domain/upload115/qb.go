@@ -58,7 +58,7 @@ func IsQBTorrentCompleted(t QBTorrent) bool {
 		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(t.State)) {
-	case "uploading", "stalledup", "pausedup", "stoppedup", "queuedup", "forcedup", "checkingup":
+	case "uploading", "stalledup", "pausedup", "stoppedup", "queuedup", "forcedup":
 		return true
 	default:
 		return false
@@ -188,8 +188,17 @@ func (c *HTTPQBClient) login(ctx context.Context, hc *http.Client, cfg QBClientC
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 || !strings.EqualFold(strings.TrimSpace(string(body)), "Ok.") {
-		return redactUploadErr(fmt.Errorf("qbittorrent login rejected (HTTP %d: %s)", resp.StatusCode, strings.TrimSpace(string(body))), cfg.Password)
+	trimmedBody := strings.TrimSpace(string(body))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return redactUploadErr(fmt.Errorf("qbittorrent login rejected (HTTP %d: %s)", resp.StatusCode, trimmedBody), cfg.Password)
+	}
+	contentType := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
+	lowerBody := strings.ToLower(trimmedBody)
+	if strings.Contains(contentType, "text/html") || strings.HasPrefix(lowerBody, "<!doctype") || strings.HasPrefix(lowerBody, "<html") {
+		return redactUploadErr(fmt.Errorf("qbittorrent login returned unexpected HTML response (HTTP %d)", resp.StatusCode), cfg.Password)
+	}
+	if !strings.EqualFold(trimmedBody, "Ok.") && !(resp.StatusCode == http.StatusNoContent && trimmedBody == "") {
+		return redactUploadErr(fmt.Errorf("qbittorrent login rejected (HTTP %d: %s)", resp.StatusCode, trimmedBody), cfg.Password)
 	}
 	return nil
 }
@@ -252,6 +261,9 @@ func (c *HTTPQBClient) DeleteTorrent(ctx context.Context, clientID *int64, hash 
 		return errors.New("no enabled qbittorrent client found for torrent deletion")
 	}
 	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	if baseURL == "" {
+		return errors.New("qbittorrent base_url is empty")
+	}
 	hc := c.httpClientFor(*cfg)
 	if err := c.login(ctx, hc, *cfg); err != nil {
 		return err

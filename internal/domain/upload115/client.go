@@ -6,6 +6,7 @@ import (
 	"crypto/hmac"
 	"crypto/md5"
 	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -44,7 +45,14 @@ const (
 	maxOSSParts               = 10000
 	defaultSTSRefreshMargin   = 5 * time.Minute
 	maxAPIResponseBytes       = 4 << 20
+	dirCacheTTL               = 60 * time.Second
+	dirCacheMaxEntries        = 512
 )
+
+type dirCacheEntry struct {
+	cid      string
+	cachedAt time.Time
+}
 
 var (
 	re115CookiePairs = regexp.MustCompile(`(?i)\b(UID|CID|SEID|KID|PHPSESSID|acw_tc)=([^;\s,"'&]+)`)
@@ -167,13 +175,13 @@ type NativeClient struct {
 	nowFn              func() time.Time
 	logger             *logx.Logger
 
-	infoMu       sync.Mutex
-	cachedInfo   *UploadInfo
-	cachedCookie string
-	cachedAt     time.Time
+	infoMu         sync.Mutex
+	cachedInfo     *UploadInfo
+	cachedCookieFP string
+	cachedAt       time.Time
 
 	dirMu    sync.Mutex
-	dirCache map[string]string
+	dirCache map[string]dirCacheEntry
 }
 
 var _ ProtocolClient = (*NativeClient)(nil)
@@ -247,8 +255,32 @@ func NewNativeClient(opts NativeClientOptions) *NativeClient {
 		ecdhFactory:        ecdhFn,
 		nowFn:              nowFn,
 		logger:             opts.Logger,
-		dirCache:           make(map[string]string),
+		dirCache:           make(map[string]dirCacheEntry),
 	}
+}
+
+func cookieFingerprint(ck string) string {
+	sum := sha256.Sum256([]byte(ck))
+	return hex.EncodeToString(sum[:8])
+}
+
+func (c *NativeClient) invalidateInfoCache() {
+	c.infoMu.Lock()
+	c.cachedInfo = nil
+	c.cachedCookieFP = ""
+	c.cachedAt = time.Time{}
+	c.infoMu.Unlock()
+}
+
+func (c *NativeClient) invalidateDirCache() {
+	c.dirMu.Lock()
+	c.dirCache = make(map[string]dirCacheEntry)
+	c.dirMu.Unlock()
+}
+
+func (c *NativeClient) invalidateCaches() {
+	c.invalidateInfoCache()
+	c.invalidateDirCache()
 }
 
 func (c *NativeClient) cookie(ctx context.Context) string {
@@ -301,8 +333,9 @@ func (c *NativeClient) GetUploadInfo(ctx context.Context) (*UploadInfo, error) {
 		return nil, ErrNotConfigured
 	}
 
+	ckFP := cookieFingerprint(ck)
 	c.infoMu.Lock()
-	if c.cachedInfo != nil && c.cachedCookie == ck && c.nowFn().Sub(c.cachedAt) < 10*time.Minute {
+	if c.cachedInfo != nil && c.cachedCookieFP == ckFP && c.nowFn().Sub(c.cachedAt) < 10*time.Minute {
 		cp := *c.cachedInfo
 		c.infoMu.Unlock()
 		return &cp, nil
@@ -327,6 +360,9 @@ func (c *NativeClient) GetUploadInfo(ctx context.Context) (*UploadInfo, error) {
 		return nil, redactUploadErr(fmt.Errorf("115 uploadinfo read failed: %w", err), ck)
 	}
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			c.invalidateCaches()
+		}
 		return nil, redactUploadErr(fmt.Errorf("115 uploadinfo HTTP %d: %s", resp.StatusCode, truncateString(string(body), 200)), ck)
 	}
 
@@ -346,6 +382,7 @@ func (c *NativeClient) GetUploadInfo(ctx context.Context) (*UploadInfo, error) {
 	userID := parseFlexibleInt64(raw.UserID)
 	userKey := strings.TrimSpace(raw.UserKey)
 	if userID <= 0 || userKey == "" {
+		c.invalidateCaches()
 		msg := firstNonEmptyStr(raw.Error, raw.Message)
 		if msg == "" {
 			msg = "missing user_id or userkey (cookie may be expired)"
@@ -365,7 +402,7 @@ func (c *NativeClient) GetUploadInfo(ctx context.Context) (*UploadInfo, error) {
 
 	c.infoMu.Lock()
 	c.cachedInfo = info
-	c.cachedCookie = ck
+	c.cachedCookieFP = ckFP
 	c.cachedAt = c.nowFn()
 	c.infoMu.Unlock()
 
@@ -422,7 +459,7 @@ func (c *NativeClient) InitUpload(ctx context.Context, info *UploadInfo, req Ini
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		ts := c.nowFn().Unix()
+		ts := c.nowFn().UnixMilli()
 		tsStr := strconv.FormatInt(ts, 10)
 
 		kEC, err := ecdhCipher.EncodeToken(ts)
@@ -473,9 +510,17 @@ func (c *NativeClient) InitUpload(ctx context.Context, info *UploadInfo, req Ini
 		if readErr != nil {
 			return nil, redactUploadErr(fmt.Errorf("115 initupload read failed: %w", readErr), ck, info.UserKey)
 		}
-		if resp.StatusCode == http.StatusUnauthorized && auth401Retries < 1 {
-			auth401Retries++
-			continue
+		if resp.StatusCode == http.StatusUnauthorized {
+			c.invalidateCaches()
+			if auth401Retries < 1 {
+				auth401Retries++
+				newCipher, cErr := c.ecdhFactory()
+				if cErr != nil {
+					return nil, fmt.Errorf("reinit ecdh cipher after 401: %w", cErr)
+				}
+				ecdhCipher = newCipher
+				continue
+			}
 		}
 		if resp.StatusCode != http.StatusOK {
 			return nil, redactUploadErr(fmt.Errorf("115 initupload HTTP %d: %s", resp.StatusCode, truncateString(string(body), 200)), ck, info.UserKey)
@@ -508,6 +553,7 @@ func (c *NativeClient) InitUpload(ctx context.Context, info *UploadInfo, req Ini
 
 		status := int(parseFlexibleInt64(raw.Status))
 		if raw.StatusCode != 0 && raw.StatusCode != 701 {
+			c.invalidateCaches()
 			return nil, redactUploadErr(fmt.Errorf("115 initupload rejected (status=%d, code=%d): %s", status, raw.StatusCode, raw.StatusMsg), ck, info.UserKey)
 		}
 
@@ -534,7 +580,7 @@ func (c *NativeClient) InitUpload(ctx context.Context, info *UploadInfo, req Ini
 			StatusCode: raw.StatusCode,
 			StatusMsg:  raw.StatusMsg,
 			PickCode:   strings.TrimSpace(raw.PickCode),
-			FileID:     parseFlexibleString(raw.FileID),
+			FileID:     normalize115FileID(raw.FileID),
 			Target:     strings.TrimSpace(raw.Target),
 			Bucket:     strings.TrimSpace(raw.Bucket),
 			Object:     strings.TrimSpace(raw.Object),
@@ -576,6 +622,9 @@ func (c *NativeClient) GetOSSToken(ctx context.Context) (*OSSToken, error) {
 		return nil, redactUploadErr(fmt.Errorf("115 gettoken read failed: %w", err), ck)
 	}
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			c.invalidateCaches()
+		}
 		return nil, redactUploadErr(fmt.Errorf("115 gettoken HTTP %d: %s", resp.StatusCode, truncateString(string(body), 200)), ck)
 	}
 
@@ -624,11 +673,12 @@ func (c *NativeClient) EnsureDir(ctx context.Context, parentCID, name string) (s
 		return pid, nil
 	}
 
-	cacheKey := pid + "\x00" + dirName
+	cacheKey := cookieFingerprint(ck) + "\x00" + pid + "\x00" + dirName
+	now := c.nowFn()
 	c.dirMu.Lock()
-	if cached, ok := c.dirCache[cacheKey]; ok && cached != "" {
+	if cached, ok := c.dirCache[cacheKey]; ok && cached.cid != "" && now.Sub(cached.cachedAt) < dirCacheTTL {
 		c.dirMu.Unlock()
-		return cached, nil
+		return cached.cid, nil
 	}
 	c.dirMu.Unlock()
 
@@ -659,6 +709,11 @@ func (c *NativeClient) EnsureDir(ctx context.Context, parentCID, name string) (s
 		return "", redactUploadErr(fmt.Errorf("115 mkdir read failed: %w", readErr), ck)
 	}
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			c.invalidateCaches()
+		} else {
+			c.invalidateDirCache()
+		}
 		return "", redactUploadErr(fmt.Errorf("115 mkdir HTTP %d: %s", resp.StatusCode, truncateString(string(body), 200)), ck)
 	}
 
@@ -683,6 +738,7 @@ func (c *NativeClient) EnsureDir(ctx context.Context, parentCID, name string) (s
 		return existing, nil
 	}
 
+	c.invalidateDirCache()
 	msg := firstNonEmptyStr(stringFromAny(raw["error"]), stringFromAny(raw["message"]))
 	if msg == "" {
 		msg = "unknown mkdir error"
@@ -691,9 +747,23 @@ func (c *NativeClient) EnsureDir(ctx context.Context, parentCID, name string) (s
 }
 
 func (c *NativeClient) cacheDir(key, cid string) {
+	now := c.nowFn()
 	c.dirMu.Lock()
-	c.dirCache[key] = cid
-	c.dirMu.Unlock()
+	defer c.dirMu.Unlock()
+	if len(c.dirCache) >= dirCacheMaxEntries {
+		for k, v := range c.dirCache {
+			if now.Sub(v.cachedAt) >= dirCacheTTL {
+				delete(c.dirCache, k)
+			}
+		}
+		if len(c.dirCache) >= dirCacheMaxEntries {
+			c.dirCache = make(map[string]dirCacheEntry)
+		}
+	}
+	c.dirCache[key] = dirCacheEntry{
+		cid:      cid,
+		cachedAt: now,
+	}
 }
 
 func (c *NativeClient) findChildDirCID(ctx context.Context, ck, parentCID, dirName string) (string, error) {
@@ -727,6 +797,11 @@ func (c *NativeClient) findChildDirCID(ctx context.Context, ck, parentCID, dirNa
 			return "", redactUploadErr(fmt.Errorf("115 list dir read failed: %w", readErr), ck)
 		}
 		if resp.StatusCode != http.StatusOK {
+			if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+				c.invalidateCaches()
+			} else {
+				c.invalidateDirCache()
+			}
 			return "", redactUploadErr(fmt.Errorf("115 list dir HTTP %d", resp.StatusCode), ck)
 		}
 
@@ -744,6 +819,7 @@ func (c *NativeClient) findChildDirCID(ctx context.Context, ck, parentCID, dirNa
 			return "", err
 		}
 		if !isTrueAny(raw.State) {
+			c.invalidateDirCache()
 			return "", errors.New("115 list dir returned state=false")
 		}
 		for _, item := range raw.Data {
@@ -827,8 +903,9 @@ func (c *NativeClient) InitiateOSSMultipart(ctx context.Context, initRes *InitUp
 		return "", fmt.Errorf("%w: init result and STS token are required", ErrInvalidArgument)
 	}
 	sub := map[string]string{
-		"uploads":    "",
-		"sequential": "",
+		"uploads":           "",
+		"sequential":        "",
+		"x-oss-enable-sha1": "",
 	}
 	reqURL, err := c.buildOSSURL(initRes.Bucket, initRes.Object, sub)
 	if err != nil {
@@ -1027,7 +1104,7 @@ func parse115CallbackResponse(body []byte, sts *OSSToken) (*UploadConfirmResult,
 		return nil, redactUploadErr(fmt.Errorf("115 OSS callback failed (code=%d): %s", raw.Code, msg), sts.AccessKeyID, sts.AccessKeySecret, sts.SecurityToken)
 	}
 	res := &UploadConfirmResult{
-		FileID:   parseFlexibleString(raw.Data.FileID),
+		FileID:   normalize115FileID(raw.Data.FileID),
 		PickCode: strings.TrimSpace(raw.Data.PickCode),
 		SHA1:     strings.TrimSpace(raw.Data.SHA1),
 		FileName: strings.TrimSpace(raw.Data.FileName),
@@ -1224,6 +1301,14 @@ func parseFlexibleInt64(raw json.RawMessage) int64 {
 		return 0
 	}
 	return 0
+}
+
+func normalize115FileID(raw json.RawMessage) string {
+	id := parseFlexibleString(raw)
+	if id == "0" {
+		return ""
+	}
+	return id
 }
 
 func parseFlexibleString(raw json.RawMessage) string {

@@ -3,6 +3,7 @@ package upload115
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/hex"
@@ -67,6 +68,7 @@ func deterministicTestCipher(t *testing.T) *ECDHCipher {
 type fakeQB struct {
 	mu           sync.Mutex
 	torrents     []QBTorrent
+	listErr      error
 	deletedCalls []string
 	deleteErr    error
 }
@@ -74,6 +76,9 @@ type fakeQB struct {
 func (f *fakeQB) ListTorrents(ctx context.Context) ([]QBTorrent, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
 	return append([]QBTorrent(nil), f.torrents...), nil
 }
 
@@ -252,7 +257,8 @@ func TestProtocolRapidHitAndSignCheck(t *testing.T) {
 		case r.URL.Path == "/4.0/initupload.php":
 			callNum := initCalls.Add(1)
 			kEC := r.URL.Query().Get("k_ec")
-			if _, _, err := DecodeToken(kEC); err != nil {
+			tokTS, _, err := DecodeToken(kEC)
+			if err != nil {
 				t.Errorf("invalid k_ec: %v", err)
 				w.WriteHeader(http.StatusBadRequest)
 				return
@@ -269,6 +275,15 @@ func TestProtocolRapidHitAndSignCheck(t *testing.T) {
 				t.Errorf("parse form: %v", err)
 				w.WriteHeader(http.StatusBadRequest)
 				return
+			}
+			// Verify 13-digit millisecond timestamp t and low 32-bit consistency with DecodeToken(k_ec).
+			tStr := form.Get("t")
+			if len(tStr) != 13 {
+				t.Errorf("expected 13-digit millisecond timestamp t, got %q", tStr)
+			}
+			tVal, parseErr := strconv.ParseInt(tStr, 10, 64)
+			if parseErr != nil || uint32(tokTS) != uint32(tVal) {
+				t.Errorf("k_ec timestamp mismatch: got %d (low32=%d) want low32(%s)=%d", tokTS, uint32(tokTS), tStr, uint32(tVal))
 			}
 			// Verify sig & token
 			wantSig := GenerateUploadSignature(987654, "TESTUSERKEY123456", form.Get("fileid"), form.Get("target"))
@@ -489,6 +504,32 @@ func TestOSSMultipartResumeSTSRefreshAndCallback(t *testing.T) {
 			q := r.URL.Query()
 			switch {
 			case r.Method == http.MethodPost && q.Has("uploads"):
+				if !q.Has("uploads") || !q.Has("sequential") || !q.Has("x-oss-enable-sha1") {
+					t.Errorf("InitiateMultipartUpload missing required subresources, got raw query %q", r.URL.RawQuery)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				// Verify exact OSS V1 HMAC-SHA1 signature includes ?sequential&uploads&x-oss-enable-sha1.
+				authHdr := r.Header.Get("Authorization")
+				wantSub := map[string]string{
+					"uploads":           "",
+					"sequential":        "",
+					"x-oss-enable-sha1": "",
+				}
+				stringToSign := r.Method + "\n" +
+					r.Header.Get("Content-MD5") + "\n" +
+					r.Header.Get("Content-Type") + "\n" +
+					r.Header.Get("Date") + "\n" +
+					canonicalizeOSSHeaders(r.Header) +
+					canonicalizeOSSResource("fhnfile", "obj/dune-2024.mkv", wantSub)
+				mac := hmac.New(sha1.New, []byte(fmt.Sprintf("SKSECRET%d", tokenCalls)))
+				_, _ = mac.Write([]byte(stringToSign))
+				wantAuth := fmt.Sprintf("OSS STS.AK%d:%s", tokenCalls, base64.StdEncoding.EncodeToString(mac.Sum(nil)))
+				if authHdr == "" || authHdr != wantAuth {
+					t.Errorf("InitiateMultipartUpload Authorization mismatch: got %q want %q", authHdr, wantAuth)
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
 				initiateCalls++
 				w.Header().Set("Content-Type", "application/xml")
 				_, _ = w.Write([]byte(`<InitiateMultipartUploadResult><Bucket>fhnfile</Bucket><Key>obj/dune-2024.mkv</Key><UploadId>UPID-RESUME-42</UploadId></InitiateMultipartUploadResult>`))
@@ -1171,6 +1212,494 @@ func TestStandaloneMonitorSettleGuardAndCancelJob(t *testing.T) {
 	}
 	if cancelled.Status != StatusSkipped {
 		t.Fatalf("expected skipped after cancel, got %s", cancelled.Status)
+	}
+}
+
+func TestScanOnceFailClosedWhenQBListFails(t *testing.T) {
+	ctx := context.Background()
+	watchDir := t.TempDir()
+	mgr := openTestDB(t)
+
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	settledFile := filepath.Join(watchDir, "Settled.ShouldNotEnqueue.2025.mkv")
+	if err := os.WriteFile(settledFile, []byte("standalone-video-data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := now.Add(-10 * time.Minute)
+	if err := os.Chtimes(settledFile, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	qb := &fakeQB{listErr: errors.New("qbittorrent unreachable")}
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithQBClient(qb),
+		WithNowFunc(func() time.Time { return now }),
+	)
+	scanStandalone := true
+	settle := 60
+	if _, err := svc.UpdateConfig(ctx, ConfigUpdateRequest{
+		WatchDir:            &watchDir,
+		ScanStandaloneFiles: &scanStandalone,
+		SettleSeconds:       &settle,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := svc.ScanOnce(ctx)
+	if err != nil {
+		t.Fatalf("ScanOnce: %v", err)
+	}
+	if res.EnqueuedStandalone != 0 || res.EnqueuedQB != 0 {
+		t.Fatalf("expected fail-closed (0 enqueued) when qB ListTorrents fails, got %+v", res)
+	}
+	if !strings.Contains(res.Message, "qbittorrent unreachable") {
+		t.Fatalf("expected error message to mention qb error, got %q", res.Message)
+	}
+	hist, err := svc.ListHistory(ctx, HistoryFilter{Limit: 10})
+	if err != nil || len(hist.Items) != 0 {
+		t.Fatalf("expected 0 jobs in DB on fail-closed scan, got len=%d err=%v", len(hist.Items), err)
+	}
+}
+
+func TestHTTPQBClientLoginCompatAndCheckingUP(t *testing.T) {
+	// P1-1: checkingUP must NOT be treated as completed even with progress == 1.0.
+	if IsQBTorrentCompleted(QBTorrent{State: "checkingUP", Progress: 1.0}) {
+		t.Fatal("checkingUP with progress=1.0 must return false")
+	}
+	for _, st := range []string{"uploading", "stalledUP", "pausedUP", "stoppedUP", "queuedUP", "forcedUP"} {
+		if !IsQBTorrentCompleted(QBTorrent{State: st, Progress: 1.0}) {
+			t.Fatalf("expected state %q with progress=1.0 to be completed", st)
+		}
+		if IsQBTorrentCompleted(QBTorrent{State: st, Progress: 0.99}) {
+			t.Fatalf("expected state %q with progress=0.99 to be incomplete", st)
+		}
+	}
+
+	// P0-4: HTTPQBClient login compatibility with HTTP 200 "Ok.", HTTP 204 "", and rejection of HTML pages.
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name        string
+		status      int
+		contentType string
+		body        string
+		wantOK      bool
+	}{
+		{"ok_200", http.StatusOK, "text/plain", "Ok.", true},
+		{"no_content_204", http.StatusNoContent, "", "", true},
+		{"html_content_type", http.StatusOK, "text/html; charset=utf-8", "<html><body>Login</body></html>", false},
+		{"html_body_prefix", http.StatusOK, "text/plain", "<!DOCTYPE html><html></html>", false},
+		{"fails_200", http.StatusOK, "text/plain", "Fails.", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v2/auth/login":
+					if tc.contentType != "" {
+						w.Header().Set("Content-Type", tc.contentType)
+					}
+					w.WriteHeader(tc.status)
+					if tc.body != "" {
+						_, _ = w.Write([]byte(tc.body))
+					}
+				case "/api/v2/torrents/info":
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`[]`))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+
+			qbClient := NewHTTPQBClient(func(context.Context) ([]QBClientConfig, error) {
+				return []QBClientConfig{{
+					ID:         1,
+					ClientType: "qbittorrent",
+					BaseURL:    srv.URL,
+					Username:   "admin",
+					Password:   "secret-pass",
+					Enabled:    true,
+					IsDefault:  true,
+				}}, nil
+			}, srv.Client())
+
+			_, err := qbClient.ListTorrents(ctx)
+			if tc.wantOK && err != nil {
+				t.Fatalf("expected login success, got error: %v", err)
+			}
+			if !tc.wantOK && err == nil {
+				t.Fatal("expected login rejection, got nil error")
+			}
+		})
+	}
+
+	// P0-4: DeleteTorrent must reject empty base_url cleanly.
+	emptyURLClient := NewHTTPQBClient(func(context.Context) ([]QBClientConfig, error) {
+		return []QBClientConfig{{
+			ID:         1,
+			ClientType: "qbittorrent",
+			BaseURL:    "   ",
+			Enabled:    true,
+			IsDefault:  true,
+		}}, nil
+	}, nil)
+	if err := emptyURLClient.DeleteTorrent(ctx, nil, "deadbeef", false); err == nil || !strings.Contains(err.Error(), "base_url is empty") {
+		t.Fatalf("expected empty base_url error, got %v", err)
+	}
+}
+
+func TestCancelRunningJobRacePreservesSkippedAndNeverDeletes(t *testing.T) {
+	ctx := context.Background()
+	testCipher := deterministicTestCipher(t)
+	watchDir := t.TempDir()
+	movieDir := filepath.Join(watchDir, "CancelRace.2026")
+	if err := os.MkdirAll(movieDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	movieFile := filepath.Join(movieDir, "CancelRace.2026.mkv")
+	if err := os.WriteFile(movieFile, []byte("cancel-race-movie-content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	enteredInit := make(chan struct{})
+	releaseInit := make(chan struct{})
+	var enterOnce sync.Once
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/app/uploadinfo":
+			_ = json.NewEncoder(w).Encode(map[string]any{"user_id": 12345, "userkey": "KEY123", "upload_allowed": true})
+		case "/files":
+			_ = json.NewEncoder(w).Encode(map[string]any{"state": true, "count": 0, "data": []any{}})
+		case "/files/add":
+			_ = json.NewEncoder(w).Encode(map[string]any{"state": true, "cid": "990011"})
+		case "/4.0/initupload.php":
+			enterOnce.Do(func() { close(enteredInit) })
+			<-releaseInit
+			rawJSON, _ := json.Marshal(map[string]any{
+				"status":   2,
+				"pickcode": "pk-cancel-race",
+				"fileid":   "fid-cancel-race",
+			})
+			enc, _ := testCipher.EncryptResponseForTest(rawJSON)
+			_, _ = w.Write(enc)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	mgr := openTestDB(t)
+	qb := &fakeQB{
+		torrents: []QBTorrent{{
+			Hash:        "cccccccccccccccccccccccccccccccccccccccc",
+			Name:        "CancelRace.2026",
+			State:       "uploading",
+			Progress:    1.0,
+			SavePath:    watchDir,
+			ContentPath: movieDir,
+			ClientID:    1,
+		}},
+	}
+	client := NewNativeClient(NativeClientOptions{
+		CookieProvider: func(context.Context) string { return "UID=123;CID=cid;SEID=seid" },
+		ProBaseURL:     srv.URL,
+		UplbBaseURL:    srv.URL,
+		WebBaseURL:     srv.URL,
+		OSSEndpoint:    srv.URL,
+		OSSPathStyle:   true,
+		ECDHFactory:    func() (*ECDHCipher, error) { return testCipher, nil },
+	})
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithProtocolClient(client),
+		WithQBClient(qb),
+	)
+	enabled := true
+	delay := 0
+	if _, err := svc.UpdateConfig(ctx, ConfigUpdateRequest{
+		Enabled:            &enabled,
+		WatchDir:           &watchDir,
+		UploadDelaySeconds: &delay,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ScanOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	hist, _ := svc.ListHistory(ctx, HistoryFilter{Limit: 10})
+	if len(hist.Items) != 1 {
+		t.Fatalf("expected 1 queued job, got %d", len(hist.Items))
+	}
+	jobID := hist.Items[0].ID
+
+	doneCh := make(chan error, 1)
+	go func() {
+		_, err := svc.ProcessNextQueuedJob(ctx)
+		doneCh <- err
+	}()
+
+	<-enteredInit
+	cancelled, err := svc.CancelJob(ctx, jobID)
+	if err != nil {
+		t.Fatalf("CancelJob: %v", err)
+	}
+	if cancelled.Status != StatusSkipped {
+		t.Fatalf("expected skipped immediately from CancelJob, got %s", cancelled.Status)
+	}
+	close(releaseInit)
+	<-doneCh
+
+	gotJob, err := svc.store.GetJob(ctx, jobID)
+	if err != nil {
+		t.Fatalf("GetJob: %v", err)
+	}
+	if gotJob.Status != StatusSkipped {
+		t.Fatalf("expected final DB status to remain skipped after cancel race, got %s", gotJob.Status)
+	}
+	if qb.DeletedCount() != 0 {
+		t.Fatalf("cancelled job must NEVER delete torrent, got %d", qb.DeletedCount())
+	}
+	if _, statErr := os.Stat(movieFile); statErr != nil {
+		t.Fatalf("cancelled job must NEVER delete local file: %v", statErr)
+	}
+}
+
+func TestConcurrentScanOnceCreatesSingleJob(t *testing.T) {
+	ctx := context.Background()
+	watchDir := t.TempDir()
+	mgr := openTestDB(t)
+
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	movieFile := filepath.Join(watchDir, "Concurrent.Movie.2025.mkv")
+	if err := os.WriteFile(movieFile, []byte("concurrent-scan-data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := now.Add(-5 * time.Minute)
+	_ = os.Chtimes(movieFile, oldTime, oldTime)
+
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithNowFunc(func() time.Time { return now }),
+	)
+	scanStandalone := true
+	settle := 60
+	if _, err := svc.UpdateConfig(ctx, ConfigUpdateRequest{
+		WatchDir:            &watchDir,
+		ScanStandaloneFiles: &scanStandalone,
+		SettleSeconds:       &settle,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	var totalEnqueued atomic.Int32
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, err := svc.ScanOnce(ctx)
+			if err != nil {
+				t.Errorf("concurrent ScanOnce error: %v", err)
+				return
+			}
+			totalEnqueued.Add(int32(res.EnqueuedStandalone))
+		}()
+	}
+	wg.Wait()
+
+	if totalEnqueued.Load() != 1 {
+		t.Fatalf("expected exactly 1 enqueued job across concurrent ScanOnce calls, got %d", totalEnqueued.Load())
+	}
+	hist, err := svc.ListHistory(ctx, HistoryFilter{Limit: 10})
+	if err != nil || len(hist.Items) != 1 {
+		t.Fatalf("expected 1 job in DB, got len=%d err=%v", len(hist.Items), err)
+	}
+}
+
+func TestStandaloneSettleChangedAtWithPreservedOldMtime(t *testing.T) {
+	ctx := context.Background()
+	watchDir := t.TempDir()
+	mgr := openTestDB(t)
+
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	fp := filepath.Join(watchDir, "RsyncCopy.2025.mkv")
+	if err := os.WriteFile(fp, []byte("chunk-1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Initial mtime is only 30s old (< 60s settle), so scan 1 records initial observation without enqueuing.
+	_ = os.Chtimes(fp, now.Add(-30*time.Second), now.Add(-30*time.Second))
+
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithNowFunc(nowFn),
+	)
+	scanStandalone := true
+	settle := 60
+	if _, err := svc.UpdateConfig(ctx, ConfigUpdateRequest{
+		WatchDir:            &watchDir,
+		ScanStandaloneFiles: &scanStandalone,
+		SettleSeconds:       &settle,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Scan 1: unsettled (age=30s < 60s).
+	res1, err := svc.ScanOnce(ctx)
+	if err != nil || res1.EnqueuedStandalone != 0 {
+		t.Fatalf("scan 1 expected 0 enqueued, got %+v err=%v", res1, err)
+	}
+
+	// Grow file size while restoring an old mtime (e.g. rsync -a / cp -p preserving old mtime).
+	advance(10 * time.Second)
+	if err := os.WriteFile(fp, []byte("chunk-1-and-chunk-2-grown"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldMtime := nowFn().Add(-10 * time.Minute)
+	_ = os.Chtimes(fp, oldMtime, oldMtime)
+
+	// Scan 2: detects size growth -> sets changedAt=now, MUST NOT enqueue.
+	res2, err := svc.ScanOnce(ctx)
+	if err != nil || res2.EnqueuedStandalone != 0 {
+		t.Fatalf("scan 2 after size growth expected 0 enqueued, got %+v err=%v", res2, err)
+	}
+
+	// Scan 3: 30s after size growth (< 60s settle), MUST STILL NOT enqueue even though mtime is 10m old.
+	advance(30 * time.Second)
+	res3, err := svc.ScanOnce(ctx)
+	if err != nil || res3.EnqueuedStandalone != 0 {
+		t.Fatalf("scan 3 (30s after growth < 60s) expected 0 enqueued, got %+v err=%v", res3, err)
+	}
+
+	// Scan 4: 60s after size growth (>= 60s settle), MUST enqueue now!
+	advance(30 * time.Second)
+	res4, err := svc.ScanOnce(ctx)
+	if err != nil || res4.EnqueuedStandalone != 1 {
+		t.Fatalf("scan 4 (60s after growth) expected 1 enqueued, got %+v err=%v", res4, err)
+	}
+
+	// Remove file and rescan -> obsSeen entry must be pruned.
+	_ = os.Remove(fp)
+	_, _ = svc.ScanOnce(ctx)
+	svc.obsMu.Lock()
+	obsLen := len(svc.obsSeen)
+	svc.obsMu.Unlock()
+	if obsLen != 0 {
+		t.Fatalf("expected obsSeen pruned to 0 after file removal, got %d", obsLen)
+	}
+}
+
+func TestStandaloneReenqueueAfterCompletedLocalDeleted(t *testing.T) {
+	ctx := context.Background()
+	watchDir := t.TempDir()
+	mgr := openTestDB(t)
+
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	fp := filepath.Join(watchDir, "Reusable.Movie.2025.mkv")
+	if err := os.WriteFile(fp, []byte("first-copy"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := now.Add(-10 * time.Minute)
+	_ = os.Chtimes(fp, oldTime, oldTime)
+
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithNowFunc(func() time.Time { return now }),
+	)
+	scanStandalone := true
+	settle := 60
+	if _, err := svc.UpdateConfig(ctx, ConfigUpdateRequest{
+		WatchDir:            &watchDir,
+		ScanStandaloneFiles: &scanStandalone,
+		SettleSeconds:       &settle,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// First scan enqueues job #1.
+	res1, err := svc.ScanOnce(ctx)
+	if err != nil || res1.EnqueuedStandalone != 1 {
+		t.Fatalf("expected first enqueue, got %+v err=%v", res1, err)
+	}
+	hist, _ := svc.ListHistory(ctx, HistoryFilter{Limit: 10})
+	j1 := hist.Items[0]
+
+	// Mark job #1 completed WITHOUT local_deleted -> must still deduplicate!
+	j1.Status = StatusCompleted
+	j1.LocalDeleted = false
+	if err := svc.store.UpdateJob(ctx, &j1); err != nil {
+		t.Fatal(err)
+	}
+	res2, err := svc.ScanOnce(ctx)
+	if err != nil || res2.EnqueuedStandalone != 0 {
+		t.Fatalf("expected dedup when completed && !local_deleted, got %+v err=%v", res2, err)
+	}
+
+	// Mark job #1 completed WITH local_deleted=true -> new file at same path MUST enqueue job #2!
+	j1.LocalDeleted = true
+	if err := svc.store.UpdateJob(ctx, &j1); err != nil {
+		t.Fatal(err)
+	}
+	res3, err := svc.ScanOnce(ctx)
+	if err != nil || res3.EnqueuedStandalone != 1 {
+		t.Fatalf("expected re-enqueue when standalone completed && local_deleted, got %+v err=%v", res3, err)
+	}
+	hist2, _ := svc.ListHistory(ctx, HistoryFilter{Limit: 10})
+	if len(hist2.Items) != 2 {
+		t.Fatalf("expected 2 jobs in history after re-enqueue, got %d", len(hist2.Items))
+	}
+}
+
+func TestConfigValidationOptionOrderAndUploadGuards(t *testing.T) {
+	ctx := context.Background()
+	mgr := openTestDB(t)
+
+	// P2-4: WithCookieProvider passed before WithNowFunc must still inherit final nowFn.
+	fixedNow := time.Date(2026, 12, 30, 15, 0, 0, 0, time.UTC)
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithCookieProvider(func(context.Context) string { return "UID=1;CID=2;SEID=3" }),
+		WithNowFunc(func() time.Time { return fixedNow }),
+	)
+	if nc, ok := svc.proto.(*NativeClient); !ok || !nc.nowFn().Equal(fixedNow) {
+		t.Fatalf("expected NativeClient to inherit final WithNowFunc, got proto=%T", svc.proto)
+	}
+
+	// P2-3: UpdateConfig rejects root variants, relative paths, and non-numeric CIDs.
+	for _, badDir := range []string{"", "/", "///", "/.", "relative/dir"} {
+		d := badDir
+		if _, err := svc.UpdateConfig(ctx, ConfigUpdateRequest{WatchDir: &d}); !errors.Is(err, ErrInvalidArgument) {
+			t.Fatalf("expected ErrInvalidArgument for watch_dir %q, got %v", badDir, err)
+		}
+	}
+	for _, badCID := range []string{"", "abc123", "123 456", "-100"} {
+		c := badCID
+		if _, err := svc.UpdateConfig(ctx, ConfigUpdateRequest{MovieTargetCID: &c}); !errors.Is(err, ErrInvalidArgument) {
+			t.Fatalf("expected ErrInvalidArgument for movie_target_cid %q, got %v", badCID, err)
+		}
+		if _, err := svc.UpdateConfig(ctx, ConfigUpdateRequest{TVTargetCID: &c}); !errors.Is(err, ErrInvalidArgument) {
+			t.Fatalf("expected ErrInvalidArgument for tv_target_cid %q, got %v", badCID, err)
+		}
+	}
+
+	// P2-2: normalize115FileID treats "0" as empty string; parse115CallbackResponse rejects "0" without pick_code.
+	if _, err := parse115CallbackResponse([]byte(`{"state":true,"data":{"file_id":"0","pick_code":""}}`), &OSSToken{}); err == nil {
+		t.Fatal("expected parse115CallbackResponse to reject file_id='0' with empty pick_code")
+	}
+	if res, err := parse115CallbackResponse([]byte(`{"state":true,"data":{"file_id":0,"pick_code":"pk-valid"}}`), &OSSToken{}); err != nil || res.FileID != "" || res.PickCode != "pk-valid" {
+		t.Fatalf("expected file_id=0 normalized to empty string with valid pick_code, got res=%+v err=%v", res, err)
 	}
 }
 

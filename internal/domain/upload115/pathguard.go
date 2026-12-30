@@ -112,7 +112,11 @@ func SafeDeleteInsideWatchDir(watchDir, targetPath string) error {
 	if err != nil {
 		return err
 	}
-	realWatch, err := resolveExistingPath(filepath.Clean(watchDir))
+	absWatch, err := filepath.Abs(filepath.Clean(watchDir))
+	if err != nil {
+		return fmt.Errorf("resolve watch_dir before delete: %w", err)
+	}
+	realWatch, err := resolveExistingPath(absWatch)
 	if err != nil {
 		return fmt.Errorf("resolve watch_dir before delete: %w", err)
 	}

@@ -34,6 +34,7 @@ type standaloneObservation struct {
 	sizeBytes int64
 	latestMod time.Time
 	seenAt    time.Time
+	changedAt time.Time
 }
 
 // Service orchestrates local media monitoring, smart classification, pure Go 115 uploads,
@@ -41,6 +42,7 @@ type standaloneObservation struct {
 type Service struct {
 	store            *Store
 	proto            ProtocolClient
+	cookieProvider   CookieProvider
 	qb               QBClient
 	logger           *logx.Logger
 	nowFn            func() time.Time
@@ -52,6 +54,7 @@ type Service struct {
 	runDone     chan struct{}
 	running     atomic.Bool
 	workerWake  chan struct{}
+	scanRunMu   sync.Mutex
 	scanMu      sync.Mutex
 	lastScanAt  time.Time
 	lastScanErr string
@@ -83,13 +86,7 @@ func WithProtocolClient(client ProtocolClient) Option {
 
 func WithCookieProvider(provider CookieProvider) Option {
 	return func(s *Service) {
-		if s.proto == nil {
-			s.proto = NewNativeClient(NativeClientOptions{
-				CookieProvider: provider,
-				NowFunc:        s.nowFn,
-				Logger:         s.logger,
-			})
-		}
+		s.cookieProvider = provider
 	}
 }
 
@@ -140,6 +137,13 @@ func NewService(opts ...Option) *Service {
 	}
 	if svc.store != nil {
 		svc.store.nowFn = svc.nowFn
+	}
+	if svc.proto == nil && svc.cookieProvider != nil {
+		svc.proto = NewNativeClient(NativeClientOptions{
+			CookieProvider: svc.cookieProvider,
+			NowFunc:        svc.nowFn,
+			Logger:         svc.logger,
+		})
 	}
 	return svc
 }
@@ -253,6 +257,11 @@ func (s *Service) workerLoop(ctx context.Context) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 
+	var jobWG sync.WaitGroup
+	defer jobWG.Wait()
+
+	var inFlight atomic.Int32
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -268,17 +277,39 @@ func (s *Service) workerLoop(ctx context.Context) {
 		if !cfg.Enabled {
 			continue
 		}
-		for {
+		maxConc := cfg.MaxConcurrency
+		if maxConc < 1 {
+			maxConc = 1
+		}
+		if maxConc > 3 {
+			maxConc = 3
+		}
+		for int(inFlight.Load()) < maxConc {
 			if ctx.Err() != nil {
 				return
 			}
-			processed, pErr := s.ProcessNextQueuedJob(ctx)
-			if pErr != nil && s.logger != nil && ctx.Err() == nil {
-				s.logger.Warn("upload115 worker error", "error", redactUploadSecrets(pErr.Error()))
-			}
-			if !processed {
+			job, claimErr := s.store.ClaimNextQueuedJob(ctx)
+			if claimErr != nil {
+				if s.logger != nil && ctx.Err() == nil {
+					s.logger.Warn("upload115 worker claim error", "error", redactUploadSecrets(claimErr.Error()))
+				}
 				break
 			}
+			if job == nil {
+				break
+			}
+			inFlight.Add(1)
+			jobWG.Add(1)
+			go func(j *Job) {
+				defer func() {
+					inFlight.Add(-1)
+					s.wakeWorker()
+					jobWG.Done()
+				}()
+				if pErr := s.executeJob(ctx, j); pErr != nil && s.logger != nil && ctx.Err() == nil {
+					s.logger.Warn("upload115 worker error", "error", redactUploadSecrets(pErr.Error()))
+				}
+			}(job)
 		}
 	}
 }
@@ -307,22 +338,23 @@ func (s *Service) UpdateConfig(ctx context.Context, req ConfigUpdateRequest) (*C
 	}
 	if req.WatchDir != nil {
 		wd := strings.TrimSpace(*req.WatchDir)
-		if wd == "" || wd == "/" {
-			return nil, fmt.Errorf("%w: watch_dir cannot be empty or root '/'", ErrInvalidArgument)
+		cleaned := filepath.Clean(wd)
+		if wd == "" || !filepath.IsAbs(cleaned) || cleaned == "/" {
+			return nil, fmt.Errorf("%w: watch_dir must be a non-root absolute path", ErrInvalidArgument)
 		}
-		next.WatchDir = wd
+		next.WatchDir = cleaned
 	}
 	if req.MovieTargetCID != nil {
 		cid := strings.TrimSpace(*req.MovieTargetCID)
-		if cid == "" {
-			return nil, fmt.Errorf("%w: movie_target_cid cannot be empty", ErrInvalidArgument)
+		if !isASCIIDigits(cid) {
+			return nil, fmt.Errorf("%w: movie_target_cid must be a non-empty numeric CID", ErrInvalidArgument)
 		}
 		next.MovieTargetCID = cid
 	}
 	if req.TVTargetCID != nil {
 		cid := strings.TrimSpace(*req.TVTargetCID)
-		if cid == "" {
-			return nil, fmt.Errorf("%w: tv_target_cid cannot be empty", ErrInvalidArgument)
+		if !isASCIIDigits(cid) {
+			return nil, fmt.Errorf("%w: tv_target_cid must be a non-empty numeric CID", ErrInvalidArgument)
 		}
 		next.TVTargetCID = cid
 	}
@@ -567,15 +599,15 @@ func (s *Service) RetryJob(ctx context.Context, id int64) (*Job, error) {
 }
 
 func (s *Service) CancelJob(ctx context.Context, id int64) (*Job, error) {
+	job, err := s.store.MarkJobCancelled(ctx, id, "cancelled by admin")
+	if err != nil {
+		return nil, err
+	}
 	s.activeMu.Lock()
 	cancelFn, isRunning := s.activeCancels[id]
 	s.activeMu.Unlock()
 	if isRunning && cancelFn != nil {
 		cancelFn()
-	}
-	job, err := s.store.MarkJobCancelled(ctx, id, "cancelled by admin")
-	if err != nil {
-		return nil, err
 	}
 	s.clearLiveProgress(id)
 	return job, nil
@@ -585,6 +617,9 @@ func (s *Service) CancelJob(ctx context.Context, id int64) (*Job, error) {
 
 // ScanOnce runs one full discovery scan across completed qB torrents and (optionally) settled standalone files.
 func (s *Service) ScanOnce(ctx context.Context) (*ScanResult, error) {
+	s.scanRunMu.Lock()
+	defer s.scanRunMu.Unlock()
+
 	cfg, err := s.store.GetConfig(ctx)
 	if err != nil {
 		return nil, err
@@ -592,18 +627,20 @@ func (s *Service) ScanOnce(ctx context.Context) (*ScanResult, error) {
 	res := &ScanResult{}
 	activeQBPaths := make(map[string]struct{})
 	var scanErrs []string
+	qbListFailed := false
 
 	// 1. Primary Monitor: qBittorrent completed tasks inside watch_dir.
 	if s.qb != nil {
 		torrents, qErr := s.qb.ListTorrents(ctx)
 		if qErr != nil {
+			qbListFailed = true
 			scanErrs = append(scanErrs, redactUploadSecrets(qErr.Error()))
 		} else {
 			for _, t := range torrents {
-				if !IsPathInsideWatchDirOrRoot(cfg.WatchDir, t.SavePath) {
+				localPath := ResolveQBTorrentLocalPath(t)
+				if !IsPathInsideWatchDirOrRoot(cfg.WatchDir, t.SavePath) && !IsPathInsideWatchDirOrRoot(cfg.WatchDir, localPath) {
 					continue
 				}
-				localPath := ResolveQBTorrentLocalPath(t)
 				if localPath != "" {
 					if abs, aErr := filepath.Abs(filepath.Clean(localPath)); aErr == nil {
 						activeQBPaths[abs] = struct{}{}
@@ -632,7 +669,7 @@ func (s *Service) ScanOnce(ctx context.Context) (*ScanResult, error) {
 	}
 
 	// 2. Secondary Monitor: Settled standalone local files/dirs inside watch_dir.
-	if cfg.ScanStandaloneFiles {
+	if cfg.ScanStandaloneFiles && !qbListFailed {
 		s.scanStandaloneDir(ctx, cfg, activeQBPaths, res)
 	}
 
@@ -657,6 +694,7 @@ func (s *Service) scanStandaloneDir(ctx context.Context, cfg *Config, activeQBPa
 	}
 	now := s.nowFn().UTC()
 	settleDur := time.Duration(cfg.SettleSeconds) * time.Second
+	seenPaths := make(map[string]struct{}, len(entries))
 
 	for _, entry := range entries {
 		name := entry.Name()
@@ -668,6 +706,7 @@ func (s *Service) scanStandaloneDir(ctx context.Context, cfg *Config, activeQBPa
 		if vErr != nil {
 			continue
 		}
+		seenPaths[realTarget] = struct{}{}
 		if isCoveredByQB(realTarget, activeQBPaths) {
 			res.SkippedActive++
 			continue
@@ -694,6 +733,14 @@ func (s *Service) scanStandaloneDir(ctx context.Context, cfg *Config, activeQBPa
 			res.EnqueuedStandalone++
 		}
 	}
+
+	s.obsMu.Lock()
+	for p := range s.obsSeen {
+		if _, ok := seenPaths[p]; !ok {
+			delete(s.obsSeen, p)
+		}
+	}
+	s.obsMu.Unlock()
 }
 
 func isCoveredByQB(realTarget string, activeQBPaths map[string]struct{}) bool {
@@ -762,6 +809,7 @@ func (s *Service) isSettled(path string, totalSize int64, latestMod, now time.Ti
 				sizeBytes: totalSize,
 				latestMod: latestMod,
 				seenAt:    now,
+				changedAt: now,
 			}
 			return false
 		}
@@ -769,13 +817,14 @@ func (s *Service) isSettled(path string, totalSize int64, latestMod, now time.Ti
 			return true
 		}
 		// Must be untouched for >= settleDur since both latestMod and last observed change.
-		return now.Sub(latestMod) >= settleDur && now.Sub(prev.seenAt) >= 0
+		return now.Sub(latestMod) >= settleDur && now.Sub(prev.changedAt) >= settleDur
 	}
 
 	s.obsSeen[path] = standaloneObservation{
 		sizeBytes: totalSize,
 		latestMod: latestMod,
 		seenAt:    now,
+		changedAt: latestMod,
 	}
 	if settleDur <= 0 {
 		return true
@@ -795,9 +844,13 @@ func (s *Service) tryEnqueueCandidate(
 		return false, err
 	}
 	if existing, err := s.store.FindExistingBySourceKey(ctx, sourceKey); err == nil && existing != nil {
-		switch existing.Status {
-		case StatusQueued, StatusHashing, StatusUploading, StatusCompleted, StatusFailed:
-			return false, nil
+		if sourceType == SourceStandalone && existing.Status == StatusCompleted && existing.LocalDeleted {
+			// Previous standalone file at this path was uploaded and deleted locally; allow re-enqueuing a new file.
+		} else {
+			switch existing.Status {
+			case StatusQueued, StatusHashing, StatusUploading, StatusCompleted, StatusFailed:
+				return false, nil
+			}
 		}
 	}
 
@@ -898,6 +951,10 @@ func (s *Service) executeJob(parentCtx context.Context, job *Job) error {
 		s.activeMu.Unlock()
 		s.clearLiveProgress(job.ID)
 	}()
+
+	if isCancelledInDB(parentCtx, s.store, job.ID) {
+		return ErrCancelled
+	}
 
 	startTime := s.nowFn().UTC()
 	cfg, err := s.store.GetConfig(jobCtx)
@@ -1048,6 +1105,9 @@ func (s *Service) executeJob(parentCtx context.Context, job *Job) error {
 	}
 
 	// Post-upload cleanup: ONLY after 100% of files are confirmed on 115.
+	if jobCtx.Err() != nil || isCancelledInDB(parentCtx, s.store, job.ID) {
+		return ErrCancelled
+	}
 	qbDeleteOK := true
 	if job.SourceType == SourceQB && cfg.DeleteTorrentAfterUpload && s.qb != nil && strings.TrimSpace(job.InfoHash) != "" {
 		if dErr := s.qb.DeleteTorrent(jobCtx, job.QBClientID, job.InfoHash, false); dErr != nil {
@@ -1060,6 +1120,9 @@ func (s *Service) executeJob(parentCtx context.Context, job *Job) error {
 		}
 	}
 
+	if jobCtx.Err() != nil || isCancelledInDB(parentCtx, s.store, job.ID) {
+		return ErrCancelled
+	}
 	if cfg.DeleteLocalAfterUpload && qbDeleteOK {
 		if lErr := SafeDeleteInsideWatchDir(cfg.WatchDir, job.LocalPath); lErr != nil {
 			if s.logger != nil {
@@ -1169,6 +1232,12 @@ func (s *Service) uploadOneFile(
 			return err
 		}
 		*uploadInfo = info
+	}
+	if !(*uploadInfo).UploadAllowed {
+		return errors.New("115 account upload is not allowed (upload_allowed=false)")
+	}
+	if (*uploadInfo).SizeLimit > 0 && jf.SizeBytes > (*uploadInfo).SizeLimit {
+		return fmt.Errorf("file size %d exceeds 115 upload size limit %d", jf.SizeBytes, (*uploadInfo).SizeLimit)
 	}
 	initRes, err := s.proto.InitUpload(ctx, *uploadInfo, InitUploadRequest{
 		ParentCID: targetCID,
@@ -1383,6 +1452,9 @@ func (s *Service) ensureNestedDirs(ctx context.Context, releaseCID, relPath stri
 }
 
 func (s *Service) handleJobFailure(ctx context.Context, job *Job, cfg *Config, startTime time.Time, cause error) error {
+	if isCancelledInDB(ctx, s.store, job.ID) {
+		return ErrCancelled
+	}
 	// STRICT GUARDRAIL: On ANY failure, NEVER delete torrent and NEVER delete local files.
 	maxRetries := DefaultMaxRetries
 	if cfg != nil {
@@ -1417,6 +1489,18 @@ func (s *Service) handleJobFailure(ctx context.Context, job *Job, cfg *Config, s
 func isCancelledInDB(ctx context.Context, st *Store, jobID int64) bool {
 	j, err := st.GetJob(ctx, jobID)
 	return err == nil && j.Status == StatusSkipped
+}
+
+func isASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func isOSSUploadExpiredErr(err error) bool {

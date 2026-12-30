@@ -454,39 +454,41 @@ func (st *Store) ClaimNextQueuedJob(ctx context.Context) (*Job, error) {
 	if err := st.ensureSchemaIfNeeded(ctx); err != nil {
 		return nil, err
 	}
-	now := st.nowText()
-	row := st.reader.QueryRowContext(ctx, `
-		SELECT `+jobSelectCols+`
-		FROM upload115_jobs
-		WHERE status = ? AND (next_retry_at = '' OR next_retry_at <= ?)
-		ORDER BY id ASC
-		LIMIT 1
-	`, StatusQueued, now)
-	j, err := scanJob(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+	for attempt := 0; attempt < 5; attempt++ {
+		now := st.nowText()
+		row := st.reader.QueryRowContext(ctx, `
+			SELECT `+jobSelectCols+`
+			FROM upload115_jobs
+			WHERE status = ? AND (next_retry_at = '' OR next_retry_at <= ?)
+			ORDER BY id ASC
+			LIMIT 1
+		`, StatusQueued, now)
+		j, err := scanJob(row)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if j.StartedAt == "" {
+			j.StartedAt = now
+		}
+		j.Status = StatusHashing
+		j.UpdatedAt = now
+		res, err := st.writer.ExecContext(ctx, `
+			UPDATE upload115_jobs
+			SET status = ?, started_at = ?, updated_at = ?, error_message = ''
+			WHERE id = ? AND status = ?
+		`, StatusHashing, j.StartedAt, now, j.ID, StatusQueued)
+		if err != nil {
+			return nil, err
+		}
+		affected, _ := res.RowsAffected()
+		if affected > 0 {
+			return &j, nil
+		}
 	}
-	if err != nil {
-		return nil, err
-	}
-	if j.StartedAt == "" {
-		j.StartedAt = now
-	}
-	j.Status = StatusHashing
-	j.UpdatedAt = now
-	res, err := st.writer.ExecContext(ctx, `
-		UPDATE upload115_jobs
-		SET status = ?, started_at = ?, updated_at = ?, error_message = ''
-		WHERE id = ? AND status = ?
-	`, StatusHashing, j.StartedAt, now, j.ID, StatusQueued)
-	if err != nil {
-		return nil, err
-	}
-	affected, _ := res.RowsAffected()
-	if affected == 0 {
-		return nil, nil
-	}
-	return &j, nil
+	return nil, nil
 }
 
 func (st *Store) UpdateJob(ctx context.Context, j *Job) error {
@@ -502,7 +504,7 @@ func (st *Store) UpdateJob(ctx context.Context, j *Job) error {
 		    retry_count = ?, next_retry_at = ?, error_message = ?, duration_ms = ?,
 		    torrent_deleted = ?, local_deleted = ?,
 		    started_at = ?, updated_at = ?, finished_at = ?
-		WHERE id = ?
+		WHERE id = ? AND status != ?
 	`,
 		j.Title, j.LocalPath, j.MediaType, j.TargetCID, j.TargetPath,
 		j.FileCount, j.CompletedFiles, j.TotalBytes, j.UploadedBytes,
@@ -510,7 +512,7 @@ func (st *Store) UpdateJob(ctx context.Context, j *Job) error {
 		j.RetryCount, j.NextRetryAt, j.ErrorMessage, j.DurationMS,
 		boolToInt(j.TorrentDeleted), boolToInt(j.LocalDeleted),
 		j.StartedAt, j.UpdatedAt, j.FinishedAt,
-		j.ID,
+		j.ID, StatusSkipped,
 	)
 	return err
 }
