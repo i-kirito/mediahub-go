@@ -473,14 +473,21 @@ func (s *Service) SearchMedia(ctx context.Context, query, mediaType string, page
 		}
 		if s.emby != nil {
 			if links, err := s.emby.ListLibraryLinks(ctx, tmdbIDs); err == nil {
-				inLib := make(map[int64]bool, len(links))
+				inLibTyped := make(map[string]bool, len(links))
+				inLibUntyped := make(map[int64]bool, len(links))
 				for _, l := range links {
-					if l.Exists {
-						inLib[l.TMDBID] = true
+					if !l.Exists {
+						continue
+					}
+					if mt := normalizeSearchMediaType(l.MediaType); mt != "" {
+						inLibTyped[fmt.Sprintf("%s:%d", mt, l.TMDBID)] = true
+					} else {
+						inLibUntyped[l.TMDBID] = true
 					}
 				}
 				for i := range filtered {
-					if inLib[filtered[i].TMDBID] {
+					mt := normalizeSearchMediaType(filtered[i].MediaType)
+					if (mt != "" && inLibTyped[fmt.Sprintf("%s:%d", mt, filtered[i].TMDBID)]) || inLibUntyped[filtered[i].TMDBID] {
 						filtered[i].InLibrary = true
 						filtered[i].LocalStatus = 1
 					}
@@ -489,7 +496,59 @@ func (s *Service) SearchMedia(ctx context.Context, query, mediaType string, page
 		}
 	}
 
+	now := s.nowFn()
+	for i := range filtered {
+		filtered[i].IsUnreleased = IsReleaseDateUnreleased(filtered[i].ReleaseDate, now)
+		switch {
+		case filtered[i].InLibrary:
+			filtered[i].AvailabilityStatus = "in_library"
+		case filtered[i].IsUnreleased:
+			filtered[i].AvailabilityStatus = "unreleased"
+		default:
+			filtered[i].AvailabilityStatus = "not_in_library"
+		}
+	}
+
 	return filtered, total, nil
+}
+
+func normalizeSearchMediaType(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "movie", "film":
+		return "movie"
+	case "tv", "series", "show":
+		return "tv"
+	default:
+		return ""
+	}
+}
+
+// IsReleaseDateUnreleased reports whether a TMDB release_date / first_air_date
+// represents an unreleased title (empty/missing date, or strictly later than today).
+func IsReleaseDateUnreleased(releaseDate string, now time.Time) bool {
+	trimmed := strings.TrimSpace(releaseDate)
+	if trimmed == "" {
+		return true
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if len(trimmed) >= 10 {
+		datePart := trimmed[:10]
+		if parsed, err := time.Parse("2006-01-02", datePart); err == nil {
+			todayStr := now.Format("2006-01-02")
+			if today, tErr := time.Parse("2006-01-02", todayStr); tErr == nil {
+				return parsed.After(today)
+			}
+		}
+	}
+	if len(trimmed) == 4 {
+		var yr int
+		if _, err := fmt.Sscanf(trimmed, "%4d", &yr); err == nil && yr > 0 {
+			return yr > now.Year()
+		}
+	}
+	return false
 }
 
 func (s *Service) SubmitRequest(ctx context.Context, input SubmitRequestInput, userID, username string) (*MediaRequest, bool, error) {

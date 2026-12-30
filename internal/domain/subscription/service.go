@@ -759,6 +759,10 @@ func (s *Service) validateContentUpsert(ctx context.Context, req ContentUpsertRe
 	if req.TotalEpisodes != nil {
 		totalEp = int(*req.TotalEpisodes)
 	}
+	year := int(req.Year)
+	if year < 0 {
+		year = 0
+	}
 
 	return ContentSubscription{
 		Title:              title,
@@ -766,7 +770,7 @@ func (s *Service) validateContentUpsert(ctx context.Context, req ContentUpsertRe
 		MediaType:          mt,
 		TMDBID:             int64(req.TMDBID),
 		IMDBID:             strings.TrimSpace(req.IMDBID),
-		Year:               int(req.Year),
+		Year:               year,
 		PosterPath:         strings.TrimSpace(req.PosterPath),
 		Overview:           strings.TrimSpace(req.Overview),
 		Season:             season,

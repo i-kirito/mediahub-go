@@ -695,7 +695,7 @@
                 </div>
             </div>
             <!-- 搜索源切换 Tab -->
-            <div class="px-4 pt-3 pb-2 flex gap-2 bg-gray-50/50 dark:bg-black/5">
+            <div class="px-4 pt-3 pb-2 flex flex-wrap gap-2 bg-gray-50/50 dark:bg-black/5">
                 <button onclick="switchSearchMode('local')" id="search-tab-local" class="search-mode-tab flex items-center gap-2 px-4 py-2.5 rounded-xl text-[13px] font-semibold transition-all duration-200">
                     <i class="fa-solid fa-database text-sm"></i> 本地库
                 </button>
@@ -898,9 +898,10 @@
     </script>
 
     <!-- 即时导航反馈：点击瞬间显示加载状态，消除移动端"卡顿感" -->
-<link rel="stylesheet" href="/static/css/layout-extra.css?v={{ asset_version }}-sidebar-narrow">
+<link rel="stylesheet" href="/static/css/layout-extra.css?v={{ asset_version }}-sidebar-narrow-local-tmdb-v1">
     <div id="nav-loading-bar"></div>
 <script src="/static/js/layout-navigation.js?v={{ asset_version }}"></script>
+<script src="/static/js/global-search-local.js?v={{ asset_version }}-20261231-local-tmdb-v2"></script>
     
     <script>
         // ==========================================
@@ -1404,15 +1405,37 @@
         let currentSearchMode = 'local'; // local / hdhive / admin
         let hdhiveSearchCache = {}; // 缓存影巢搜索结果
         const adminSearchAvailable = {{ 'true' if is_admin else 'false' }};
+        const subscriptionCenterAvailable = {{ 'true' if is_admin else 'false' }};
         const hdhiveSearchAvailable = {{ 'true' if (is_admin or 'gaps' in (user_permissions or [])) else 'false' }};
         const hdhiveTransferAvailable = {{ 'true' if (is_admin or 'gaps' in (user_permissions or [])) else 'false' }};
         const hhkanSearchAvailable = {{ 'true' if (is_admin or 'gaps' in (user_permissions or [])) else 'false' }};
+        const localSearchController = (window.GlobalSearchLocal && typeof window.GlobalSearchLocal.createController === 'function')
+            ? window.GlobalSearchLocal.createController({
+                container: searchResults,
+                loadingEl: searchLoading,
+                canSubscribe: subscriptionCenterAvailable,
+                safeSearchUrl,
+                notify: (kind, title, message) => {
+                    if (typeof window.showToast === 'function') {
+                        window.showToast(kind || 'info', title, message);
+                        return;
+                    }
+                    if (typeof hhkanToast === 'function') {
+                        hhkanToast(title, message, kind);
+                    }
+                },
+            })
+            : null;
         
         function switchSearchMode(mode) {
             if (!['local', 'hdhive', 'hhkan', 'admin'].includes(mode)) mode = 'local';
             if (mode === 'hdhive' && !hdhiveSearchAvailable) mode = 'local';
             if (mode === 'hhkan' && !hhkanSearchAvailable) mode = 'local';
             if (mode === 'admin' && !adminSearchAvailable) mode = 'local';
+            clearTimeout(searchTimeout);
+            searchTimeout = null;
+            if (localSearchController) localSearchController.cancel();
+            searchLoading.classList.add('hidden');
             currentSearchMode = mode;
             // 保存用户偏好
             localStorage.setItem('ep_search_mode', mode);
@@ -1430,7 +1453,9 @@
             
             // 更新 placeholder 和提示
             if (mode === 'local') {
-                searchInput.placeholder = '输入影视名称或拼音首字母搜索...';
+                searchInput.placeholder = subscriptionCenterAvailable
+                    ? '输入影视名称或拼音首字母搜索本地库 / TMDB（含未上映）...'
+                    : '输入影视名称或拼音首字母搜索...';
             } else if (mode === 'hdhive') {
                 searchInput.placeholder = '输入完整剧名后按 Enter 搜索影巢...';
             } else if (mode === 'hhkan') {
@@ -1441,7 +1466,9 @@
             // 清空结果和输入
             searchResults.innerHTML = '';
             searchEmpty.innerHTML = mode === 'local'
-                ? '<i class="fa-solid fa-clapperboard text-5xl mb-4 opacity-20"></i><p class="text-[15px] font-medium">输入关键词或拼音首字母搜索</p><p class="text-[12px] text-gray-400 mt-2">支持拼音首字母穿透搜索</p>'
+                ? (subscriptionCenterAvailable
+                    ? '<i class="fa-solid fa-clapperboard text-5xl mb-4 opacity-20"></i><p class="text-[15px] font-medium">输入关键词或拼音首字母搜索</p><p class="text-[12px] text-gray-400 mt-2">支持拼音首字母穿透，未入库/未上映条目可一键加入订阅中心</p>'
+                    : '<i class="fa-solid fa-clapperboard text-5xl mb-4 opacity-20"></i><p class="text-[15px] font-medium">输入关键词或拼音首字母搜索</p><p class="text-[12px] text-gray-400 mt-2">支持拼音首字母穿透并同步检索 TMDB 影视信息</p>')
                 : mode === 'hdhive'
                     ? '<i class="fa-solid fa-cloud text-5xl mb-4 opacity-20"></i><p class="text-[15px] font-medium">输入完整剧名后按回车搜索</p><p class="text-[12px] text-gray-400 mt-2">影巢资源搜索需精确匹配剧名</p>'
                     : mode === 'hhkan'
@@ -1471,6 +1498,10 @@
         }
         
         function closeGlobalSearch() { 
+            clearTimeout(searchTimeout);
+            searchTimeout = null;
+            if (localSearchController) localSearchController.cancel();
+            searchLoading.classList.add('hidden');
             searchModal.classList.add('opacity-0'); 
             searchContainer.classList.add('scale-95'); 
             setTimeout(() => { searchModal.classList.add('hidden'); searchInput.blur(); }, 200); 
@@ -1485,6 +1516,8 @@
             clearTimeout(searchTimeout); 
             const query = e.target.value.trim(); 
             if (!query) { 
+                if (localSearchController) localSearchController.cancel();
+                searchLoading.classList.add('hidden');
                 searchResults.innerHTML = ''; 
                 searchResults.appendChild(searchEmpty); 
                 searchEmpty.style.display = 'block'; 
@@ -1513,36 +1546,66 @@
                 searchLoading.classList.remove('hidden');
                 searchEmpty.style.display = 'none';
                 searchTimeout = setTimeout(async () => {
+                    searchTimeout = null;
+                    if (currentSearchMode !== 'admin' || searchModal.classList.contains('hidden')) {
+                        searchLoading.classList.add('hidden');
+                        return;
+                    }
                     try {
                         const data = await window.apiJson(`/api/global-search?q=${encodeURIComponent(query)}`, { timeout: 7000, retries: 1 });
+                        if (currentSearchMode !== 'admin' || searchModal.classList.contains('hidden') || searchInput.value.trim() !== query) return;
                         renderAdminSearchResults(data.data || []);
                     } catch (err) {
+                        if (currentSearchMode !== 'admin' || searchModal.classList.contains('hidden')) return;
                         searchResults.innerHTML = '<div class="text-center py-10 text-red-500 font-medium">管理搜索失败，请稍后重试</div>';
                     } finally {
-                        searchLoading.classList.add('hidden');
+                        if (currentSearchMode === 'admin') searchLoading.classList.add('hidden');
                     }
                 }, 180);
                 return;
             }
             
-            // 🔥 本地模式：实时拼音穿透搜索
+            // 🔥 本地模式：极速本地拼音穿透 + 同步检索 TMDB（含未上映）并支持一键订阅
             searchLoading.classList.remove('hidden'); 
             searchEmpty.style.display = 'none';
             searchTimeout = setTimeout(async () => { 
+                searchTimeout = null;
+                if (currentSearchMode !== 'local' || searchModal.classList.contains('hidden')) {
+                    searchLoading.classList.add('hidden');
+                    return;
+                }
+                if (localSearchController) {
+                    await localSearchController.search(query);
+                    return;
+                }
                 try { 
                     const res = await fetch(`/api/library/search?query=${encodeURIComponent(query)}`); 
                     const data = await res.json(); 
+                    if (currentSearchMode !== 'local' || searchModal.classList.contains('hidden') || searchInput.value.trim() !== query) return;
                     renderLocalSearchResults(data.data || []); 
                 } catch (err) { 
+                    if (currentSearchMode !== 'local' || searchModal.classList.contains('hidden')) return;
                     searchResults.innerHTML = '<div class="text-center py-10 text-red-500 font-medium">搜索失败</div>'; 
-                } finally { 
-                    searchLoading.classList.add('hidden'); 
+                } finally {
+                    if (currentSearchMode === 'local') searchLoading.classList.add('hidden');
                 } 
-            }, 300); // 🔥 本地搜索缩短延迟，响应更快
+            }, 240);
         });
         
-        // 🔥 影巢搜索：回车触发
+        // 🔥 回车快捷键：本地模式立即搜索；好好看/影巢回车触发
         searchInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && currentSearchMode === 'local') {
+                e.preventDefault();
+                clearTimeout(searchTimeout);
+                searchTimeout = null;
+                const query = searchInput.value.trim();
+                if (!query) return;
+                searchEmpty.style.display = 'none';
+                if (localSearchController) {
+                    localSearchController.search(query);
+                }
+                return;
+            }
             if (e.key === 'Enter' && currentSearchMode === 'hhkan') {
                 e.preventDefault();
                 const query = searchInput.value.trim();

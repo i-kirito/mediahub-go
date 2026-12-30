@@ -57,6 +57,7 @@ type EmbyMediaItem struct {
 	ID          string            `json:"id"`
 	Name        string            `json:"name"`
 	Type        string            `json:"type"`
+	TMDBID      int64             `json:"tmdb_id,omitempty"`
 	LibraryName string            `json:"library_name,omitempty"`
 	Path        string            `json:"path,omitempty"`
 	SizeBytes   int64             `json:"size_bytes,omitempty"`

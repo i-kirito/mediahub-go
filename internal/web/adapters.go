@@ -3147,7 +3147,7 @@ type EmbyCommunityAdapter struct {
 	embyLinkBase       string
 	linkStyle          EmbyLinkStyle
 	libCacheMu         sync.RWMutex
-	libCacheByTMDB     map[int64]community.LibraryLink
+	libCacheByTMDB     map[int64][]community.LibraryLink
 	libCacheAt         time.Time
 	libCacheRefreshing bool
 }
@@ -3265,7 +3265,21 @@ func (a *EmbyCommunityAdapter) LookupByTMDB(ctx context.Context, mediaType strin
 		}
 		a.libCacheMu.Lock()
 		if a.libCacheByTMDB != nil {
-			a.libCacheByTMDB[tmdbID] = *link
+			existing := a.libCacheByTMDB[tmdbID]
+			updated := make([]community.LibraryLink, 0, len(existing)+1)
+			replaced := false
+			for _, entry := range existing {
+				if strings.EqualFold(entry.MediaType, link.MediaType) {
+					updated = append(updated, *link)
+					replaced = true
+				} else {
+					updated = append(updated, entry)
+				}
+			}
+			if !replaced {
+				updated = append(updated, *link)
+			}
+			a.libCacheByTMDB[tmdbID] = updated
 		}
 		a.libCacheMu.Unlock()
 		return link, nil
@@ -3275,12 +3289,13 @@ func (a *EmbyCommunityAdapter) LookupByTMDB(ctx context.Context, mediaType strin
 
 const embyLibraryLinksCacheTTL = 5 * time.Minute
 
-func (a *EmbyCommunityAdapter) fetchLibraryLinksSnapshot(ctx context.Context) (map[int64]community.LibraryLink, error) {
+func (a *EmbyCommunityAdapter) fetchLibraryLinksSnapshot(ctx context.Context) (map[int64][]community.LibraryLink, error) {
 	queryCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	const pageSize = 1000
 	const maxItems = 25000
-	byTMDB := make(map[int64]community.LibraryLink, 2048)
+	byTMDB := make(map[int64][]community.LibraryLink, 2048)
+	seenKey := make(map[string]struct{}, 2048)
 	for start := 0; start < maxItems; start += pageSize {
 		items, err := a.client.QueryItems(queryCtx, emby.ItemQueryOptions{
 			IncludeTypes: []string{"Movie", "Series"},
@@ -3307,12 +3322,15 @@ func (a *EmbyCommunityAdapter) fetchLibraryLinksSnapshot(ctx context.Context) (m
 			if parseErr != nil || tid <= 0 {
 				continue
 			}
-			if _, exists := byTMDB[tid]; exists {
+			mt := strings.ToLower(strings.TrimSpace(it.Type))
+			dedupKey := mt + ":" + tidStr
+			if _, exists := seenKey[dedupKey]; exists {
 				continue
 			}
+			seenKey[dedupKey] = struct{}{}
 			link := community.LibraryLink{
 				TMDBID:    tid,
-				MediaType: strings.ToLower(it.Type),
+				MediaType: mt,
 				ItemID:    it.ID,
 				Title:     it.Name,
 				Exists:    true,
@@ -3320,7 +3338,7 @@ func (a *EmbyCommunityAdapter) fetchLibraryLinksSnapshot(ctx context.Context) (m
 			if a.embyLinkBase != "" && it.ID != "" {
 				link.EmbyURL = a.communityItemURL(it.ID, it.Type)
 			}
-			byTMDB[tid] = link
+			byTMDB[tid] = append(byTMDB[tid], link)
 		}
 		if len(items) < pageSize {
 			break
@@ -3355,32 +3373,30 @@ func (a *EmbyCommunityAdapter) ListLibraryLinks(ctx context.Context, tmdbIDs []i
 	if a == nil || a.client == nil || !a.client.Configured() || len(tmdbIDs) == 0 {
 		return []community.LibraryLink{}, nil
 	}
+	out := make([]community.LibraryLink, 0, len(tmdbIDs))
+	seen := make(map[int64]bool, len(tmdbIDs))
+
 	a.libCacheMu.RLock()
 	cached := a.libCacheByTMDB
 	cachedAt := a.libCacheAt
+	needRefresh := cached == nil || time.Since(cachedAt) >= embyLibraryLinksCacheTTL
+	if cached != nil {
+		for _, tid := range tmdbIDs {
+			if tid <= 0 || seen[tid] {
+				continue
+			}
+			seen[tid] = true
+			if links, ok := cached[tid]; ok && len(links) > 0 {
+				out = append(out, links...)
+			}
+		}
+	}
 	a.libCacheMu.RUnlock()
 
-	if cached == nil {
+	if needRefresh {
 		// Never block admin request list / library-links on a cold FBZ recursive scan;
 		// warm asynchronously with a generous timeout and return immediately.
 		a.triggerLibraryLinksRefresh()
-		return []community.LibraryLink{}, nil
-	}
-	if time.Since(cachedAt) >= embyLibraryLinksCacheTTL {
-		a.triggerLibraryLinksRefresh()
-	}
-	snapshot := cached
-
-	out := make([]community.LibraryLink, 0, len(tmdbIDs))
-	seen := make(map[int64]bool, len(tmdbIDs))
-	for _, tid := range tmdbIDs {
-		if tid <= 0 || seen[tid] {
-			continue
-		}
-		seen[tid] = true
-		if link, ok := snapshot[tid]; ok {
-			out = append(out, link)
-		}
 	}
 	return out, nil
 }
@@ -4048,6 +4064,13 @@ func (a *EmbySysOpsAdapter) toSysOpsMediaItems(items []emby.MediaItem) []sysops.
 			Year:     it.ProductionYear,
 			SeriesID: it.SeriesID,
 		}
+		if !strings.EqualFold(it.Type, "Episode") {
+			if tidStr := extractEmbyTMDBID(it.ProviderIDs); tidStr != "" {
+				if tid, err := strconv.ParseInt(tidStr, 10, 64); err == nil && tid > 0 {
+					mi.TMDBID = tid
+				}
+			}
+		}
 		if tag, ok := it.ImageTags["Primary"]; ok {
 			mi.ImageTag = tag
 		}
@@ -4106,7 +4129,7 @@ func (a *EmbySysOpsAdapter) SearchMediaItems(ctx context.Context, query string, 
 	if limit <= 0 || limit > 500 {
 		limit = 200
 	}
-	fields := "Path,MediaSources,MediaStreams,Overview,ProductionYear,ImageTags,SeriesId"
+	fields := "Path,MediaSources,MediaStreams,Overview,ProductionYear,ImageTags,SeriesId,ProviderIds"
 	// Parents (series/movies) are queried first: FBZ/Emby pour episode matches
 	// into the same window and drown out the show itself.
 	parents, err := a.client.QueryItems(ctx, emby.ItemQueryOptions{

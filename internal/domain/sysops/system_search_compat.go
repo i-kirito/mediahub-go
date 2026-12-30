@@ -189,6 +189,7 @@ type LibrarySearchItem struct {
 	Title       string               `json:"title"`
 	Type        string               `json:"type"`
 	MediaType   string               `json:"media_type"`
+	TMDBID      int64                `json:"tmdb_id,omitempty"`
 	Overview    string               `json:"overview,omitempty"`
 	Year        string               `json:"year,omitempty"`
 	Poster      string               `json:"poster,omitempty"`
@@ -216,7 +217,7 @@ func (s *Service) searchLibraryItems(ctx context.Context, query string, limit in
 		var rowsErr error
 		like := "%" + q + "%"
 		rows, err := s.store.mhReader.QueryContext(ctx,
-			`SELECT item_id, title, media_type, library_name, resolution, video_codec, file_path, size_bytes
+			`SELECT item_id, title, media_type, tmdb_id, library_name, resolution, video_codec, file_path, size_bytes
 			 FROM refiner_items
 			 WHERE (? = '' OR LOWER(title) LIKE LOWER(?) OR LOWER(file_path) LIKE LOWER(?) OR LOWER(library_name) LIKE LOWER(?))
 			 ORDER BY updated_at DESC LIMIT ?`,
@@ -226,10 +227,14 @@ func (s *Service) searchLibraryItems(ctx context.Context, query string, limit in
 			defer rows.Close()
 			for rows.Next() {
 				var item LibrarySearchItem
-				if err := rows.Scan(&item.ItemID, &item.Title, &item.MediaType, &item.LibraryName, &item.Resolution, &item.VideoCodec, &item.Path, &item.SizeBytes); err == nil {
+				var rawTMDBID string
+				if err := rows.Scan(&item.ItemID, &item.Title, &item.MediaType, &rawTMDBID, &item.LibraryName, &item.Resolution, &item.VideoCodec, &item.Path, &item.SizeBytes); err == nil {
 					item.ID = item.ItemID
 					item.Name = item.Title
 					item.Type = item.MediaType
+					if parsedID, pErr := strconv.ParseInt(strings.TrimSpace(rawTMDBID), 10, 64); pErr == nil && parsedID > 0 {
+						item.TMDBID = parsedID
+					}
 					if item.ItemID != "" {
 						item.Poster = "/api/proxy/image/" + url.PathEscape(item.ItemID) + "/primary"
 					}
@@ -261,6 +266,7 @@ func (s *Service) searchLibraryItems(ctx context.Context, query string, limit in
 					Title:       it.Name,
 					Type:        it.Type,
 					MediaType:   it.Type,
+					TMDBID:      it.TMDBID,
 					Overview:    it.Overview,
 					LibraryName: it.LibraryName,
 					Path:        it.Path,
