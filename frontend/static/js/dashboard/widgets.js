@@ -574,6 +574,14 @@ function getDownloadTransfer115Key(item, seen) {
     return _dlDedupeKey(`t115title:${String(it.title || '').trim()}::${String(it.created_at || '').trim()}`, seen);
 }
 
+function getDownloadUpload115Key(item, seen) {
+    const it = item && typeof item === 'object' ? item : {};
+    if (it.id !== undefined && it.id !== null && String(it.id).trim() !== '') {
+        return _dlDedupeKey(`u115:${String(it.id).trim()}`, seen);
+    }
+    return _dlDedupeKey(`u115title:${String(it.title || '').trim()}::${String(it.created_at || '').trim()}`, seen);
+}
+
 function reconcileKeyedChildren(container, items, getKey, createNode, updateNode) {
     if (!container) return;
     const existingByKey = new Map();
@@ -691,11 +699,36 @@ function computeDownloadsDetailFingerprint(d) {
     const pushes = Array.isArray(d.pt_pushes) ? d.pt_pushes : [];
     const t115 = d.transfers_115 || {};
     const t115Items = Array.isArray(t115.items) ? t115.items : [];
+    const u115 = d.upload_115 && typeof d.upload_115 === 'object' ? d.upload_115 : null;
+    const u115Active = u115 && Array.isArray(u115.active_jobs) ? u115.active_jobs : [];
+    const u115Recent = u115 && Array.isArray(u115.recent_jobs) ? u115.recent_jobs : [];
 
     const clientSeen = new Map();
     const taskSeen = new Map();
     const pushSeen = new Map();
     const t115Seen = new Map();
+    const u115ActiveSeen = new Map();
+    const u115RecentSeen = new Map();
+
+    const mapUploadJobFp = (it, seenMap) => [
+        getDownloadUpload115Key(it, seenMap),
+        String(it.title || ''),
+        String(it.media_type || ''),
+        String(it.status || '').toLowerCase(),
+        String(it.upload_mode || '').toLowerCase(),
+        Math.max(0, Math.min(100, Math.round((Number(it.progress_percent) || 0) * 10) / 10)),
+        Number(it.uploaded_bytes) || 0,
+        Number(it.total_bytes) || 0,
+        Number(it.speed_bps) || 0,
+        Number(it.eta_seconds) || 0,
+        Number(it.completed_files) || 0,
+        Number(it.file_count) || 0,
+        String(it.current_file || ''),
+        String(it.target_path || ''),
+        String(it.error_message || ''),
+        Number(it.duration_ms) || 0,
+        String(it.finished_at || ''),
+    ];
 
     return JSON.stringify({
         dl: Number(d.dl_speed) || 0,
@@ -751,6 +784,16 @@ function computeDownloadsDetailFingerprint(d) {
                 String(it.created_at || ''),
             ]),
         },
+        u115: u115 ? {
+            enabled: Boolean(u115.enabled),
+            activeCount: Number(u115.active_count) || 0,
+            queuedCount: Number(u115.queued_count) || 0,
+            speedBps: Number(u115.speed_bps) || 0,
+            total: Number(u115.total) || 0,
+            recent24h: Number(u115.recent_24h) || 0,
+            active: u115Active.map(it => mapUploadJobFp(it, u115ActiveSeen)),
+            recent: u115Recent.map(it => mapUploadJobFp(it, u115RecentSeen)),
+        } : null,
     });
 }
 
@@ -1216,6 +1259,7 @@ window.DashboardDownloadsOverview = {
     getClientKey: getDownloadClientKey,
     getPushKey: getDownloadPushKey,
     getTransfer115Key: getDownloadTransfer115Key,
+    getUpload115Key: getDownloadUpload115Key,
     reconcileKeyedChildren,
     resetState: () => {
         if (_dlOverviewState.controller) {

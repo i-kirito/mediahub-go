@@ -1,0 +1,789 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const ROOT = path.join(__dirname, '..');
+
+function read(rel) {
+  return fs.readFileSync(path.join(ROOT, rel), 'utf8');
+}
+
+function createRichMiniDOM() {
+  const stats = {
+    createdElements: 0,
+    innerHTMLWrites: 0,
+    textWrites: 0,
+    classWrites: 0,
+    styleWidthWrites: 0,
+    loadingInserted: 0,
+  };
+
+  class MiniClassList {
+    constructor(el) { this._el = el; }
+    _set() { return new Set(String(this._el._className || '').split(/\s+/).filter(Boolean)); }
+    _sync(set) {
+      const next = Array.from(set).join(' ');
+      if (this._el._className !== next) {
+        this._el._className = next;
+        stats.classWrites += 1;
+      }
+    }
+    add(...tokens) { const s = this._set(); tokens.forEach(t => { if (t) s.add(t); }); this._sync(s); }
+    remove(...tokens) { const s = this._set(); tokens.forEach(t => s.delete(t)); this._sync(s); }
+    contains(t) { return this._set().has(t); }
+    toggle(t, force) {
+      const s = this._set();
+      const on = force === undefined ? !s.has(t) : Boolean(force);
+      if (on) s.add(t); else s.delete(t);
+      this._sync(s);
+      return on;
+    }
+  }
+
+  class MiniTextNode {
+    constructor(text) { this.nodeType = 3; this.textContent = String(text); this.parentNode = null; }
+    remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+  }
+
+  class MiniElement {
+    constructor(tagName, id = '') {
+      this.nodeType = 1;
+      this.tagName = String(tagName || 'div').toUpperCase();
+      this.id = id;
+      this._className = '';
+      this._textContent = '';
+      this._innerHTML = '';
+      this.value = '';
+      this.checked = false;
+      this.disabled = false;
+      this.childNodes = [];
+      this.parentNode = null;
+      this.attributes = new Map();
+      this.dataset = {};
+      this.listeners = new Map();
+      this.scrollTop = 0;
+      this.scrollLeft = 0;
+      this.classList = new MiniClassList(this);
+      this.style = new Proxy({}, {
+        set(target, prop, val) {
+          if (prop === 'width' && target[prop] !== val) stats.styleWidthWrites += 1;
+          target[prop] = val;
+          return true;
+        },
+        get(target, prop) {
+          if (prop === 'setProperty') return (k, v) => { target[k] = v; };
+          return target[prop] ?? '';
+        },
+      });
+      if (id) this.attributes.set('id', id);
+    }
+    get children() { return this.childNodes.filter(n => n.nodeType === 1); }
+    get className() { return this._className; }
+    set className(val) {
+      const next = String(val == null ? '' : val);
+      if (this._className !== next) {
+        this._className = next;
+        stats.classWrites += 1;
+      }
+    }
+    get textContent() {
+      if (this.childNodes.length === 0) return this._textContent;
+      return this.childNodes.map(n => n.textContent || '').join('');
+    }
+    set textContent(val) {
+      const next = String(val == null ? '' : val);
+      this.childNodes.forEach(c => { c.parentNode = null; });
+      this.childNodes = [];
+      if (this._textContent !== next) {
+        this._textContent = next;
+        stats.textWrites += 1;
+      }
+    }
+    get innerHTML() { return this._innerHTML; }
+    set innerHTML(val) {
+      const str = String(val == null ? '' : val);
+      stats.innerHTMLWrites += 1;
+      if (str.includes('detail-loading') || str.includes('fa-spinner')) stats.loadingInserted += 1;
+      this._innerHTML = str;
+      this._textContent = '';
+      this.childNodes.forEach(c => { c.parentNode = null; });
+      this.childNodes = [];
+      this.scrollTop = 0;
+    }
+    appendChild(node) {
+      if (!node) return node;
+      if (node.parentNode) node.parentNode.removeChild(node);
+      node.parentNode = this;
+      this.childNodes.push(node);
+      this._textContent = '';
+      return node;
+    }
+    insertBefore(node, ref) {
+      if (!node) return node;
+      if (node.parentNode) node.parentNode.removeChild(node);
+      node.parentNode = this;
+      if (!ref) this.childNodes.push(node);
+      else {
+        const idx = this.childNodes.indexOf(ref);
+        if (idx === -1) this.childNodes.push(node);
+        else this.childNodes.splice(idx, 0, node);
+      }
+      this._textContent = '';
+      return node;
+    }
+    removeChild(node) {
+      const idx = this.childNodes.indexOf(node);
+      if (idx !== -1) {
+        this.childNodes.splice(idx, 1);
+        node.parentNode = null;
+      }
+      return node;
+    }
+    replaceChildren(...nodes) {
+      for (const ch of [...this.childNodes]) this.removeChild(ch);
+      this._innerHTML = '';
+      this._textContent = '';
+      nodes.forEach(n => this.appendChild(n));
+    }
+    remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+    setAttribute(name, val) {
+      const s = String(val);
+      this.attributes.set(name, s);
+      if (name.startsWith('data-')) {
+        const camel = name.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+        this.dataset[camel] = s;
+      }
+    }
+    getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; }
+    hasAttribute(name) { return this.attributes.has(name); }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    dispatch(type, extra = {}) {
+      const ev = Object.assign({
+        target: this,
+        currentTarget: this,
+        preventDefault() {},
+        stopPropagation() {},
+      }, extra);
+      for (const fn of this.listeners.get(type) || []) fn(ev);
+    }
+    getBoundingClientRect() { return { left: 100, top: 100, width: 400, height: 220, right: 500, bottom: 320 }; }
+    focus() {}
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+    querySelectorAll(sel) {
+      const out = [];
+      const matches = el => {
+        if (sel === 'i') return el.tagName === 'I';
+        if (sel.startsWith('.')) return el.classList.contains(sel.slice(1));
+        const attrMatch = sel.match(/^\[([a-z0-9_-]+)(?:="([^"]*)")?\]$/i);
+        if (attrMatch) {
+          const name = attrMatch[1];
+          let val = el.getAttribute(name);
+          if (val === null && name.startsWith('data-')) {
+            const camel = name.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+            if (el.dataset[camel] !== undefined) val = String(el.dataset[camel]);
+          }
+          return attrMatch[2] === undefined ? val !== null : val === attrMatch[2];
+        }
+        return false;
+      };
+      const walk = node => {
+        for (const ch of node.children) {
+          if (matches(ch)) out.push(ch);
+          walk(ch);
+        }
+      };
+      walk(this);
+      return out;
+    }
+  }
+
+  const byId = new Map();
+  const makeEl = (tag, id = '', cls = '') => {
+    const el = new MiniElement(tag, id);
+    if (cls) el._className = cls;
+    if (id) byId.set(id, el);
+    return el;
+  };
+
+  return { MiniElement, MiniTextNode, byId, makeEl, stats, resetStats() { Object.keys(stats).forEach(k => { stats[k] = 0; }); } };
+}
+
+test('Dashboard downloads detail modal: defaults to upload history tab, updates in-place without flicker, preserves tab & scrollTop, retries failed job with CSRF', async () => {
+  const dom = createRichMiniDOM();
+  const dlCard = dom.makeEl('div', 'widget-downloads-card', 'apple-card widget-item dashboard-detail-card');
+  dlCard.dataset.dashboardDetail = 'downloads';
+  dom.makeEl('span', 'dl-client-pill', 'dash-bento-pill is-neutral');
+  dom.makeEl('span', 'dl-speed-down');
+  dom.makeEl('span', 'dl-speed-up');
+  dom.makeEl('span', 'dl-chip-wrap-downloading');
+  dom.makeEl('b', 'dl-chip-downloading');
+  dom.makeEl('span', 'dl-chip-wrap-seeding');
+  dom.makeEl('b', 'dl-chip-seeding');
+  dom.makeEl('span', 'dl-chip-wrap-paused');
+  dom.makeEl('b', 'dl-chip-paused');
+  dom.makeEl('span', 'dl-chip-wrap-pushes');
+  dom.makeEl('b', 'dl-chip-pushes');
+  dom.makeEl('i', 'dl-refresh-icon');
+  dom.makeEl('div', 'dl-overview-list');
+  dom.makeEl('div', 'dashboard-detail-modal', 'dashboard-detail-modal');
+  dom.makeEl('section', 'dashboard-detail-panel', 'dashboard-detail-panel');
+  dom.makeEl('span', 'dashboard-detail-icon');
+  dom.makeEl('h2', 'dashboard-detail-title');
+  dom.makeEl('p', 'dashboard-detail-subtitle');
+  dom.makeEl('span', 'dashboard-detail-kicker');
+  dom.makeEl('span', 'dashboard-detail-updated');
+  const refreshBtn = dom.makeEl('button', 'dashboard-detail-refresh');
+  refreshBtn.appendChild(new dom.MiniElement('i'));
+  dom.makeEl('div', 'dashboard-detail-periods');
+  const detailBody = dom.makeEl('div', 'dashboard-detail-body');
+  const detailFooter = dom.makeEl('footer', 'dashboard-detail-footer');
+
+  const doc = {
+    readyState: 'complete',
+    hidden: false,
+    cookie: 'ep_csrf=csrf-dash-u115',
+    activeElement: null,
+    body: new dom.MiniElement('body'),
+    getElementById: id => dom.byId.get(id) || null,
+    querySelectorAll: sel => (sel === '[data-dashboard-detail]' ? [dlCard] : []),
+    createElement: tag => { dom.stats.createdElements += 1; return new dom.MiniElement(tag); },
+    createTextNode: text => new dom.MiniTextNode(text),
+    addEventListener() {},
+  };
+
+  let progressPct = 45.2;
+  let speedBps = 12 * 1024 * 1024;
+  const fetchCalls = [];
+  const makeDownloadsPayload = () => ({
+    dl_speed: 5 * 1024 * 1024,
+    up_speed: 1 * 1024 * 1024,
+    downloading: 1,
+    seeding: 1,
+    paused: 0,
+    completed: 1,
+    total: 2,
+    configured_clients: 1,
+    online_clients: 1,
+    clients: [{ id: 1, name: 'MainQB', type: 'qbittorrent', enabled: true, online: true, dl_speed: 5 * 1024 * 1024, up_speed: 1 * 1024 * 1024, task_count: 2 }],
+    tasks: [{ id: 't1', hash: 'abc', client_id: 1, client_name: 'MainQB', name: 'Dune.Part.Two.2024.2160p', progress: 50, size: 10e9, dl_speed: 5e6, up_speed: 0, state: 'downloading', category: 'movie' }],
+    pt_pushes: [{ id: 201, title: 'Andor.S02E01.2160p', site_name: 'MTeam', status: 'pushed', dry_run: false, size_bytes: 3e9, created_at: '2026-12-30T11:00:00Z' }],
+    transfers_115: { total: 0, recent_24h: 0, items: [] },
+    upload_115: {
+      enabled: true,
+      active_count: 1,
+      queued_count: 1,
+      speed_bps: speedBps,
+      total: 4,
+      recent_24h: 4,
+      active_jobs: [
+        { id: 11, title: 'Severance.S02E01.2160p.WEB-DL', media_type: 'tv', status: 'uploading', upload_mode: 'multipart', progress_percent: progressPct, uploaded_bytes: 2e9, total_bytes: 4.5e9, speed_bps: speedBps, eta_seconds: 180, file_count: 2, completed_files: 1, current_file: 'S02E01.mkv', target_path: '/115转存/剧集/Severance', duration_ms: 0, created_at: '2026-12-30T11:10:00Z' },
+      ],
+      recent_jobs: [
+        { id: 11, title: 'Severance.S02E01.2160p.WEB-DL', media_type: 'tv', status: 'uploading', upload_mode: 'multipart', progress_percent: progressPct, uploaded_bytes: 2e9, total_bytes: 4.5e9, speed_bps: speedBps, eta_seconds: 180, file_count: 2, completed_files: 1, current_file: 'S02E01.mkv', target_path: '/115转存/剧集/Severance', duration_ms: 0, created_at: '2026-12-30T11:10:00Z' },
+        { id: 10, title: 'Oppenheimer.2023.2160p.REMUX', media_type: 'movie', status: 'completed', upload_mode: 'rapid', progress_percent: 100, uploaded_bytes: 40e9, total_bytes: 40e9, speed_bps: 0, file_count: 1, completed_files: 1, target_path: '/115转存/电影', duration_ms: 1400, created_at: '2026-12-30T10:30:00Z', finished_at: '2026-12-30T10:30:02Z' },
+        { id: 9, title: 'Bad.Upload.2025.1080p', media_type: 'movie', status: 'failed', upload_mode: 'multipart', progress_percent: 12, uploaded_bytes: 500e6, total_bytes: 4e9, speed_bps: 0, file_count: 1, completed_files: 0, error_message: 'OSS timeout UID=secret123; CID=bad456', duration_ms: 42000, created_at: '2026-12-30T10:00:00Z' },
+        { id: 8, title: 'Pending.Show.S01E02.1080p', media_type: 'tv', status: 'queued', upload_mode: '', progress_percent: 0, total_bytes: 2e9, file_count: 1, completed_files: 0, created_at: '2026-12-30T11:12:00Z' },
+      ],
+    },
+    updated_at: '2026-12-30T11:15:00Z',
+  });
+
+  const intervals = [];
+  const ctx = {
+    console, URL, URLSearchParams, AbortController, Intl, Date, Math, Number, String, Array, Map, Set, JSON, Promise, Error,
+    setTimeout(fn) { return setTimeout(fn, 999999).unref(); },
+    clearTimeout,
+    setInterval(fn, ms) { const id = intervals.length + 1; intervals.push({ id, fn, ms, cleared: false }); return id; },
+    clearInterval(id) { const it = intervals.find(x => x.id === id); if (it) it.cleared = true; },
+    requestAnimationFrame: fn => fn(),
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    location: { origin: 'https://hub.example.com', hostname: 'hub.example.com', pathname: '/', search: '' },
+    innerWidth: 1440, innerHeight: 900,
+    document: doc,
+    showToast() {},
+    async fetch(url, opts = {}) {
+      fetchCalls.push({ url, method: opts.method || 'GET', headers: opts.headers || {} });
+      if (url.includes('/api/dashboard/downloads')) {
+        return { ok: true, status: 200, json: async () => ({ status: 'success', data: makeDownloadsPayload() }) };
+      }
+      if (url.includes('/api/upload115/history')) {
+        const p = makeDownloadsPayload().upload_115;
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            status: 'success',
+            data: { items: p.recent_jobs, total: p.total, limit: 20, offset: 0, active_summary: { active_count: 1, queued_count: 1, active_jobs: p.active_jobs } },
+          }),
+        };
+      }
+      if (url.includes('/api/upload115/jobs/9/retry') && opts.method === 'POST') {
+        return { ok: true, status: 200, json: async () => ({ status: 'success', data: { id: 9, status: 'queued' } }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ status: 'success', data: {} }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(read('static/js/emby-links.js'), ctx);
+  vm.runInContext(read('static/js/dashboard/utils.js'), ctx);
+  vm.runInContext(read('static/js/dashboard/widgets.js'), ctx);
+  vm.runInContext(read('static/js/dashboard/details.js'), ctx);
+
+  // 1. Open modal -> defaults to 近期上传历史 tab, bottom links preserved
+  ctx.openDashboardDetail('downloads', dlCard);
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  assert.equal(ctx.DashboardDetailDownloads.getHistoryTab(), 'upload115');
+  assert.match(detailFooter.innerHTML, /订阅与 PT/);
+  assert.match(detailFooter.innerHTML, /下载器配置/);
+
+  const root = detailBody.querySelector('[data-dl-detail-root="1"]');
+  assert.ok(root);
+  const uploadTabBtn = root.querySelector('[data-dl-history-tab="upload115"]');
+  const ptTabBtn = root.querySelector('[data-dl-history-tab="pt"]');
+  const uploadPanel = root.querySelector('[data-dl-history-panel="upload115"]');
+  const ptPanel = root.querySelector('[data-dl-history-panel="pt"]');
+  assert.equal(uploadTabBtn.getAttribute('aria-selected'), 'true');
+  assert.equal(ptTabBtn.getAttribute('aria-selected'), 'false');
+  assert.equal(uploadPanel.classList.contains('hidden'), false);
+  assert.equal(ptPanel.classList.contains('hidden'), true);
+
+  const uploadRows = root.querySelectorAll('.detail-dl-upload-row');
+  assert.equal(uploadRows.length, 4);
+  const activeRowRef = uploadRows[0];
+  assert.match(activeRowRef.textContent, /剧集/);
+  assert.match(activeRowRef.textContent, /上传中 45\.2% · 12\.0 MB\/s/);
+  assert.match(uploadRows[1].textContent, /电影/);
+  assert.match(uploadRows[1].textContent, /秒传完成/);
+  assert.match(uploadRows[1].textContent, /耗时 1\.4s/);
+  assert.match(uploadRows[2].textContent, /失败/);
+  assert.doesNotMatch(uploadRows[2].textContent, /secret123|bad456/, 'error message must redact cookie values');
+  assert.match(uploadRows[3].textContent, /排队中/);
+
+  // 2. Progress poll updates row 1 IN PLACE with 0 loading flashes, 0 innerHTML writes, and exact scrollTop preservation
+  detailBody.scrollTop = 260;
+  dom.resetStats();
+  progressPct = 78.6;
+  speedBps = 22 * 1024 * 1024;
+  const dlPoll = intervals.find(i => !i.cleared && i.ms === 10000);
+  dlPoll.fn();
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  assert.equal(dom.stats.loadingInserted, 0);
+  assert.equal(dom.stats.innerHTMLWrites, 0);
+  assert.equal(root.querySelectorAll('.detail-dl-upload-row')[0], activeRowRef, 'upload row DOM node must be reused in place');
+  assert.match(activeRowRef.textContent, /上传中 78\.6% · 22\.0 MB\/s/);
+  assert.equal(detailBody.scrollTop, 260, 'scrollTop must stay exact on progress refresh');
+
+  // 3. Retry button on failed job POSTs /api/upload115/jobs/9/retry with X-CSRF-Token
+  const retryBtn = uploadRows[2].querySelector('.detail-dl-retry-btn');
+  assert.ok(retryBtn, 'failed row must render retry button');
+  retryBtn.dispatch('click');
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  const retryCall = fetchCalls.find(c => c.url.includes('/api/upload115/jobs/9/retry'));
+  assert.ok(retryCall, 'retry click must POST retry endpoint');
+  assert.equal(retryCall.method, 'POST');
+  assert.equal(retryCall.headers['X-CSRF-Token'], 'csrf-dash-u115');
+
+  // 4. Switch to 近期 PT 推种 tab and verify tab state persists across next poll
+  ptTabBtn.dispatch('click');
+  assert.equal(ctx.DashboardDetailDownloads.getHistoryTab(), 'pt');
+  assert.equal(uploadPanel.classList.contains('hidden'), true);
+  assert.equal(ptPanel.classList.contains('hidden'), false);
+  assert.equal(detailBody.scrollTop, 260, 'switching tab must preserve scrollTop');
+
+  progressPct = 91.0;
+  dlPoll.fn();
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.equal(ctx.DashboardDetailDownloads.getHistoryTab(), 'pt', 'background poll must not reset user-selected PT tab');
+  assert.equal(ptPanel.classList.contains('hidden'), false);
+});
+
+test('Subscriptions Push History: live upload bar, inline upload_job progress & retry, queue view switch, diff scroll preservation & tab pause', async () => {
+  const dom = createRichMiniDOM();
+  const ptTbody = dom.makeEl('tbody', 'sc-pt-history-tbody');
+  const ptWrap = dom.makeEl('div', 'sc-pt-history-table-wrap');
+  const qTbody = dom.makeEl('tbody', 'sc-u115-queue-tbody');
+  const qWrap = dom.makeEl('div', 'sc-u115-queue-table-wrap', 'sc-table-wrap hidden');
+  dom.makeEl('select', 'sc-pt-hist-status');
+  dom.makeEl('select', 'sc-u115-hist-status', 'sc-select hidden');
+  const liveBar = dom.makeEl('div', 'sc-u115-live-bar', 'sc-u115-live-bar hidden');
+  const activeBadge = dom.makeEl('span', 'sc-u115-active-badge', 'sc-u115-tab-badge hidden');
+  dom.makeEl('span', 'sc-u115-live-dot', 'sc-u115-live-dot is-idle');
+  const liveTitle = dom.makeEl('strong', 'sc-u115-live-title');
+  const livePill = dom.makeEl('span', 'sc-u115-live-state-pill');
+  const liveSub = dom.makeEl('div', 'sc-u115-live-sub');
+  const liveFill = dom.makeEl('div', 'sc-u115-live-fill');
+  const livePct = dom.makeEl('span', 'sc-u115-live-pct');
+  const liveSpeed = dom.makeEl('span', 'sc-u115-live-speed');
+  const liveFiles = dom.makeEl('span', 'sc-u115-live-files');
+  const liveQueued = dom.makeEl('span', 'sc-u115-live-queued');
+  const liveAction = dom.makeEl('button', 'sc-u115-live-action');
+
+  const viewDispatchBtn = dom.makeEl('button', '', 'sc-u115-view-tab is-active');
+  viewDispatchBtn.setAttribute('data-sc-pt-hist-view', 'dispatch');
+  const viewQueueBtn = dom.makeEl('button', '', 'sc-u115-view-tab');
+  viewQueueBtn.setAttribute('data-sc-pt-hist-view', 'upload115');
+
+  const timers = [];
+  let activePct = 52.5;
+  const calls = [];
+  const doc = {
+    readyState: 'complete',
+    hidden: false,
+    cookie: 'ep_csrf=csrf-subs-u115',
+    getElementById: id => dom.byId.get(id) || null,
+    querySelectorAll: sel => (sel === '[data-sc-pt-hist-view]' ? [viewDispatchBtn, viewQueueBtn] : []),
+    createElement: tag => new dom.MiniElement(tag),
+    addEventListener() {},
+  };
+
+  const ctx = {
+    URLSearchParams, AbortController, console,
+    setTimeout(fn, ms) {
+      const entry = { id: timers.length + 1, fn, ms, cleared: false };
+      timers.push(entry);
+      return entry.id;
+    },
+    clearTimeout(id) {
+      const t = timers.find(x => x.id === id);
+      if (t) t.cleared = true;
+    },
+    showToast() {},
+    document: doc,
+    async fetch(url, opts = {}) {
+      calls.push({ url, method: opts.method || 'GET', headers: opts.headers || {} });
+      if (url.includes('/api/subscription-center/pt/history')) {
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            status: 'success',
+            data: {
+              items: [
+                {
+                  id: 301, site_name: 'MTeam', torrent_title: 'Severance.S02E01.2160p', season: 2, episode: 1,
+                  size_bytes: 4 * 1024 * 1024 * 1024, rule_score: 95, target_save_path: '/media/待上传/',
+                  status: 'pushed', dry_run: false, message: '推送成功', created_at: '2026-12-30T11:00:00Z',
+                  upload_job: {
+                    id: 77, status: 'uploading', upload_mode: 'multipart', progress_percent: activePct,
+                    uploaded_bytes: 2100000000, total_bytes: 4000000000, speed_bps: 18 * 1024 * 1024,
+                    eta_seconds: 105, file_count: 2, completed_files: 1, current_file: 'S02E01.mkv',
+                    target_path: '/115转存/剧集/Severance',
+                  },
+                },
+                {
+                  id: 302, site_name: 'HDHome', torrent_title: 'Failed.Movie.2025.2160p', season: 0, episode: 0,
+                  size_bytes: 8 * 1024 * 1024 * 1024, target_save_path: '/media/待上传/',
+                  status: 'pushed', dry_run: false, message: '推送成功', created_at: '2026-12-30T10:00:00Z',
+                  upload_job: {
+                    id: 78, status: 'failed', upload_mode: 'multipart', progress_percent: 15,
+                    error_message: 'Upload failed Cookie=UID=leak999; SEID=tok888',
+                    target_path: '/115转存/电影',
+                  },
+                },
+              ],
+            },
+          }),
+        };
+      }
+      if (url.includes('/api/upload115/history')) {
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            status: 'success',
+            data: {
+              total: 2,
+              items: [
+                {
+                  id: 77, source_type: 'qb', media_type: 'tv', title: 'Severance S02E01',
+                  current_file: 'S02E01.mkv', status: 'uploading', upload_mode: 'multipart',
+                  progress_percent: activePct, uploaded_bytes: 2100000000, total_bytes: 4000000000,
+                  speed_bps: 18 * 1024 * 1024, eta_seconds: 105, file_count: 2, completed_files: 1,
+                  target_path: '/115转存/剧集/Severance', created_at: '2026-12-30T11:01:00Z',
+                },
+                {
+                  id: 79, source_type: 'standalone', media_type: 'movie', title: 'Manual.RSS.Drop.2026.2160p.mkv',
+                  status: 'queued', upload_mode: '', progress_percent: 0, total_bytes: 6e9,
+                  file_count: 1, completed_files: 0, target_path: '/115转存/电影', created_at: '2026-12-30T11:05:00Z',
+                },
+              ],
+              active_summary: {
+                active_count: 1, queued_count: 1, progress_percent: activePct,
+                speed_bps: 18 * 1024 * 1024, file_count: 2, completed_files: 1,
+                active_jobs: [
+                  {
+                    id: 77, title: 'Severance S02E01', status: 'uploading', progress_percent: activePct,
+                    speed_bps: 18 * 1024 * 1024, eta_seconds: 105, file_count: 2, completed_files: 1,
+                    current_file: 'S02E01.mkv', target_path: '/115转存/剧集/Severance',
+                  },
+                ],
+              },
+            },
+          }),
+        };
+      }
+      if (url.includes('/api/upload115/jobs/78/retry') && opts.method === 'POST') {
+        return { ok: true, status: 200, json: async () => ({ status: 'success', data: { id: 78, status: 'queued' } }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ status: 'success', data: {} }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(read('static/js/subscriptions.js'), ctx);
+
+  const sc = ctx.SubscriptionCenter;
+  await sc.refreshPTHistoryAndUpload115({ silent: false });
+
+  // 1. Live bar visible with real-time metrics
+  assert.equal(liveBar.classList.contains('hidden'), false, 'live bar must show when active/queued > 0');
+  assert.equal(activeBadge.textContent, '2');
+  assert.equal(liveTitle.textContent, 'Severance S02E01');
+  assert.equal(livePct.textContent, '52.5%');
+  assert.equal(liveFill.style.width, '52.5%');
+  assert.equal(liveSpeed.textContent, '18.0 MB/s');
+  assert.equal(liveFiles.textContent, '1/2 文件');
+  assert.equal(liveQueued.textContent, '排队 1');
+
+  // 2. Inline upload_job rendered in dispatch table with progress bar, redacted failure error & retry button
+  assert.equal(ptTbody.children.length, 2);
+  const row1Ref = ptTbody.children[0];
+  const row2Ref = ptTbody.children[1];
+  assert.match(row1Ref.innerHTML, /上传中 52\.5%/);
+  assert.match(row1Ref.innerHTML, /18\.0 MB\/s/);
+  assert.match(row1Ref.innerHTML, /width:52\.5%/);
+  assert.match(row2Ref.innerHTML, /上传失败/);
+  assert.match(row2Ref.innerHTML, /data-sc-u115-retry="78"/);
+  assert.doesNotMatch(row2Ref.innerHTML, /leak999|tok888/, 'inline error must redact cookie secrets');
+
+  // 3. Diff update preserves scrollTop and reuses unchanged row 2 node
+  ptWrap.scrollTop = 140;
+  activePct = 80.0;
+  await sc.loadPTHistory({ silent: true });
+  assert.equal(ptWrap.scrollTop, 140, 'table scrollTop must be preserved across diff refresh');
+  assert.equal(ptTbody.children[0], row1Ref, 'row 1 <tr> must be reused in place');
+  assert.equal(ptTbody.children[1], row2Ref, 'unchanged row 2 <tr> must be untouched');
+
+  // 4. Retry POST includes CSRF token
+  await sc.retryUpload115Job(78);
+  const retryReq = calls.find(c => c.url.includes('/api/upload115/jobs/78/retry'));
+  assert.ok(retryReq);
+  assert.equal(retryReq.method, 'POST');
+  assert.equal(retryReq.headers['X-CSRF-Token'], 'csrf-subs-u115');
+
+  // 5. Switch to 115 上传队列 view shows standalone non-PT jobs
+  sc.setPTHistoryView('upload115');
+  assert.equal(ptWrap.classList.contains('hidden'), true);
+  assert.equal(qWrap.classList.contains('hidden'), false);
+  assert.equal(liveAction.textContent, '立即扫描');
+  assert.equal(qTbody.children.length, 2);
+  assert.match(qTbody.children[1].innerHTML, /独立扫描/);
+  assert.match(qTbody.children[1].innerHTML, /Manual\.RSS\.Drop\.2026\.2160p\.mkv/);
+
+  // 6. Polling starts on PT tab (3s active cadence) and stops immediately when leaving PT tab
+  sc.state.activeTab = 'pt';
+  sc.startUpload115Polling();
+  const activeTimer = timers[timers.length - 1];
+  assert.ok(activeTimer && !activeTimer.cleared);
+  assert.equal(activeTimer.ms, 3000, 'active upload queue must poll every 3s');
+
+  sc.switchTab('contents');
+  assert.equal(activeTimer.cleared, true, 'leaving PT tab must cancel polling timer');
+});
+
+test('Settings page 115 local upload card: config read/write, validation, scan trigger, CSRF, and strict secret redaction', async () => {
+  const dom = createRichMiniDOM();
+  dom.makeEl('div', 'upload115-settings-card');
+  const form = dom.makeEl('form', 'upload115-config-form');
+  const statusPill = dom.makeEl('span', 'u115-status-pill');
+  const enabledCb = dom.makeEl('input', 'u115-enabled');
+  const enabledLabel = dom.makeEl('span', 'u115-enabled-label');
+  const cookieState = dom.makeEl('strong', 'u115-cookie-state');
+  const dirState = dom.makeEl('strong', 'u115-dir-state');
+  const queueState = dom.makeEl('strong', 'u115-queue-state');
+  const historyState = dom.makeEl('strong', 'u115-history-state');
+  const lastScanMeta = dom.makeEl('div', 'u115-last-scan-meta');
+  const lastScanErr = dom.makeEl('div', 'u115-last-scan-error', 'u115-cfg-scan-err hidden');
+  const watchDir = dom.makeEl('input', 'u115-watch-dir');
+  const movieCid = dom.makeEl('input', 'u115-movie-cid');
+  const tvCid = dom.makeEl('input', 'u115-tv-cid');
+  const maxConc = dom.makeEl('input', 'u115-max-concurrency');
+  const delaySec = dom.makeEl('input', 'u115-upload-delay');
+  const speedLimit = dom.makeEl('input', 'u115-speed-limit');
+  const settleSec = dom.makeEl('input', 'u115-settle-seconds');
+  const pollInterval = dom.makeEl('input', 'u115-poll-interval');
+  const maxRetries = dom.makeEl('input', 'u115-max-retries');
+  const scanStandalone = dom.makeEl('input', 'u115-scan-standalone');
+  const delTorrent = dom.makeEl('input', 'u115-delete-torrent');
+  const delLocal = dom.makeEl('input', 'u115-delete-local');
+  const scanResult = dom.makeEl('div', 'u115-scan-result', 'u115-cfg-scan-result hidden');
+  const saveBtn = dom.makeEl('button', 'u115-save-btn');
+  const scanBtn = dom.makeEl('button', 'u115-scan-btn');
+  const refreshBtn = dom.makeEl('button', 'u115-refresh-btn');
+
+  const toasts = [];
+  const calls = [];
+  let serverCfg = {
+    enabled: false,
+    has_115_cookie: true,
+    watch_dir: '/media/待上传/',
+    movie_target_cid: '3557633629712549451',
+    tv_target_cid: '3557633689993086216',
+    max_concurrency: 1,
+    upload_delay_seconds: 3,
+    speed_limit_kbps: 0,
+    scan_standalone_files: true,
+    settle_seconds: 60,
+    delete_torrent_after_upload: true,
+    delete_local_after_upload: true,
+    max_retries: 3,
+    poll_interval_seconds: 30,
+  };
+
+  const ctx = {
+    console, Date, Math, Number, String, JSON, Promise, Error,
+    document: {
+      readyState: 'complete',
+      cookie: 'ep_csrf=csrf-settings-u115',
+      getElementById: id => dom.byId.get(id) || null,
+      addEventListener() {},
+    },
+    showSettingsToast(msg, level) { toasts.push({ msg, level }); },
+    async fetch(url, opts = {}) {
+      const method = opts.method || 'GET';
+      const body = opts.body ? JSON.parse(opts.body) : null;
+      calls.push({ url, method, headers: opts.headers || {}, body });
+      if (url === '/api/upload115/config' && method === 'GET') {
+        return { ok: true, status: 200, json: async () => ({ status: 'success', data: serverCfg }) };
+      }
+      if (url === '/api/upload115/config' && method === 'PUT') {
+        serverCfg = Object.assign({}, serverCfg, body);
+        return { ok: true, status: 200, json: async () => ({ status: 'success', data: serverCfg, message: '115 本地上传引擎配置已保存' }) };
+      }
+      if (url === '/api/upload115/status' && method === 'GET') {
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            status: 'success',
+            data: {
+              enabled: serverCfg.enabled,
+              running: serverCfg.enabled,
+              has_115_cookie: true,
+              watch_dir: serverCfg.watch_dir,
+              watch_dir_exists: true,
+              last_scan_at: '2026-12-30T11:30:00Z',
+              last_scan_error: 'transient error UID=secret_uid_val; OSSAccessKeyId=AKIASECRET99',
+              total_jobs: 12,
+              completed_jobs: 10,
+              failed_jobs: 1,
+              active_summary: { active_count: 1, queued_count: 2, speed_bps: 15 * 1024 * 1024 },
+            },
+          }),
+        };
+      }
+      if (url === '/api/upload115/scan' && method === 'POST') {
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            status: 'success',
+            data: { scanned_qb: 3, enqueued_qb: 1, scanned_standalone: 2, enqueued_standalone: 1 },
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ status: 'success', data: {} }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(read('static/js/settings-upload115.js'), ctx);
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  // 1. Loaded config & runtime status rendered with strict redaction
+  assert.equal(watchDir.value, '/media/待上传/');
+  assert.equal(movieCid.value, '3557633629712549451');
+  assert.equal(tvCid.value, '3557633689993086216');
+  assert.equal(enabledLabel.textContent, '已停用');
+  assert.match(cookieState.textContent, /已就绪（已脱敏）/);
+  assert.equal(dirState.textContent, '目录可访问');
+  assert.match(queueState.textContent, /进行中 1 · 排队 2 · 15\.0 MB\/s/);
+  assert.match(historyState.textContent, /完成 10 \/ 共 12 · 失败 1/);
+  assert.equal(lastScanErr.classList.contains('hidden'), false);
+  assert.doesNotMatch(lastScanErr.textContent, /secret_uid_val|AKIASECRET99/, 'runtime error must redact cookie & OSS AK');
+
+  // 2. Validation rejects invalid watch_dir before network call
+  watchDir.value = 'relative/bad/path';
+  await ctx.SettingsUpload115.saveConfig();
+  assert.equal(calls.some(c => c.method === 'PUT'), false);
+  assert.equal(toasts[toasts.length - 1].level, 'error');
+
+  // 3. Valid form submission PUTs /api/upload115/config with CSRF token
+  watchDir.value = '/media/待上传/';
+  enabledCb.checked = true;
+  maxConc.value = '2';
+  delaySec.value = '5';
+  speedLimit.value = '4096';
+  scanStandalone.checked = true;
+  delTorrent.checked = false;
+  delLocal.checked = true;
+
+  await ctx.SettingsUpload115.saveConfig();
+  const putCall = calls.find(c => c.url === '/api/upload115/config' && c.method === 'PUT');
+  assert.ok(putCall);
+  assert.equal(putCall.headers['X-CSRF-Token'], 'csrf-settings-u115');
+  assert.equal(putCall.body.enabled, true);
+  assert.equal(putCall.body.max_concurrency, 2);
+  assert.equal(putCall.body.upload_delay_seconds, 5);
+  assert.equal(putCall.body.speed_limit_kbps, 4096);
+  assert.equal(putCall.body.delete_torrent_after_upload, false);
+  assert.equal(putCall.body.delete_local_after_upload, true);
+  assert.equal(statusPill.textContent, '上传中 · 1 项');
+
+  // 4. Trigger scan POSTs /api/upload115/scan with CSRF and displays summary
+  await ctx.SettingsUpload115.triggerScan();
+  const scanCall = calls.find(c => c.url === '/api/upload115/scan' && c.method === 'POST');
+  assert.ok(scanCall);
+  assert.equal(scanCall.headers['X-CSRF-Token'], 'csrf-settings-u115');
+  assert.equal(scanResult.classList.contains('hidden'), false);
+  assert.match(scanResult.textContent, /qB 发现 3（入队 1），独立文件发现 2（入队 1）/);
+
+  void form; void saveBtn; void scanBtn; void refreshBtn; void lastScanMeta; void settleSec; void pollInterval; void maxRetries;
+});
+
+test('Static assets audit: zero active backdrop-filter across dashboard/subscriptions/settings CSS, cache suffixes bumped, tabular-nums enabled', () => {
+  for (const cssRel of ['static/css/dashboard.css', 'static/css/subscriptions.css', 'static/css/settings.css']) {
+    const css = read(cssRel);
+    const activeBackdrop = [...css.matchAll(/(?:-webkit-)?backdrop-filter\s*:\s*([^;!}]+)/gi)]
+      .map(m => m[1].trim().toLowerCase())
+      .filter(v => v !== 'none');
+    assert.deepEqual(activeBackdrop, [], `${cssRel} must have zero active non-none backdrop-filter`);
+  }
+
+  const indexHtml = read('templates/index.html');
+  assert.match(indexHtml, /dashboard\.css\?v=\{\{\s*asset_version\s*\}\}-b2x3-p2-calposter-dlnoflicker-upload115/);
+  assert.match(indexHtml, /widgets\.js\?v=\{\{\s*asset_version\s*\}\}-20261225-recentv7-20261229-extposter-calposter-dlnoflicker-upload115/);
+  assert.match(indexHtml, /details\.js\?v=\{\{\s*asset_version\s*\}\}-20261229-extposter-calposter-dlnoflicker-upload115/);
+
+  const subsHtml = read('templates/subscriptions.html');
+  assert.match(subsHtml, /subscriptions\.css\?v=\{\{\s*asset_version\s*\}\}-bento-v13-upload115/);
+  assert.match(subsHtml, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v13-upload115/);
+
+  const settingsHtml = read('templates/settings.html');
+  assert.match(settingsHtml, /settings\.css\?v=\{\{\s*asset_version\s*\}\}-upload115/);
+  assert.match(settingsHtml, /settings-upload115\.js\?v=\{\{\s*asset_version\s*\}\}-upload115/);
+  assert.match(settingsHtml, /id="upload115-settings-card"/);
+
+  // Tabular-nums coverage on new dynamic numeric selectors
+  assert.match(read('static/css/dashboard.css'), /\.detail-dl-upload-pill\s*\{[^}]*font-variant-numeric:\s*tabular-nums/);
+  assert.match(read('static/css/subscriptions.css'), /\.sc-u115-live-pct\s*\{[^}]*font-variant-numeric:\s*tabular-nums/);
+  assert.match(read('static/css/subscriptions.css'), /\.sc-u115-metric-chip\s*\{[^}]*font-variant-numeric:\s*tabular-nums/);
+  assert.match(read('static/css/settings.css'), /\.u115-cfg-num\s*\{[^}]*font-variant-numeric:\s*tabular-nums/);
+});

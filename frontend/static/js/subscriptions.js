@@ -137,6 +137,18 @@
         ptRestoredAt: 0,
         ptLastSavedAt: 0,
         ptHistory: [],
+        ptHistoryView: 'dispatch',
+        ptHistoryFingerprint: '',
+        upload115Jobs: [],
+        upload115Total: 0,
+        upload115ActiveSummary: null,
+        upload115Fingerprint: '',
+        upload115LiveBarFp: '',
+        upload115PollTimer: null,
+        upload115AbortCtrl: null,
+        upload115PollSeq: 0,
+        upload115RetryingIDs: new Set(),
+        upload115CancellingIDs: new Set(),
         ptMPMode: 'json',
         rhLoaded: false,
         rhProviders: [],
@@ -348,6 +360,31 @@
         } catch (_) {}
         if (!res.ok || payload.status === 'error') {
             throw new Error(payload.message || payload.error || ('请求失败 HTTP ' + res.status));
+        }
+        return payload;
+    }
+
+    async function upload115Fetch(path, options) {
+        const opts = Object.assign({ headers: {} }, options || {});
+        opts.headers = Object.assign({}, opts.headers);
+        const method = String(opts.method || 'GET').toUpperCase();
+        if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+            const csrf = readCSRFCookie();
+            if (csrf && !opts.headers['X-CSRF-Token']) {
+                opts.headers['X-CSRF-Token'] = csrf;
+            }
+        }
+        if (opts.body && typeof opts.body !== 'string') {
+            opts.headers['Content-Type'] = 'application/json';
+            opts.body = JSON.stringify(opts.body);
+        }
+        const res = await global.fetch('/api/upload115' + path, opts);
+        let payload = {};
+        try {
+            payload = await res.json();
+        } catch (_) {}
+        if (!res.ok || payload.status === 'error') {
+            throw new Error(redactUpload115Secrets(payload.message || payload.error || ('请求失败 HTTP ' + res.status)));
         }
         return payload;
     }
@@ -566,7 +603,11 @@
                 loadPTTab();
             } else {
                 loadPTSubscriptionOptions();
+                loadUpload115History({ silent: true });
             }
+            startUpload115Polling();
+        } else {
+            stopUpload115Polling();
         }
         if (resolvedTab === 'providers') {
             populateRHSearchSubscriptions();
@@ -2660,6 +2701,26 @@
             const tabBtn = ev.target.closest ? ev.target.closest('[data-sc-tab]') : null;
             if (tabBtn) { switchTab(tabBtn.getAttribute('data-sc-tab')); return; }
 
+            const histViewBtn = ev.target.closest ? ev.target.closest('[data-sc-pt-hist-view]') : null;
+            if (histViewBtn) {
+                setPTHistoryView(histViewBtn.getAttribute('data-sc-pt-hist-view') || 'dispatch');
+                return;
+            }
+
+            const u115RetryBtn = ev.target.closest ? ev.target.closest('[data-sc-u115-retry]') : null;
+            if (u115RetryBtn) {
+                const jobId = Number(u115RetryBtn.getAttribute('data-sc-u115-retry') || 0);
+                if (jobId > 0) retryUpload115Job(jobId, u115RetryBtn);
+                return;
+            }
+
+            const u115CancelBtn = ev.target.closest ? ev.target.closest('[data-sc-u115-cancel]') : null;
+            if (u115CancelBtn) {
+                const jobId = Number(u115CancelBtn.getAttribute('data-sc-u115-cancel') || 0);
+                if (jobId > 0) cancelUpload115Job(jobId, u115CancelBtn);
+                return;
+            }
+
             const viewBtn = ev.target.closest ? ev.target.closest('[data-sc-view]') : null;
             if (viewBtn) { setViewMode(viewBtn.getAttribute('data-sc-view')); return; }
 
@@ -3174,6 +3235,10 @@
                 loadPTHistory();
                 return;
             }
+            if (t.id === 'sc-u115-hist-status') {
+                loadUpload115History({ silent: false });
+                return;
+            }
             if (t.id === 'sc-pt-search-sub') {
                 const subId = Number(t.value || 0);
                 const pool = state.ptAllSubscriptions.length ? state.ptAllSubscriptions : state.contents;
@@ -3321,7 +3386,24 @@
         onClick('sc-btn-pt-mp-import-run', importMPSites);
         onClick('sc-btn-pt-sync-snapshot', syncPTSnapshot);
         onClick('sc-btn-pt-search', runPTSearch);
-        onClick('sc-btn-pt-refresh-history', loadPTHistory);
+        onClick('sc-btn-pt-refresh-history', refreshPTHistoryAndUpload115);
+        onClick('sc-u115-live-action', () => {
+            if (state.ptHistoryView === 'upload115') {
+                triggerUpload115ScanFromQueue(byId('sc-u115-live-action'));
+            } else {
+                setPTHistoryView('upload115');
+            }
+        });
+        if (doc && typeof doc.addEventListener === 'function') {
+            doc.addEventListener('visibilitychange', () => {
+                if (doc.hidden) {
+                    stopUpload115Polling();
+                } else if (state.activeTab === 'pt') {
+                    refreshPTHistoryAndUpload115({ silent: true });
+                    startUpload115Polling();
+                }
+            });
+        }
         onClick('sc-pt-mp-clear-all', resetPTMPFilters);
         onClick('sc-pt-mp-reset-all', resetPTMPFilters);
         onClick('sc-pt-mp-close-all', closePTMPPopover);
@@ -3487,9 +3569,13 @@
             subsPromise,
             loadPTSnapshots(),
             loadPTHistory(),
+            loadUpload115History({ silent: true }),
         ]).then(() => {
             if (state.ptSearchCandidates.length === 0) {
                 restorePTLastSearchState();
+            }
+            if (state.activeTab === 'pt') {
+                startUpload115Polling();
             }
         });
         state.ptLoadPromise = p;
@@ -6008,41 +6094,695 @@
         }
     }
 
-    async function loadPTHistory() {
+    function redactUpload115Secrets(raw) {
+        const text = String(raw == null ? '' : raw).trim();
+        if (!text) return '';
+        return text
+            .replace(/(UID|CID|SEID|KID)=([^;\s]+)/gi, '$1=***')
+            .replace(/(Authorization|Bearer|SecurityToken|OSSAccessKeyId|Signature|AccessKeyId|AccessKeySecret|Cookie)\s*[:=]\s*[^\s,;]+/gi, '$1=***')
+            .replace(/([?&](?:token|key|secret|signature|cookie)=)[^&\s]+/gi, '$1***');
+    }
+
+    function formatUpload115Speed(bps) {
+        const v = Number(bps) || 0;
+        if (v <= 0) return '0 B/s';
+        if (v >= 1024 * 1024) return (v / (1024 * 1024)).toFixed(1) + ' MB/s';
+        if (v >= 1024) return (v / 1024).toFixed(1) + ' KB/s';
+        return Math.round(v) + ' B/s';
+    }
+
+    function formatUpload115Duration(ms) {
+        const n = Math.max(0, Math.round(Number(ms) || 0));
+        if (n <= 0) return '';
+        if (n < 1000) return n + 'ms';
+        const sec = Math.round(n / 1000);
+        if (sec < 60) return (n / 1000).toFixed(n < 10000 ? 1 : 0) + 's';
+        const min = Math.floor(sec / 60);
+        const remS = sec % 60;
+        if (min < 60) return remS > 0 ? (min + 'm ' + remS + 's') : (min + 'm');
+        const hr = Math.floor(min / 60);
+        const remM = min % 60;
+        return remM > 0 ? (hr + 'h ' + remM + 'm') : (hr + 'h');
+    }
+
+    function formatUpload115ETA(seconds) {
+        const s = Math.max(0, Math.round(Number(seconds) || 0));
+        if (s <= 0) return '';
+        if (s < 60) return s + 's';
+        const m = Math.floor(s / 60);
+        const remS = s % 60;
+        if (m < 60) return remS > 0 ? (m + 'm ' + remS + 's') : (m + 'm');
+        const h = Math.floor(m / 60);
+        const remM = m % 60;
+        return remM > 0 ? (h + 'h ' + remM + 'm') : (h + 'h');
+    }
+
+    function upload115StatusMeta(job) {
+        const j = job && typeof job === 'object' ? job : {};
+        const st = String(j.status || '').trim().toLowerCase();
+        const mode = String(j.upload_mode || '').trim().toLowerCase();
+        const pct = Math.max(0, Math.min(100, Math.round((Number(j.progress_percent) || 0) * 10) / 10));
+        if (st === 'queued') return { label: '排队中', chipCls: 'is-amber', barCls: 'is-amber', isActive: false, pct };
+        if (st === 'hashing') return { label: '校验秒传', chipCls: 'is-indigo', barCls: 'is-indigo', isActive: true, pct: Math.max(8, pct) };
+        if (st === 'uploading') {
+            return {
+                label: '上传中 ' + pct.toFixed(pct >= 100 ? 0 : 1) + '%',
+                chipCls: 'is-sky',
+                barCls: 'is-sky',
+                isActive: true,
+                pct,
+            };
+        }
+        if (st === 'completed') {
+            const label = mode === 'rapid' ? '秒传完成' : (mode === 'multipart' ? '分片完成' : '上传完成');
+            return { label, chipCls: 'is-emerald', barCls: 'is-emerald', isActive: false, pct: 100 };
+        }
+        if (st === 'failed') return { label: '上传失败', chipCls: 'is-rose', barCls: 'is-rose', isActive: false, pct };
+        if (st === 'skipped') return { label: '已跳过', chipCls: 'is-neutral', barCls: 'is-neutral', isActive: false, pct };
+        return { label: st || '待处理', chipCls: 'is-neutral', barCls: 'is-neutral', isActive: false, pct };
+    }
+
+    function upload115SourceLabel(sourceType) {
+        const s = String(sourceType || '').trim().toLowerCase();
+        if (s === 'qb') return 'qB 联动';
+        if (s === 'standalone') return '独立扫描';
+        if (s === 'manual') return '手动任务';
+        return s || '本地目录';
+    }
+
+    function upload115MediaTypeLabel(mediaType) {
+        const m = String(mediaType || '').trim().toLowerCase();
+        if (m === 'tv' || m === 'series') return '剧集';
+        if (m === 'movie') return '电影';
+        return '媒体';
+    }
+
+    function renderInlineUploadJobHTML(uj) {
+        if (!uj || typeof uj !== 'object') return '';
+        const meta = upload115StatusMeta(uj);
+        const st = String(uj.status || '').trim().toLowerCase();
+        const jobId = Number(uj.id) || 0;
+        const details = [];
+        if (st === 'uploading' && Number(uj.speed_bps) > 0) {
+            details.push(formatUpload115Speed(uj.speed_bps));
+        }
+        if (st === 'uploading' && Number(uj.eta_seconds) > 0) {
+            details.push('剩余 ' + formatUpload115ETA(uj.eta_seconds));
+        }
+        if (Number(uj.file_count) > 1) {
+            details.push((Number(uj.completed_files) || 0) + '/' + Number(uj.file_count) + ' 文件');
+        }
+        if (st === 'completed' && Number(uj.duration_ms) > 0) {
+            details.push('耗时 ' + formatUpload115Duration(uj.duration_ms));
+        }
+        if (uj.target_path) {
+            details.push(uj.target_path);
+        }
+        const safeErr = st === 'failed' ? redactUpload115Secrets(uj.error_message) : '';
+        const retrying = state.upload115RetryingIDs.has(jobId);
+
+        let html = '<div class="sc-u115-inline" data-sc-u115-job-id="' + escapeHTML(String(jobId)) + '">';
+        html += '<div class="sc-u115-inline-head">';
+        html += '<span class="sc-u115-pill ' + meta.chipCls + '">' + escapeHTML(meta.label) + '</span>';
+        if (details.length) {
+            html += '<span class="sc-u115-inline-meta" title="' + escapeHTML(details.join(' · ')) + '">' + escapeHTML(details.join(' · ')) + '</span>';
+        }
+        if (st === 'failed' && jobId > 0) {
+            html += '<button type="button" class="sc-u115-retry-btn" data-sc-u115-retry="' + escapeHTML(String(jobId)) + '"' + (retrying ? ' disabled' : '') + '>'
+                + (retrying ? '重试中...' : '重试') + '</button>';
+        }
+        html += '</div>';
+        if (st === 'uploading' || st === 'hashing' || st === 'queued') {
+            html += '<div class="sc-u115-bar-track"><div class="sc-u115-bar-fill ' + meta.barCls + '" style="width:' + meta.pct + '%"></div></div>';
+        }
+        if (safeErr) {
+            html += '<div class="sc-u115-inline-err" title="' + escapeHTML(safeErr) + '">' + escapeHTML(safeErr) + '</div>';
+        }
+        html += '</div>';
+        return html;
+    }
+
+    function reconcileKeyedTableBody(tbody, wrapEl, rowsSpec, emptyHTML) {
+        if (!tbody) return;
+        const prevScrollTop = wrapEl ? (Number(wrapEl.scrollTop) || 0) : 0;
+        const prevScrollLeft = wrapEl ? (Number(wrapEl.scrollLeft) || 0) : 0;
+
+        const supportsDOM = Boolean(
+            global.document
+            && typeof global.document.createElement === 'function'
+            && tbody.children
+            && typeof tbody.appendChild === 'function'
+            && typeof tbody.insertBefore === 'function'
+            && typeof tbody.removeChild === 'function'
+        );
+
+        if (!rowsSpec.length) {
+            if (tbody.innerHTML !== emptyHTML) {
+                tbody.innerHTML = emptyHTML;
+            }
+            if (wrapEl) {
+                if (wrapEl.scrollTop !== prevScrollTop) wrapEl.scrollTop = prevScrollTop;
+                if (wrapEl.scrollLeft !== prevScrollLeft) wrapEl.scrollLeft = prevScrollLeft;
+            }
+            return;
+        }
+
+        if (!supportsDOM) {
+            tbody.innerHTML = rowsSpec.map(spec => '<tr data-sc-row-key="' + escapeHTML(spec.key) + '">' + spec.cellsHTML + '</tr>').join('');
+            return;
+        }
+
+        const existingByKey = new Map();
+        for (const ch of Array.from(tbody.children)) {
+            const key = (ch.dataset && ch.dataset.scRowKey)
+                || (typeof ch.getAttribute === 'function' ? ch.getAttribute('data-sc-row-key') : '');
+            if (key) {
+                existingByKey.set(key, ch);
+            } else {
+                tbody.removeChild(ch);
+            }
+        }
+
+        const nextKeys = new Set();
+        const ordered = [];
+        for (let i = 0; i < rowsSpec.length; i++) {
+            const spec = rowsSpec[i];
+            nextKeys.add(spec.key);
+            let tr = existingByKey.get(spec.key);
+            if (!tr) {
+                tr = global.document.createElement('tr');
+                if (tr.dataset) tr.dataset.scRowKey = spec.key;
+                else if (typeof tr.setAttribute === 'function') tr.setAttribute('data-sc-row-key', spec.key);
+                tr.innerHTML = spec.cellsHTML;
+                if (tr.dataset) tr.dataset.scRowFp = spec.fp;
+            } else {
+                const prevFp = tr.dataset ? tr.dataset.scRowFp : '';
+                if (prevFp !== spec.fp) {
+                    const patched = typeof spec.tryPatchInPlace === 'function' && spec.tryPatchInPlace(tr);
+                    if (!patched) {
+                        tr.innerHTML = spec.cellsHTML;
+                    }
+                    if (tr.dataset) tr.dataset.scRowFp = spec.fp;
+                }
+            }
+            ordered.push(tr);
+        }
+
+        for (const [k, node] of existingByKey.entries()) {
+            if (!nextKeys.has(k)) {
+                tbody.removeChild(node);
+            }
+        }
+
+        for (let i = 0; i < ordered.length; i++) {
+            const desired = ordered[i];
+            const currentAtIdx = tbody.children[i] || null;
+            if (currentAtIdx !== desired) {
+                tbody.insertBefore(desired, currentAtIdx);
+            }
+        }
+
+        if (wrapEl) {
+            if (wrapEl.scrollTop !== prevScrollTop) wrapEl.scrollTop = prevScrollTop;
+            if (wrapEl.scrollLeft !== prevScrollLeft) wrapEl.scrollLeft = prevScrollLeft;
+        }
+    }
+
+    function computePTHistoryRowFingerprint(h) {
+        const uj = h && h.upload_job && typeof h.upload_job === 'object' ? h.upload_job : null;
+        return JSON.stringify([
+            h.id, h.created_at, h.site_name, h.torrent_title, h.season, h.episode,
+            h.size_bytes, h.rule_score, h.status, Boolean(h.dry_run), h.target_save_path, h.message,
+            uj ? [
+                uj.id, uj.status, uj.upload_mode,
+                Math.round((Number(uj.progress_percent) || 0) * 10) / 10,
+                Number(uj.speed_bps) || 0, Number(uj.eta_seconds) || 0,
+                Number(uj.completed_files) || 0, Number(uj.file_count) || 0,
+                uj.target_path || '', uj.error_message || '', Number(uj.duration_ms) || 0,
+                state.upload115RetryingIDs.has(Number(uj.id) || 0),
+            ] : null,
+        ]);
+    }
+
+    async function loadPTHistory(options) {
+        const opts = options && typeof options === 'object' ? options : {};
         const status = byId('sc-pt-hist-status') ? byId('sc-pt-hist-status').value : '';
         const params = new URLSearchParams();
         params.set('page', '1');
         params.set('page_size', '50');
         if (status) params.set('status', status);
         try {
-            const res = await apiFetch('/pt/history?' + params.toString());
+            const fetchOpts = opts.signal ? { signal: opts.signal } : {};
+            const res = await apiFetch('/pt/history?' + params.toString(), fetchOpts);
             const d = res.data || res;
             state.ptHistory = Array.isArray(d.items) ? d.items : [];
             renderPTHistoryTable();
         } catch (err) {
-            notify('error', '加载推送历史失败', err.message);
+            if (err && err.name === 'AbortError') return;
+            if (!opts.silent) {
+                notify('error', '加载推送历史失败', err.message);
+            }
         }
     }
 
     function renderPTHistoryTable() {
         const tbody = byId('sc-pt-history-tbody');
         if (!tbody) return;
-        if (!state.ptHistory.length) {
-            tbody.innerHTML = '<tr><td colspan="4" class="text-center py-8 sc-muted">暂无推送记录</td></tr>';
-            return;
-        }
-        tbody.innerHTML = state.ptHistory.map(h => {
+        const wrapEl = byId('sc-pt-history-table-wrap');
+        const items = Array.isArray(state.ptHistory) ? state.ptHistory : [];
+        const rowsSpec = items.map((h, idx) => {
             const epTxt = h.season > 0 ? ('S' + String(h.season).padStart(2, '0') + (h.episode > 0 ? 'E' + String(h.episode).padStart(2, '0') : '')) : '';
-            return '<tr>'
+            const uj = h.upload_job && typeof h.upload_job === 'object' ? h.upload_job : null;
+            const cellsHTML = ''
                 + '<td><div class="text-[12px] font-mono">' + escapeHTML((h.created_at || '').slice(0, 19).replace('T', ' ')) + '</div>'
                 + '<div class="text-[11px] sc-muted">' + escapeHTML(h.site_name || '-') + '</div></td>'
                 + '<td><div class="font-bold text-[12px]">' + escapeHTML(h.torrent_title) + '</div>'
                 + '<div class="text-[11px] sc-muted">' + escapeHTML([epTxt, formatBytesHuman(h.size_bytes), h.rule_score ? ('评分 ' + h.rule_score) : ''].filter(Boolean).join(' · ')) + '</div></td>'
                 + '<td>' + renderPTStatusBadge(h.status, h.dry_run) + '</td>'
                 + '<td><div class="text-[11px] font-mono sc-muted">' + escapeHTML(h.target_save_path || '-') + '</div>'
-                + '<div class="text-[12px] mt-0.5">' + escapeHTML(h.message || '') + '</div></td>'
-                + '</tr>';
-        }).join('');
+                + (h.message ? '<div class="text-[12px] mt-0.5">' + escapeHTML(h.message) + '</div>' : '')
+                + (uj ? renderInlineUploadJobHTML(uj) : '')
+                + '</td>';
+            return {
+                key: h.id !== undefined && h.id !== null ? ('pt:' + String(h.id)) : ('pt-idx:' + idx + ':' + String(h.torrent_title || '')),
+                fp: computePTHistoryRowFingerprint(h),
+                cellsHTML,
+                tryPatchInPlace(tr) {
+                    if (!uj || typeof tr.querySelector !== 'function') return false;
+                    const st = String(uj.status || '').trim().toLowerCase();
+                    if (st !== 'uploading' && st !== 'hashing') return false;
+                    const box = tr.querySelector('.sc-u115-inline');
+                    const fill = box ? box.querySelector('.sc-u115-bar-fill') : null;
+                    const pill = box ? box.querySelector('.sc-u115-pill') : null;
+                    const metaEl = box ? box.querySelector('.sc-u115-inline-meta') : null;
+                    if (!box || !fill || !pill) return false;
+                    const meta = upload115StatusMeta(uj);
+                    pill.className = 'sc-u115-pill ' + meta.chipCls;
+                    pill.textContent = meta.label;
+                    fill.className = 'sc-u115-bar-fill ' + meta.barCls;
+                    if (fill.style) fill.style.width = meta.pct + '%';
+                    if (metaEl) {
+                        const details = [];
+                        if (st === 'uploading' && Number(uj.speed_bps) > 0) details.push(formatUpload115Speed(uj.speed_bps));
+                        if (st === 'uploading' && Number(uj.eta_seconds) > 0) details.push('剩余 ' + formatUpload115ETA(uj.eta_seconds));
+                        if (Number(uj.file_count) > 1) details.push((Number(uj.completed_files) || 0) + '/' + Number(uj.file_count) + ' 文件');
+                        if (uj.target_path) details.push(uj.target_path);
+                        const txt = details.join(' · ');
+                        metaEl.textContent = txt;
+                        if (typeof metaEl.setAttribute === 'function') metaEl.setAttribute('title', txt);
+                    }
+                    return true;
+                },
+            };
+        });
+
+        const nextFp = rowsSpec.map(r => r.key + '=' + r.fp).join('|');
+        if (nextFp === state.ptHistoryFingerprint && tbody.innerHTML !== '') {
+            return;
+        }
+        state.ptHistoryFingerprint = nextFp;
+        reconcileKeyedTableBody(
+            tbody,
+            wrapEl,
+            rowsSpec,
+            '<tr><td colspan="4" class="text-center py-8 sc-muted">暂无推送记录</td></tr>'
+        );
+    }
+
+    function setPTHistoryView(view) {
+        const next = view === 'upload115' ? 'upload115' : 'dispatch';
+        state.ptHistoryView = next;
+        const isUpload = next === 'upload115';
+
+        if (global.document && typeof global.document.querySelectorAll === 'function') {
+            global.document.querySelectorAll('[data-sc-pt-hist-view]').forEach(btn => {
+                const active = btn.getAttribute('data-sc-pt-hist-view') === next;
+                btn.classList.toggle('is-active', active);
+                btn.setAttribute('aria-selected', active ? 'true' : 'false');
+            });
+        }
+        const ptStatusSel = byId('sc-pt-hist-status');
+        const u115StatusSel = byId('sc-u115-hist-status');
+        const ptWrap = byId('sc-pt-history-table-wrap');
+        const u115Wrap = byId('sc-u115-queue-table-wrap');
+        if (ptStatusSel) ptStatusSel.classList.toggle('hidden', isUpload);
+        if (u115StatusSel) u115StatusSel.classList.toggle('hidden', !isUpload);
+        if (ptWrap) ptWrap.classList.toggle('hidden', isUpload);
+        if (u115Wrap) u115Wrap.classList.toggle('hidden', !isUpload);
+
+        renderUpload115LiveBar();
+        if (isUpload) {
+            renderUpload115QueueTable();
+            loadUpload115History({ silent: true });
+        } else {
+            renderPTHistoryTable();
+        }
+    }
+
+    function renderUpload115LiveBar() {
+        const bar = byId('sc-u115-live-bar');
+        const badge = byId('sc-u115-active-badge');
+        const summary = state.upload115ActiveSummary && typeof state.upload115ActiveSummary === 'object'
+            ? state.upload115ActiveSummary
+            : { active_count: 0, queued_count: 0, progress_percent: 0, speed_bps: 0, file_count: 0, completed_files: 0, active_jobs: [] };
+        const activeCount = Math.max(0, Number(summary.active_count) || 0);
+        const queuedCount = Math.max(0, Number(summary.queued_count) || 0);
+        const totalPending = activeCount + queuedCount;
+        const activeJobs = Array.isArray(summary.active_jobs) ? summary.active_jobs : [];
+        const primaryJob = activeJobs[0] || null;
+        const inUploadView = state.ptHistoryView === 'upload115';
+        const visible = totalPending > 0 || inUploadView;
+
+        if (badge) {
+            badge.textContent = String(totalPending);
+            badge.classList.toggle('hidden', totalPending === 0);
+        }
+        if (!bar) return;
+
+        const pct = primaryJob
+            ? Math.max(0, Math.min(100, Math.round((Number(primaryJob.progress_percent) || Number(summary.progress_percent) || 0) * 10) / 10))
+            : Math.max(0, Math.min(100, Math.round((Number(summary.progress_percent) || 0) * 10) / 10));
+        const speedBps = Number(summary.speed_bps) || (primaryJob ? Number(primaryJob.speed_bps) || 0 : 0);
+        const completedFiles = primaryJob ? (Number(primaryJob.completed_files) || 0) : (Number(summary.completed_files) || 0);
+        const fileCount = primaryJob ? (Number(primaryJob.file_count) || 0) : (Number(summary.file_count) || 0);
+
+        const nextBarFp = JSON.stringify([
+            visible, inUploadView, activeCount, queuedCount, pct, speedBps, completedFiles, fileCount,
+            primaryJob ? [primaryJob.id, primaryJob.title, primaryJob.status, primaryJob.current_file, primaryJob.eta_seconds] : null,
+            state.upload115Total,
+        ]);
+        if (nextBarFp === state.upload115LiveBarFp) return;
+        state.upload115LiveBarFp = nextBarFp;
+
+        bar.classList.toggle('hidden', !visible);
+        if (!visible) return;
+
+        const dotEl = byId('sc-u115-live-dot');
+        const titleEl = byId('sc-u115-live-title');
+        const pillEl = byId('sc-u115-live-state-pill');
+        const subEl = byId('sc-u115-live-sub');
+        const fillEl = byId('sc-u115-live-fill');
+        const pctEl = byId('sc-u115-live-pct');
+        const speedEl = byId('sc-u115-live-speed');
+        const filesEl = byId('sc-u115-live-files');
+        const queuedEl = byId('sc-u115-live-queued');
+        const actionBtn = byId('sc-u115-live-action');
+
+        if (primaryJob) {
+            const pMeta = upload115StatusMeta(primaryJob);
+            if (dotEl) dotEl.className = 'sc-u115-live-dot is-live';
+            if (titleEl) titleEl.textContent = primaryJob.title || primaryJob.current_file || '115 上传任务进行中';
+            if (pillEl) {
+                pillEl.className = 'sc-u115-pill ' + pMeta.chipCls;
+                pillEl.textContent = pMeta.label;
+            }
+            const subParts = [];
+            if (primaryJob.current_file) subParts.push('当前文件：' + primaryJob.current_file);
+            if (primaryJob.target_path) subParts.push('目标：' + primaryJob.target_path);
+            if (Number(primaryJob.eta_seconds) > 0) subParts.push('预计剩余 ' + formatUpload115ETA(primaryJob.eta_seconds));
+            if (activeCount > 1) subParts.push('共 ' + activeCount + ' 个并发任务');
+            if (subEl) subEl.textContent = subParts.join(' · ') || '正在传输至 115 网盘';
+            if (fillEl) {
+                fillEl.className = 'sc-u115-bar-fill ' + pMeta.barCls;
+                if (fillEl.style) fillEl.style.width = pMeta.pct + '%';
+            }
+            if (pctEl) pctEl.textContent = pMeta.pct.toFixed(pMeta.pct >= 100 ? 0 : 1) + '%';
+        } else if (queuedCount > 0) {
+            if (dotEl) dotEl.className = 'sc-u115-live-dot is-queued';
+            if (titleEl) titleEl.textContent = '115 上传队列待处理';
+            if (pillEl) {
+                pillEl.className = 'sc-u115-pill is-amber';
+                pillEl.textContent = '排队中';
+            }
+            if (subEl) subEl.textContent = '当前有 ' + queuedCount + ' 个任务正在等待调度上传';
+            if (fillEl) {
+                fillEl.className = 'sc-u115-bar-fill is-amber';
+                if (fillEl.style) fillEl.style.width = '6%';
+            }
+            if (pctEl) pctEl.textContent = '0%';
+        } else {
+            if (dotEl) dotEl.className = 'sc-u115-live-dot is-idle';
+            if (titleEl) titleEl.textContent = '115 本地直传队列';
+            if (pillEl) {
+                pillEl.className = 'sc-u115-pill is-neutral';
+                pillEl.textContent = '空闲';
+            }
+            if (subEl) subEl.textContent = '累计 ' + (Number(state.upload115Total) || state.upload115Jobs.length) + ' 条任务记录（覆盖 qB、自定义 RSS 与手动放入）';
+            if (fillEl) {
+                fillEl.className = 'sc-u115-bar-fill is-neutral';
+                if (fillEl.style) fillEl.style.width = '0%';
+            }
+            if (pctEl) pctEl.textContent = '0%';
+        }
+
+        if (speedEl) speedEl.textContent = formatUpload115Speed(speedBps);
+        if (filesEl) filesEl.textContent = completedFiles + '/' + fileCount + ' 文件';
+        if (queuedEl) queuedEl.textContent = '排队 ' + queuedCount;
+        if (actionBtn) actionBtn.textContent = inUploadView ? '立即扫描' : '查看队列';
+    }
+
+    function computeUpload115QueueRowFingerprint(j) {
+        return JSON.stringify([
+            j.id, j.source_type, j.media_type, j.title, j.current_file,
+            j.status, j.upload_mode,
+            Math.round((Number(j.progress_percent) || 0) * 10) / 10,
+            Number(j.uploaded_bytes) || 0, Number(j.total_bytes) || 0,
+            Number(j.speed_bps) || 0, Number(j.eta_seconds) || 0,
+            Number(j.completed_files) || 0, Number(j.file_count) || 0,
+            j.target_path, j.error_message, Number(j.duration_ms) || 0,
+            j.created_at, j.finished_at,
+            state.upload115RetryingIDs.has(Number(j.id) || 0),
+            state.upload115CancellingIDs.has(Number(j.id) || 0),
+        ]);
+    }
+
+    function renderUpload115QueueTable() {
+        const tbody = byId('sc-u115-queue-tbody');
+        if (!tbody) return;
+        const wrapEl = byId('sc-u115-queue-table-wrap');
+        const items = Array.isArray(state.upload115Jobs) ? state.upload115Jobs : [];
+
+        const rowsSpec = items.map((j, idx) => {
+            const meta = upload115StatusMeta(j);
+            const st = String(j.status || '').trim().toLowerCase();
+            const jobId = Number(j.id) || 0;
+            const safeErr = st === 'failed' ? redactUpload115Secrets(j.error_message) : '';
+            const retrying = state.upload115RetryingIDs.has(jobId);
+            const cancelling = state.upload115CancellingIDs.has(jobId);
+            const subParts = [
+                (Number(j.completed_files) || 0) + '/' + (Number(j.file_count) || 0) + ' 文件',
+                formatBytesHuman(j.total_bytes),
+                Number(j.duration_ms) > 0 ? ('耗时 ' + formatUpload115Duration(j.duration_ms)) : '',
+            ].filter(Boolean);
+            const progMeta = [];
+            if (st === 'uploading' && Number(j.speed_bps) > 0) progMeta.push(formatUpload115Speed(j.speed_bps));
+            if (st === 'uploading' && Number(j.eta_seconds) > 0) progMeta.push('剩余 ' + formatUpload115ETA(j.eta_seconds));
+            if (Number(j.total_bytes) > 0 && (st === 'uploading' || st === 'hashing')) {
+                progMeta.push(formatBytesHuman(j.uploaded_bytes) + ' / ' + formatBytesHuman(j.total_bytes));
+            }
+            const actionBtns = [];
+            if (st === 'failed' && jobId > 0) {
+                actionBtns.push('<button type="button" class="sc-u115-retry-btn" data-sc-u115-retry="' + escapeHTML(String(jobId)) + '"' + (retrying ? ' disabled' : '') + '>' + (retrying ? '重试中...' : '重试') + '</button>');
+            }
+            if ((st === 'queued' || st === 'hashing' || st === 'uploading') && jobId > 0) {
+                actionBtns.push('<button type="button" class="sc-u115-cancel-btn" data-sc-u115-cancel="' + escapeHTML(String(jobId)) + '"' + (cancelling ? ' disabled' : '') + '>' + (cancelling ? '取消中...' : '取消') + '</button>');
+            }
+
+            const cellsHTML = ''
+                + '<td><div class="text-[12px] font-mono">' + escapeHTML((j.created_at || '').slice(0, 19).replace('T', ' ')) + '</div>'
+                + '<div class="sc-u115-src-row"><span class="sc-u115-tag">' + escapeHTML(upload115SourceLabel(j.source_type)) + '</span>'
+                + '<span class="sc-u115-tag is-media">' + escapeHTML(upload115MediaTypeLabel(j.media_type)) + '</span></div></td>'
+                + '<td><div class="font-bold text-[12px]">' + escapeHTML(j.title || j.local_path || '未命名任务') + '</div>'
+                + (j.current_file ? '<div class="text-[11px] font-mono sc-muted truncate" title="' + escapeHTML(j.current_file) + '">' + escapeHTML(j.current_file) + '</div>' : '')
+                + '<div class="text-[11px] sc-muted sc-u115-num">' + escapeHTML(subParts.join(' · ')) + '</div></td>'
+                + '<td><div class="sc-u115-prog-cell"><div class="sc-u115-inline-head"><span class="sc-u115-pill ' + meta.chipCls + '">' + escapeHTML(meta.label) + '</span>'
+                + (progMeta.length ? '<span class="sc-u115-inline-meta">' + escapeHTML(progMeta.join(' · ')) + '</span>' : '') + '</div>'
+                + '<div class="sc-u115-bar-track"><div class="sc-u115-bar-fill ' + meta.barCls + '" style="width:' + meta.pct + '%"></div></div></div></td>'
+                + '<td><div class="text-[11px] font-mono sc-muted">' + escapeHTML(j.target_path || '-') + '</div>'
+                + (safeErr ? '<div class="sc-u115-inline-err" title="' + escapeHTML(safeErr) + '">' + escapeHTML(safeErr) + '</div>' : '')
+                + (actionBtns.length ? '<div class="sc-u115-row-actions">' + actionBtns.join('') + '</div>' : '') + '</td>';
+
+            return {
+                key: jobId > 0 ? ('u115:' + String(jobId)) : ('u115-idx:' + idx),
+                fp: computeUpload115QueueRowFingerprint(j),
+                cellsHTML,
+                tryPatchInPlace(tr) {
+                    if ((st !== 'uploading' && st !== 'hashing') || typeof tr.querySelector !== 'function') return false;
+                    const fill = tr.querySelector('.sc-u115-bar-fill');
+                    const pill = tr.querySelector('.sc-u115-pill');
+                    const metaEl = tr.querySelector('.sc-u115-inline-meta');
+                    if (!fill || !pill) return false;
+                    pill.className = 'sc-u115-pill ' + meta.chipCls;
+                    pill.textContent = meta.label;
+                    fill.className = 'sc-u115-bar-fill ' + meta.barCls;
+                    if (fill.style) fill.style.width = meta.pct + '%';
+                    if (metaEl) metaEl.textContent = progMeta.join(' · ');
+                    return true;
+                },
+            };
+        });
+
+        const nextFp = rowsSpec.map(r => r.key + '=' + r.fp).join('|');
+        if (nextFp === state.upload115Fingerprint && tbody.innerHTML !== '') {
+            return;
+        }
+        state.upload115Fingerprint = nextFp;
+        reconcileKeyedTableBody(
+            tbody,
+            wrapEl,
+            rowsSpec,
+            '<tr><td colspan="4" class="text-center py-8 sc-muted">暂无 115 本地直传任务</td></tr>'
+        );
+    }
+
+    async function loadUpload115History(options) {
+        const opts = options && typeof options === 'object' ? options : {};
+        const statusSel = byId('sc-u115-hist-status');
+        const status = state.ptHistoryView === 'upload115' && statusSel ? statusSel.value : '';
+        const params = new URLSearchParams();
+        params.set('limit', '50');
+        params.set('offset', '0');
+        if (status) params.set('status', status);
+        try {
+            const fetchOpts = opts.signal ? { signal: opts.signal } : {};
+            const res = await upload115Fetch('/history?' + params.toString(), fetchOpts);
+            const d = res.data && typeof res.data === 'object' ? res.data : res;
+            if (!Array.isArray(d.items) && !Array.isArray(res.items)) {
+                return null;
+            }
+            state.upload115Jobs = Array.isArray(d.items) ? d.items : res.items;
+            state.upload115Total = Number(d.total !== undefined ? d.total : res.total) || state.upload115Jobs.length;
+            state.upload115ActiveSummary = d.active_summary || res.active_summary || null;
+            renderUpload115LiveBar();
+            renderUpload115QueueTable();
+            return d;
+        } catch (err) {
+            if (err && err.name === 'AbortError') return null;
+            if (!opts.silent) {
+                notify('error', '加载 115 上传队列失败', err.message);
+            }
+            return null;
+        }
+    }
+
+    async function refreshPTHistoryAndUpload115(options) {
+        const opts = options && typeof options === 'object' ? options : {};
+        const tasks = [loadUpload115History({ silent: Boolean(opts.silent), signal: opts.signal })];
+        if (state.ptHistoryView === 'dispatch' || !opts.silent) {
+            tasks.push(loadPTHistory({ silent: Boolean(opts.silent), signal: opts.signal }));
+        }
+        await Promise.all(tasks);
+    }
+
+    async function retryUpload115Job(jobId, btn) {
+        const id = Number(jobId) || 0;
+        if (id <= 0 || state.upload115RetryingIDs.has(id)) return;
+        state.upload115RetryingIDs.add(id);
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = '重试中...';
+        }
+        try {
+            await upload115Fetch('/jobs/' + encodeURIComponent(String(id)) + '/retry', { method: 'POST' });
+            notify('success', '上传任务已重新入队', '115 本地直传引擎将尽快开始处理');
+            state.ptHistoryFingerprint = '';
+            state.upload115Fingerprint = '';
+            await refreshPTHistoryAndUpload115({ silent: true });
+        } catch (err) {
+            notify('error', '重试 115 上传任务失败', err.message);
+        } finally {
+            state.upload115RetryingIDs.delete(id);
+            renderPTHistoryTable();
+            renderUpload115QueueTable();
+        }
+    }
+
+    async function cancelUpload115Job(jobId, btn) {
+        const id = Number(jobId) || 0;
+        if (id <= 0 || state.upload115CancellingIDs.has(id)) return;
+        state.upload115CancellingIDs.add(id);
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = '取消中...';
+        }
+        try {
+            await upload115Fetch('/jobs/' + encodeURIComponent(String(id)) + '/cancel', { method: 'POST' });
+            notify('success', '已取消 115 上传任务', '');
+            state.ptHistoryFingerprint = '';
+            state.upload115Fingerprint = '';
+            await refreshPTHistoryAndUpload115({ silent: true });
+        } catch (err) {
+            notify('error', '取消 115 上传任务失败', err.message);
+        } finally {
+            state.upload115CancellingIDs.delete(id);
+            renderUpload115QueueTable();
+        }
+    }
+
+    async function triggerUpload115ScanFromQueue(btn) {
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = '扫描中...';
+        }
+        try {
+            const res = await upload115Fetch('/scan', { method: 'POST' });
+            const d = res.data || {};
+            const msg = 'qB 入队 ' + (Number(d.enqueued_qb) || 0) + ' · 独立文件入队 ' + (Number(d.enqueued_standalone) || 0);
+            notify('success', '115 监控目录扫描完成', d.message || msg);
+            await refreshPTHistoryAndUpload115({ silent: true });
+        } catch (err) {
+            notify('error', '触发扫描失败', err.message);
+        } finally {
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = state.ptHistoryView === 'upload115' ? '立即扫描' : '查看队列';
+            }
+        }
+    }
+
+    function stopUpload115Polling() {
+        if (state.upload115PollTimer) {
+            clearTimeout(state.upload115PollTimer);
+            state.upload115PollTimer = null;
+        }
+        if (state.upload115AbortCtrl) {
+            try { state.upload115AbortCtrl.abort(); } catch (_) {}
+            state.upload115AbortCtrl = null;
+        }
+    }
+
+    function getUpload115PollIntervalMs() {
+        const s = state.upload115ActiveSummary;
+        const hasBusy = Boolean(s && ((Number(s.active_count) || 0) > 0 || (Number(s.queued_count) || 0) > 0));
+        if (hasBusy) return 3000;
+        return state.ptHistoryView === 'upload115' ? 10000 : 15000;
+    }
+
+    function startUpload115Polling() {
+        stopUpload115Polling();
+        if (state.activeTab !== 'pt') return;
+        if (global.document && global.document.hidden) return;
+        if (typeof global.setTimeout !== 'function') return;
+        const delay = getUpload115PollIntervalMs();
+        const timer = global.setTimeout(async () => {
+            state.upload115PollTimer = null;
+            if (state.activeTab !== 'pt' || (global.document && global.document.hidden)) return;
+            const seq = ++state.upload115PollSeq;
+            const ctrl = typeof global.AbortController === 'function' ? new global.AbortController() : null;
+            state.upload115AbortCtrl = ctrl;
+            try {
+                await refreshPTHistoryAndUpload115({ silent: true, signal: ctrl ? ctrl.signal : undefined });
+            } finally {
+                if (state.upload115AbortCtrl === ctrl) state.upload115AbortCtrl = null;
+                if (seq === state.upload115PollSeq && state.activeTab === 'pt' && !(global.document && global.document.hidden)) {
+                    startUpload115Polling();
+                }
+            }
+        }, delay);
+        if (timer && typeof timer.unref === 'function') {
+            timer.unref();
+        }
+        state.upload115PollTimer = timer;
     }
 
     // ==================== Tab 6: Resource Providers (SubX Phase 1B) ====================
@@ -7283,6 +8023,19 @@
         renderPTSearchResults,
         pushPTSearchCandidate,
         loadPTHistory,
+        renderPTHistoryTable,
+        setPTHistoryView,
+        loadUpload115History,
+        renderUpload115LiveBar,
+        renderUpload115QueueTable,
+        refreshPTHistoryAndUpload115,
+        retryUpload115Job,
+        cancelUpload115Job,
+        triggerUpload115ScanFromQueue,
+        startUpload115Polling,
+        stopUpload115Polling,
+        upload115StatusMeta,
+        redactUpload115Secrets,
         importMPSites,
         syncPTSnapshot,
         loadProvidersTab,
