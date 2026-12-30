@@ -180,6 +180,169 @@ type FBZResourceSourceSearchResult struct {
 	Items     []map[string]any `json:"items"`
 }
 
+// UnmarshalJSON decodes FBZ search results tolerating string or numeric tmdbId/total,
+// nullable panCounts, and nullable entries inside items (community.source.hdhive v1.0.2
+// emits tmdbId as a JSON string via String(body.tmdbId ?? '')).
+func (r *FBZResourceSourceSearchResult) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw == nil {
+		return errors.New("invalid FBZ search result object")
+	}
+	out := FBZResourceSourceSearchResult{
+		Items: []map[string]any{},
+	}
+	if v, ok := raw["mediaType"]; ok {
+		out.MediaType = decodeFBZFlexString(v)
+	} else if v, ok := raw["media_type"]; ok {
+		out.MediaType = decodeFBZFlexString(v)
+	}
+	if v, ok := raw["tmdbId"]; ok {
+		id, err := decodeFBZFlexInt64(v)
+		if err != nil {
+			return err
+		}
+		out.TMDBID = id
+	} else if v, ok := raw["tmdb_id"]; ok {
+		id, err := decodeFBZFlexInt64(v)
+		if err != nil {
+			return err
+		}
+		out.TMDBID = id
+	}
+	hasTotal := false
+	if v, ok := raw["total"]; ok {
+		trimmed := strings.TrimSpace(string(v))
+		if trimmed != "" && trimmed != "null" {
+			n, err := decodeFBZFlexInt(v)
+			if err != nil {
+				return err
+			}
+			out.Total = n
+			hasTotal = true
+		}
+	}
+	if v, ok := raw["panCounts"]; ok {
+		counts, err := decodeFBZPanCounts(v)
+		if err != nil {
+			return err
+		}
+		out.PanCounts = counts
+	} else if v, ok := raw["pan_counts"]; ok {
+		counts, err := decodeFBZPanCounts(v)
+		if err != nil {
+			return err
+		}
+		out.PanCounts = counts
+	}
+	if v, ok := raw["items"]; ok {
+		trimmed := strings.TrimSpace(string(v))
+		if trimmed != "" && trimmed != "null" {
+			var list []map[string]any
+			if err := json.Unmarshal(v, &list); err != nil {
+				return err
+			}
+			filtered := make([]map[string]any, 0, len(list))
+			for _, it := range list {
+				if it != nil {
+					filtered = append(filtered, it)
+				}
+			}
+			out.Items = filtered
+		}
+	}
+	if !hasTotal && len(out.Items) > 0 {
+		out.Total = len(out.Items)
+	}
+	*r = out
+	return nil
+}
+
+// FBZResourceSourceUnlockResult mirrors POST /api/resource-sources/{pluginID}/unlock.
+type FBZResourceSourceUnlockResult struct {
+	URL          string `json:"url"`
+	AccessCode   string `json:"accessCode,omitempty"`
+	FullURL      string `json:"fullUrl,omitempty"`
+	AlreadyOwned bool   `json:"alreadyOwned,omitempty"`
+	PointsCost   int    `json:"pointsCost,omitempty"`
+	Message      string `json:"message,omitempty"`
+}
+
+func decodeFBZFlexString(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return strings.TrimSpace(s)
+	}
+	return ""
+}
+
+func decodeFBZFlexInt64(raw json.RawMessage) (int64, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return 0, nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return 0, err
+		}
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return 0, nil
+		}
+		var n int64
+		if _, err := fmt.Sscanf(s, "%d", &n); err == nil {
+			if fmt.Sprintf("%d", n) == s {
+				return n, nil
+			}
+		}
+		return 0, fmt.Errorf("invalid integer string %q", s)
+	}
+	var n int64
+	if err := json.Unmarshal(raw, &n); err == nil {
+		return n, nil
+	}
+	var f float64
+	if err := json.Unmarshal(raw, &f); err == nil && f == float64(int64(f)) {
+		return int64(f), nil
+	}
+	return 0, fmt.Errorf("invalid integer value %s", trimmed)
+}
+
+func decodeFBZFlexInt(raw json.RawMessage) (int, error) {
+	n, err := decodeFBZFlexInt64(raw)
+	return int(n), err
+}
+
+func decodeFBZPanCounts(raw json.RawMessage) (map[string]int, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil, nil
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return nil, err
+	}
+	if len(obj) == 0 {
+		return map[string]int{}, nil
+	}
+	out := make(map[string]int, len(obj))
+	for k, v := range obj {
+		n, err := decodeFBZFlexInt(v)
+		if err != nil {
+			continue
+		}
+		out[k] = n
+	}
+	return out, nil
+}
+
 // FBZResourceSourceFulfillRequest is the JSON body for POST /api/resource-sources/{pluginID}/fulfill.
 type FBZResourceSourceFulfillRequest struct {
 	MediaType        string   `json:"mediaType"`
@@ -622,17 +785,104 @@ func (c *HTTPClient) FBZResourceSourceSearch(ctx context.Context, pluginID, medi
 	if err := c.checkFBZEnvelopeOK(raw); err != nil {
 		return nil, err
 	}
-	var env struct {
-		OK   bool                           `json:"ok"`
-		Data *FBZResourceSourceSearchResult `json:"data"`
-	}
-	if json.Unmarshal(raw, &env) != nil || env.Data == nil {
+	var env map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &env); err != nil || env == nil {
 		return nil, errors.New("FBZ 资源源搜索响应格式无效")
 	}
-	if env.Data.Items == nil {
-		env.Data.Items = []map[string]any{}
+
+	var payload json.RawMessage
+	if dataRaw, hasData := env["data"]; hasData {
+		trimmed := strings.TrimSpace(string(dataRaw))
+		if trimmed == "" || trimmed == "null" || trimmed[0] != '{' {
+			return nil, errors.New("FBZ 资源源搜索响应格式无效")
+		}
+		payload = dataRaw
+	} else {
+		_, hasItems := env["items"]
+		_, hasMediaType := env["mediaType"]
+		_, hasMediaTypeSnake := env["media_type"]
+		_, hasTMDBID := env["tmdbId"]
+		_, hasTMDBIDSnake := env["tmdb_id"]
+		_, hasTotal := env["total"]
+		_, hasPanCounts := env["panCounts"]
+		if !hasItems && !hasMediaType && !hasMediaTypeSnake && !hasTMDBID && !hasTMDBIDSnake && !hasTotal && !hasPanCounts {
+			return nil, errors.New("FBZ 资源源搜索响应格式无效")
+		}
+		payload = raw
 	}
-	return env.Data, nil
+
+	var result FBZResourceSourceSearchResult
+	if err := json.Unmarshal(payload, &result); err != nil {
+		return nil, errors.New("FBZ 资源源搜索响应格式无效")
+	}
+	if result.Items == nil {
+		result.Items = []map[string]any{}
+	}
+	return &result, nil
+}
+
+// FBZResourceSourceUnlock unlocks a single HDHive resource through FBZ's native
+// POST /api/resource-sources/{pluginID}/unlock endpoint and returns the resolved
+// share or offline link along with any accessCode.
+func (c *HTTPClient) FBZResourceSourceUnlock(ctx context.Context, pluginID, slug string) (*FBZResourceSourceUnlockResult, error) {
+	pid, err := resolveFBZResourceSourcePluginID(pluginID)
+	if err != nil {
+		return nil, err
+	}
+	slug = strings.TrimSpace(slug)
+	if slug == "" {
+		return nil, fmt.Errorf("%w: slug is required", ErrInvalidArgument)
+	}
+	path := fbzResourceSourceBasePath + "/" + url.PathEscape(pid) + "/unlock"
+	reqBody := struct {
+		Slug string `json:"slug"`
+	}{
+		Slug: slug,
+	}
+	raw, err := c.fbzResourceSourceCall(ctx, http.MethodPost, path, reqBody, fbzResourceSourceDefaultTimeout)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.checkFBZEnvelopeOK(raw); err != nil {
+		return nil, err
+	}
+	var env map[string]any
+	if err := json.Unmarshal(raw, &env); err != nil || env == nil {
+		return nil, errors.New("FBZ 资源源解锁响应格式无效")
+	}
+	src := env
+	if rawData, hasData := env["data"]; hasData {
+		dataMap, ok := rawData.(map[string]any)
+		if !ok || dataMap == nil {
+			return nil, errors.New("FBZ 资源源解锁响应格式无效")
+		}
+		src = dataMap
+	}
+	out := &FBZResourceSourceUnlockResult{
+		URL:        fbzFirstString(src, "url", "shareUrl", "share_url"),
+		AccessCode: fbzFirstString(src, "accessCode", "access_code", "passcode", "password", "pwd"),
+		FullURL:    fbzFirstString(src, "fullUrl", "full_url"),
+		PointsCost: fbzFirstInt(src, "pointsCost", "points_cost", "pointsSpent", "points_spent", "actualUnlockPoints", "actual_unlock_points"),
+		Message:    c.redactFBZResourceSourceText(fbzFirstString(src, "message", "msg", "summary")),
+	}
+	if out.Message == "" {
+		out.Message = c.redactFBZResourceSourceText(fbzFirstString(env, "message", "msg", "summary"))
+	}
+	if v, ok := src["alreadyOwned"].(bool); ok {
+		out.AlreadyOwned = v
+	} else if v, ok := src["already_owned"].(bool); ok {
+		out.AlreadyOwned = v
+	}
+	if out.URL == "" && out.FullURL == "" {
+		return nil, errors.New("FBZ 资源源解锁响应格式无效")
+	}
+	if out.URL == "" {
+		out.URL = out.FullURL
+	}
+	if out.FullURL == "" {
+		out.FullURL = out.URL
+	}
+	return out, nil
 }
 
 // FBZResourceSourceFulfill executes atomic unlock + transfer + FBZ scan/ingest.

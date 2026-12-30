@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -471,11 +472,43 @@ func (a *FBZHDHiveAdapter) mapFBZSearchEntry(entry map[string]any, mediaType str
 	raw["media_type"] = mediaType
 	raw["tmdb_id"] = strconv.FormatInt(tmdbID, 10)
 
-	if v, ok := raw["supportedByFbz"]; ok {
+	if v, ok := raw["supportedByFbz"]; ok && v != nil {
 		raw["supported_by_fbz"] = v
 	}
-	if v, ok := raw["supportedDeliveryModes"]; ok {
+	if v, ok := raw["supportedDeliveryModes"]; ok && v != nil {
 		raw["supported_delivery_modes"] = v
+	}
+	if v, ok := raw["canPreviewFiles"]; ok && v != nil {
+		raw["can_preview_files"] = v
+	}
+	if panLabel := hdhiveStr(raw, "panLabel", "pan_label"); panLabel != "" {
+		raw["pan_label"] = panLabel
+	}
+	if panTone := hdhiveStr(raw, "panTone", "pan_tone"); panTone != "" {
+		raw["pan_tone"] = panTone
+	}
+	if panHint := hdhiveStr(raw, "panHint", "pan_hint"); panHint != "" {
+		raw["pan_hint"] = panHint
+	}
+	if unlockedCount, ok := fbzLookupInt(raw, "unlockedUsersCount", "unlocked_users_count"); ok {
+		raw["unlocked_users_count"] = unlockedCount
+	}
+	if v := hdhiveStr(raw, "validateMessage", "validate_message"); v != "" {
+		raw["validate_message"] = v
+	}
+	if v := hdhiveStr(raw, "lastValidatedAt", "last_validated_at"); v != "" {
+		raw["last_validated_at"] = v
+	}
+	if v := hdhiveStr(raw, "createdAt", "created_at"); v != "" {
+		raw["created_at"] = v
+	}
+	if v := hdhiveStr(raw, "updatedAt", "updated_at"); v != "" {
+		raw["updated_at"] = v
+	}
+	if sharer, ok := raw["sharer"].(map[string]any); ok && len(sharer) > 0 {
+		if _, hasUser := raw["user"]; !hasUser || raw["user"] == nil {
+			raw["user"] = sharer
+		}
 	}
 
 	// CRITICAL PITFALL 2: FBZ maps unknown/null validate_status to "pending",
@@ -495,8 +528,8 @@ func (a *FBZHDHiveAdapter) mapFBZSearchEntry(entry map[string]any, mediaType str
 		raw["validate_status"] = rawStatus
 	}
 
-	// Extract resolution / source / subtitle / HDR tags from FBZ tags array.
-	resolutions, sources, subtitles, hdrs := extractFBZTags(raw)
+	// Extract resolution / source / subtitle / HDR / codec tags from FBZ tags array.
+	resolutions, sources, subtitles, hdrs, videoCodecs, audioCodecs := extractFBZTags(raw)
 	if len(resolutions) > 0 {
 		raw["video_resolution"] = toAnySlice(resolutions)
 	}
@@ -505,6 +538,12 @@ func (a *FBZHDHiveAdapter) mapFBZSearchEntry(entry map[string]any, mediaType str
 	}
 	if len(subtitles) > 0 {
 		raw["subtitle_language"] = toAnySlice(subtitles)
+	}
+	if len(videoCodecs) > 0 {
+		raw["video_codec"] = toAnySlice(videoCodecs)
+	}
+	if len(audioCodecs) > 0 {
+		raw["audio_codec"] = toAnySlice(audioCodecs)
 	}
 
 	qualityParts := make([]string, 0, 3)
@@ -543,7 +582,7 @@ func (a *FBZHDHiveAdapter) mapFBZSearchEntry(entry map[string]any, mediaType str
 	return item, meta
 }
 
-func extractFBZTags(raw map[string]any) (resolutions, sources, subtitles, hdrs []string) {
+func extractFBZTags(raw map[string]any) (resolutions, sources, subtitles, hdrs, videoCodecs, audioCodecs []string) {
 	appendUnique := func(dst *[]string, s string) {
 		s = strings.TrimSpace(s)
 		if s == "" {
@@ -577,6 +616,8 @@ func extractFBZTags(raw map[string]any) (resolutions, sources, subtitles, hdrs [
 	collectExisting(&resolutions, "video_resolution", "videoResolution")
 	collectExisting(&sources, "source")
 	collectExisting(&subtitles, "subtitle_language", "subtitleLanguage")
+	collectExisting(&videoCodecs, "video_codec", "videoCodec")
+	collectExisting(&audioCodecs, "audio_codec", "audioCodec")
 
 	if tags, ok := raw["tags"].([]any); ok {
 		for _, entry := range tags {
@@ -598,10 +639,14 @@ func extractFBZTags(raw map[string]any) (resolutions, sources, subtitles, hdrs [
 				appendUnique(&subtitles, label)
 			case "hdr", "dynamic_range", "video_range":
 				appendUnique(&hdrs, label)
+			case "codec", "video_codec", "encode":
+				appendUnique(&videoCodecs, label)
+			case "audio", "audio_codec":
+				appendUnique(&audioCodecs, label)
 			}
 		}
 	}
-	return resolutions, sources, subtitles, hdrs
+	return resolutions, sources, subtitles, hdrs, videoCodecs, audioCodecs
 }
 
 func toAnySlice(vals []string) []any {
@@ -848,10 +893,68 @@ func (a *FBZHDHiveAdapter) FulfillHDHive(ctx context.Context, req plugins.HDHive
 	}, nil
 }
 
-// Unlock is intentionally unsupported on FBZ because FBZ exposes only atomic
-// unlock+transfer+ingest via /fulfill.
-func (a *FBZHDHiveAdapter) Unlock(_ context.Context, _ plugins.HDHiveUnlockRequest) (*plugins.HDHiveUnlockOutcome, error) {
-	return nil, errors.New("FBZ 影巢插件仅支持原子解锁入库（FulfillHDHive），不支持单独获取明文分享链接")
+// Unlock unlocks an HDHive resource through FBZ's native /unlock endpoint
+// (POST /api/resource-sources/community.source.hdhive/unlock) and returns the
+// resolved 115/quark/pan share URL (with accessCode attached when applicable)
+// or magnet/ed2k offline link.
+func (a *FBZHDHiveAdapter) Unlock(ctx context.Context, req plugins.HDHiveUnlockRequest) (*plugins.HDHiveUnlockOutcome, error) {
+	if !a.Configured() {
+		return nil, emby.ErrNotConfigured
+	}
+	slug := strings.TrimSpace(req.Slug)
+	if slug == "" {
+		return nil, fmt.Errorf("%w: 缺少影巢资源标识（slug）", plugins.ErrInvalidArgument)
+	}
+	res, err := a.fbz.FBZResourceSourceUnlock(ctx, a.pluginID, slug)
+	a.invalidateSnapshot()
+	if err != nil {
+		if emby.IsFBZInsufficientPointsError(err) {
+			return nil, fmt.Errorf("%w: %s", resources.ErrHDHiveInsufficientPoints, err.Error())
+		}
+		return nil, err
+	}
+	rawLink := strings.TrimSpace(res.FullURL)
+	if rawLink == "" {
+		rawLink = strings.TrimSpace(res.URL)
+	}
+	if rawLink == "" {
+		return nil, errors.New("FBZ 影巢插件解锁成功但未返回有效链接")
+	}
+
+	accessCode := strings.TrimSpace(res.AccessCode)
+	finalLink := rawLink
+	lowerLink := strings.ToLower(rawLink)
+	if !strings.HasPrefix(lowerLink, "magnet:") && !strings.HasPrefix(lowerLink, "ed2k:") {
+		parsed, parseErr := url.Parse(rawLink)
+		if parseErr != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.User != nil {
+			return nil, errors.New("FBZ 影巢插件未返回有效的解锁链接")
+		}
+		if accessCode != "" {
+			q := parsed.Query()
+			if q.Get("password") == "" && q.Get("pwd") == "" {
+				q.Set("password", accessCode)
+				parsed.RawQuery = q.Encode()
+			}
+		}
+		finalLink = parsed.String()
+	}
+
+	msg := strings.TrimSpace(res.Message)
+	if msg == "" {
+		if res.AlreadyOwned {
+			msg = "资源已解锁（已拥有，未重复扣分）"
+		} else {
+			msg = "解锁成功"
+		}
+	}
+	return &plugins.HDHiveUnlockOutcome{
+		Success:      true,
+		ShareURL:     finalLink,
+		AccessCode:   accessCode,
+		AlreadyOwned: res.AlreadyOwned,
+		PointsCost:   res.PointsCost,
+		Message:      msg,
+	}, nil
 }
 
 func normalizeFBZPanType(raw string) string {

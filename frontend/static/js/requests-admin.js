@@ -2358,16 +2358,21 @@ document.addEventListener('keydown', event => {
                         const rawWebsite = r && typeof r.website === 'object' && r.website
                             ? (r.website.slug || r.website.code || r.website.name || '')
                             : (r?.website || '');
-                        const rawPan = String(r.pan_type || rawWebsite || r.drive_type || r.cloud_type || '').trim().toLowerCase();
+                        const rawPan = String(r.pan_type || r.panType || rawWebsite || r.drive_type || r.cloud_type || '').trim().toLowerCase();
+                        const customPanLabel = String(r.pan_label || r.panLabel || '').trim();
                         const isQuark = rawPan === 'quark' || rawPan.includes('夸克') || rawPan.includes('quark');
-                        const isMagnet = provider === 'hhkan' || rawPan === 'magnet' || r.resource_kind === 'magnet';
+                        const isEd2k = rawPan === 'ed2k' || r.resource_kind === 'ed2k';
+                        const isMagnetPan = rawPan === 'magnet' || r.resource_kind === 'magnet';
+                        const is123 = rawPan === '123' || rawPan === '123pan' || rawPan.includes('123');
+                        const isGuangYa = rawPan === 'guangya' || rawPan.includes('光鸭');
+                        const isHHKan = provider === 'hhkan';
                         const isAiying = provider === 'aiying';
                         const isTG = provider === 'tg_monitor';
 
-                        let panType = isMagnet ? 'magnet' : (isQuark ? 'quark' : '115');
-                        let panLabel = isQuark ? '夸克网盘' : '115网盘';
-                        let panTag = isQuark ? '夸克' : '115';
-                        let panToneClass = isQuark ? 'text-sky-600 dark:text-sky-400' : 'text-emerald-600 dark:text-emerald-400';
+                        let panType = '115';
+                        let panLabel = customPanLabel || '115网盘';
+                        let panTag = '115';
+                        let panToneClass = 'text-emerald-600 dark:text-emerald-400';
                         let panIconClass = 'fa-cloud';
                         let sourceBadge = '影巢';
                         let sourceBadgeClass = 'ra-source-badge ra-source-badge--hdhive';
@@ -2375,12 +2380,14 @@ document.addEventListener('keydown', event => {
                         if (isAiying) {
                             sourceBadge = '爱影';
                             sourceBadgeClass = 'ra-source-badge ra-source-badge--aiying';
-                            panLabel = r.resource_kind === 'ed2k' ? '爱影 ED2K' : '爱影 115';
-                            panTag = r.resource_kind === 'ed2k' ? 'ED2K' : '115';
+                            panType = isEd2k ? 'ed2k' : '115';
+                            panLabel = isEd2k ? '爱影 ED2K' : '爱影 115';
+                            panTag = isEd2k ? 'ED2K' : '115';
                             panToneClass = 'text-violet-600 dark:text-violet-400';
-                        } else if (isMagnet) {
+                        } else if (isHHKan) {
                             sourceBadge = '好好看';
                             sourceBadgeClass = 'ra-source-badge ra-source-badge--hhkan';
+                            panType = 'magnet';
                             panLabel = '磁力 → 115 离线';
                             panTag = '磁力';
                             panToneClass = 'text-amber-600 dark:text-amber-400';
@@ -2388,11 +2395,43 @@ document.addEventListener('keydown', event => {
                         } else if (isTG) {
                             sourceBadge = 'TG';
                             sourceBadgeClass = 'ra-source-badge ra-source-badge--tg';
+                            panType = isQuark ? 'quark' : '115';
                             panLabel = isQuark ? 'TG 夸克分享' : 'TG 115分享';
                             panTag = isQuark ? '夸克' : '115';
                             panToneClass = 'text-sky-600 dark:text-sky-400';
                             panIconClass = 'fa-paper-plane';
+                        } else if (isQuark) {
+                            panType = 'quark';
+                            panLabel = customPanLabel || '夸克网盘';
+                            panTag = '夸克';
+                            panToneClass = 'text-sky-600 dark:text-sky-400';
+                        } else if (isMagnetPan || isEd2k) {
+                            panType = isEd2k ? 'ed2k' : 'magnet';
+                            panLabel = customPanLabel || (isEd2k ? 'ED2K 离线' : '磁力离线');
+                            panTag = isEd2k ? 'ED2K' : '磁力';
+                            panToneClass = 'text-amber-600 dark:text-amber-400';
+                            panIconClass = 'fa-magnet';
+                        } else if (is123) {
+                            panType = '123';
+                            panLabel = customPanLabel || '123云盘';
+                            panTag = '123';
+                            panToneClass = 'text-indigo-600 dark:text-indigo-400';
+                        } else if (isGuangYa) {
+                            panType = 'guangya';
+                            panLabel = customPanLabel || '光鸭云盘';
+                            panTag = '光鸭';
+                            panToneClass = 'text-indigo-600 dark:text-indigo-400';
+                        } else if (rawPan && rawPan !== '115' && !rawPan.includes('115')) {
+                            panType = rawPan;
+                            panLabel = customPanLabel || rawPan;
+                            panTag = customPanLabel || rawPan;
+                            panToneClass = 'text-slate-600 dark:text-slate-300';
                         }
+
+                        const uploaderObj = (r.user && typeof r.user === 'object') ? r.user : ((r.sharer && typeof r.sharer === 'object') ? r.sharer : null);
+                        const uploaderName = uploaderObj
+                            ? (uploaderObj.username || uploaderObj.name || uploaderObj.nickname || '')
+                            : (r.channel ? '@' + String(r.channel).replace(/^@/, '') : '');
 
                         const labels = [];
                         if (r.fallback_used) labels.push('自动兜底');
@@ -2412,7 +2451,7 @@ document.addEventListener('keydown', event => {
                         return {
                             index: index,
                             ui_title: r.title || '未知资源',
-                            ui_size: r.share_size || '未知大小',
+                            ui_size: r.share_size || r.shareSize || '未知大小',
                             ui_site: sourceBadge,
                             provider: provider,
                             source_badge: sourceBadge,
@@ -2431,8 +2470,8 @@ document.addEventListener('keydown', event => {
                                 remark: r.remark || '',
                                 is_official: r.is_official,
                                 validate_status: r.validate_status,
-                                unlocked_count: r.unlocked_users_count || 0,
-                                uploader: r.user ? (r.user.username || r.user.name || r.user.nickname || '') : (r.channel ? '@' + String(r.channel).replace(/^@/, '') : ''),
+                                unlocked_count: r.unlocked_users_count || r.unlockedUsersCount || 0,
+                                uploader: uploaderName,
                                 is_unlocked: r.is_unlocked,
                                 unlock_points: r.unlock_points
                             },
@@ -2569,6 +2608,7 @@ document.addEventListener('keydown', event => {
                 if (resource.provider === 'hhkan') return '提交 115 离线下载';
                 if (resource.provider === 'tg_monitor') return resource.pan_type === 'quark' ? '提交夸克转存 115' : '一键转存至 115';
                 if (resource.provider === 'aiying') return '提交爱影转存';
+                if (resource.pan_type === 'ed2k' || resource.pan_type === 'magnet') return '一键解锁并 115 离线';
                 return resource.pan_type === 'quark' ? '一键解锁并夸克转存' : '一键解锁并转存';
             },
 

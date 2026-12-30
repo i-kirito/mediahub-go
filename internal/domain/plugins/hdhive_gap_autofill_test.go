@@ -2,7 +2,9 @@ package plugins
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -553,5 +555,168 @@ func TestHDHiveGapAndManualAnchoredViaFBZFulfiller(t *testing.T) {
 	dryRes, err := s.TransferHDHiveManualAnchored(ctx, "fbz-manual-dry", "黑客帝国", "1999", "", "movie", 603, true, false)
 	if err != nil || dryRes["dry_run"] != true || fulfiller.calls != callsBeforeDry {
 		t.Fatalf("expected hdhive.dry_run=true to return dry_run=true without calling fulfiller: res=%+v err=%v calls=%d/%d", dryRes, err, fulfiller.calls, callsBeforeDry)
+	}
+}
+
+type stubFBZFulfillFallbackHDHive struct {
+	stubFBZFulfillerHDHive
+	unlockOut *HDHiveUnlockOutcome
+	unlockErr error
+	unlocks   int
+}
+
+func (f *stubFBZFulfillFallbackHDHive) Unlock(_ context.Context, _ HDHiveUnlockRequest) (*HDHiveUnlockOutcome, error) {
+	f.unlocks++
+	if f.unlockErr != nil {
+		return nil, f.unlockErr
+	}
+	return f.unlockOut, nil
+}
+
+type stubOffline115Drive struct {
+	fakeCloud115
+	lastShareURL  string
+	lastShareCode string
+	lastOffline   string
+	shareCalls    int
+	offlineCalls  int
+}
+
+func (d *stubOffline115Drive) TransferShare(_ context.Context, shareURL, passcode, targetCID string) (*Cloud115TransferResult, error) {
+	d.shareCalls++
+	d.lastShareURL = shareURL
+	d.lastShareCode = passcode
+	return &Cloud115TransferResult{Success: true, FileID: targetCID}, nil
+}
+
+func (d *stubOffline115Drive) CreateOfflineTask(_ context.Context, offlineURL, targetCID string) (map[string]any, error) {
+	d.offlineCalls++
+	d.lastOffline = offlineURL
+	return map[string]any{"ok": true, "submitted": true, "target_cid": targetCID}, nil
+}
+
+func TestHDHiveFBZUnlockFallbackAndLinkDispatch(t *testing.T) {
+	ctx := context.Background()
+	mgr := openTestDB(t)
+	drive := &stubOffline115Drive{}
+	qk := &fakeQuark{}
+	fbzClient := &stubFBZFulfillFallbackHDHive{}
+	fbzClient.fulfillErr = errors.New("FBZ 未找到可用于 115 的就绪存储账号")
+
+	s := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithHDHiveClient(fbzClient),
+		WithCloud115Client(drive),
+		WithQuarkClient(qk),
+		WithSecretKey([]byte("fixture-secret-key")),
+		WithDryRun(false),
+	)
+	if err := s.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.EnablePlugin(ctx, "hdhive"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.EnablePlugin(ctx, "quark115"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SavePluginConfig(ctx, "hdhive", map[string]any{"account_source": "fbz", "dry_run": false}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SavePluginConfig(ctx, "cloud115", map[string]any{"dry_run": false, "target_cid": "cid-root"}, "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 115 share link from FBZ /unlock routes to Cloud115 share transfer (NOT offline/magnet), passing accessCode.
+	fbzClient.unlockOut = &HDHiveUnlockOutcome{
+		Success:    true,
+		ShareURL:   "https://115cdn.com/s/swreal115",
+		AccessCode: "xy99",
+		Message:    "解锁成功",
+	}
+	res115, err := s.TransferHDHiveManualWithOptions(ctx, HDHiveManualTransferOptions{
+		Slug:        "slug-fbz-115",
+		Title:       "Fight Club",
+		MediaType:   "movie",
+		PanType:     "115",
+		TMDBID:      550,
+		RebuildSTRM: true,
+	})
+	if err != nil {
+		t.Fatalf("115 unlock fallback failed: %v", err)
+	}
+	if res115["pan_type"] != "115" || res115["transferred"] != true || drive.shareCalls != 1 || drive.offlineCalls != 0 ||
+		drive.lastShareURL != "https://115cdn.com/s/swreal115" || drive.lastShareCode != "xy99" {
+		t.Fatalf("unexpected 115 fallback dispatch: res=%+v shareCalls=%d offlineCalls=%d url=%q code=%q",
+			res115, drive.shareCalls, drive.offlineCalls, drive.lastShareURL, drive.lastShareCode)
+	}
+
+	// 2. Quark share link from FBZ /unlock routes to quark115 plugin.
+	fbzClient.unlockOut = &HDHiveUnlockOutcome{
+		Success:    true,
+		ShareURL:   "https://pan.quark.cn/s/qk123456",
+		AccessCode: "q888",
+		Message:    "解锁成功",
+	}
+	resQuark, err := s.TransferHDHiveManualWithOptions(ctx, HDHiveManualTransferOptions{
+		Slug:        "slug-fbz-quark",
+		Title:       "Fight Club Quark",
+		MediaType:   "movie",
+		PanType:     "quark",
+		TMDBID:      550,
+		RebuildSTRM: true,
+	})
+	if err != nil {
+		t.Fatalf("quark unlock fallback failed: %v", err)
+	}
+	if resQuark["pan_type"] != "quark" || resQuark["provider"] != "quark115" || qk.transferCalls.Load() == 0 {
+		t.Fatalf("unexpected quark fallback dispatch: res=%+v qkCalls=%d", resQuark, qk.transferCalls.Load())
+	}
+
+	// 3. Magnet / ED2K link from FBZ /unlock routes to Cloud115 offline download.
+	const mag = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+	fbzClient.unlockOut = &HDHiveUnlockOutcome{
+		Success:  true,
+		ShareURL: mag,
+		Message:  "解锁成功",
+	}
+	resMag, err := s.TransferHDHiveManualWithOptions(ctx, HDHiveManualTransferOptions{
+		Slug:      "slug-fbz-magnet",
+		Title:     "Fight Club Magnet",
+		MediaType: "movie",
+		PanType:   "magnet",
+		TMDBID:    550,
+	})
+	if err != nil {
+		t.Fatalf("magnet unlock fallback failed: %v", err)
+	}
+	if resMag["pan_type"] != "magnet" || drive.offlineCalls != 1 || drive.lastOffline != mag {
+		t.Fatalf("unexpected magnet dispatch: res=%+v offlineCalls=%d lastOffline=%q", resMag, drive.offlineCalls, drive.lastOffline)
+	}
+
+	// 4. Unsupported pan (123pan) returns clear Chinese error (never "no magnet link on this resource").
+	fbzClient.unlockOut = &HDHiveUnlockOutcome{
+		Success:  true,
+		ShareURL: "https://www.123pan.com/s/abc123",
+		Message:  "解锁成功",
+	}
+	_, err123 := s.TransferHDHiveManualWithOptions(ctx, HDHiveManualTransferOptions{
+		Slug:      "slug-fbz-123",
+		Title:     "Fight Club 123",
+		MediaType: "movie",
+		PanType:   "123",
+		TMDBID:    550,
+	})
+	if err123 == nil || strings.Contains(err123.Error(), "no magnet link") || !strings.Contains(err123.Error(), "暂不支持自动转存") {
+		t.Fatalf("expected clear Chinese error for 123pan, got %v", err123)
+	}
+
+	// 5. HDHiveSearchRequest tolerates legacy `type` key (sent by layout.html global search).
+	var sr HDHiveSearchRequest
+	if err := json.Unmarshal([]byte(`{"tmdb_id":95396,"type":"tv"}`), &sr); err != nil {
+		t.Fatalf("unmarshal HDHiveSearchRequest: %v", err)
+	}
+	if sr.TMDBID != "95396" || sr.MediaType != "tv" {
+		t.Fatalf("expected tmdb_id=95396 media_type=tv, got %+v", sr)
 	}
 }

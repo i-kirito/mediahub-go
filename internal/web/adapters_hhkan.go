@@ -123,7 +123,7 @@ func (h *hhkanGapResource) Magnet(ctx context.Context, idx, j int) (string, erro
 	}
 	m, _ := res["magnet"].(string)
 	if m == "" {
-		return "", fmt.Errorf("no magnet link on this resource")
+		return "", fmt.Errorf("该资源未包含可用的磁力或离线链接")
 	}
 	return m, nil
 }

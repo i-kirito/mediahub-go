@@ -350,7 +350,7 @@ func (s *Service) HHKanMagnetByID(ctx context.Context, magnetID string) (map[str
 		return nil, fmt.Errorf("hhkan magnet failed: %w", err)
 	}
 	if m.Magnet == "" {
-		return nil, errors.New("no magnet link on this resource")
+		return nil, errors.New("该资源未包含可用的磁力或离线链接")
 	}
 	return map[string]any{
 		"status":    "success",
@@ -429,7 +429,7 @@ func (s *Service) HHKanMagnet(ctx context.Context, idx, j int) (map[string]any, 
 		return nil, fmt.Errorf("hhkan magnet failed: %w", err)
 	}
 	if m.Magnet == "" {
-		return nil, errors.New("no magnet link on this resource")
+		return nil, errors.New("该资源未包含可用的磁力或离线链接")
 	}
 	return map[string]any{
 		"status":    "success",

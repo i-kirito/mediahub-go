@@ -33,8 +33,24 @@ func (s *Service) AttachRequestPendingMarker(fn func(context.Context, int64, int
 	s.markRequestPending = fn
 }
 
+// ManualHDHiveTransferRequest carries full request context for admin-initiated
+// HDHive unlock & transfer from /requests_admin or /gaps.
+type ManualHDHiveTransferRequest struct {
+	Slug      string
+	Title     string
+	TargetCID string
+	MediaType string
+	PanType   string
+	TMDBID    int64
+	DryRun    bool
+}
+
 func (s *Service) AttachManualHDHiveTransfer(fn func(ctx context.Context, slug, title, targetCID, mediaType string, dryRun bool) (map[string]any, error)) {
 	s.manualHDHiveTransfer = fn
+}
+
+func (s *Service) AttachManualHDHiveTransferV2(fn func(ctx context.Context, req ManualHDHiveTransferRequest) (map[string]any, error)) {
+	s.manualHDHiveTransferV2 = fn
 }
 
 func (s *Service) AttachTransferNotifier(fn func(ctx context.Context, message string) error) {

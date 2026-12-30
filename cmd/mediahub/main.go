@@ -914,6 +914,18 @@ func run() error {
 	defer librarySvc.StopRefinerAutoRescan()
 	librarySvc.AttachRequestPendingMarker(communitySvc.MarkRequestWaitingLibrary)
 	librarySvc.AttachManualHDHiveTransfer(pluginsSvc.TransferHDHiveManualWithMediaType)
+	librarySvc.AttachManualHDHiveTransferV2(func(ctx context.Context, req library.ManualHDHiveTransferRequest) (map[string]any, error) {
+		return pluginsSvc.TransferHDHiveManualWithOptions(ctx, plugins.HDHiveManualTransferOptions{
+			Slug:        req.Slug,
+			Title:       req.Title,
+			TargetCID:   req.TargetCID,
+			MediaType:   req.MediaType,
+			PanType:     req.PanType,
+			TMDBID:      req.TMDBID,
+			RebuildSTRM: true,
+			DryRun:      req.DryRun,
+		})
+	})
 	librarySvc.AttachHHKanMagnetByID(web.NewHHKanMagnetByIDResolver(pluginsSvc))
 	librarySvc.AttachManualShareTransfer(web.NewTGShareTransferer(pluginsSvc))
 	librarySvc.AttachTransferNotifier(notifySvc.SendTransferNotice)

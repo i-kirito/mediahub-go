@@ -553,6 +553,20 @@ func (s *Service) gapUnlockPointsAllowed(ctx context.Context, known bool, points
 	return points >= 0 && (limit == nil || points <= *limit)
 }
 
+// HDHiveManualTransferOptions carries all parameters for an admin-initiated
+// manual HDHive unlock & transfer from /requests_admin, /gaps, or /refine.
+type HDHiveManualTransferOptions struct {
+	Slug        string
+	Title       string
+	Year        string
+	TargetCID   string
+	MediaType   string
+	PanType     string
+	TMDBID      int64
+	RebuildSTRM bool
+	DryRun      bool
+}
+
 // TransferHDHiveManual executes an admin-initiated HDHive unlock + 115 cloud transfer
 // from /requests_admin or /gaps without applying background autofill rate/points caps.
 // When targetCID is empty/default and mediaType is provided ("movie"/"tv"), files are
@@ -567,13 +581,62 @@ func (s *Service) TransferHDHiveManualWithMediaType(ctx context.Context, slug, t
 }
 
 // TransferHDHiveManualAnchored unlocks an HDHive resource and transfers it to
-// 115 (or Quark) with automatic category ("电影"/"剧集") and optional TMDB
+// 115 (or Quark / 115 offline) with automatic category ("电影"/"剧集") and optional TMDB
 // anchor folder ("{Title} ({Year}) {tmdbid=X}") creation.
 // rebuildSTRM controls whether CMS .strm rebuild is triggered after 115 transfer
 // (false only when FBZ native cloud115 takeover is active on a non-STRM target).
 func (s *Service) TransferHDHiveManualAnchored(ctx context.Context, slug, title, year, targetCID, mediaType string, tmdbID int64, rebuildSTRM, dryRun bool) (map[string]any, error) {
-	slug = strings.TrimSpace(slug)
-	title = strings.TrimSpace(title)
+	return s.TransferHDHiveManualWithOptions(ctx, HDHiveManualTransferOptions{
+		Slug:        slug,
+		Title:       title,
+		Year:        year,
+		TargetCID:   targetCID,
+		MediaType:   mediaType,
+		TMDBID:      tmdbID,
+		RebuildSTRM: rebuildSTRM,
+		DryRun:      dryRun,
+	})
+}
+
+func (s *Service) hasLocalHDHiveTransferBackend(ctx context.Context) (cloud115Ready, quarkReady bool) {
+	cloud115Def, cloud115Err := s.GetPlugin(ctx, "cloud115")
+	cloud115Ready = (cloud115Err != nil || cloud115Def.Enabled) && s.cloud115 != nil && s.cloud115.Configured()
+	quarkDef, quarkErr := s.GetPlugin(ctx, "quark115")
+	quarkReady = quarkErr == nil && quarkDef.Enabled && ((s.quark != nil && s.quark.Configured()) || cloud115Ready)
+	return cloud115Ready, quarkReady
+}
+
+func shouldFallbackFBZFulfillToUnlock(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, ErrPluginDisabled) || errors.Is(err, ErrDependencyNotConfigured) {
+		return false
+	}
+	if errors.Is(err, resources.ErrHDHiveInsufficientPoints) || errors.Is(err, resources.InsufficientPoints) || resources.IsInsufficientPointsError(err) {
+		return false
+	}
+	return true
+}
+
+// TransferHDHiveManualWithOptions executes an admin-initiated HDHive unlock + transfer.
+// When backed by FBZ, it attempts atomic FulfillHDHive first (preserving zero-local-115
+// workflows) and falls back to FBZ /unlock + local 115/Quark/offline transfer whenever
+// FBZ fulfill cannot run (e.g. missing storage account/library or unsupported panType)
+// and a local transfer backend is configured.
+func (s *Service) TransferHDHiveManualWithOptions(ctx context.Context, opts HDHiveManualTransferOptions) (map[string]any, error) {
+	slug := strings.TrimSpace(opts.Slug)
+	title := strings.TrimSpace(opts.Title)
+	year := strings.TrimSpace(opts.Year)
+	targetCID := strings.TrimSpace(opts.TargetCID)
+	mediaType := strings.TrimSpace(opts.MediaType)
+	hintPanType := strings.ToLower(strings.TrimSpace(opts.PanType))
+	tmdbID := opts.TMDBID
+	dryRun := opts.DryRun
+
 	if slug == "" {
 		return nil, errors.New("缺少影巢资源标识")
 	}
@@ -607,6 +670,7 @@ func (s *Service) TransferHDHiveManualAnchored(ctx context.Context, slug, title,
 	}
 	defer releaseSlot()
 
+	cloud115Ready, quarkReady := s.hasLocalHDHiveTransferBackend(ctx)
 	if isFBZ {
 		def, err := s.GetPlugin(ctx, "hdhive")
 		if err != nil {
@@ -618,7 +682,7 @@ func (s *Service) TransferHDHiveManualAnchored(ctx context.Context, slug, title,
 		if !client.Configured() {
 			return nil, ErrDependencyNotConfigured
 		}
-		cid := strings.TrimSpace(targetCID)
+		cid := targetCID
 		categoryLeaf := Cloud115CategoryLeaf(mediaType)
 		if cid == "" && s.cloud115 != nil && s.cloud115.Configured() {
 			if resolved, _, cErr := s.cloud115Target(ctx, false); cErr == nil && resolved != "" && resolved != "0" {
@@ -639,88 +703,97 @@ func (s *Service) TransferHDHiveManualAnchored(ctx context.Context, slug, title,
 			ResourceTitle: title,
 			MediaType:     mediaType,
 			TMDBID:        tmdbID,
+			PanType:       hintPanType,
 			TargetCID:     targetDir,
 			SubfolderName: tmdbFolder,
 		})
-		if fErr != nil {
-			if errors.Is(fErr, resources.ErrHDHiveInsufficientPoints) || errors.Is(fErr, resources.InsufficientPoints) || resources.IsInsufficientPointsError(fErr) {
-				s.markHDHiveInsufficientPoints(ctx)
+		if fErr == nil {
+			summary := ""
+			pointsCost := 0
+			jobID := ""
+			deliveryMode := ""
+			libraryID := ""
+			libraryName := ""
+			if outcome != nil {
+				summary = logx.RedactInlineSecrets(strings.TrimSpace(outcome.Summary))
+				pointsCost = outcome.PointsCost
+				jobID = outcome.JobID
+				deliveryMode = outcome.DeliveryMode
+				libraryID = outcome.LibraryID
+				libraryName = outcome.LibraryName
 			}
+			if summary == "" {
+				summary = "影巢资源已通过 FBZ 插件解锁并提交入库"
+			}
+			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			_, _ = s.store.addHDHiveUnlock(writeCtx, HDHiveUnlockRecord{
+				Slug:       slug,
+				Title:      title,
+				PointsCost: pointsCost,
+				Status:     "unlocked",
+				DryRun:     false,
+				Detail: map[string]any{
+					"message":       summary,
+					"backend":       "fbz",
+					"job_id":        jobID,
+					"delivery_mode": deliveryMode,
+					"library_id":    libraryID,
+					"library_name":  libraryName,
+				},
+			})
+			cancel()
+			if s.onHDHiveIngestSuccess != nil {
+				s.onHDHiveIngestSuccess("fbz_hdhive")
+			}
+			panOut := hintPanType
+			if panOut == "" {
+				panOut = "115"
+			}
+			return map[string]any{
+				"status":       "success",
+				"provider":     "hdhive",
+				"pan_type":     panOut,
+				"slug":         slug,
+				"transferred":  true,
+				"target_cid":   cid,
+				"category":     categoryLeaf,
+				"tmdb_folder":  tmdbFolder,
+				"strm_rebuilt": false,
+				"data": map[string]any{
+					"status":        "transferred",
+					"target_cid":    cid,
+					"category":      categoryLeaf,
+					"tmdb_folder":   tmdbFolder,
+					"job_id":        jobID,
+					"delivery_mode": deliveryMode,
+					"library_id":    libraryID,
+					"library_name":  libraryName,
+				},
+				"message": summary,
+			}, nil
+		}
+		if errors.Is(fErr, resources.ErrHDHiveInsufficientPoints) || errors.Is(fErr, resources.InsufficientPoints) || resources.IsInsufficientPointsError(fErr) {
+			s.markHDHiveInsufficientPoints(ctx)
 			return nil, fErr
 		}
-		summary := ""
-		pointsCost := 0
-		jobID := ""
-		deliveryMode := ""
-		libraryID := ""
-		libraryName := ""
-		if outcome != nil {
-			summary = logx.RedactInlineSecrets(strings.TrimSpace(outcome.Summary))
-			pointsCost = outcome.PointsCost
-			jobID = outcome.JobID
-			deliveryMode = outcome.DeliveryMode
-			libraryID = outcome.LibraryID
-			libraryName = outcome.LibraryName
+		if !shouldFallbackFBZFulfillToUnlock(fErr) || (!cloud115Ready && !quarkReady) {
+			return nil, fErr
 		}
-		if summary == "" {
-			summary = "影巢资源已通过 FBZ 插件解锁并提交入库"
-		}
-		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		_, _ = s.store.addHDHiveUnlock(writeCtx, HDHiveUnlockRecord{
-			Slug:       slug,
-			Title:      title,
-			PointsCost: pointsCost,
-			Status:     "unlocked",
-			DryRun:     false,
-			Detail: map[string]any{
-				"message":       summary,
-				"backend":       "fbz",
-				"job_id":        jobID,
-				"delivery_mode": deliveryMode,
-				"library_id":    libraryID,
-				"library_name":  libraryName,
-			},
-		})
-		cancel()
-		if s.onHDHiveIngestSuccess != nil {
-			s.onHDHiveIngestSuccess("fbz_hdhive")
-		}
-		return map[string]any{
-			"status":       "success",
-			"provider":     "hdhive",
-			"pan_type":     "115",
-			"slug":         slug,
-			"transferred":  true,
-			"target_cid":   cid,
-			"category":     categoryLeaf,
-			"tmdb_folder":  tmdbFolder,
-			"strm_rebuilt": false,
-			"data": map[string]any{
-				"status":        "transferred",
-				"target_cid":    cid,
-				"category":      categoryLeaf,
-				"tmdb_folder":   tmdbFolder,
-				"job_id":        jobID,
-				"delivery_mode": deliveryMode,
-				"library_id":    libraryID,
-				"library_name":  libraryName,
-			},
-			"message": summary,
-		}, nil
+		// Fall through to FBZ /unlock + local 115 / Quark / offline dispatch.
 	}
 
-	cloud115Ready := s.cloud115 != nil && s.cloud115.Configured()
-	quarkDef, quarkDefErr := s.GetPlugin(ctx, "quark115")
-	quarkReady := quarkDefErr == nil && quarkDef.Enabled && ((s.quark != nil && s.quark.Configured()) || cloud115Ready)
 	if !cloud115Ready && !quarkReady {
 		return nil, errors.New("115 网盘与夸克转存插件均未配置，无法执行转存")
 	}
-	unlockRec, shareURL, err := s.unlockHDHive(ctx, HDHiveUnlockRequest{
+	unlockRec, unlockOut, err := s.unlockHDHiveDetail(ctx, HDHiveUnlockRequest{
 		Slug:   slug,
 		Title:  title,
 		DryRun: &effectiveDryRun,
 	})
 	if err != nil {
+		if errors.Is(err, resources.ErrHDHiveInsufficientPoints) || errors.Is(err, resources.InsufficientPoints) || resources.IsInsufficientPointsError(err) {
+			s.markHDHiveInsufficientPoints(ctx)
+		}
 		return nil, err
 	}
 	if unlockRec.DryRun {
@@ -731,21 +804,105 @@ func (s *Service) TransferHDHiveManualAnchored(ctx context.Context, slug, title,
 			"message": "影巢处于模拟模式，未提交转存",
 		}, nil
 	}
-	shareURL = strings.TrimSpace(shareURL)
-	if shareURL == "" {
-		return nil, errors.New("影巢解锁成功但未返回有效分享链接")
+	shareURL := ""
+	accessCode := ""
+	if unlockOut != nil {
+		shareURL = strings.TrimSpace(unlockOut.ShareURL)
+		accessCode = strings.TrimSpace(unlockOut.AccessCode)
 	}
+	return s.dispatchUnlockedHDHiveLink(ctx, opts, shareURL, accessCode, cloud115Ready, effectiveDryRun)
+}
+
+func (s *Service) dispatchUnlockedHDHiveLink(
+	ctx context.Context,
+	opts HDHiveManualTransferOptions,
+	shareURL, accessCode string,
+	cloud115Ready, effectiveDryRun bool,
+) (map[string]any, error) {
+	slug := strings.TrimSpace(opts.Slug)
+	title := strings.TrimSpace(opts.Title)
+	year := strings.TrimSpace(opts.Year)
+	targetCID := strings.TrimSpace(opts.TargetCID)
+	mediaType := strings.TrimSpace(opts.MediaType)
+	hintPanType := strings.ToLower(strings.TrimSpace(opts.PanType))
+	tmdbID := opts.TMDBID
+	rebuildSTRM := opts.RebuildSTRM
+
+	shareURL = strings.TrimSpace(shareURL)
+	accessCode = strings.TrimSpace(accessCode)
+	if shareURL == "" {
+		return nil, errors.New("影巢解锁成功但未返回有效的 115 分享链接或磁力/ED2K 离线链接")
+	}
+
+	lowerURL := strings.ToLower(shareURL)
+	if strings.HasPrefix(lowerURL, "magnet:") || strings.HasPrefix(lowerURL, "ed2k:") {
+		if !cloud115Ready {
+			return nil, errors.New("115 网盘未配置，无法提交磁力/ED2K 离线下载")
+		}
+		offlinePan := "ed2k"
+		if strings.HasPrefix(lowerURL, "magnet:") {
+			offlinePan = "magnet"
+		}
+		offRes, offErr := s.TransferCloud115Offline(ctx, Cloud115OfflineRequest{
+			URL:       shareURL,
+			TargetCID: targetCID,
+			MediaType: mediaType,
+			TMDBID:    tmdbID,
+			Title:     title,
+			Year:      year,
+			DryRun:    &effectiveDryRun,
+		})
+		if offErr != nil {
+			return nil, offErr
+		}
+		offCID, _ := offRes["target_cid"].(string)
+		offDry, _ := offRes["dry_run"].(bool)
+		msg := "影巢离线资源已解锁并提交 115 离线下载，等待媒体入库"
+		if offDry {
+			msg = "模拟执行，未提交 115 离线下载"
+		}
+		return map[string]any{
+			"status":      "success",
+			"provider":    "hdhive",
+			"pan_type":    offlinePan,
+			"slug":        slug,
+			"transferred": !offDry,
+			"submitted":   !offDry,
+			"dry_run":     offDry,
+			"target_cid":  offCID,
+			"data": map[string]any{
+				"status":     "transferred",
+				"target_cid": offCID,
+				"offline":    offRes,
+			},
+			"message": msg,
+		}, nil
+	}
+
 	u, err := url.Parse(shareURL)
-	if err != nil || u.User != nil || u.Port() != "" || (u.Scheme != "https" && u.Scheme != "http") || !gapSharePath.MatchString(u.Path) {
-		return nil, errors.New("影巢返回的分享链接格式无效，仅支持 115 / 夸克分享")
+	if err != nil || u.User != nil || u.Port() != "" || (u.Scheme != "https" && u.Scheme != "http") {
+		if hintPanType == "magnet" || hintPanType == "ed2k" {
+			return nil, errors.New("影巢解锁未返回有效的 115 分享链接或磁力/ED2K 离线链接")
+		}
+		return nil, errors.New("影巢返回的分享链接格式无效，仅支持 115 / 夸克分享或磁力/ED2K 离线")
 	}
 	host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
 	switch host {
 	case "115.com", "115cdn.com", "anxia.com":
+		if !gapSharePath.MatchString(u.Path) {
+			return nil, errors.New("影巢返回的 115 分享链接路径无效")
+		}
 		if !cloud115Ready {
 			return nil, errors.New("115 网盘未配置，无法执行转存")
 		}
-		cid := strings.TrimSpace(targetCID)
+		passcode := accessCode
+		if passcode == "" {
+			passcode = strings.TrimSpace(u.Query().Get("password"))
+		}
+		if passcode == "" {
+			passcode = strings.TrimSpace(u.Query().Get("pwd"))
+		}
+		cid := targetCID
 		categoryLeaf := ""
 		tmdbFolder := ""
 		if cid == "" || cid == "0" {
@@ -763,6 +920,7 @@ func (s *Service) TransferHDHiveManualAnchored(ctx context.Context, slug, title,
 		}
 		tr, err := s.TransferCloud115Link(ctx, Cloud115TransferRequest{
 			ShareURL:    u.String(),
+			Passcode:    passcode,
 			TargetCID:   cid,
 			RebuildSTRM: &rebuildSTRM,
 			DryRun:      &effectiveDryRun,
@@ -813,7 +971,13 @@ func (s *Service) TransferHDHiveManualAnchored(ctx context.Context, slug, title,
 			"message": msg,
 		}, nil
 	case "pan.quark.cn", "quark.cn":
-		passcode := strings.TrimSpace(u.Query().Get("password"))
+		if !gapSharePath.MatchString(u.Path) {
+			return nil, errors.New("影巢返回的夸克分享链接路径无效")
+		}
+		passcode := accessCode
+		if passcode == "" {
+			passcode = strings.TrimSpace(u.Query().Get("password"))
+		}
 		if passcode == "" {
 			passcode = strings.TrimSpace(u.Query().Get("pwd"))
 		}
@@ -826,7 +990,7 @@ func (s *Service) TransferHDHiveManualAnchored(ctx context.Context, slug, title,
 		if categoryLeaf != "" {
 			targetPath = basePath + "/" + categoryLeaf
 		}
-		qTargetCID := strings.TrimSpace(targetCID)
+		qTargetCID := targetCID
 		if qTargetCID == "" && categoryLeaf != "" {
 			qTargetCID, _ = s.ResolveCloud115CategoryCID(ctx, "", mediaType)
 		}
@@ -879,6 +1043,9 @@ func (s *Service) TransferHDHiveManualAnchored(ctx context.Context, slug, title,
 			"message": msg,
 		}, nil
 	default:
-		return nil, errors.New("该资源暂不支持直接转存（仅支持 115 网盘与夸克网盘）")
+		if hintPanType == "magnet" || hintPanType == "ed2k" {
+			return nil, errors.New("影巢解锁结果既非 115 分享链接也非磁力/ED2K 离线链接，无法执行离线下载")
+		}
+		return nil, errors.New("该影巢资源暂不支持自动转存（目前支持 115 网盘、夸克网盘及 magnet/ed2k 离线）")
 	}
 }

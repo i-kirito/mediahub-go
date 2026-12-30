@@ -225,3 +225,206 @@ func TestFBZResourceSourceInsufficientPointsDetection(t *testing.T) {
 		})
 	}
 }
+
+func TestFBZResourceSourceSearchRealV102ContractAndEnvelopes(t *testing.T) {
+	// Mirrors real NAS community.source.hdhive v1.0.2 server.mjs / tagging.mjs output:
+	// string tmdbId ("550"), panCounts, and nullable item fields.
+	const realV102Item = `{
+		"slug": "hdhive-real-115-slug",
+		"title": "Fight Club 1999 2160p UHD BluRay REMUX HEVC",
+		"panType": "115",
+		"panLabel": "115网盘",
+		"panTone": "emerald",
+		"panHint": "支持转存与直连",
+		"supportedByFbz": true,
+		"supportedDeliveryModes": ["transfer_full", "share_full"],
+		"canPreviewFiles": true,
+		"shareSize": null,
+		"unlockPoints": 5,
+		"effectivePoints": 5,
+		"isUnlocked": false,
+		"isOfficial": true,
+		"validateStatus": "pending",
+		"statusBadge": {"label": "待校验", "tone": "muted"},
+		"validateMessage": null,
+		"lastValidatedAt": null,
+		"unlockedUsersCount": 18,
+		"remark": null,
+		"mediaUrl": null,
+		"sharer": null,
+		"createdAt": null,
+		"updatedAt": null,
+		"tags": [
+			{"category": "resolution", "label": "2160p", "tone": "blue"},
+			{"category": "source", "label": "REMUX", "tone": "violet"},
+			{"category": "hdr", "label": "HDR10", "tone": "amber"}
+		],
+		"score": 412
+	}`
+
+	cases := []struct {
+		name      string
+		body      string
+		wantTMDB  int64
+		wantTotal int
+		wantErr   bool
+	}{
+		{
+			name:      "wrapped ok+data with string tmdbId and nullable fields",
+			body:      `{"ok":true,"data":{"mediaType":"movie","tmdbId":"550","total":1,"panCounts":{"115":1,"123":0},"items":[` + realV102Item + `]}}`,
+			wantTMDB:  550,
+			wantTotal: 1,
+		},
+		{
+			name:      "wrapped data-only with string tmdbId",
+			body:      `{"data":{"mediaType":"tv","tmdbId":"95396","total":1,"panCounts":{"115":1},"items":[` + realV102Item + `]}}`,
+			wantTMDB:  95396,
+			wantTotal: 1,
+		},
+		{
+			name:      "unwrapped direct object with string tmdbId",
+			body:      `{"mediaType":"movie","tmdbId":"550","total":1,"panCounts":{"115":1},"items":[` + realV102Item + `]}`,
+			wantTMDB:  550,
+			wantTotal: 1,
+		},
+		{
+			name:      "wrapped with numeric tmdbId and null panCounts",
+			body:      `{"ok":true,"data":{"mediaType":"movie","tmdbId":550,"panCounts":null,"items":[` + realV102Item + `]}}`,
+			wantTMDB:  550,
+			wantTotal: 1,
+		},
+		{
+			name:    "wrapped null data rejected",
+			body:    `{"ok":true,"data":null}`,
+			wantErr: true,
+		},
+		{
+			name:    "unrelated object rejected",
+			body:    `{"foo":"bar"}`,
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/resource-sources/community.source.hdhive/search" {
+					http.NotFound(w, r)
+					return
+				}
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+
+			c := NewClient(srv.URL, "token", 0)
+			res, err := c.FBZResourceSourceSearch(context.Background(), DefaultFBZHDHivePluginID, "movie", 550)
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "FBZ 资源源搜索响应格式无效") {
+					t.Fatalf("expected format error, got res=%+v err=%v", res, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if res.TMDBID != tc.wantTMDB || res.Total != tc.wantTotal || len(res.Items) != 1 {
+				t.Fatalf("unexpected search result: %+v", res)
+			}
+			if res.Items[0]["slug"] != "hdhive-real-115-slug" || res.Items[0]["panLabel"] != "115网盘" {
+				t.Fatalf("unexpected item payload: %+v", res.Items[0])
+			}
+		})
+	}
+}
+
+func TestFBZResourceSourceUnlockWrappedAndUnwrapped(t *testing.T) {
+	cases := []struct {
+		name             string
+		status           int
+		body             string
+		wantURL          string
+		wantFullURL      string
+		wantCode         string
+		wantAlreadyOwned bool
+		wantErr          bool
+		wantInsufficient bool
+	}{
+		{
+			name:             "wrapped 115 share with accessCode",
+			status:           http.StatusOK,
+			body:             `{"ok":true,"data":{"url":"https://115cdn.com/s/sw123456","accessCode":"ab12","fullUrl":"https://115cdn.com/s/sw123456?password=ab12","alreadyOwned":false}}`,
+			wantURL:          "https://115cdn.com/s/sw123456",
+			wantFullURL:      "https://115cdn.com/s/sw123456?password=ab12",
+			wantCode:         "ab12",
+			wantAlreadyOwned: false,
+		},
+		{
+			name:             "unwrapped 115 share alreadyOwned",
+			status:           http.StatusOK,
+			body:             `{"url":"https://115cdn.com/s/sw999999","accessCode":"cd34","fullUrl":"https://115cdn.com/s/sw999999?password=cd34","alreadyOwned":true}`,
+			wantURL:          "https://115cdn.com/s/sw999999",
+			wantFullURL:      "https://115cdn.com/s/sw999999?password=cd34",
+			wantCode:         "cd34",
+			wantAlreadyOwned: true,
+		},
+		{
+			name:        "wrapped magnet link",
+			status:      http.StatusOK,
+			body:        `{"ok":true,"data":{"url":"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567","accessCode":"","fullUrl":"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567","alreadyOwned":false}}`,
+			wantURL:     "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+			wantFullURL: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+		},
+		{
+			name:             "http 402 insufficient points",
+			status:           http.StatusPaymentRequired,
+			body:             `{"ok":false,"code":"INSUFFICIENT_POINTS","message":"积分不足"}`,
+			wantErr:          true,
+			wantInsufficient: true,
+		},
+		{
+			name:    "missing url rejected",
+			status:  http.StatusOK,
+			body:    `{"ok":true,"data":{"accessCode":"ab12"}}`,
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotSlug string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/api/resource-sources/community.source.hdhive/unlock" {
+					http.NotFound(w, r)
+					return
+				}
+				var body map[string]string
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				gotSlug = body["slug"]
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+
+			c := NewClient(srv.URL, "token", 0)
+			res, err := c.FBZResourceSourceUnlock(context.Background(), DefaultFBZHDHivePluginID, "slug-test-1")
+			if gotSlug != "slug-test-1" {
+				t.Fatalf("expected slug=slug-test-1, got %q", gotSlug)
+			}
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected error")
+				}
+				if IsFBZInsufficientPointsError(err) != tc.wantInsufficient {
+					t.Fatalf("IsFBZInsufficientPointsError(%v) = %v, want %v", err, IsFBZInsufficientPointsError(err), tc.wantInsufficient)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if res.URL != tc.wantURL || res.FullURL != tc.wantFullURL || res.AccessCode != tc.wantCode || res.AlreadyOwned != tc.wantAlreadyOwned {
+				t.Fatalf("unexpected unlock result: %+v", res)
+			}
+		})
+	}
+}

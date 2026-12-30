@@ -273,14 +273,14 @@ func hdhiveSearchError(err error) error {
 	}
 }
 
-// NormalizeHDHivePanType extracts a canonical pan type ("115", "quark", or
-// another lowercased pan identifier) from a raw HDHive search entry. Returns ""
-// when no pan metadata or URL is present.
+// NormalizeHDHivePanType extracts a canonical pan type ("115", "quark", "ed2k",
+// "magnet", or another lowercased pan identifier) from a raw HDHive search entry.
+// Returns "" when no pan metadata or URL is present.
 func NormalizeHDHivePanType(data map[string]any) string {
 	if len(data) == 0 {
 		return ""
 	}
-	for _, key := range []string{"website", "pan_type", "drive_type", "cloud_type", "pan"} {
+	for _, key := range []string{"website", "pan_type", "panType", "drive_type", "cloud_type", "pan"} {
 		pan := strings.ToLower(extractHDHivePanToken(data[key]))
 		if pan == "" {
 			continue
@@ -290,11 +290,19 @@ func NormalizeHDHivePanType(data map[string]any) string {
 			return "115"
 		case "quark", "夸克", "夸克网盘", "quarkpan", "pan.quark.cn", "quark.cn":
 			return "quark"
+		case "ed2k", "电驴":
+			return "ed2k"
+		case "magnet", "磁力", "磁力链接":
+			return "magnet"
+		case "123", "123pan", "123云盘":
+			return "123"
+		case "guangya", "光鸭", "光鸭云盘":
+			return "guangya"
 		default:
 			return pan
 		}
 	}
-	for _, key := range []string{"full_url", "url", "share_url"} {
+	for _, key := range []string{"full_url", "fullUrl", "url", "share_url"} {
 		rawURL, ok := data[key].(string)
 		if !ok {
 			continue
@@ -302,6 +310,13 @@ func NormalizeHDHivePanType(data map[string]any) string {
 		rawURL = strings.TrimSpace(rawURL)
 		if rawURL == "" {
 			continue
+		}
+		lower := strings.ToLower(rawURL)
+		if strings.HasPrefix(lower, "magnet:") {
+			return "magnet"
+		}
+		if strings.HasPrefix(lower, "ed2k:") {
+			return "ed2k"
 		}
 		if u, err := url.Parse(rawURL); err == nil && u.Hostname() != "" {
 			host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
@@ -326,10 +341,11 @@ func IsHDHive115Resource(data map[string]any) bool {
 }
 
 // IsHDHiveSupportedPanResource reports whether a raw HDHive search entry can be
-// transferred via built-in plugins (115 direct transfer or quark115 plugin).
+// transferred via built-in plugins (115 direct transfer, quark115 plugin, or
+// 115 offline download for magnet/ed2k).
 func IsHDHiveSupportedPanResource(data map[string]any) bool {
 	pan := NormalizeHDHivePanType(data)
-	return pan == "" || pan == "115" || pan == "quark"
+	return pan == "" || pan == "115" || pan == "quark" || pan == "ed2k" || pan == "magnet"
 }
 
 func extractHDHivePanToken(raw any) string {

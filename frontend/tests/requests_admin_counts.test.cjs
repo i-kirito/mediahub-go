@@ -18,6 +18,7 @@ function loadAdminAppRuntime({ search = '', apiResponses = {} } = {}) {
     URL,
     URLSearchParams,
     AbortController,
+    AbortSignal,
     CustomEvent: class CustomEvent {
       constructor(type, init = {}) {
         this.type = type;
@@ -75,8 +76,13 @@ function loadAdminAppRuntime({ search = '', apiResponses = {} } = {}) {
         return { ok: true, json: async () => ({ status: 'success', data: {} }) };
       },
     },
-    async fetch(url) {
-      calls.push({ kind: 'fetch', url });
+    async fetch(url, options) {
+      calls.push({ kind: 'fetch', url, options });
+      if (typeof apiResponses === 'function') {
+        const res = apiResponses(url, options);
+        if (res && typeof res.status === 'number' && typeof res.json === 'function') return res;
+        if (res) return { ok: true, status: 200, json: async () => res };
+      }
       return { ok: true, status: 200, json: async () => ({ status: 'success', data: {} }) };
     },
     async apiJson(url) {
@@ -119,7 +125,7 @@ test('requests_admin.html binds KPI subtitle and filter pills to requestCounts.n
   );
   assert.match(
     tpl,
-    /src="\/static\/js\/requests-admin\.js\?v=\{\{ asset_version \}\}-20261229-type-counts"/,
+    /src="\/static\/js\/requests-admin\.js\?v=\{\{ asset_version \}\}-20261231-hdhive-unlock"/,
     'requests-admin.js cache-busting query must be updated'
   );
 });
@@ -216,4 +222,122 @@ test('adminApp init parses numeric and type URL filter params with strict-equali
   const { app: appUpdate } = loadAdminAppRuntime({ search: '?filter=update' });
   appUpdate.init();
   assert.strictEqual(appUpdate.filterStatus, 'update');
+});
+
+test('multi-source modal preserves HDHive provider for 115/magnet/ed2k/123 and submits HDHive 115 unlock', async () => {
+  const posted = [];
+  const { app } = loadAdminAppRuntime({
+    apiResponses(url, options) {
+      if (url === '/api/manage/requests/resources/search') {
+        return {
+          status: 'success',
+          provider_counts: { hdhive: 3, hhkan: 1 },
+          provider_reasons: {},
+          data: [
+            {
+              provider: 'hdhive',
+              slug: 'hdhive-115-slug',
+              title: '搏击俱乐部 4K Remux',
+              pan_type: '115',
+              pan_label: '115网盘',
+              share_size: '58.2 GB',
+              unlock_points: 5,
+              is_unlocked: false,
+              validate_status: 'valid',
+              sharer: { username: 'cinema_master' },
+              video_resolution: ['2160p'],
+              source: ['REMUX'],
+            },
+            {
+              provider: 'hdhive',
+              slug: 'hdhive-mag-slug',
+              title: '搏击俱乐部 Magnet',
+              pan_type: 'magnet',
+              pan_label: '磁力链接',
+              share_size: null,
+              unlock_points: 0,
+              is_unlocked: false,
+              validate_status: 'valid',
+            },
+            {
+              provider: 'hdhive',
+              slug: 'hdhive-123-slug',
+              title: '搏击俱乐部 123',
+              pan_type: '123',
+              pan_label: '123云盘',
+              share_size: '12 GB',
+              unlock_points: 0,
+              is_unlocked: true,
+              validate_status: 'valid',
+            },
+            {
+              provider: 'hhkan',
+              slug: 'hhkan:1:0',
+              magnet_id: 'mid-1',
+              title: '搏击俱乐部 好好看磁力',
+              pan_type: 'magnet',
+              resource_kind: 'magnet',
+              share_size: '8.5 GB',
+              is_unlocked: true,
+            },
+          ],
+        };
+      }
+      if (url === '/api/gaps/download_hdhive') {
+        posted.push(JSON.parse(options.body));
+        return {
+          status: 'success',
+          provider: 'hdhive',
+          pan_type: '115',
+          transferred: true,
+          data: { status: 'transferred' },
+          message: '影巢资源已解锁并转存至 115',
+        };
+      }
+      return { status: 'success', data: [] };
+    },
+  });
+  app.loadData = async () => {};
+
+  const item = { tmdb_id: 550, season: 0, title: '搏击俱乐部', media_type: 'movie', status: 0 };
+  await app.openHDHiveSearch(item);
+
+  assert.equal(app.hdhiveModal.results.length, 4);
+
+  const hd115 = app.hdhiveModal.results[0];
+  assert.equal(hd115.provider, 'hdhive');
+  assert.equal(hd115.source_badge, '影巢');
+  assert.equal(hd115.pan_type, '115');
+  assert.equal(hd115.pan_label, '115网盘');
+  assert.equal(hd115.hdhive_info.uploader, 'cinema_master');
+
+  // HDHive magnet item MUST keep provider='hdhive' and source_badge='影巢' (never mislabeled as 好好看).
+  const hdMag = app.hdhiveModal.results[1];
+  assert.equal(hdMag.provider, 'hdhive');
+  assert.equal(hdMag.source_badge, '影巢');
+  assert.equal(hdMag.pan_type, 'magnet');
+  assert.equal(hdMag.ui_size, '未知大小');
+
+  // HDHive 123pan item preserves pan_type='123' and pan_label='123云盘'.
+  const hd123 = app.hdhiveModal.results[2];
+  assert.equal(hd123.provider, 'hdhive');
+  assert.equal(hd123.pan_type, '123');
+  assert.equal(hd123.pan_label, '123云盘');
+
+  // HHKan item keeps source_badge='好好看'.
+  const hhItem = app.hdhiveModal.results[3];
+  assert.equal(hhItem.provider, 'hhkan');
+  assert.equal(hhItem.source_badge, '好好看');
+
+  // Submit selected HDHive 115 item and verify payload + success state.
+  app.hdhiveModal.selectedItems = [0];
+  await app.unlockAndTransferHDHive();
+
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].source, 'hdhive');
+  assert.equal(posted[0].slug, 'hdhive-115-slug');
+  assert.equal(posted[0].pan_type, '115');
+  assert.equal(posted[0].tmdb_id, 550);
+  assert.equal(posted[0].media_type, 'movie');
+  assert.equal(app.hdhiveResourceState(hd115).status, 'success');
 });
