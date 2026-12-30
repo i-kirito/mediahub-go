@@ -602,8 +602,36 @@ func (s *Service) hasLocalHDHiveTransferBackend(ctx context.Context) (cloud115Re
 	cloud115Def, cloud115Err := s.GetPlugin(ctx, "cloud115")
 	cloud115Ready = (cloud115Err != nil || cloud115Def.Enabled) && s.cloud115 != nil && s.cloud115.Configured()
 	quarkDef, quarkErr := s.GetPlugin(ctx, "quark115")
-	quarkReady = quarkErr == nil && quarkDef.Enabled && ((s.quark != nil && s.quark.Configured()) || cloud115Ready)
+	quarkReady = quarkErr == nil && quarkDef.Enabled && s.quark != nil && s.quark.Configured()
 	return cloud115Ready, quarkReady
+}
+
+func validateLocalHDHivePanSupport(hintPanType string, cloud115Ready, quarkReady bool) error {
+	pan := strings.ToLower(strings.TrimSpace(hintPanType))
+	switch pan {
+	case "":
+		if !cloud115Ready && !quarkReady {
+			return fmt.Errorf("%w: 115 网盘与夸克转存插件均未配置，无法执行转存", ErrDependencyNotConfigured)
+		}
+		return nil
+	case "115", "cloud115", "115pan", "115网盘":
+		if !cloud115Ready {
+			return fmt.Errorf("%w: 115 网盘未配置或未启用，无法执行转存", ErrDependencyNotConfigured)
+		}
+		return nil
+	case "magnet", "ed2k", "磁力", "磁力链接", "电驴":
+		if !cloud115Ready {
+			return fmt.Errorf("%w: 115 网盘未配置或未启用，无法提交磁力/ED2K 离线下载", ErrDependencyNotConfigured)
+		}
+		return nil
+	case "quark", "夸克", "夸克网盘", "quarkpan":
+		if !quarkReady {
+			return fmt.Errorf("%w: 夸克转存插件未启用或未配置夸克 Cookie，无法执行转存", ErrDependencyNotConfigured)
+		}
+		return nil
+	default:
+		return fmt.Errorf("%w: 该影巢资源暂不支持自动转存（目前支持 115 网盘、夸克网盘及 magnet/ed2k 离线）", ErrInvalidArgument)
+	}
 }
 
 func shouldFallbackFBZFulfillToUnlock(err error) bool {
@@ -776,14 +804,20 @@ func (s *Service) TransferHDHiveManualWithOptions(ctx context.Context, opts HDHi
 			s.markHDHiveInsufficientPoints(ctx)
 			return nil, fErr
 		}
-		if !shouldFallbackFBZFulfillToUnlock(fErr) || (!cloud115Ready && !quarkReady) {
+		if !shouldFallbackFBZFulfillToUnlock(fErr) {
+			return nil, fErr
+		}
+		if panErr := validateLocalHDHivePanSupport(hintPanType, cloud115Ready, quarkReady); panErr != nil {
+			if errors.Is(panErr, ErrInvalidArgument) {
+				return nil, panErr
+			}
 			return nil, fErr
 		}
 		// Fall through to FBZ /unlock + local 115 / Quark / offline dispatch.
 	}
 
-	if !cloud115Ready && !quarkReady {
-		return nil, errors.New("115 网盘与夸克转存插件均未配置，无法执行转存")
+	if panErr := validateLocalHDHivePanSupport(hintPanType, cloud115Ready, quarkReady); panErr != nil {
+		return nil, panErr
 	}
 	unlockRec, unlockOut, err := s.unlockHDHiveDetail(ctx, HDHiveUnlockRequest{
 		Slug:   slug,

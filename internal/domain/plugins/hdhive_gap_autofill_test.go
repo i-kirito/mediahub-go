@@ -694,7 +694,9 @@ func TestHDHiveFBZUnlockFallbackAndLinkDispatch(t *testing.T) {
 		t.Fatalf("unexpected magnet dispatch: res=%+v offlineCalls=%d lastOffline=%q", resMag, drive.offlineCalls, drive.lastOffline)
 	}
 
-	// 4. Unsupported pan (123pan) returns clear Chinese error (never "no magnet link on this resource").
+	// 4. Unsupported pan (123pan) returns clear Chinese error (never "no magnet link on this resource")
+	// without invoking FBZ /unlock (0 credit burn).
+	unlocksBefore123 := fbzClient.unlocks
 	fbzClient.unlockOut = &HDHiveUnlockOutcome{
 		Success:  true,
 		ShareURL: "https://www.123pan.com/s/abc123",
@@ -709,6 +711,54 @@ func TestHDHiveFBZUnlockFallbackAndLinkDispatch(t *testing.T) {
 	})
 	if err123 == nil || strings.Contains(err123.Error(), "no magnet link") || !strings.Contains(err123.Error(), "暂不支持自动转存") {
 		t.Fatalf("expected clear Chinese error for 123pan, got %v", err123)
+	}
+	if fbzClient.unlocks != unlocksBefore123 {
+		t.Fatalf("expected 0 /unlock calls for unsupported pan_type=123, got %d -> %d", unlocksBefore123, fbzClient.unlocks)
+	}
+
+	// 4b. Unknown PanType ("") unlocks and returns an unsupported 123pan URL -> dispatchUnlockedHDHiveLink still rejects it.
+	unlocksBeforeUnknown := fbzClient.unlocks
+	fbzClient.unlockOut = &HDHiveUnlockOutcome{
+		Success:  true,
+		ShareURL: "https://www.123pan.com/s/abc123",
+		Message:  "解锁成功",
+	}
+	_, errUnknown123 := s.TransferHDHiveManualWithOptions(ctx, HDHiveManualTransferOptions{
+		Slug:      "slug-fbz-unknown-123",
+		Title:     "Fight Club Unknown 123",
+		MediaType: "movie",
+		PanType:   "",
+		TMDBID:    550,
+	})
+	if errUnknown123 == nil || !strings.Contains(errUnknown123.Error(), "暂不支持自动转存") {
+		t.Fatalf("expected dispatchUnlockedHDHiveLink to reject 123pan URL when PanType is empty, got %v", errUnknown123)
+	}
+	if fbzClient.unlocks != unlocksBeforeUnknown+1 {
+		t.Fatalf("expected 1 /unlock call when PanType is empty, got %d -> %d", unlocksBeforeUnknown, fbzClient.unlocks)
+	}
+
+	// 4c. PanType="quark" without configured Quark client (only cloud115 ready) must NOT invoke /unlock.
+	fbzNoQuark := &stubFBZFulfillFallbackHDHive{}
+	fbzNoQuark.fulfillErr = errors.New("FBZ 未找到可用于 quark 的就绪存储账号")
+	sNoQuark := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithHDHiveClient(fbzNoQuark),
+		WithCloud115Client(drive),
+		WithSecretKey([]byte("fixture-secret-key")),
+		WithDryRun(false),
+	)
+	_, errQuarkNoClient := sNoQuark.TransferHDHiveManualWithOptions(ctx, HDHiveManualTransferOptions{
+		Slug:      "slug-fbz-quark-unconfigured",
+		Title:     "Fight Club Quark Missing",
+		MediaType: "movie",
+		PanType:   "quark",
+		TMDBID:    550,
+	})
+	if errQuarkNoClient == nil {
+		t.Fatal("expected error when PanType=quark and quark client is unconfigured")
+	}
+	if fbzNoQuark.unlocks != 0 {
+		t.Fatalf("expected 0 /unlock calls when PanType=quark and quark client is unconfigured, got %d", fbzNoQuark.unlocks)
 	}
 
 	// 5. HDHiveSearchRequest tolerates legacy `type` key (sent by layout.html global search).

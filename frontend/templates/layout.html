@@ -2153,7 +2153,8 @@
                         folder_id: folderData.folder_id,
                         media_type: mediaType,
                         tmdb_id: currentTransferTmdbId || undefined,
-                        pan_type: currentTransferPanType || undefined
+                        pan_type: currentTransferPanType || undefined,
+                        require_transfer: true
                     })
                 });
                 const data = await res.json();

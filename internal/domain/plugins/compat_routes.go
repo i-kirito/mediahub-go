@@ -865,6 +865,7 @@ func (s *Service) handleHDHiveTransfer(w http.ResponseWriter, r *http.Request) {
 	}
 
 	client := s.activeHDHiveClient(r.Context())
+	fbzFallback := false
 	if fulfiller, ok := client.(HDHiveFBZFulfiller); ok {
 		folderID := firstNonEmpty(req.FolderID, req.TargetCID, s.configString(r.Context(), "hdhive", "default_folder_id", ""))
 		if effectiveDryRun {
@@ -976,20 +977,27 @@ func (s *Service) handleHDHiveTransfer(w http.ResponseWriter, r *http.Request) {
 			writeDomainError(w, fErr)
 			return
 		}
-		cloud115Ready, quarkReady := s.hasLocalHDHiveTransferBackend(r.Context())
-		if !shouldFallbackFBZFulfillToUnlock(fErr) || (!cloud115Ready && !quarkReady) {
+		if !shouldFallbackFBZFulfillToUnlock(fErr) {
 			writeDomainError(w, fErr)
 			return
 		}
+		cloud115Ready, quarkReady := s.hasLocalHDHiveTransferBackend(r.Context())
+		if panErr := validateLocalHDHivePanSupport(req.PanType, cloud115Ready, quarkReady); panErr != nil {
+			if errors.Is(panErr, ErrInvalidArgument) {
+				writeDomainError(w, panErr)
+				return
+			}
+			writeDomainError(w, fErr)
+			return
+		}
+		fbzFallback = true
 	}
 
-	if !effectiveDryRun && req.RequireTransfer {
-		cloud115Def, _ := s.GetPlugin(r.Context(), "cloud115")
-		quarkDef, _ := s.GetPlugin(r.Context(), "quark115")
-		cloud115Ready := cloud115Def.Enabled && s.cloud115 != nil && s.cloud115.Configured()
-		quarkReady := quarkDef.Enabled && s.quark != nil && s.quark.Configured()
-		if !cloud115Ready && !quarkReady {
-			writeDomainError(w, fmt.Errorf("%w: 请先启用并配置 115 或夸克网盘后再执行解锁转存", ErrDependencyNotConfigured))
+	requireTransfer := req.RequireTransfer || fbzFallback
+	if !effectiveDryRun && requireTransfer {
+		cloud115Ready, quarkReady := s.hasLocalHDHiveTransferBackend(r.Context())
+		if panErr := validateLocalHDHivePanSupport(req.PanType, cloud115Ready, quarkReady); panErr != nil {
+			writeDomainError(w, panErr)
 			return
 		}
 	}
@@ -1023,16 +1031,18 @@ func (s *Service) handleHDHiveTransfer(w http.ResponseWriter, r *http.Request) {
 	if !dryRun {
 		msg = "已解锁资源"
 		if shareURL != "" {
+			cloud115Ready, quarkReady := s.hasLocalHDHiveTransferBackend(r.Context())
+			liveDryRun := false
 			switch classifyHDHiveShareTarget(shareURL) {
 			case "offline":
-				if s.cloud115 != nil && s.cloud115.Configured() {
+				if cloud115Ready {
 					tr, trErr := s.TransferCloud115Offline(r.Context(), Cloud115OfflineRequest{
 						URL:       shareURL,
 						TargetCID: folderID,
 						MediaType: strings.TrimSpace(req.MediaType),
 						TMDBID:    parseFlexibleTMDBID(req.TMDBID),
 						Title:     strings.TrimSpace(req.Title),
-						DryRun:    req.DryRun,
+						DryRun:    &liveDryRun,
 					})
 					if trErr != nil {
 						writeDomainError(w, trErr)
@@ -1040,25 +1050,32 @@ func (s *Service) handleHDHiveTransfer(w http.ResponseWriter, r *http.Request) {
 					}
 					transferRes = tr
 					msg = "已解锁并提交 115 离线下载任务"
-				} else if req.RequireTransfer {
+				} else if requireTransfer {
 					writeDomainError(w, fmt.Errorf("%w: 解锁链接为离线资源，但当前未配置 115 Cookie", ErrDependencyNotConfigured))
 					return
 				}
 			case "quark":
-				if s.quark != nil && s.quark.Configured() {
-					quarkDryRun := req.DryRun
-					if quarkDryRun == nil {
-						live := false
-						quarkDryRun = &live
-					}
+				if quarkReady {
 					job, trErr := s.SubmitQuark115Job(r.Context(), QuarkSubmitRequest{
 						ShareURL:  shareURL,
 						Passcode:  accessCode,
 						TargetCID: folderID,
-						DryRun:    quarkDryRun,
+						DryRun:    &liveDryRun,
 					})
 					if trErr != nil {
 						writeDomainError(w, trErr)
+						return
+					}
+					if job.Status == "failed" {
+						errMsg := strings.TrimSpace(job.LastError)
+						if errMsg == "" {
+							errMsg = "夸克转存任务执行失败"
+						}
+						writeDomainError(w, errors.New(errMsg))
+						return
+					}
+					if !job.DryRun && (job.TotalItems == 0 || job.ProcessedItems == 0) {
+						writeDomainError(w, errors.New("夸克分享未成功转存任何文件，请检查夸克 Cookie 与链接有效性"))
 						return
 					}
 					transferRes = map[string]any{
@@ -1066,18 +1083,18 @@ func (s *Service) handleHDHiveTransfer(w http.ResponseWriter, r *http.Request) {
 						"job":     job,
 					}
 					msg = "已解锁并提交夸克转存任务"
-				} else if req.RequireTransfer {
+				} else if requireTransfer {
 					writeDomainError(w, fmt.Errorf("%w: 解锁链接为夸克网盘，但当前未配置夸克 Cookie", ErrDependencyNotConfigured))
 					return
 				}
 			case "cloud115":
-				if s.cloud115 != nil && s.cloud115.Configured() {
+				if cloud115Ready {
 					tr, trErr := s.TransferCloud115Link(r.Context(), Cloud115TransferRequest{
 						ShareURL:  shareURL,
 						Passcode:  accessCode,
 						TargetCID: folderID,
 						MediaType: strings.TrimSpace(req.MediaType),
-						DryRun:    req.DryRun,
+						DryRun:    &liveDryRun,
 					})
 					if trErr != nil {
 						writeDomainError(w, trErr)
@@ -1085,12 +1102,12 @@ func (s *Service) handleHDHiveTransfer(w http.ResponseWriter, r *http.Request) {
 					}
 					transferRes = tr
 					msg = "已解锁并转存到指定文件夹"
-				} else if req.RequireTransfer {
+				} else if requireTransfer {
 					writeDomainError(w, fmt.Errorf("%w: 解锁链接为 115 网盘，但当前未配置 115 Cookie", ErrDependencyNotConfigured))
 					return
 				}
 			default:
-				if req.RequireTransfer {
+				if requireTransfer {
 					writeDomainError(w, fmt.Errorf("%w: 该影巢资源暂不支持自动转存（仅支持 115 分享、夸克分享及 magnet/ed2k 离线）", ErrInvalidArgument))
 					return
 				}
