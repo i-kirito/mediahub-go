@@ -75,7 +75,7 @@
         contentStatus: DEFAULT_CONTENT_STATUS,
         contentSort: DEFAULT_CONTENT_SORT,
         page: 1,
-        pageSize: 24,
+        pageSize: 36,
         total: 0,
         contents: [],
         selectedContentIDs: new Set(),

@@ -13,8 +13,9 @@ test('Subscriptions poster wall fullscreen responsive breakpoints, ultrawide cap
   const css = read('static/css/subscriptions.css');
   const tpl = read('templates/subscriptions.html');
 
-  // 1. Cache-busting version bumped to bento-v11
-  assert.match(tpl, /subscriptions\.css\?v=\{\{\s*asset_version\s*\}\}-bento-v11/);
+  // 1. Cache-busting version bumped to bento-v12
+  assert.match(tpl, /subscriptions\.css\?v=\{\{\s*asset_version\s*\}\}-bento-v12/);
+  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v12/);
 
   // 2. Container-query shell remains intact and .sc-page never sets container-type
   assert.match(css, /\.sc-poster-wall-shell\s*\{[^}]*container-type\s*:\s*inline-size;[^}]*container-name\s*:\s*sc-wall;/);
@@ -24,7 +25,7 @@ test('Subscriptions poster wall fullscreen responsive breakpoints, ultrawide cap
   assert.match(css, /\.sc-page\s*\{[^}]*max-width\s*:\s*2440px;/);
   assert.match(css, /\.sc-page\.ra-page-shell\s*\{[^}]*max-width\s*:\s*2440px;/);
 
-  // 4. Breakpoints: [2, 3, 4, 6, 8, 12] all divide pageSize 24 evenly; 8-col at 1140px and 12-col at 1620px
+  // 4. Breakpoints: [2, 3, 4, 6, 9, 12] all divide pageSize 36 evenly; 9-col at 1200px and 12-col at 1620px
   const wallStart = css.indexOf('.sc-poster-wall {');
   const wallEnd = css.indexOf('.sc-poster-empty {');
   assert.ok(wallStart !== -1 && wallEnd > wallStart, 'expected .sc-poster-wall block');
@@ -32,12 +33,13 @@ test('Subscriptions poster wall fullscreen responsive breakpoints, ultrawide cap
 
   const colMatches = [...wallBlock.matchAll(/grid-template-columns\s*:\s*repeat\((\d+),\s*minmax\(0,\s*1fr\)\)/g)];
   const cols = colMatches.map(m => Number(m[1]));
-  assert.deepEqual(cols, [2, 3, 4, 6, 8, 12]);
+  assert.deepEqual(cols, [2, 3, 4, 6, 9, 12]);
   for (const n of cols) {
-    assert.equal(24 % n, 0, `column count ${n} must divide 24 evenly`);
+    assert.equal(36 % n, 0, `column count ${n} must divide 36 evenly`);
   }
-  assert.match(wallBlock, /@container\s+sc-wall\s*\(min-width:\s*1140px\)[\s\S]*?repeat\(8,\s*minmax\(0,\s*1fr\)\)/);
-  assert.match(wallBlock, /@container\s+sc-wall\s*\(min-width:\s*1620px\)[\s\S]*?repeat\(12,\s*minmax\(0,\s*1fr\)\)/);
+  assert.match(wallBlock, /@container\s+sc-wall\s*\(min-width:\s*1200px\)[\s\S]*?repeat\(9,\s*minmax\(0,\s*1fr\)\)[\s\S]*?gap\s*:\s*10px;/);
+  assert.match(wallBlock, /@container\s+sc-wall\s*\(min-width:\s*1380px\)[\s\S]*?gap\s*:\s*12px;/);
+  assert.match(wallBlock, /@container\s+sc-wall\s*\(min-width:\s*1620px\)[\s\S]*?repeat\(12,\s*minmax\(0,\s*1fr\)\)[\s\S]*?gap\s*:\s*10px;/);
   assert.match(wallBlock, /@container\s+sc-wall\s*\(min-width:\s*1960px\)[\s\S]*?gap\s*:\s*12px;/);
   assert.doesNotMatch(
     wallBlock,
@@ -45,7 +47,7 @@ test('Subscriptions poster wall fullscreen responsive breakpoints, ultrawide cap
     'compact .sc-poster-wash-actions overrides must not be placed before base .sc-poster-wash-* rules'
   );
 
-  // 4b. Cascade order: compact @container overrides for narrow 8-col and 12-col cards must appear after base and mobile wash rules
+  // 4b. Cascade order: compact @container overrides for narrow 9-col and 12-col cards must appear after base and mobile wash rules
   const washActionsIdx = css.indexOf('.sc-poster-wash-actions {');
   const washBtnIdx = css.indexOf('.sc-poster-wash-btn {');
   const washPrimaryIdx = css.indexOf('.sc-poster-wash-btn--primary {');
@@ -66,8 +68,8 @@ test('Subscriptions poster wall fullscreen responsive breakpoints, ultrawide cap
 
   const compactRanges = [
     {
-      label: '8-col narrow (1140px..1419.98px)',
-      re: /@container\s+sc-wall\s*\(min-width:\s*1140px\)\s*and\s*\(max-width:\s*1419\.98px\)\s*\{(?:[^{}]|\{[^{}]*\})*\}/,
+      label: '9-col narrow (1200px..1599.98px)',
+      re: /@container\s+sc-wall\s*\(min-width:\s*1200px\)\s*and\s*\(max-width:\s*1599\.98px\)\s*\{(?:[^{}]|\{[^{}]*\})*\}/,
     },
     {
       label: '12-col narrow (1620px..2135.98px)',
