@@ -22,6 +22,11 @@ type EpisodeLibraryChecker interface {
 	IsEpisodeInLibrary(ctx context.Context, tmdbID int64, season, episode int) (exists bool, itemTitle string, err error)
 }
 
+// UploadJobLookup batch-resolves the latest 115 upload job summaries by lowercase info_hash (single query, zero N+1).
+type UploadJobLookup interface {
+	BatchLatestUploadJobs(ctx context.Context, infoHashes []string) (map[string]UploadJobSummary, error)
+}
+
 // Service owns native PT site management, RSS/search subscription matching,
 // MoviePilot PT migration/snapshot sync, and qBittorrent dispatch.
 type Service struct {
@@ -32,6 +37,7 @@ type Service struct {
 	mediaRecognizer       MediaRecognizer
 	libraryInspector      LibraryBaselineInspector
 	customRSSNotifier     CustomRSSNotifier
+	uploadJobLookup       UploadJobLookup
 	clients               DownloadClientProvider
 	moviepilot            moviepilot.Client
 	mpHTTPClient          *http.Client
@@ -95,6 +101,10 @@ func WithLibraryBaselineInspector(inspector LibraryBaselineInspector) Option {
 
 func WithCustomRSSNotifier(notifier CustomRSSNotifier) Option {
 	return func(s *Service) { s.customRSSNotifier = notifier }
+}
+
+func WithUploadJobLookup(lookup UploadJobLookup) Option {
+	return func(s *Service) { s.uploadJobLookup = lookup }
 }
 
 func WithDownloadClientProvider(provider DownloadClientProvider) Option {
@@ -1547,7 +1557,45 @@ func (s *Service) recordFailedPush(
 // ---------------- History ----------------
 
 func (s *Service) ListHistory(ctx context.Context, f HistoryFilter) (*HistoryListResult, error) {
-	return s.store.ListDispatchHistory(ctx, f)
+	res, err := s.store.ListDispatchHistory(ctx, f)
+	if err != nil || res == nil || len(res.Items) == 0 {
+		return res, err
+	}
+
+	hashes := make([]string, 0, len(res.Items))
+	for _, it := range res.Items {
+		if h := strings.ToLower(strings.TrimSpace(it.InfoHash)); h != "" {
+			hashes = append(hashes, h)
+		}
+	}
+	if len(hashes) == 0 {
+		return res, nil
+	}
+
+	var byHash map[string]UploadJobSummary
+	if s.uploadJobLookup != nil {
+		if m, lErr := s.uploadJobLookup.BatchLatestUploadJobs(ctx, hashes); lErr == nil {
+			byHash = m
+		}
+	} else {
+		if m, lErr := s.store.BatchLatestUploadJobsByInfoHashes(ctx, hashes); lErr == nil {
+			byHash = m
+		}
+	}
+	if len(byHash) == 0 {
+		return res, nil
+	}
+	for i := range res.Items {
+		h := strings.ToLower(strings.TrimSpace(res.Items[i].InfoHash))
+		if h == "" {
+			continue
+		}
+		if summary, ok := byHash[h]; ok {
+			cp := summary
+			res.Items[i].UploadJob = &cp
+		}
+	}
+	return res, nil
 }
 
 // ---------------- Background Scheduler ----------------

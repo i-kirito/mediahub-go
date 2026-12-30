@@ -25,6 +25,7 @@ import (
 	"mediahub-go/internal/domain/resourcehub"
 	"mediahub-go/internal/domain/subscription"
 	"mediahub-go/internal/domain/sysops"
+	"mediahub-go/internal/domain/upload115"
 	"mediahub-go/internal/gateway/cloud115"
 	"mediahub-go/internal/gateway/cms"
 	"mediahub-go/internal/gateway/emby"
@@ -94,6 +95,7 @@ type Dependencies struct {
 	PTSub        *ptsub.Service
 	ResourceHub  *resourcehub.Service
 	CoverStudio  *coverstudio.Service
+	Upload115    *upload115.Service
 }
 
 // NewMainHandler constructs the primary Admin/Full HTTP handler (10307 / 10317 shadow)
@@ -504,6 +506,21 @@ func mountStage3Routes(r chi.Router, deps Dependencies) {
 			})
 		}
 	}
+	if deps.Upload115 != nil {
+		if deps.Auth != nil {
+			r.Group(func(admin chi.Router) {
+				admin.Use(deps.Auth.CSRFMiddleware())
+				admin.Use(deps.Auth.AuthMiddleware())
+				admin.Use(deps.Auth.RequireAdmin())
+				deps.Upload115.MountRoutes(admin)
+			})
+		} else {
+			r.Group(func(guarded chi.Router) {
+				guarded.Use(authUnavailableMiddleware)
+				deps.Upload115.MountRoutes(guarded)
+			})
+		}
+	}
 }
 
 func mountStage2Routes(r chi.Router, deps Dependencies) {
@@ -892,6 +909,7 @@ func buildStage3Status(deps Dependencies) map[string]any {
 		"ptsub_ready":        deps.PTSub != nil,
 		"resourcehub_ready":  deps.ResourceHub != nil,
 		"cover_studio_ready": deps.CoverStudio != nil,
+		"upload115_ready":    deps.Upload115 != nil,
 		"stage3_dry_run":     stage3DryRun,
 		"private_mode":       privateMode,
 		"quark_configured":   deps.Quark != nil && deps.Quark.Configured(),
@@ -952,6 +970,7 @@ func baseDomains() []DomainDescriptor {
 		{Name: plugins.DomainName, Stage: "stage3", Prefixes: []string{"/api/plugins", "/api/plugin-center"}},
 		{Name: sysops.DomainName, Stage: "stage3", Prefixes: []string{"/api/audit", "/api/risk", "/api/insight", "/api/db", "/api/users", "/api/invites"}},
 		{Name: subscription.DomainName, Stage: "stage3", Prefixes: []string{"/api/subscription-center"}},
+		{Name: upload115.DomainName, Stage: "stage3", Prefixes: []string{"/api/upload115"}},
 	}
 }
 

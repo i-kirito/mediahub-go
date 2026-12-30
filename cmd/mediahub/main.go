@@ -30,6 +30,7 @@ import (
 	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/domain/subscription"
 	"mediahub-go/internal/domain/sysops"
+	"mediahub-go/internal/domain/upload115"
 	"mediahub-go/internal/edge"
 	"mediahub-go/internal/gateway/cloud115"
 	"mediahub-go/internal/gateway/cms"
@@ -1020,6 +1021,47 @@ func run() error {
 	subscriptionSvc.StartScheduler(ctx)
 	defer subscriptionSvc.StopScheduler()
 
+	// Initialize Native 115 Local Upload Engine (safe default: enabled=false until explicitly turned on).
+	upload115Svc := upload115.NewService(
+		upload115.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer),
+		upload115.WithCookieProvider(func(cCtx context.Context) string {
+			if ck := pluginsSvc.GetCloud115Cookie(cCtx); ck != "" {
+				return ck
+			}
+			return strings.TrimSpace(cfg.Cloud115Cookie)
+		}),
+		upload115.WithQBClient(upload115.NewHTTPQBClient(func(qCtx context.Context) ([]upload115.QBClientConfig, error) {
+			if ingestionSvc == nil {
+				return nil, nil
+			}
+			clients, err := ingestionSvc.ListClientsForDispatch(qCtx, false)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]upload115.QBClientConfig, 0, len(clients))
+			for _, cl := range clients {
+				out = append(out, upload115.QBClientConfig{
+					ID:         cl.ID,
+					Name:       cl.Name,
+					ClientType: cl.ClientType,
+					BaseURL:    cl.BaseURL,
+					Username:   cl.Username,
+					Password:   cl.Password,
+					Enabled:    cl.Enabled,
+					IsDefault:  cl.IsDefault,
+					VerifyTLS:  cl.VerifyTLS,
+				})
+			}
+			return out, nil
+		}, nil)),
+		upload115.WithLogger(logger),
+	)
+	if err := upload115Svc.EnsureSchema(ctx); err != nil {
+		return fmt.Errorf("ensure upload115 schema: %w", err)
+	}
+	upload115Svc.Start(ctx)
+	defer upload115Svc.Stop()
+
 	// Initialize native PT Subscription Engine (sites, RSS/search matching, MP site import/snapshot, qBittorrent dispatch).
 	ptsubSecretKey := authSvc.DeriveKey("ptsub-site-credentials")
 	ptsubSvc := ptsub.NewService(
@@ -1029,6 +1071,7 @@ func run() error {
 		ptsub.WithMediaRecognizer(web.NewPTMediaRecognizerAdapter(tmdbClient)),
 		ptsub.WithLibraryBaselineInspector(web.NewPTLibraryBaselineAdapter(embyClient)),
 		ptsub.WithCustomRSSNotifier(web.NewPTCustomRSSNotifierAdapter(notifySvc)),
+		ptsub.WithUploadJobLookup(ptsubUploadJobLookupAdapter{svc: upload115Svc}),
 		ptsub.WithDownloadClientProvider(web.NewPTDownloadClientAdapter(ingestionSvc)),
 		ptsub.WithMoviePilotClient(moviepilotClient),
 		ptsub.WithProxyURL(cfg.ProxyURL),
@@ -1199,10 +1242,12 @@ func run() error {
 		PTSub:          ptsubSvc,
 		ResourceHub:    resourceHubSvc,
 		CoverStudio:    coverStudioSvc,
+		Upload115:      upload115Svc,
 	}
 
 	cleanupBackground := func() {
 		cancelRun()
+		upload115Svc.Stop()
 		coverStudioSvc.StopScheduler()
 		ptsubSvc.StopScheduler()
 		subscriptionSvc.StopScheduler()
@@ -1317,6 +1362,7 @@ func run() error {
 	}
 
 	cancelRun()
+	upload115Svc.Stop()
 	coverStudioSvc.StopScheduler()
 	ptsubSvc.StopScheduler()
 	subscriptionSvc.StopScheduler()
@@ -1350,6 +1396,41 @@ func run() error {
 
 	logger.Info("mediahub-go stopped cleanly")
 	return runErr
+}
+
+type ptsubUploadJobLookupAdapter struct {
+	svc *upload115.Service
+}
+
+func (a ptsubUploadJobLookupAdapter) BatchLatestUploadJobs(ctx context.Context, infoHashes []string) (map[string]ptsub.UploadJobSummary, error) {
+	if a.svc == nil || len(infoHashes) == 0 {
+		return map[string]ptsub.UploadJobSummary{}, nil
+	}
+	raw, err := a.svc.BatchLatestSummaryByInfoHashes(ctx, infoHashes)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]ptsub.UploadJobSummary, len(raw))
+	for hash, sum := range raw {
+		out[hash] = ptsub.UploadJobSummary{
+			ID:              sum.ID,
+			Status:          sum.Status,
+			UploadMode:      sum.UploadMode,
+			ProgressPercent: sum.ProgressPercent,
+			UploadedBytes:   sum.UploadedBytes,
+			TotalBytes:      sum.TotalBytes,
+			SpeedBPS:        sum.SpeedBPS,
+			ETASeconds:      sum.ETASeconds,
+			FileCount:       sum.FileCount,
+			CompletedFiles:  sum.CompletedFiles,
+			CurrentFile:     sum.CurrentFile,
+			TargetPath:      sum.TargetPath,
+			ErrorMessage:    sum.ErrorMessage,
+			DurationMS:      sum.DurationMS,
+			FinishedAt:      sum.FinishedAt,
+		}
+	}
+	return out, nil
 }
 
 func firstNonEmptyEnv(values ...string) string {

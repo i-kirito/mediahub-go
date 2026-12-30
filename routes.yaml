@@ -82,6 +82,7 @@ takeover_prefixes:
   - /api/plugins
   - /api/plugin-center
   - /api/subscription-center
+  - /api/upload115
   - /api/audit
   - /api/risk
   - /api/insight

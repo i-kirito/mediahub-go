@@ -347,8 +347,8 @@ func TestStage1EndToEndTakeoverAndDryRunIntegration(t *testing.T) {
 	if err := json.Unmarshal([]byte(statusBody), &statusJSON); err != nil {
 		t.Fatalf("unmarshal /api/go/status: %v", err)
 	}
-	if statusJSON.Databases.MediaHub.SchemaVersion != "0010" || statusJSON.Databases.Telemetry.SchemaVersion != "0002" {
-		t.Fatalf("expected schema_version mh=0010 tel=0002, got %+v", statusJSON.Databases)
+	if statusJSON.Databases.MediaHub.SchemaVersion != "0011" || statusJSON.Databases.Telemetry.SchemaVersion != "0002" {
+		t.Fatalf("expected schema_version mh=0011 tel=0002, got %+v", statusJSON.Databases)
 	}
 	if !statusJSON.Stage1.PlaybackSnapshotReady || !statusJSON.Stage1.NotifyDryRun || !statusJSON.Stage1.EmbyConfigured || !statusJSON.Stage1.TemplatesLoaded {
 		t.Fatalf("unexpected stage1 status: %+v", statusJSON.Stage1)
