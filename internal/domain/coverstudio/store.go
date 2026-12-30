@@ -43,6 +43,7 @@ type Store struct {
 	memSchedules map[string]Schedule
 	memHistory   map[string]HistoryRecord
 	memBackups   map[string]BackupRecord
+	memMPState   map[string]string
 }
 
 // NewStore creates a Cover Studio Store rooted at filepath.Join(dataDir, "cover_studio").
@@ -70,6 +71,7 @@ func NewStore(reader, writer *sql.DB, dataDir string, nowFn func() time.Time) *S
 		memSchedules: make(map[string]Schedule),
 		memHistory:   make(map[string]HistoryRecord),
 		memBackups:   make(map[string]BackupRecord),
+		memMPState:   make(map[string]string),
 	}
 }
 
@@ -77,10 +79,10 @@ func (s *Store) nowStr() string {
 	return s.nowFn().UTC().Format(SQLiteTimeLayout)
 }
 
-// SubDir returns the sanitized absolute subdirectory path for kind in {assets,fonts,history,backups}.
+// SubDir returns the sanitized absolute subdirectory path for kind in {assets,fonts,history,backups,local_preview}.
 func (s *Store) SubDir(kind string) (string, error) {
 	switch kind {
-	case "assets", "fonts", "history", "backups":
+	case "assets", "fonts", "history", "backups", "local_preview":
 	default:
 		return "", fmt.Errorf("%w: invalid storage category %q", ErrInvalidArgument, kind)
 	}
@@ -163,7 +165,7 @@ func (s *Store) DeleteBlob(kind, filename string) {
 // EnsureSchema idempotently initializes all Cover Studio SQLite tables and storage subdirectories.
 func (s *Store) EnsureSchema(ctx context.Context) error {
 	if s.rootDir != "" {
-		for _, sub := range []string{"assets", "fonts", "history", "backups"} {
+		for _, sub := range []string{"assets", "fonts", "history", "backups", "local_preview"} {
 			if _, err := s.SubDir(sub); err != nil {
 				return err
 			}
@@ -279,6 +281,11 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 			created_at TEXT NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_cs_backups_created ON cover_studio_backups (created_at DESC)`,
+		`CREATE TABLE IF NOT EXISTS cover_studio_mp_state (
+			key TEXT PRIMARY KEY,
+			value_json TEXT NOT NULL DEFAULT '{}',
+			updated_at TEXT NOT NULL DEFAULT ''
+		)`,
 	}
 	for _, ddl := range ddls {
 		if _, err := s.writer.ExecContext(ctx, ddl); err != nil {
@@ -1203,4 +1210,235 @@ func (s *Store) pruneBackups(ctx context.Context, keep int) {
 		_, _ = s.writer.ExecContext(ctx, `DELETE FROM cover_studio_backups WHERE id = ?`, it.id)
 		s.DeleteBlob("backups", it.fn)
 	}
+}
+
+// ---------------- MP State KV, History Delete/Prune & Safe Cache Cleanup ----------------
+
+func (s *Store) GetMPState(ctx context.Context, key string, dst any) (bool, error) {
+	k := strings.TrimSpace(key)
+	if k == "" {
+		return false, ErrInvalidArgument
+	}
+	var raw string
+	if s.reader == nil {
+		s.memMu.RLock()
+		v, ok := s.memMPState[k]
+		s.memMu.RUnlock()
+		if !ok {
+			return false, nil
+		}
+		raw = v
+	} else {
+		err := s.reader.QueryRowContext(ctx, `SELECT value_json FROM cover_studio_mp_state WHERE key = ?`, k).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+	if err := json.Unmarshal([]byte(raw), dst); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *Store) SaveMPState(ctx context.Context, key string, val any) error {
+	k := strings.TrimSpace(key)
+	if k == "" {
+		return ErrInvalidArgument
+	}
+	raw, err := json.Marshal(val)
+	if err != nil {
+		return err
+	}
+	now := s.nowStr()
+	if s.writer == nil {
+		s.memMu.Lock()
+		s.memMPState[k] = string(raw)
+		s.memMu.Unlock()
+		return nil
+	}
+	_, err = s.writer.ExecContext(ctx, `
+		INSERT INTO cover_studio_mp_state (key, value_json, updated_at)
+		VALUES (?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET
+			value_json = excluded.value_json,
+			updated_at = excluded.updated_at`,
+		k, string(raw), now)
+	return err
+}
+
+func (s *Store) DeleteHistory(ctx context.Context, id string) (*HistoryRecord, error) {
+	h, err := s.GetHistory(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if s.writer == nil {
+		s.memMu.Lock()
+		delete(s.memHistory, h.ID)
+		s.memMu.Unlock()
+	} else {
+		if _, err := s.writer.ExecContext(ctx, `DELETE FROM cover_studio_history WHERE id = ?`, h.ID); err != nil {
+			return nil, err
+		}
+	}
+	s.DeleteBlob("history", h.Filename)
+	return h, nil
+}
+
+// PruneHistoryPerLibrary keeps at most `keep` newest history records for libraryID.
+func (s *Store) PruneHistoryPerLibrary(ctx context.Context, libraryID string, keep int) {
+	libID := strings.TrimSpace(libraryID)
+	if libID == "" || keep <= 0 {
+		return
+	}
+	if s.writer == nil {
+		s.memMu.Lock()
+		type memItem struct {
+			id        string
+			fn        string
+			createdAt string
+		}
+		var list []memItem
+		for _, h := range s.memHistory {
+			if h.LibraryID == libID {
+				list = append(list, memItem{id: h.ID, fn: h.Filename, createdAt: h.CreatedAt})
+			}
+		}
+		if len(list) > keep {
+			// Sort newest first.
+			for i := 0; i < len(list); i++ {
+				for j := i + 1; j < len(list); j++ {
+					if list[j].createdAt > list[i].createdAt {
+						list[i], list[j] = list[j], list[i]
+					}
+				}
+			}
+			for _, it := range list[keep:] {
+				delete(s.memHistory, it.id)
+				s.DeleteBlob("history", it.fn)
+			}
+		}
+		s.memMu.Unlock()
+		return
+	}
+	rows, err := s.reader.QueryContext(ctx, `SELECT id, filename FROM cover_studio_history WHERE library_id = ? ORDER BY created_at DESC LIMIT -1 OFFSET ?`, libID, keep)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	type item struct{ id, fn string }
+	var stale []item
+	for rows.Next() {
+		var it item
+		if rows.Scan(&it.id, &it.fn) == nil {
+			stale = append(stale, it)
+		}
+	}
+	for _, it := range stale {
+		_, _ = s.writer.ExecContext(ctx, `DELETE FROM cover_studio_history WHERE id = ?`, it.id)
+		s.DeleteBlob("history", it.fn)
+	}
+}
+
+// ClearHistoryAndAssets removes all history rows, asset rows, and files strictly inside plugin data subdirs.
+func (s *Store) ClearHistoryAndAssets(ctx context.Context) error {
+	if s.writer == nil {
+		s.memMu.Lock()
+		clear(s.memHistory)
+		clear(s.memAssets)
+		s.memMu.Unlock()
+	} else {
+		_, _ = s.writer.ExecContext(ctx, `DELETE FROM cover_studio_history`)
+		_, _ = s.writer.ExecContext(ctx, `DELETE FROM cover_studio_assets`)
+	}
+	for _, sub := range []string{"history", "assets", "local_preview"} {
+		s.cleanSubDirFiles(sub)
+	}
+	return nil
+}
+
+// ClearUploadedFonts removes all user-uploaded font rows and files strictly inside <rootDir>/fonts.
+func (s *Store) ClearUploadedFonts(ctx context.Context) error {
+	if s.writer == nil {
+		s.memMu.Lock()
+		clear(s.memFonts)
+		s.memMu.Unlock()
+	} else {
+		_, _ = s.writer.ExecContext(ctx, `DELETE FROM cover_studio_fonts`)
+	}
+	s.cleanSubDirFiles("fonts")
+	return nil
+}
+
+func (s *Store) cleanSubDirFiles(kind string) {
+	if s.rootDir == "" {
+		return
+	}
+	dir, err := s.SubDir(kind)
+	if err != nil {
+		return
+	}
+	rootClean := filepath.Clean(s.rootDir)
+	if !strings.HasPrefix(dir, rootClean+string(os.PathSeparator)) {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		target := filepath.Clean(filepath.Join(dir, e.Name()))
+		if strings.HasPrefix(target, dir+string(os.PathSeparator)) {
+			_ = os.Remove(target)
+		}
+	}
+}
+
+// DirStats sums file count and byte size for one or more plugin subdirectories.
+func (s *Store) DirStats(kinds ...string) (count int, totalBytes int64) {
+	if s.rootDir == "" {
+		return 0, 0
+	}
+	for _, kind := range kinds {
+		dir, err := s.SubDir(kind)
+		if err != nil {
+			continue
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			if fi, fErr := e.Info(); fErr == nil {
+				count++
+				totalBytes += fi.Size()
+			}
+		}
+	}
+	return count, totalBytes
+}
+
+// LocalPreviewPath returns a safe path strictly inside <rootDir>/local_preview/.
+func (s *Store) LocalPreviewPath(filename string) (string, error) {
+	fn := strings.TrimSpace(filename)
+	if fn == "" || strings.Contains(fn, "/") || strings.Contains(fn, "\\") || strings.Contains(fn, "..") {
+		return "", ErrPathTraversal
+	}
+	dir, err := s.SubDir("local_preview")
+	if err != nil {
+		return "", err
+	}
+	full := filepath.Clean(filepath.Join(dir, fn))
+	if !strings.HasPrefix(full, dir+string(os.PathSeparator)) {
+		return "", ErrPathTraversal
+	}
+	return full, nil
 }

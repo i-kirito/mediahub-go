@@ -19,6 +19,25 @@ const (
 // The caller (internal/web/router.go) wraps this group with CSRFMiddleware,
 // AuthMiddleware, and RequireAdmin.
 func (s *Service) MountRoutes(r chi.Router) {
+	// Exact 1:1 MoviePilot MediaCoverGenerator endpoints
+	r.Get("/api/plugins/cover_studio/page-state", s.handlePageState)
+	r.Get("/api/plugins/cover_studio/settings", s.handleGetSettings)
+	r.Put("/api/plugins/cover_studio/settings", s.handlePutSettings)
+	r.Post("/api/plugins/cover_studio/select-style", s.handleSelectStyle)
+	r.Post("/api/plugins/cover_studio/set-variant", s.handleSetVariant)
+	r.Post("/api/plugins/cover_studio/clear-library-style", s.handleClearLibraryStyle)
+	r.Post("/api/plugins/cover_studio/generate-now", s.handleGenerateNow)
+	r.Post("/api/plugins/cover_studio/stop-task", s.handleStopTask)
+	r.Post("/api/plugins/cover_studio/generate-preview", s.handleGenerateLocalPreview)
+	r.Post("/api/plugins/cover_studio/clear-preview", s.handleClearLocalPreview)
+	r.Get("/api/plugins/cover_studio/fbz-previews/{style_id}", s.handleFBZStylePreview)
+	r.Get("/api/plugins/cover_studio/typography-previews/{key}", s.handleTypographyPreview)
+	r.Get("/api/plugins/cover_studio/libraries/{id}/thumb", s.handleGetLibraryThumb)
+	r.Delete("/api/plugins/cover_studio/history/{id}", s.handleDeleteHistory)
+	r.Post("/api/plugins/cover_studio/clean-images", s.handleCleanImages)
+	r.Post("/api/plugins/cover_studio/clean-fonts", s.handleCleanFonts)
+
+	// Core & compatibility endpoints
 	r.Get("/api/plugins/cover_studio/status", s.handleStatus)
 	r.Get("/api/plugins/cover_studio/catalog", s.handleCatalog)
 	r.Get("/api/plugins/cover_studio/libraries", s.handleListLibraries)
@@ -49,7 +68,6 @@ func (s *Service) MountRoutes(r chi.Router) {
 
 	r.Post("/api/plugins/cover_studio/preview", s.handlePreview)
 	r.Get("/api/plugins/cover_studio/preview/{token}", s.handleGetPreviewArtifact)
-	r.Get("/api/plugins/cover_studio/fbz-previews/{style_id}", s.handleFBZStylePreview)
 	r.Post("/api/plugins/cover_studio/generate", s.handleGenerate)
 
 	r.Get("/api/plugins/cover_studio/jobs", s.handleListJobs)
@@ -461,18 +479,215 @@ func (s *Service) handleGetPreviewArtifact(w http.ResponseWriter, r *http.Reques
 
 func (s *Service) handleFBZStylePreview(w http.ResponseWriter, r *http.Request) {
 	styleID := strings.TrimSpace(chi.URLParam(r, "style_id"))
-	data, err := s.GetFBZStylePreview(r.Context(), styleID)
+	variant := strings.TrimSpace(r.URL.Query().Get("variant"))
+	if variant == "" {
+		variant = "animated"
+	}
+	useLocal := r.URL.Query().Get("local") == "1" || strings.EqualFold(r.URL.Query().Get("local"), "true")
+	data, mime, err := s.GetFBZStylePreviewVariant(r.Context(), styleID, variant, useLocal)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	w.Header().Set("Content-Type", "image/gif")
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	if useLocal {
+		w.Header().Set("Cache-Control", "private, no-cache")
+	} else {
+		w.Header().Set("Cache-Control", "private, max-age=86400")
+	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+func (s *Service) handleTypographyPreview(w http.ResponseWriter, r *http.Request) {
+	key := strings.TrimSpace(chi.URLParam(r, "key"))
+	data, err := s.GetTypographyPreview(r.Context(), key)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.Header().Set("Cache-Control", "private, max-age=86400")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
+}
+
+func (s *Service) handlePageState(w http.ResponseWriter, r *http.Request) {
+	writeOK(w, s.GetPageState(r.Context()))
+}
+
+func (s *Service) handleGetSettings(w http.ResponseWriter, r *http.Request) {
+	writeOK(w, s.GetMPSettings(r.Context()))
+}
+
+func (s *Service) handlePutSettings(w http.ResponseWriter, r *http.Request) {
+	var in MPSettings
+	if err := decodeJSON(w, r, &in, maxJSONBodyBytes); err != nil {
+		writeErr(w, err)
+		return
+	}
+	saved, err := s.SaveMPSettings(r.Context(), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, saved)
+}
+
+func (s *Service) handleSelectStyle(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Index     int    `json:"index"`
+		StyleID   string `json:"style_id"`
+		LibraryID string `json:"library_id"`
+	}
+	if err := decodeJSON(w, r, &req, maxJSONBodyBytes); err != nil {
+		writeErr(w, err)
+		return
+	}
+	idx := req.Index
+	if idx == 0 && req.StyleID != "" {
+		if st, ok := NormalizeFBZStyle(req.StyleID); ok {
+			idx = st.Index
+		}
+	}
+	if _, err := s.SelectStyle(r.Context(), idx, req.LibraryID); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, s.GetPageState(r.Context()))
+}
+
+func (s *Service) handleSetVariant(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Variant   string `json:"variant"`
+		LibraryID string `json:"library_id"`
+	}
+	if err := decodeJSON(w, r, &req, maxJSONBodyBytes); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if _, err := s.SetVariant(r.Context(), req.Variant, req.LibraryID); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, s.GetPageState(r.Context()))
+}
+
+func (s *Service) handleClearLibraryStyle(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		LibraryID string `json:"library_id"`
+	}
+	if err := decodeJSON(w, r, &req, maxJSONBodyBytes); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.ClearLibraryStyle(r.Context(), req.LibraryID); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, s.GetPageState(r.Context()))
+}
+
+func (s *Service) handleGenerateNow(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		LibraryID string `json:"library_id"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		_ = decodeJSON(w, r, &req, maxJSONBodyBytes)
+	}
+	task, err := s.StartMPGenerateNow(r.Context(), req.LibraryID, false)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, map[string]any{
+		"task":  task,
+		"state": s.GetPageState(r.Context()),
+	})
+}
+
+func (s *Service) handleStopTask(w http.ResponseWriter, r *http.Request) {
+	task := s.StopMPTask()
+	writeOK(w, map[string]any{
+		"task":  task,
+		"state": s.GetPageState(r.Context()),
+	})
+}
+
+func (s *Service) handleGenerateLocalPreview(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		LibraryID string `json:"library_id"`
+	}
+	if err := decodeJSON(w, r, &req, maxJSONBodyBytes); err != nil {
+		writeErr(w, err)
+		return
+	}
+	lp, err := s.GenerateLocalPreview(r.Context(), req.LibraryID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, map[string]any{
+		"local_preview": lp,
+		"state":         s.GetPageState(r.Context()),
+	})
+}
+
+func (s *Service) handleClearLocalPreview(w http.ResponseWriter, r *http.Request) {
+	if err := s.ClearLocalPreview(r.Context()); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, s.GetPageState(r.Context()))
+}
+
+func (s *Service) handleGetLibraryThumb(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(chi.URLParam(r, "id"))
+	raw, mime, err := s.GetLibraryThumb(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+	w.Header().Set("Cache-Control", "private, max-age=300")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+}
+
+func (s *Service) handleDeleteHistory(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(chi.URLParam(r, "id"))
+	if err := s.DeleteHistory(r.Context(), id); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, map[string]any{"deleted": true, "id": id})
+}
+
+func (s *Service) handleCleanImages(w http.ResponseWriter, r *http.Request) {
+	res, err := s.CleanImages(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, res)
+}
+
+func (s *Service) handleCleanFonts(w http.ResponseWriter, r *http.Request) {
+	res, err := s.CleanFonts(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, res)
 }
 
 func (s *Service) handleGenerate(w http.ResponseWriter, r *http.Request) {

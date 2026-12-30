@@ -121,18 +121,27 @@ func (g *EmbyMediaGateway) GetLibraryItemCount(ctx context.Context, libraryID st
 }
 
 func (g *EmbyMediaGateway) ListLibraryPosterRefs(ctx context.Context, libraryID string, limit int) ([]MediaPosterRef, error) {
+	return g.ListLibraryPosterRefsSorted(ctx, libraryID, limit, "DateCreated")
+}
+
+func (g *EmbyMediaGateway) ListLibraryPosterRefsSorted(ctx context.Context, libraryID string, limit int, sortBy string) ([]MediaPosterRef, error) {
 	if !g.Configured() {
 		return nil, ErrGatewayNotReady
 	}
 	if limit <= 0 || limit > 24 {
 		limit = 8
 	}
+	switch sortBy {
+	case "Random", "DateCreated", "PremiereDate":
+	default:
+		sortBy = "DateCreated"
+	}
 	items, err := g.client.QueryItems(ctx, emby.ItemQueryOptions{
 		ParentID:     libraryID,
 		IncludeTypes: []string{"Movie", "Series"},
 		Recursive:    true,
 		Limit:        limit * 3,
-		SortBy:       "DateCreated",
+		SortBy:       sortBy,
 		SortOrder:    "Descending",
 		Fields:       "PrimaryImageAspectRatio,DateCreated,BackdropImageTags",
 	})
@@ -145,7 +154,7 @@ func (g *EmbyMediaGateway) ListLibraryPosterRefs(ctx context.Context, libraryID 
 			ParentID:  libraryID,
 			Recursive: true,
 			Limit:     limit * 3,
-			SortBy:    "DateCreated",
+			SortBy:    sortBy,
 			SortOrder: "Descending",
 			Fields:    "PrimaryImageAspectRatio,DateCreated,BackdropImageTags",
 		})

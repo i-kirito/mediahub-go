@@ -2,14 +2,16 @@ package coverstudio
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 )
 
 const (
 	// PluginID is the built-in MediaHub plugin identifier.
 	PluginID = "cover_studio"
 
-	// DefaultCanvasWidth and DefaultCanvasHeight are Design Schema v1 defaults (16:9 1080p).
+	// DefaultCanvasWidth and DefaultCanvasHeight are 16:9 1080p baseline dimensions.
 	DefaultCanvasWidth  = 1920
 	DefaultCanvasHeight = 1080
 
@@ -68,38 +70,67 @@ type MediaGateway interface {
 	UploadLibraryCover(ctx context.Context, libraryID string, data []byte, mimeType string) (string, error)
 }
 
-// FBZStyleSpec defines one of the 8 built-in FBZ dynamic/static compositions.
+// SortableMediaGateway is an optional MediaGateway extension supporting MP sort_by modes.
+type SortableMediaGateway interface {
+	ListLibraryPosterRefsSorted(ctx context.Context, libraryID string, limit int, sortBy string) ([]MediaPosterRef, error)
+}
+
+// TypeSpec replicates mp_ref/catalog.py TypeSpec (1080p baseline typography specification).
+type TypeSpec struct {
+	MainFont          string  `json:"main_font"`
+	MainFontLatin     string  `json:"main_font_latin"`
+	SubFont           string  `json:"sub_font"`
+	MainSize          float64 `json:"main_size"`
+	SubSize           float64 `json:"sub_size"`
+	MainTracking      float64 `json:"main_tracking"`
+	MainTrackingLatin float64 `json:"main_tracking_latin"`
+	SubTracking       float64 `json:"sub_tracking"`
+	Spacing           float64 `json:"spacing"`
+	LineHeight        float64 `json:"line_height"`
+	SubLineGap        float64 `json:"sub_line_gap"`
+	OffsetY           float64 `json:"offset_y"`
+	MainUpper         bool    `json:"main_upper,omitempty"`
+	SubUpper          bool    `json:"sub_upper,omitempty"`
+}
+
+// FBZStyleSpec defines one of the 8 MoviePilot MediaCoverGenerator styles.
 type FBZStyleSpec struct {
-	ID           string `json:"id"`
-	Alias        string `json:"alias"`
+	Index        int      `json:"index"`
+	ID           string   `json:"id"`
+	Alias        string   `json:"alias"`
+	StaticAlias  string   `json:"static_alias"`
+	Name         string   `json:"name"`
+	Desc         string   `json:"desc"`
+	Description  string   `json:"description"`
+	Motion       string   `json:"motion"`
+	Slots        int      `json:"slots"`
+	DefaultFPS   int      `json:"default_fps"`
+	Frames       int      `json:"default_frames"`
+	Accent       string   `json:"accent"`
+	PreferPoster bool     `json:"prefer_poster"`
+	Poster       bool     `json:"poster"`
+	DisplayFont  string   `json:"display,omitempty"`
+	Type         TypeSpec `json:"type"`
+}
+
+// TypographyPresetSpec replicates one of the 9 TYPOGRAPHY_PRESETS from mp_ref/ui_presets.py.
+type TypographyPresetSpec struct {
+	Key          string `json:"key"`
 	Name         string `json:"name"`
-	Description  string `json:"description"`
-	Slots        int    `json:"slots"`
-	DefaultFPS   int    `json:"default_fps"`
-	Frames       int    `json:"default_frames"`
-	Accent       string `json:"accent"`
-	PreferPoster bool   `json:"prefer_poster,omitempty"`
+	Desc         string `json:"desc"`
+	Recommended  bool   `json:"recommended,omitempty"`
+	ZhFontPreset string `json:"zh_font_preset"`
+	EnFontPreset string `json:"en_font_preset"`
 }
 
-// SubXLayoutSpec defines one of the 8 built-in SubX Cover Studio layouts.
-type SubXLayoutSpec struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	Description  string `json:"description"`
-	DefaultSlots int    `json:"default_slots"`
+// MPFontSpec defines one of the 23 exact MoviePilot font dropdown items.
+type MPFontSpec struct {
+	Title string `json:"title"`
+	Value string `json:"value"`
+	CJK   bool   `json:"cjk"`
 }
 
-// CuratedThemeSpec defines one of the 16 curated SubX theme presets.
-type CuratedThemeSpec struct {
-	ID          string       `json:"id"`
-	Name        string       `json:"name"`
-	Description string       `json:"description"`
-	Category    string       `json:"category"`
-	PreviewHex  []string     `json:"preview_hex"`
-	Design      DesignSchema `json:"design"`
-}
-
-// FontPresetSpec defines one of the 9 typography presets.
+// FontPresetSpec defines one of the 9 typography presets (kept for internal font resolution & /fonts compat).
 type FontPresetSpec struct {
 	ID            string  `json:"id"`
 	Name          string  `json:"name"`
@@ -109,57 +140,188 @@ type FontPresetSpec struct {
 	StyleHint     string  `json:"style_hint"` // sans, serif, bold, condensed, wide, brush, ink
 }
 
-// BackgroundConfig controls canvas background in Design Schema v1.
+// UsePrimaryValue encodes/decodes MoviePilot's use_primary field: "auto", true, or false.
+type UsePrimaryValue string
+
+const (
+	UsePrimaryAuto     UsePrimaryValue = "auto"
+	UsePrimaryPoster   UsePrimaryValue = "true"
+	UsePrimaryBackdrop UsePrimaryValue = "false"
+)
+
+func (u UsePrimaryValue) MarshalJSON() ([]byte, error) {
+	switch strings.ToLower(strings.TrimSpace(string(u))) {
+	case "true", "1", "poster":
+		return []byte("true"), nil
+	case "false", "0", "backdrop":
+		return []byte("false"), nil
+	default:
+		return json.Marshal("auto")
+	}
+}
+
+func (u *UsePrimaryValue) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	switch trimmed {
+	case "true":
+		*u = UsePrimaryPoster
+		return nil
+	case "false":
+		*u = UsePrimaryBackdrop
+		return nil
+	case "null", `""`:
+		*u = UsePrimaryAuto
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(data, &s); err == nil {
+		switch strings.ToLower(strings.TrimSpace(s)) {
+		case "true", "1", "poster":
+			*u = UsePrimaryPoster
+		case "false", "0", "backdrop":
+			*u = UsePrimaryBackdrop
+		default:
+			*u = UsePrimaryAuto
+		}
+		return nil
+	}
+	*u = UsePrimaryAuto
+	return nil
+}
+
+// MPSettings replicates MoviePilot MediaCoverGenerator default_form_model() 1:1.
+type MPSettings struct {
+	Enabled                      bool            `json:"enabled"`
+	UpdateNow                    bool            `json:"update_now"`
+	TransferMonitor              bool            `json:"transfer_monitor"`
+	Notify                       bool            `json:"notify"`
+	Cron                         string          `json:"cron"`
+	RotateStyle                  bool            `json:"rotate_style"`
+	Delay                        int             `json:"delay"`
+	SelectedServers              []string        `json:"selected_servers"`
+	IncludeLibraries             []string        `json:"include_libraries"`
+	SortBy                       string          `json:"sort_by"`
+	TitleConfig                  string          `json:"title_config"`
+	CoverStyle                   string          `json:"cover_style"`
+	CoverStyleBase               string          `json:"cover_style_base"`
+	CoverStyleVariant            string          `json:"cover_style_variant"`
+	ZhFontPreset                 string          `json:"zh_font_preset"`
+	EnFontPreset                 string          `json:"en_font_preset"`
+	ZhFontCustom                 string          `json:"zh_font_custom"`
+	EnFontCustom                 string          `json:"en_font_custom"`
+	ZhFontSize                   *float64        `json:"zh_font_size"`
+	EnFontSize                   *float64        `json:"en_font_size"`
+	ZhFontOffset                 *float64        `json:"zh_font_offset"`
+	TitleSpacing                 *float64        `json:"title_spacing"`
+	EnLineSpacing                *float64        `json:"en_line_spacing"`
+	ZhLetterSpacing              *float64        `json:"zh_letter_spacing"`
+	EnLetterSpacing              *float64        `json:"en_letter_spacing"`
+	BlurSize                     float64         `json:"blur_size"`
+	ColorRatio                   float64         `json:"color_ratio"`
+	TitleScale                   float64         `json:"title_scale"`
+	UsePrimary                   UsePrimaryValue `json:"use_primary"`
+	Resolution                   string          `json:"resolution"`
+	BgColorMode                  string          `json:"bg_color_mode"`
+	CustomBgColor                string          `json:"custom_bg_color"`
+	AnimationDuration            int             `json:"animation_duration"`
+	AnimationFPS                 int             `json:"animation_fps"`
+	AnimationResolution          string          `json:"animation_resolution"`
+	AnimationReduceColors        string          `json:"animation_reduce_colors"`
+	AnimationImageCount          int             `json:"animation_image_count"`
+	SaveRecentCovers             bool            `json:"save_recent_covers"`
+	CoversHistoryLimitPerLibrary int             `json:"covers_history_limit_per_library"`
+	CoversPageHistoryLimit       int             `json:"covers_page_history_limit"`
+	CoversInput                  string          `json:"covers_input"`
+	CoversOutput                 string          `json:"covers_output"`
+}
+
+// LibraryStyleOverride stores a per-library style override (index 1..8 + variant).
+type LibraryStyleOverride struct {
+	Index   int    `json:"index"`
+	Variant string `json:"variant"` // "animated" or "static"
+}
+
+// LibraryRunStatus stores the latest generation status for one library.
+type LibraryRunStatus struct {
+	OK      bool   `json:"ok"`
+	Time    string `json:"time"`
+	Style   string `json:"style"`
+	Message string `json:"message,omitempty"`
+}
+
+// LocalPreviewState records metadata about the latest local library preview set.
+type LocalPreviewState struct {
+	LibraryID   string `json:"library_id"`
+	LibraryName string `json:"library"`
+	Time        string `json:"time"`
+	Version     string `json:"v"`
+}
+
+// LastRunState records the latest plugin generation summary.
+type LastRunState struct {
+	Time        string `json:"time"`
+	Result      string `json:"result"`
+	RotateIndex int    `json:"rotate_index,omitempty"`
+}
+
+// TitleConfigEntry holds one parsed library entry from YAML title_config.
+type TitleConfigEntry struct {
+	Title       string
+	Subtitle    string
+	AccentColor string
+}
+
+// BackgroundConfig controls canvas background in DesignSchema.
 type BackgroundConfig struct {
 	Color      string  `json:"color"`
 	Color2     string  `json:"color2"`
-	Direction  string  `json:"direction"` // horizontal, vertical, diagonal, radial
+	Direction  string  `json:"direction"`
 	AssetID    string  `json:"asset_id,omitempty"`
 	Blur       int     `json:"blur"`
-	Brightness float64 `json:"brightness"` // 0.2..2.0, default 1.0
+	Brightness float64 `json:"brightness"`
 }
 
-// PostersConfig controls poster arrangement in Design Schema v1.
+// PostersConfig controls poster arrangement in DesignSchema.
 type PostersConfig struct {
 	AssetIDs []string `json:"asset_ids,omitempty"`
 	Columns  int      `json:"columns"`
 	Rows     int      `json:"rows"`
 	Gap      int      `json:"gap"`
 	Radius   int      `json:"radius"`
-	Rotation float64  `json:"rotation"` // degrees
-	Scale    float64  `json:"scale"`    // 0.4..1.8, default 1.0
+	Rotation float64  `json:"rotation"`
+	Scale    float64  `json:"scale"`
 	OffsetX  int      `json:"offset_x"`
 	OffsetY  int      `json:"offset_y"`
-	Opacity  float64  `json:"opacity"` // 0..1, default 1.0
+	Opacity  float64  `json:"opacity"`
 }
 
 // OverlayConfig controls gradient scrim and vignette overlay.
 type OverlayConfig struct {
 	Color     string  `json:"color"`
-	Opacity   float64 `json:"opacity"`   // 0..1
-	Direction string  `json:"direction"` // left, right, bottom, top, full
-	Vignette  float64 `json:"vignette"`  // 0..1
+	Opacity   float64 `json:"opacity"`
+	Direction string  `json:"direction"`
+	Vignette  float64 `json:"vignette"`
 }
 
 // TextLayerConfig controls title or subtitle typography.
 type TextLayerConfig struct {
 	Text          string  `json:"text"`
-	Font          string  `json:"font"` // one of 9 presets or custom font ID
+	Font          string  `json:"font"`
 	Size          int     `json:"size"`
-	X             float64 `json:"x"` // 0..1 normalized or pixels when > 1
-	Y             float64 `json:"y"` // 0..1 normalized or pixels when > 1
+	X             float64 `json:"x"`
+	Y             float64 `json:"y"`
 	Color         string  `json:"color"`
-	Weight        int     `json:"weight"` // 400..900
+	Weight        int     `json:"weight"`
 	LetterSpacing float64 `json:"letter_spacing"`
-	Shadow        float64 `json:"shadow"` // 0..1
+	Shadow        float64 `json:"shadow"`
 	StrokeColor   string  `json:"stroke_color,omitempty"`
 	StrokeWidth   float64 `json:"stroke_width,omitempty"`
-	Align         string  `json:"align,omitempty"` // left, center, right
+	Align         string  `json:"align,omitempty"`
 	Visible       *bool   `json:"visible,omitempty"`
 	Locked        bool    `json:"locked,omitempty"`
 }
 
-// BadgeConfig controls the library count / tag badge.
+// BadgeConfig controls the optional library count / tag badge.
 type BadgeConfig struct {
 	Text      string `json:"text"`
 	AutoCount bool   `json:"auto_count"`
@@ -174,39 +336,51 @@ type BadgeConfig struct {
 // LayerItem declares layer ordering and lock/visibility state.
 type LayerItem struct {
 	ID      string `json:"id"`
-	Kind    string `json:"kind"` // background, posters, overlay, title, subtitle, badge
+	Kind    string `json:"kind"`
 	Visible bool   `json:"visible"`
 	Locked  bool   `json:"locked,omitempty"`
 }
 
-// DesignSchema is the unified Design Schema v1 covering both FBZ dynamic/static
-// compositions and SubX Cover Studio layouts.
+// DesignSchema holds the normalized MoviePilot cover render parameters.
+// Legacy SubX rows in SQLite are gracefully upgraded to MP fbz mode on load.
 type DesignSchema struct {
-	Version      int              `json:"version"`
-	Mode         string           `json:"mode"`                     // "fbz" or "subx"
-	FBZStyle     string           `json:"fbz_style,omitempty"`      // fbz_prologue..fbz_fan or animated_1..animated_8
-	ThemeID      string           `json:"theme_id,omitempty"`       // curated:*
-	Layout       string           `json:"layout"`                   // poster-wall, diagonal, fan, stack, minimal, filmstrip, spotlight, banner
-	Width        int              `json:"width"`                    // default 1920
-	Height       int              `json:"height"`                   // default 1080
-	Format       string           `json:"format"`                   // png, jpeg, gif
-	Animated     bool             `json:"animated"`                 // true -> GIF animation
-	Resolution   string           `json:"resolution,omitempty"`     // "720p" or "540p" for GIF
-	Frames       int              `json:"frames,omitempty"`         // 6..36
-	FPS          int              `json:"fps,omitempty"`            // 4..18
-	AnimDuration int              `json:"anim_duration,omitempty"`  // 4..20 seconds, default 12
-	ReduceColors string           `json:"reduce_colors,omitempty"`  // off, medium, strong (default medium)
-	ColorMode    string           `json:"color_mode,omitempty"`     // auto, image, custom (default auto)
-	AccentColor  string           `json:"accent_color,omitempty"`   // hex accent when color_mode=custom
-	ColorRatio   *float64         `json:"color_ratio,omitempty"`    // 0..1, default 0.8
-	TitleOffsetY int              `json:"title_offset_y,omitempty"` // -160..160 vertical title offset (1080p px)
-	Background   BackgroundConfig `json:"background"`
-	Posters      PostersConfig    `json:"posters"`
-	Overlay      OverlayConfig    `json:"overlay"`
-	Title        TextLayerConfig  `json:"title"`
-	Subtitle     TextLayerConfig  `json:"subtitle"`
-	Badge        BadgeConfig      `json:"badge"`
-	Layers       []LayerItem      `json:"layers,omitempty"`
+	Version           int              `json:"version"`
+	Mode              string           `json:"mode"`                                // always normalized to "fbz"
+	FBZStyle          string           `json:"fbz_style,omitempty"`                 // fbz_prologue..fbz_fan or animated_1..8
+	Width             int              `json:"width"`                               // default 1280 (720p) or 1920 (1080p)
+	Height            int              `json:"height"`                              // default 720 or 1080
+	Format            string           `json:"format"`                              // jpeg, png, gif
+	Animated          bool             `json:"animated"`                            // true -> GIF animation
+	Resolution        string           `json:"resolution,omitempty"`                // static: 1080p, 720p, 480p
+	AnimResolution    string           `json:"animation_resolution,omitempty"`      // 480x270, 400x225, 320x180
+	AnimImageCount    int              `json:"animation_image_count,omitempty"`     // 3..12
+	Frames            int              `json:"frames,omitempty"`                    // transition steps hint
+	FPS               int              `json:"fps,omitempty"`                       // 1..30, default 15
+	AnimDuration      int              `json:"anim_duration,omitempty"`             // 1..60 seconds, default 12
+	ReduceColors      string           `json:"reduce_colors,omitempty"`             // off, medium, strong (default medium)
+	ColorMode         string           `json:"color_mode,omitempty"`                // auto, image, custom, config
+	AccentColor       string           `json:"accent_color,omitempty"`              // custom accent color string
+	ConfigAccentColor string           `json:"config_accent_color,omitempty"`       // title_config 3rd item color
+	ColorRatio        *float64         `json:"color_ratio,omitempty"`               // 0..1, default 0.8
+	UsePrimary        string           `json:"use_primary,omitempty"`               // auto, true, false
+	TitleScale        float64          `json:"title_scale,omitempty"`               // default 1.0
+	ZhFontSize        *float64         `json:"zh_font_size,omitempty"`              // 1080p baseline override
+	EnFontSize        *float64         `json:"en_font_size,omitempty"`              // 1080p baseline override
+	ZhLetterSpacing   *float64         `json:"zh_letter_spacing,omitempty"`         // % of font size
+	EnLetterSpacing   *float64         `json:"en_letter_spacing,omitempty"`         // % of font size
+	TitleSpacing      *float64         `json:"title_spacing,omitempty"`             // 1080p baseline override
+	EnLineSpacing     *float64         `json:"en_line_spacing,omitempty"`           // 1080p baseline override
+	TitleOffsetY      int              `json:"title_offset_y,omitempty"`            // vertical offset (1080p px)
+	BlurSize          *float64         `json:"blur_size,omitempty"`                 // default 50
+	ZhFontCustom      string           `json:"zh_font_custom,omitempty"`            // optional local font path
+	EnFontCustom      string           `json:"en_font_custom,omitempty"`            // optional local font path
+	Background        BackgroundConfig `json:"background"`
+	Posters           PostersConfig    `json:"posters"`
+	Overlay           OverlayConfig    `json:"overlay"`
+	Title             TextLayerConfig  `json:"title"`
+	Subtitle          TextLayerConfig  `json:"subtitle"`
+	Badge             BadgeConfig      `json:"badge"`
+	Layers            []LayerItem      `json:"layers,omitempty"`
 }
 
 // Project persists per-library cover design and overrides.
@@ -284,7 +458,7 @@ type Schedule struct {
 	Name          string   `json:"name"`
 	CronExpr      string   `json:"cron_expr"`
 	Timezone      string   `json:"timezone"`
-	LibraryIDs    []string `json:"library_ids"` // empty = all libraries with projects or all libraries
+	LibraryIDs    []string `json:"library_ids"`
 	TemplateID    string   `json:"template_id,omitempty"`
 	ApplyToServer bool     `json:"apply_to_server"`
 	Enabled       bool     `json:"enabled"`
@@ -327,22 +501,24 @@ type BackupRecord struct {
 	CreatedAt   string `json:"created_at"`
 }
 
-// CatalogPayload bundles all built-in FBZ styles, SubX layouts, curated themes, and font presets.
+// CatalogPayload bundles all built-in MP styles, typography presets, and 23 MP fonts.
 type CatalogPayload struct {
-	FBZStyles     []FBZStyleSpec     `json:"fbz_styles"`
-	SubXLayouts   []SubXLayoutSpec   `json:"subx_layouts"`
-	CuratedThemes []CuratedThemeSpec `json:"curated_themes"`
-	FontPresets   []FontPresetSpec   `json:"font_presets"`
+	FBZStyles         []FBZStyleSpec         `json:"fbz_styles"`
+	TypographyPresets []TypographyPresetSpec `json:"typography_presets"`
+	FontSpecs         []MPFontSpec           `json:"font_specs"`
+	FontPresets       []FontPresetSpec       `json:"font_presets"`
 }
 
-// RenderRequest drives POST /preview and internal generation.
+// RenderRequest drives preview and cover generation.
 type RenderRequest struct {
 	LibraryID      string       `json:"library_id,omitempty"`
 	LibraryName    string       `json:"library_name,omitempty"`
 	ItemCount      int          `json:"item_count,omitempty"`
 	Design         DesignSchema `json:"design"`
-	PreviewMode    string       `json:"preview_mode,omitempty"`    // "" = full quality, "fast" = interactive preview
-	RefreshPosters bool         `json:"refresh_posters,omitempty"` // bypass per-library poster cache
+	PreviewMode    string       `json:"preview_mode,omitempty"`
+	RefreshPosters bool         `json:"refresh_posters,omitempty"`
+	SortBy         string       `json:"sort_by,omitempty"`
+	CoversInputDir string       `json:"-"`
 	PosterBytes    [][]byte     `json:"-"`
 	BgBytes        []byte       `json:"-"`
 }
@@ -356,6 +532,6 @@ type RenderResult struct {
 	Height       int
 	Frames       int
 	Downgraded   bool
-	PosterSource string // "custom", "assets", "media", "placeholder"
+	PosterSource string // "custom", "folder", "assets", "media", "placeholder"
 	PosterCount  int
 }

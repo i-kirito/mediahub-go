@@ -1,72 +1,260 @@
 package coverstudio
 
-import "strings"
+import (
+	"fmt"
+	"strconv"
+	"strings"
+)
 
 func boolPtr(v bool) *bool        { return &v }
 func floatPtr(v float64) *float64 { return &v }
 
-// FBZStyles returns all 8 built-in FBZ dynamic/static cover compositions.
+// TitleExample is the exact TITLE_EXAMPLE YAML string from MoviePilot ui.py.
+const TitleExample = `# 按媒体库名称配置封面标题，名称需与媒体库完全一致
+# 第三行点缀色可选，仅在「点缀色」选择「从标题配置读取」时生效
+电影:
+  - 电影
+  - MOVIES
+  - "#B5845C"
+电视剧:
+  - 电视剧
+  - TV SHOWS
+`
+
+// FBZStyles returns all 8 exact MoviePilot MediaCoverGenerator styles from mp_ref/catalog.py.
 func FBZStyles() []FBZStyleSpec {
 	return []FBZStyleSpec{
-		{ID: "fbz_prologue", Alias: "animated_1", Name: "序幕", Description: "满屏 6 幅竖幅画廊，一幅展开配标题播放键；画幅舒展换位，标题淡出再升起", Slots: 6, DefaultFPS: 10, Frames: 18, Accent: "#58DDA3", PreferPoster: false},
-		{ID: "fbz_imax", Alias: "animated_2", Name: "巨幕", Description: "满幅横版大图配左下粗标题与右下玻璃小窗；镜头推近叠化，小窗上滑换片", Slots: 4, DefaultFPS: 10, Frames: 16, Accent: "#58DDA3", PreferPoster: false},
-		{ID: "fbz_404", Alias: "animated_3", Name: "404", Description: "暗底巨型 404 镂空透亮画面，下方居中标题；信号故障闪烁切完整全屏大图再闪回", Slots: 4, DefaultFPS: 10, Frames: 16, Accent: "#58DDA3", PreferPoster: false},
-		{ID: "fbz_trailer", Alias: "animated_4", Name: "预告", Description: "左上薄荷斜角飘带与左下斜刻度编号，右侧平行四边形大图；5 条斜带错峰滑入", Slots: 4, DefaultFPS: 10, Frames: 16, Accent: "#58DDA3", PreferPoster: false},
-		{ID: "fbz_surround", Alias: "animated_5", Name: "环幕", Description: "内凹弧形透视巨幕，两侧画面朝前包裹，底部居中标题；整圈弧幕按节拍平稳转动", Slots: 6, DefaultFPS: 10, Frames: 18, Accent: "#58DDA3", PreferPoster: false},
-		{ID: "fbz_depth", Alias: "animated_6", Name: "景深", Description: "居中层叠后退圆角大卡，标题固定前卡；前卡在标题前方放大飞向镜头并淡出", Slots: 5, DefaultFPS: 10, Frames: 16, Accent: "#58DDA3", PreferPoster: false},
-		{ID: "fbz_detail", Alias: "animated_7", Name: "详情", Description: "虚化背景左上横版主卡，右侧标题与白底播放键，底部 4 缩略图对齐；首图飞升成主卡", Slots: 6, DefaultFPS: 10, Frames: 18, Accent: "#58DDA3", PreferPoster: false},
-		{ID: "fbz_fan", Alias: "animated_8", Name: "扇面", Description: "顶部居中标题配薄荷副标题，底部大圆弧 8 张竖版海报扇形转动带弹性回弹", Slots: 8, DefaultFPS: 10, Frames: 18, Accent: "#58DDA3", PreferPoster: true},
+		{
+			Index: 1, ID: "fbz_prologue", Alias: "animated_1", StaticAlias: "static_1",
+			Name:        "序幕",
+			Desc:        "满屏竖幅画廊，一幅展开，标题和标签落在展开的画面里",
+			Description: "满屏竖幅画廊，一幅展开，标题和标签落在展开的画面里",
+			Motion:      "画幅舒展换位，标题淡出再升起",
+			Slots:       6, DefaultFPS: 15, Frames: 18, Accent: "#58DDA3", PreferPoster: false, Poster: false,
+			Type: TypeSpec{
+				MainFont: "glowbold", MainFontLatin: "interbold", SubFont: "intersemi",
+				MainSize: 192, SubSize: 60, MainTracking: 0.01, MainTrackingLatin: -0.02,
+				SubTracking: 0.01, Spacing: 34, LineHeight: 1.08, SubLineGap: 12,
+			},
+		},
+		{
+			Index: 2, ID: "fbz_imax", Alias: "animated_2", StaticAlias: "static_2",
+			Name:        "巨幕",
+			Desc:        "满幅大图配粗宋体片名，角落的玻璃小窗预告下一张",
+			Description: "满幅大图配粗宋体片名，角落的玻璃小窗预告下一张",
+			Motion:      "镜头推近叠化，小窗上滑换片",
+			Slots:       4, DefaultFPS: 15, Frames: 16, Accent: "#58DDA3", PreferPoster: false, Poster: false,
+			Type: TypeSpec{
+				MainFont: "serifblack", MainFontLatin: "dmserif", SubFont: "intersemi",
+				MainSize: 240, SubSize: 60, MainTracking: 0.03, MainTrackingLatin: -0.005,
+				SubTracking: 0.01, Spacing: 40, LineHeight: 1.08, SubLineGap: 12,
+			},
+		},
+		{
+			Index: 3, ID: "fbz_404", Alias: "animated_3", StaticAlias: "static_3",
+			Name:        "404",
+			Desc:        "黑底上巨大的 404 透出一整幅图，主副标题清楚地写在下面",
+			Description: "黑底上巨大的 404 透出一整幅图，主副标题清楚地写在下面",
+			Motion:      "一阵信号不良的闪烁后变成完整大图，再闪回下一张的 404",
+			Slots:       4, DefaultFPS: 15, Frames: 16, Accent: "#58DDA3", PreferPoster: false, Poster: false,
+			DisplayFont: "interblack",
+			Type: TypeSpec{
+				MainFont: "glowbold", MainFontLatin: "interbold", SubFont: "intersemi",
+				MainSize: 150, SubSize: 58, MainTracking: 0.02, MainTrackingLatin: -0.02,
+				SubTracking: 0.04, Spacing: 22, LineHeight: 1.08, SubLineGap: 12,
+			},
+		},
+		{
+			Index: 4, ID: "fbz_trailer", Alias: "animated_4", StaticAlias: "static_4",
+			Name:        "预告",
+			Desc:        "右侧平行四边形的大图，左下角一排同样斜度的细刻度和编号",
+			Description: "右侧平行四边形的大图，左下角一排同样斜度的细刻度和编号",
+			Motion:      "斜切成条错开滑入，刻度点亮下一根",
+			Slots:       4, DefaultFPS: 15, Frames: 16, Accent: "#58DDA3", PreferPoster: false, Poster: false,
+			Type: TypeSpec{
+				MainFont: "glowbold", MainFontLatin: "interbold", SubFont: "intersemi",
+				MainSize: 250, SubSize: 60, MainTracking: 0.01, MainTrackingLatin: -0.02,
+				SubTracking: 0.01, Spacing: 38, LineHeight: 1.08, SubLineGap: 12,
+			},
+		},
+		{
+			Index: 5, ID: "fbz_surround", Alias: "animated_5", StaticAlias: "static_5",
+			Name:        "环幕",
+			Desc:        "站在弧形巨幕中间，两侧画面朝你包过来，标题居中",
+			Description: "站在弧形巨幕中间，两侧画面朝你包过来，标题居中",
+			Motion:      "整圈弧幕平稳转动",
+			Slots:       6, DefaultFPS: 15, Frames: 18, Accent: "#58DDA3", PreferPoster: false, Poster: false,
+			Type: TypeSpec{
+				MainFont: "glowheavy", MainFontLatin: "interblack", SubFont: "intersemi",
+				MainSize: 214, SubSize: 60, MainTracking: 0.02, MainTrackingLatin: -0.025,
+				SubTracking: 0.01, Spacing: 30, LineHeight: 1.08, SubLineGap: 12,
+			},
+		},
+		{
+			Index: 6, ID: "fbz_depth", Alias: "animated_6", StaticAlias: "static_6",
+			Name:        "景深",
+			Desc:        "大卡后面层层后退的卡片，标题落在最前面一张上",
+			Description: "大卡后面层层后退的卡片，标题落在最前面一张上",
+			Motion:      "前卡飞向镜头，后卡依次上前",
+			Slots:       5, DefaultFPS: 15, Frames: 16, Accent: "#58DDA3", PreferPoster: false, Poster: false,
+			Type: TypeSpec{
+				MainFont: "glowbold", MainFontLatin: "interbold", SubFont: "intersemi",
+				MainSize: 186, SubSize: 60, MainTracking: 0.01, MainTrackingLatin: -0.02,
+				SubTracking: 0.01, Spacing: 30, LineHeight: 1.08, SubLineGap: 12,
+			},
+		},
+		{
+			Index: 7, ID: "fbz_detail", Alias: "animated_7", StaticAlias: "static_7",
+			Name:        "详情",
+			Desc:        "虚化背景上的预告大卡，右侧标题和播放键，下方露出同系列",
+			Description: "虚化背景上的预告大卡，右侧标题和播放键，下方露出同系列",
+			Motion:      "缩略图放大成主卡，其余左移补位",
+			Slots:       6, DefaultFPS: 15, Frames: 18, Accent: "#58DDA3", PreferPoster: false, Poster: false,
+			Type: TypeSpec{
+				MainFont: "glowbold", MainFontLatin: "interbold", SubFont: "intersemi",
+				MainSize: 186, SubSize: 60, MainTracking: 0.01, MainTrackingLatin: -0.02,
+				SubTracking: 0.01, Spacing: 30, LineHeight: 1.08, SubLineGap: 12,
+			},
+		},
+		{
+			Index: 8, ID: "fbz_fan", Alias: "animated_8", StaticAlias: "static_8",
+			Name:        "扇面",
+			Desc:        "海报沿大圆弧排成扇形，粗宋体标题居中在上方",
+			Description: "海报沿大圆弧排成扇形，粗宋体标题居中在上方",
+			Motion:      "扇面转动一格，带一点回弹",
+			Slots:       8, DefaultFPS: 15, Frames: 18, Accent: "#58DDA3", PreferPoster: true, Poster: true,
+			Type: TypeSpec{
+				MainFont: "serifblack", MainFontLatin: "dmserif", SubFont: "intersemi",
+				MainSize: 196, SubSize: 58, MainTracking: 0.03, MainTrackingLatin: -0.005,
+				SubTracking: 0.01, Spacing: 18, LineHeight: 1.08, SubLineGap: 12,
+			},
+		},
 	}
 }
 
-// NormalizeFBZStyle resolves canonical IDs and legacy animated_1..animated_8 aliases.
+// StyleInfoByIndex returns the StyleSpec for 1..8 (defaulting to style 1).
+func StyleInfoByIndex(index int) FBZStyleSpec {
+	styles := FBZStyles()
+	for _, st := range styles {
+		if st.Index == index {
+			return st
+		}
+	}
+	return styles[0]
+}
+
+// StyleLabel formats "风格名 · 动态/静态" matching MoviePilot ui.py style_label().
+func StyleLabel(index int, variant string) string {
+	v := "静态"
+	if strings.EqualFold(strings.TrimSpace(variant), "animated") {
+		v = "动态"
+	}
+	return fmt.Sprintf("%s · %s", StyleInfoByIndex(index).Name, v)
+}
+
+// NormalizeFBZStyle resolves canonical IDs (fbz_*), animated_1..8, static_1..8, or "1".."8".
 func NormalizeFBZStyle(raw string) (FBZStyleSpec, bool) {
 	key := strings.ToLower(strings.TrimSpace(raw))
+	if key == "" {
+		return FBZStyleSpec{}, false
+	}
+	if n, err := strconv.Atoi(key); err == nil && n >= 1 && n <= 8 {
+		return StyleInfoByIndex(n), true
+	}
 	for _, st := range FBZStyles() {
-		if st.ID == key || st.Alias == key {
+		if st.ID == key || st.Alias == key || st.StaticAlias == key {
 			return st, true
 		}
 	}
 	return FBZStyleSpec{}, false
 }
 
-// SubXLayouts returns all 8 built-in SubX Cover Studio layouts.
-func SubXLayouts() []SubXLayoutSpec {
-	return []SubXLayoutSpec{
-		{ID: "poster-wall", Name: "海报墙", Description: "多列倾斜海报网格配渐变文字区", DefaultSlots: 6},
-		{ID: "diagonal", Name: "斜切", Description: "斜向切割几何分屏与大字排版", DefaultSlots: 4},
-		{ID: "fan", Name: "扇形", Description: "右侧弧面扇形展开海报簇", DefaultSlots: 5},
-		{ID: "stack", Name: "层叠", Description: "前后景深卡片错落堆叠", DefaultSlots: 4},
-		{ID: "minimal", Name: "极简", Description: "留白画廊配单张主海报与精致排版", DefaultSlots: 3},
-		{ID: "filmstrip", Name: "胶片", Description: "复古齿孔胶片条幅滚动展示", DefaultSlots: 5},
-		{ID: "spotlight", Name: "聚焦", Description: "光束聚焦主视觉海报与暗角衬托", DefaultSlots: 3},
-		{ID: "banner", Name: "横幅", Description: "宽银幕横幅构图与底栏信息条", DefaultSlots: 4},
+// TypographyPresets returns all 9 exact TYPOGRAPHY_PRESETS from mp_ref/ui_presets.py.
+func TypographyPresets() []TypographyPresetSpec {
+	return []TypographyPresetSpec{
+		{Key: "auto", Name: "跟随风格", Desc: "每款风格用设计好的字体和字号", Recommended: true, ZhFontPreset: "auto", EnFontPreset: "auto"},
+		{Key: "stream", Name: "清爽", Desc: "未来荧黑配 Inter，流媒体界面的干净感", ZhFontPreset: "glowbold", EnFontPreset: "intersemi"},
+		{Key: "cinema", Name: "影院", Desc: "思源宋体配 DM Serif，电影片名的厚重感", ZhFontPreset: "serifblack", EnFontPreset: "dmserif"},
+		{Key: "poster", Name: "海报", Desc: "未来荧黑长体配 Anton，紧凑有力", ZhFontPreset: "glowcond", EnFontPreset: "anton"},
+		{Key: "heavy", Name: "重磅", Desc: "未来荧黑 Heavy 配 Inter Black，分量最足", ZhFontPreset: "glowheavy", EnFontPreset: "interblack"},
+		{Key: "smiley", Name: "得意", Desc: "得意黑配 Inter，轻快的动漫感", ZhFontPreset: "smiley", EnFontPreset: "intersemi"},
+		{Key: "wide", Name: "细宽", Desc: "细体配超宽字母，科幻片头感", ZhFontPreset: "notolight", EnFontPreset: "michroma"},
+		{Key: "brush", Name: "笔墨", Desc: "庞门正道粗书体配笔刷字母", ZhFontPreset: "pangmen", EnFontPreset: "CaveatBrush"},
+		{Key: "ink", Name: "墨韵", Desc: "粗书体配细长无衬线，刚柔对比", ZhFontPreset: "pangmen", EnFontPreset: "JosefinSans"},
 	}
 }
 
-// NormalizeSubXLayout validates a SubX layout identifier.
-func NormalizeSubXLayout(raw string) (string, bool) {
-	key := strings.ToLower(strings.TrimSpace(raw))
-	for _, l := range SubXLayouts() {
-		if l.ID == key {
-			return l.ID, true
+// LookupTypographyPreset looks up one of the 9 exact typography presets by key.
+func LookupTypographyPreset(key string) (TypographyPresetSpec, bool) {
+	k := strings.ToLower(strings.TrimSpace(key))
+	for _, p := range TypographyPresets() {
+		if p.Key == k {
+			return p, true
 		}
 	}
-	return "", false
+	return TypographyPresetSpec{}, false
 }
 
-// FontPresets returns all 9 built-in typography presets.
+// MPFontSpecs returns the exact 23 MoviePilot font dropdown specs with `（仅英文）` suffix when cjk == false.
+func MPFontSpecs() []MPFontSpec {
+	raw := []MPFontSpec{
+		{Title: "跟随风格", Value: "auto", CJK: true},
+		{Title: "未来荧黑 Bold", Value: "glowbold", CJK: true},
+		{Title: "未来荧黑 Heavy", Value: "glowheavy", CJK: true},
+		{Title: "未来荧黑长体 Heavy", Value: "glowcond", CJK: true},
+		{Title: "思源宋体 Black", Value: "serifblack", CJK: true},
+		{Title: "思源黑体 Black", Value: "notoblack", CJK: true},
+		{Title: "思源黑体 Light", Value: "notolight", CJK: true},
+		{Title: "得意黑", Value: "smiley", CJK: true},
+		{Title: "庞门正道粗书体", Value: "pangmen", CJK: true},
+		{Title: "Inter Bold", Value: "interbold", CJK: false},
+		{Title: "Inter Black", Value: "interblack", CJK: false},
+		{Title: "Inter SemiBold", Value: "intersemi", CJK: false},
+		{Title: "Anton", Value: "anton", CJK: false},
+		{Title: "DM Serif Display", Value: "dmserif", CJK: false},
+		{Title: "Poppins ExtraBold", Value: "poppinsxb", CJK: false},
+		{Title: "Poppins SemiBold", Value: "poppinssemi", CJK: false},
+		{Title: "Krona One", Value: "kronaone", CJK: false},
+		{Title: "Michroma", Value: "michroma", CJK: false},
+		{Title: "CaveatBrush", Value: "CaveatBrush", CJK: false},
+		{Title: "EmblemaOne", Value: "EmblemaOne", CJK: false},
+		{Title: "Melete", Value: "Melete", CJK: false},
+		{Title: "JosefinSans", Value: "JosefinSans", CJK: false},
+		{Title: "LilitaOne", Value: "LilitaOne", CJK: false},
+	}
+	out := make([]MPFontSpec, len(raw))
+	for i, item := range raw {
+		if !item.CJK {
+			item.Title += "（仅英文）"
+		}
+		out[i] = item
+	}
+	return out
+}
+
+// IsValidMPFontValue validates a font preset value against the 23 MP font specs.
+func IsValidMPFontValue(v string) bool {
+	s := strings.TrimSpace(v)
+	for _, item := range MPFontSpecs() {
+		if item.Value == s {
+			return true
+		}
+	}
+	return false
+}
+
+// FontPresets returns the 9 typography preset descriptors for internal font resolution.
 func FontPresets() []FontPresetSpec {
 	return []FontPresetSpec{
-		{ID: "auto", Name: "智能自动", Description: "根据系统自动优选高清晰中英混排字体", Weight: 700, LetterSpacing: 1.0, StyleHint: "sans"},
-		{ID: "stream", Name: "流媒现代", Description: "干净利落的现代无衬线流媒体标题风格", Weight: 600, LetterSpacing: 1.5, StyleHint: "sans"},
-		{ID: "cinema", Name: "影院典雅", Description: "高对比衬线/宋体质感，适合院线大片", Weight: 600, LetterSpacing: 3.5, StyleHint: "serif"},
-		{ID: "poster", Name: "海报张力", Description: "紧凑大字号海报标题，视觉冲击力强", Weight: 800, LetterSpacing: 0.5, StyleHint: "condensed"},
-		{ID: "heavy", Name: "厚重黑体", Description: "超粗加厚描边质感，适合巨幕与 404", Weight: 900, LetterSpacing: 1.2, StyleHint: "bold"},
-		{ID: "smiley", Name: "得意斜体", Description: "轻快微斜风格，适合动画、综艺与青春片", Weight: 700, LetterSpacing: 1.5, StyleHint: "italic"},
-		{ID: "wide", Name: "宽银幕", Description: "宽字距科幻大片排版，高级留白", Weight: 600, LetterSpacing: 6.5, StyleHint: "wide"},
-		{ID: "brush", Name: "豪放行书", Description: "粗壮笔触与阴影，适合武侠/古风/国剧", Weight: 800, LetterSpacing: 2.5, StyleHint: "brush"},
-		{ID: "ink", Name: "水墨书卷", Description: "东方宋楷韵味，适合纪录片与东方美学", Weight: 500, LetterSpacing: 4.0, StyleHint: "ink"},
+		{ID: "auto", Name: "跟随风格", Description: "每款风格用设计好的字体和字号", Weight: 700, LetterSpacing: 1.0, StyleHint: "sans"},
+		{ID: "stream", Name: "清爽", Description: "未来荧黑配 Inter，流媒体界面的干净感", Weight: 600, LetterSpacing: 1.5, StyleHint: "sans"},
+		{ID: "cinema", Name: "影院", Description: "思源宋体配 DM Serif，电影片名的厚重感", Weight: 600, LetterSpacing: 3.5, StyleHint: "serif"},
+		{ID: "poster", Name: "海报", Description: "未来荧黑长体配 Anton，紧凑有力", Weight: 800, LetterSpacing: 0.5, StyleHint: "condensed"},
+		{ID: "heavy", Name: "重磅", Description: "未来荧黑 Heavy 配 Inter Black，分量最足", Weight: 900, LetterSpacing: 1.2, StyleHint: "bold"},
+		{ID: "smiley", Name: "得意", Description: "得意黑配 Inter，轻快的动漫感", Weight: 700, LetterSpacing: 1.5, StyleHint: "italic"},
+		{ID: "wide", Name: "细宽", Description: "细体配超宽字母，科幻片头感", Weight: 600, LetterSpacing: 6.5, StyleHint: "wide"},
+		{ID: "brush", Name: "笔墨", Description: "庞门正道粗书体配笔刷字母", Weight: 800, LetterSpacing: 2.5, StyleHint: "brush"},
+		{ID: "ink", Name: "墨韵", Description: "粗书体配细长无衬线，刚柔对比", Weight: 500, LetterSpacing: 4.0, StyleHint: "ink"},
 	}
 }
 
@@ -81,32 +269,35 @@ func LookupFontPreset(id string) FontPresetSpec {
 	return FontPresets()[0]
 }
 
-// DefaultDesign returns a complete, normalized Design Schema v1 payload.
+// DefaultDesign returns a complete, normalized MoviePilot DesignSchema payload.
 func DefaultDesign() DesignSchema {
 	return DesignSchema{
-		Version:      1,
-		Mode:         "fbz",
-		FBZStyle:     "fbz_imax",
-		ThemeID:      "curated:cinema-gold",
-		Layout:       "poster-wall",
-		Width:        DefaultCanvasWidth,
-		Height:       DefaultCanvasHeight,
-		Format:       "gif",
-		Animated:     true,
-		Resolution:   "720p",
-		Frames:       16,
-		FPS:          10,
-		AnimDuration: 12,
-		ReduceColors: "medium",
-		ColorMode:    "auto",
-		AccentColor:  "#58DDA3",
-		ColorRatio:   floatPtr(0.8),
-		TitleOffsetY: 0,
+		Version:        1,
+		Mode:           "fbz",
+		FBZStyle:       "fbz_prologue",
+		Width:          1280,
+		Height:         720,
+		Format:         "gif",
+		Animated:       true,
+		Resolution:     "720p",
+		AnimResolution: "400x225",
+		AnimImageCount: 6,
+		Frames:         16,
+		FPS:            15,
+		AnimDuration:   12,
+		ReduceColors:   "medium",
+		ColorMode:      "auto",
+		AccentColor:    "#58DDA3",
+		ColorRatio:     floatPtr(0.8),
+		UsePrimary:     "auto",
+		TitleScale:     1.0,
+		TitleOffsetY:   0,
+		BlurSize:       floatPtr(50),
 		Background: BackgroundConfig{
 			Color:      "#0F172A",
 			Color2:     "#1E1B4B",
 			Direction:  "diagonal",
-			Blur:       12,
+			Blur:       50,
 			Brightness: 1.0,
 		},
 		Posters: PostersConfig{
@@ -114,10 +305,8 @@ func DefaultDesign() DesignSchema {
 			Rows:     2,
 			Gap:      22,
 			Radius:   20,
-			Rotation: -10,
+			Rotation: 0,
 			Scale:    1.0,
-			OffsetX:  0,
-			OffsetY:  0,
 			Opacity:  0.96,
 		},
 		Overlay: OverlayConfig{
@@ -127,7 +316,7 @@ func DefaultDesign() DesignSchema {
 			Vignette:  0.42,
 		},
 		Title: TextLayerConfig{
-			Text:          "精选影库",
+			Text:          "",
 			Font:          "auto",
 			Size:          124,
 			X:             0.07,
@@ -140,188 +329,68 @@ func DefaultDesign() DesignSchema {
 			Visible:       boolPtr(true),
 		},
 		Subtitle: TextLayerConfig{
-			Text:          "CINEMA COLLECTION",
-			Font:          "wide",
+			Text:          "",
+			Font:          "auto",
 			Size:          38,
 			X:             0.072,
 			Y:             0.59,
 			Color:         "#CBD5E1",
 			Weight:        600,
-			LetterSpacing: 6,
+			LetterSpacing: 2,
 			Shadow:        0.5,
 			Align:         "left",
 			Visible:       boolPtr(true),
 		},
 		Badge: BadgeConfig{
-			Text:      "MEDIAHUB",
-			AutoCount: true,
-			Font:      "stream",
+			Text:      "",
+			AutoCount: false,
+			Font:      "auto",
 			Size:      28,
 			Color:     "#FFFFFF",
 			BgColor:   "#6366F1",
 			Radius:    999,
-			Visible:   boolPtr(true),
+			Visible:   boolPtr(false),
 		},
 		Layers: []LayerItem{
 			{ID: "background", Kind: "background", Visible: true},
 			{ID: "posters", Kind: "posters", Visible: true},
 			{ID: "overlay", Kind: "overlay", Visible: true},
-			{ID: "badge", Kind: "badge", Visible: true},
 			{ID: "title", Kind: "title", Visible: true},
 			{ID: "subtitle", Kind: "subtitle", Visible: true},
 		},
 	}
 }
 
-func makeCuratedTheme(
-	slug, name, desc, category, layout string,
-	bg1, bg2, bgDir string,
-	overlayHex string, overlayOp, vignette float64, overlayDir string,
-	titleColor, subColor, badgeBg, badgeFg, font, subFont string,
-	rot float64,
-) CuratedThemeSpec {
-	d := DefaultDesign()
-	d.Mode = "subx"
-	d.Animated = false
-	d.Format = "png"
-	d.ThemeID = "curated:" + slug
-	d.Layout = layout
-	d.Background = BackgroundConfig{
-		Color:      bg1,
-		Color2:     bg2,
-		Direction:  bgDir,
-		Blur:       10,
-		Brightness: 1.0,
-	}
-	d.Posters.Rotation = rot
-	d.Overlay = OverlayConfig{
-		Color:     overlayHex,
-		Opacity:   overlayOp,
-		Direction: overlayDir,
-		Vignette:  vignette,
-	}
-	d.Title.Color = titleColor
-	d.Title.Font = font
-	d.Subtitle.Color = subColor
-	d.Subtitle.Font = subFont
-	d.Badge.BgColor = badgeBg
-	d.Badge.Color = badgeFg
-	return CuratedThemeSpec{
-		ID:          "curated:" + slug,
-		Name:        name,
-		Description: desc,
-		Category:    category,
-		PreviewHex:  []string{bg1, bg2, badgeBg},
-		Design:      d,
-	}
-}
-
-// CuratedThemes returns all 16 SubX curated theme presets (curated:*).
-func CuratedThemes() []CuratedThemeSpec {
-	return []CuratedThemeSpec{
-		makeCuratedTheme("cinema-gold", "鎏金影院", "黑金奢华院线氛围，适合 4K 电影与高分经典", "dark", "spotlight",
-			"#0B090A", "#2A1F14", "diagonal", "#0A0705", 0.65, 0.55, "left",
-			"#FEF3C7", "#F59E0B", "#D97706", "#0F0A06", "cinema", "wide", -8),
-		makeCuratedTheme("neon-series", "霓虹剧场", "赛博紫蓝流光，适合热门剧集与美剧专区", "dark", "poster-wall",
-			"#0C0A24", "#31104F", "diagonal", "#0A0820", 0.62, 0.45, "left",
-			"#F8FAFC", "#38BDF8", "#7C3AED", "#FFFFFF", "stream", "wide", -12),
-		makeCuratedTheme("anime-sky", "晴空物语", "清澈天蓝渐变，适合番剧、动画电影与日漫", "light", "fan",
-			"#0EA5E9", "#38BDF8", "diagonal", "#0369A1", 0.38, 0.22, "left",
-			"#FFFFFF", "#E0F2FE", "#0284C7", "#FFFFFF", "smiley", "stream", -6),
-		makeCuratedTheme("wild-earth", "荒野纪实", "森绿大地色调，适合自然地理与探索纪录片", "dark", "banner",
-			"#0B1F17", "#1F3B2C", "horizontal", "#07150F", 0.58, 0.48, "bottom",
-			"#ECFDF5", "#6EE7B7", "#059669", "#FFFFFF", "cinema", "wide", 0),
-		makeCuratedTheme("oriental-ink", "东方水墨", "宣纸墨韵留白，适合国风、武侠与华语经典", "light", "minimal",
-			"#F4F1EA", "#DDD6C7", "vertical", "#1C1917", 0.16, 0.18, "left",
-			"#1C1917", "#57534E", "#991B1B", "#FAF7F2", "ink", "brush", 0),
-		makeCuratedTheme("cosmic-voyage", "星际远航", "深空蓝紫星云，适合科幻大片与宇宙探索", "dark", "diagonal",
-			"#050816", "#172554", "diagonal", "#030712", 0.64, 0.58, "left",
-			"#F0F9FF", "#93C5FD", "#2563EB", "#FFFFFF", "wide", "stream", -10),
-		makeCuratedTheme("live-stage", "璀璨现场", "洋红舞台聚光，适合演唱会、音乐与综艺", "dark", "filmstrip",
-			"#1C0826", "#581C87", "horizontal", "#14061B", 0.56, 0.5, "bottom",
-			"#FDF4FF", "#F472B6", "#DB2777", "#FFFFFF", "heavy", "stream", -4),
-		makeCuratedTheme("storybook-forest", "森林绘本", "柔和松绿暖米，适合亲子、合家欢与儿童动画", "light", "stack",
-			"#ECFDF5", "#D1FAE5", "diagonal", "#064E3B", 0.18, 0.14, "left",
-			"#064E3B", "#047857", "#10B981", "#FFFFFF", "smiley", "stream", -5),
-		makeCuratedTheme("ivory-gallery", "晨光艺廊", "温润象牙白策展风，适合高分艺术与文艺片", "light", "minimal",
-			"#FAF8F5", "#ECE6DC", "horizontal", "#292524", 0.12, 0.12, "left",
-			"#1C1917", "#78716C", "#1C1917", "#FAF8F5", "cinema", "wide", 0),
-		makeCuratedTheme("jade-editorial", "青玉书页", "清雅青瓷刊物风，适合人文、历史与剧场版", "light", "diagonal",
-			"#E6F4F1", "#C6E7DF", "diagonal", "#134E4A", 0.16, 0.15, "left",
-			"#115E59", "#0F766E", "#0D9488", "#FFFFFF", "ink", "cinema", -6),
-		makeCuratedTheme("scarlet-premiere", "绯红序章", "首映红毯炽烈氛围，适合动作、惊悚与热映", "dark", "poster-wall",
-			"#1B0609", "#5C0A17", "diagonal", "#120306", 0.66, 0.55, "left",
-			"#FFF1F2", "#FDA4AF", "#E11D48", "#FFFFFF", "poster", "wide", -11),
-		makeCuratedTheme("silver-orbit", "银雾环廊", "金属银灰极简风，适合科技、极客与冷峻悬疑", "light", "fan",
-			"#E2E8F0", "#CBD5E1", "diagonal", "#0F172A", 0.18, 0.16, "left",
-			"#0F172A", "#475569", "#334155", "#F8FAFC", "wide", "stream", -7),
-		makeCuratedTheme("amber-travel", "琥珀旅程", "暖阳琥珀旅拍风，适合旅行、美食与生活志", "dark", "filmstrip",
-			"#271608", "#78350F", "diagonal", "#1A0E04", 0.56, 0.45, "left",
-			"#FFFBEB", "#FCD34D", "#D97706", "#FFFFFF", "cinema", "stream", -5),
-		makeCuratedTheme("monochrome-museum", "静黑陈列", "极致黑白美术馆陈列，耐看克制零干扰", "dark", "stack",
-			"#09090B", "#27272A", "vertical", "#000000", 0.62, 0.55, "left",
-			"#FAFAFA", "#A1A1AA", "#F4F4F5", "#09090B", "wide", "cinema", -4),
-		makeCuratedTheme("peach-dream", "桃光剧场", "蜜桃珊瑚梦幻光晕，适合爱情、韩剧与治愈番", "light", "banner",
-			"#FFF1F2", "#FDE2E4", "diagonal", "#881337", 0.14, 0.14, "left",
-			"#881337", "#BE123C", "#F43F5E", "#FFFFFF", "smiley", "stream", -6),
-		makeCuratedTheme("ocean-atlas", "潮汐档案", "深海蔚蓝图谱，适合海洋纪录、冒险与大合集", "dark", "spotlight",
-			"#061826", "#0E4D64", "diagonal", "#04111C", 0.6, 0.5, "left",
-			"#ECFEFF", "#67E8F9", "#0891B2", "#FFFFFF", "stream", "wide", -8),
-	}
-}
-
-// LookupCuratedTheme looks up a curated theme by ID (with or without curated: prefix).
-func LookupCuratedTheme(id string) (CuratedThemeSpec, bool) {
-	key := strings.ToLower(strings.TrimSpace(id))
-	if key == "" {
-		return CuratedThemeSpec{}, false
-	}
-	if !strings.HasPrefix(key, "curated:") {
-		key = "curated:" + key
-	}
-	for _, t := range CuratedThemes() {
-		if t.ID == key {
-			return t, true
-		}
-	}
-	return CuratedThemeSpec{}, false
-}
-
 // Catalog returns the complete catalog payload for GET /api/plugins/cover_studio/catalog.
 func Catalog() CatalogPayload {
 	return CatalogPayload{
-		FBZStyles:     FBZStyles(),
-		SubXLayouts:   SubXLayouts(),
-		CuratedThemes: CuratedThemes(),
-		FontPresets:   FontPresets(),
+		FBZStyles:         FBZStyles(),
+		TypographyPresets: TypographyPresets(),
+		FontSpecs:         MPFontSpecs(),
+		FontPresets:       FontPresets(),
 	}
 }
 
 // NormalizeDesign validates and fills safe defaults on a DesignSchema.
+// Legacy SubX records from existing databases are transparently upgraded to MP fbz mode
+// (defaulting to animated_2 / fbz_imax when fbz_style is unset) without failing.
 func NormalizeDesign(in DesignSchema) DesignSchema {
 	def := DefaultDesign()
 	out := in
 	if out.Version <= 0 {
 		out.Version = 1
 	}
-	out.Mode = strings.ToLower(strings.TrimSpace(out.Mode))
-	if out.Mode != "fbz" && out.Mode != "subx" {
-		if out.FBZStyle != "" {
-			out.Mode = "fbz"
-		} else {
-			out.Mode = "subx"
-		}
-	}
+	legacyWasSubX := strings.EqualFold(strings.TrimSpace(out.Mode), "subx")
+	out.Mode = "fbz"
+
 	if st, ok := NormalizeFBZStyle(out.FBZStyle); ok {
 		out.FBZStyle = st.ID
+	} else if legacyWasSubX {
+		out.FBZStyle = "fbz_imax" // animated_2 fallback for legacy SubX DB rows
 	} else {
 		out.FBZStyle = def.FBZStyle
 	}
-	if l, ok := NormalizeSubXLayout(out.Layout); ok {
-		out.Layout = l
-	} else {
-		out.Layout = def.Layout
-	}
+
 	if out.Width < 320 || out.Width > 3840 {
 		out.Width = def.Width
 	}
@@ -336,7 +405,7 @@ func NormalizeDesign(in DesignSchema) DesignSchema {
 		if out.Animated {
 			out.Format = "gif"
 		} else {
-			out.Format = "png"
+			out.Format = "jpeg"
 		}
 	}
 	if out.Format == "gif" {
@@ -345,15 +414,36 @@ func NormalizeDesign(in DesignSchema) DesignSchema {
 	if out.Animated && out.Format != "gif" {
 		out.Format = "gif"
 	}
+
 	out.Resolution = strings.ToLower(strings.TrimSpace(out.Resolution))
-	if out.Resolution != "540p" && out.Resolution != "720p" {
+	switch out.Resolution {
+	case "1080p", "720p", "480p", "540p":
+	default:
 		out.Resolution = "720p"
 	}
+
+	out.AnimResolution = strings.ToLower(strings.TrimSpace(out.AnimResolution))
+	switch out.AnimResolution {
+	case "480x270", "400x225", "320x180":
+	default:
+		out.AnimResolution = "400x225"
+	}
+
+	if out.AnimImageCount <= 0 {
+		out.AnimImageCount = 6
+	}
+	if out.AnimImageCount < 3 {
+		out.AnimImageCount = 3
+	}
+	if out.AnimImageCount > 12 {
+		out.AnimImageCount = 12
+	}
+
 	if out.Frames <= 0 {
-		if st, ok := NormalizeFBZStyle(out.FBZStyle); ok && out.Mode == "fbz" {
+		if st, ok := NormalizeFBZStyle(out.FBZStyle); ok {
 			out.Frames = st.Frames
 		} else {
-			out.Frames = 14
+			out.Frames = 16
 		}
 	}
 	if out.Frames < 4 {
@@ -363,47 +453,75 @@ func NormalizeDesign(in DesignSchema) DesignSchema {
 		out.Frames = 30
 	}
 	if out.FPS <= 0 {
-		out.FPS = 10
+		out.FPS = 15
 	}
-	if out.FPS < 4 {
-		out.FPS = 4
+	if out.FPS < 1 {
+		out.FPS = 1
 	}
-	if out.FPS > 20 {
-		out.FPS = 20
+	if out.FPS > 30 {
+		out.FPS = 30
 	}
 	if out.AnimDuration <= 0 {
 		out.AnimDuration = 12
 	}
-	if out.AnimDuration < 4 {
-		out.AnimDuration = 4
+	if out.AnimDuration < 1 {
+		out.AnimDuration = 1
 	}
-	if out.AnimDuration > 20 {
-		out.AnimDuration = 20
+	if out.AnimDuration > 60 {
+		out.AnimDuration = 60
 	}
+
 	out.ReduceColors = strings.ToLower(strings.TrimSpace(out.ReduceColors))
 	switch out.ReduceColors {
 	case "off", "medium", "strong":
 	default:
 		out.ReduceColors = "medium"
 	}
+
 	out.ColorMode = strings.ToLower(strings.TrimSpace(out.ColorMode))
 	switch out.ColorMode {
-	case "auto", "image", "custom":
+	case "auto", "image", "custom", "config":
 	default:
 		out.ColorMode = "auto"
 	}
 	out.AccentColor = strings.TrimSpace(out.AccentColor)
+	out.ConfigAccentColor = strings.TrimSpace(out.ConfigAccentColor)
+
 	if out.ColorRatio == nil {
 		out.ColorRatio = floatPtr(0.8)
 	} else {
 		v := clampFloat(*out.ColorRatio, 0, 1)
 		out.ColorRatio = floatPtr(v)
 	}
-	if out.TitleOffsetY < -160 {
-		out.TitleOffsetY = -160
+
+	switch strings.ToLower(strings.TrimSpace(out.UsePrimary)) {
+	case "true", "poster":
+		out.UsePrimary = "true"
+	case "false", "backdrop":
+		out.UsePrimary = "false"
+	default:
+		out.UsePrimary = "auto"
 	}
-	if out.TitleOffsetY > 160 {
-		out.TitleOffsetY = 160
+
+	if out.TitleScale <= 0 {
+		out.TitleScale = 1.0
+	} else {
+		out.TitleScale = clampFloat(out.TitleScale, 0.1, 4.0)
+	}
+
+	if out.BlurSize == nil {
+		out.BlurSize = floatPtr(50)
+	} else if *out.BlurSize < 0 {
+		out.BlurSize = floatPtr(0)
+	} else if *out.BlurSize > 200 {
+		out.BlurSize = floatPtr(200)
+	}
+
+	if out.TitleOffsetY < -500 {
+		out.TitleOffsetY = -500
+	}
+	if out.TitleOffsetY > 500 {
+		out.TitleOffsetY = 500
 	}
 
 	if strings.TrimSpace(out.Background.Color) == "" {
@@ -418,51 +536,19 @@ func NormalizeDesign(in DesignSchema) DesignSchema {
 	if out.Background.Brightness <= 0 {
 		out.Background.Brightness = 1.0
 	}
-	if out.Background.Brightness < 0.2 {
-		out.Background.Brightness = 0.2
-	}
-	if out.Background.Brightness > 2.0 {
-		out.Background.Brightness = 2.0
-	}
+	out.Background.Brightness = clampFloat(out.Background.Brightness, 0.2, 2.0)
 	if out.Background.Blur < 0 {
 		out.Background.Blur = 0
 	}
-	if out.Background.Blur > 60 {
-		out.Background.Blur = 60
+	if out.Background.Blur > 200 {
+		out.Background.Blur = 200
 	}
 
-	if out.Posters.Columns <= 0 {
-		out.Posters.Columns = def.Posters.Columns
-	}
-	if out.Posters.Columns > 6 {
-		out.Posters.Columns = 6
-	}
-	if out.Posters.Rows <= 0 {
-		out.Posters.Rows = def.Posters.Rows
-	}
-	if out.Posters.Rows > 4 {
-		out.Posters.Rows = 4
-	}
-	if out.Posters.Gap < 0 {
-		out.Posters.Gap = 0
-	}
-	if out.Posters.Gap > 80 {
-		out.Posters.Gap = 80
-	}
 	if out.Posters.Radius < 0 {
 		out.Posters.Radius = 0
 	}
 	if out.Posters.Radius > 80 {
 		out.Posters.Radius = 80
-	}
-	if out.Posters.Scale <= 0 {
-		out.Posters.Scale = 1.0
-	}
-	if out.Posters.Scale < 0.4 {
-		out.Posters.Scale = 0.4
-	}
-	if out.Posters.Scale > 1.8 {
-		out.Posters.Scale = 1.8
 	}
 	if out.Posters.Opacity <= 0 {
 		out.Posters.Opacity = 0.96
@@ -474,21 +560,11 @@ func NormalizeDesign(in DesignSchema) DesignSchema {
 	if strings.TrimSpace(out.Overlay.Color) == "" {
 		out.Overlay.Color = def.Overlay.Color
 	}
-	if out.Overlay.Opacity < 0 {
-		out.Overlay.Opacity = 0
-	}
-	if out.Overlay.Opacity > 1 {
-		out.Overlay.Opacity = 1
-	}
+	out.Overlay.Opacity = clampFloat(out.Overlay.Opacity, 0, 1)
 	if strings.TrimSpace(out.Overlay.Direction) == "" {
 		out.Overlay.Direction = "left"
 	}
-	if out.Overlay.Vignette < 0 {
-		out.Overlay.Vignette = 0
-	}
-	if out.Overlay.Vignette > 1 {
-		out.Overlay.Vignette = 1
-	}
+	out.Overlay.Vignette = clampFloat(out.Overlay.Vignette, 0, 1)
 
 	if strings.TrimSpace(out.Title.Font) == "" {
 		out.Title.Font = "auto"
@@ -502,18 +578,12 @@ func NormalizeDesign(in DesignSchema) DesignSchema {
 	if out.Title.Visible == nil {
 		out.Title.Visible = boolPtr(true)
 	}
-	if out.Title.X == 0 {
-		out.Title.X = def.Title.X
-	}
-	if out.Title.Y == 0 {
-		out.Title.Y = def.Title.Y
-	}
 	if out.Title.Align == "" {
 		out.Title.Align = "left"
 	}
 
 	if strings.TrimSpace(out.Subtitle.Font) == "" {
-		out.Subtitle.Font = "wide"
+		out.Subtitle.Font = "auto"
 	}
 	if out.Subtitle.Size <= 0 {
 		out.Subtitle.Size = def.Subtitle.Size
@@ -524,18 +594,12 @@ func NormalizeDesign(in DesignSchema) DesignSchema {
 	if out.Subtitle.Visible == nil {
 		out.Subtitle.Visible = boolPtr(true)
 	}
-	if out.Subtitle.X == 0 {
-		out.Subtitle.X = def.Subtitle.X
-	}
-	if out.Subtitle.Y == 0 {
-		out.Subtitle.Y = def.Subtitle.Y
-	}
 	if out.Subtitle.Align == "" {
 		out.Subtitle.Align = out.Title.Align
 	}
 
 	if strings.TrimSpace(out.Badge.Font) == "" {
-		out.Badge.Font = "stream"
+		out.Badge.Font = "auto"
 	}
 	if out.Badge.Size <= 0 {
 		out.Badge.Size = def.Badge.Size
@@ -546,11 +610,8 @@ func NormalizeDesign(in DesignSchema) DesignSchema {
 	if strings.TrimSpace(out.Badge.BgColor) == "" {
 		out.Badge.BgColor = def.Badge.BgColor
 	}
-	if out.Badge.Radius < 0 {
-		out.Badge.Radius = 0
-	}
 	if out.Badge.Visible == nil {
-		out.Badge.Visible = boolPtr(true)
+		out.Badge.Visible = boolPtr(false)
 	}
 
 	if len(out.Layers) == 0 {

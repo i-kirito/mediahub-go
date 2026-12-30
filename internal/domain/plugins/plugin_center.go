@@ -37,7 +37,7 @@ var pluginCenterCatalog = map[string]pluginCenterMeta{
 	"tg_channel_monitor": {icon: "fa-tower-broadcast", iconColor: "from-teal-500 to-blue-600", author: "MediaHub", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "面板"},
 	"user_backup":        {icon: "fa-database", iconColor: "from-blue-500 to-cyan-500", author: "EmbyPulse", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "用户备份", hideConfig: true},
 	"view_report":        {icon: "fa-chart-line", iconColor: "from-blue-500 to-purple-500", author: "EmbyPulse", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "观影报告"},
-	"cover_studio":       {icon: "fa-wand-magic-sparkles", iconColor: "from-violet-500 to-indigo-500", author: "MediaHub", permissions: []string{"后台接口", "管理面板", "媒体封面"}, panel: true, panelButton: "封面工坊", hideConfig: true, scriptPath: "/static/js/cover-studio.js", stylePath: "/static/css/cover-studio.css"},
+	"cover_studio":       {icon: "fa-wand-magic-sparkles", iconColor: "from-violet-500 to-indigo-500", author: "MediaHub", permissions: []string{"后台接口", "管理面板", "媒体封面"}, panel: true, panelButton: "动态封面工坊", hideConfig: true, scriptPath: "/static/js/cover-studio.js", stylePath: "/static/css/cover-studio.css"},
 }
 
 // enrichPlugin fills the legacy plugin-center display and runtime fields while

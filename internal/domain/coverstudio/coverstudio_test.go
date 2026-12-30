@@ -263,47 +263,28 @@ func TestAll8FBZStylesStaticAndAnimatedGIFAndSizeCap(t *testing.T) {
 	}
 }
 
-func TestAll8SubXLayoutsAnd16CuratedThemes(t *testing.T) {
+func TestAll8MPStylesStaticAndAnimated(t *testing.T) {
 	t.Parallel()
 	fm := NewFontManager("")
 
-	layouts := SubXLayouts()
-	if len(layouts) != 8 {
-		t.Fatalf("expected 8 SubX layouts, got %d", len(layouts))
+	styles := FBZStyles()
+	if len(styles) != 8 {
+		t.Fatalf("expected 8 MP styles, got %d", len(styles))
 	}
-	for _, l := range layouts {
+	for _, st := range styles {
 		d := DefaultDesign()
-		d.Mode = "subx"
+		d.Mode = "fbz"
+		d.FBZStyle = st.ID
 		d.Animated = false
-		d.Format = "png"
-		d.Layout = l.ID
-		d.Width = 640
-		d.Height = 360
-		d.Title.Text = "封面测试 " + l.Name
-		res, err := RenderSubX(fm, RenderRequest{Design: d, ItemCount: 99})
+		d.Format = "jpeg"
+		d.Resolution = "480p"
+		d.Title.Text = "封面测试 " + st.Name
+		res, err := RenderFBZ(fm, RenderRequest{Design: d, PreviewMode: "card"})
 		if err != nil {
-			t.Fatalf("RenderSubX layout %s: %v", l.ID, err)
+			t.Fatalf("RenderFBZ static %s: %v", st.ID, err)
 		}
-		if _, err := png.Decode(bytes.NewReader(res.Data)); err != nil {
-			t.Fatalf("invalid PNG for SubX layout %s: %v", l.ID, err)
-		}
-	}
-
-	themes := CuratedThemes()
-	if len(themes) != 16 {
-		t.Fatalf("expected 16 curated themes, got %d", len(themes))
-	}
-	for _, th := range themes {
-		d := th.Design
-		d.Width = 480
-		d.Height = 270
-		d.Title.Text = th.Name
-		res, err := RenderSubX(fm, RenderRequest{Design: d, ItemCount: 24})
-		if err != nil {
-			t.Fatalf("RenderSubX theme %s: %v", th.ID, err)
-		}
-		if _, err := png.Decode(bytes.NewReader(res.Data)); err != nil {
-			t.Fatalf("invalid PNG for theme %s: %v", th.ID, err)
+		if _, err := jpeg.Decode(bytes.NewReader(res.Data)); err != nil {
+			t.Fatalf("invalid JPEG for MP style %s: %v", st.ID, err)
 		}
 	}
 }
@@ -586,16 +567,6 @@ func TestCJKTextRendersNonBlankPixels(t *testing.T) {
 	dFBZ.Title.Text = "封面工坊"
 	if res, err := RenderFBZ(fmEmpty, RenderRequest{Design: dFBZ}); err != nil || len(res.Data) == 0 {
 		t.Fatalf("RenderFBZ with zero fonts failed: err=%v", err)
-	}
-	dSubX := DefaultDesign()
-	dSubX.Mode = "subx"
-	dSubX.Animated = false
-	dSubX.Format = "png"
-	dSubX.Width = 320
-	dSubX.Height = 180
-	dSubX.Title.Text = "封面工坊"
-	if res, err := RenderSubX(fmEmpty, RenderRequest{Design: dSubX}); err != nil || len(res.Data) == 0 {
-		t.Fatalf("RenderSubX with zero fonts failed: err=%v", err)
 	}
 
 	// 3. When the host OS provides system CJK fonts (macOS / Alpine Docker image), also verify
@@ -894,6 +865,7 @@ func TestBatchGenerateUsesRealLibraryNamesForDefaultAndSharedTemplate(t *testing
 		t.Fatalf("RenderPreview movie: %v", err)
 	}
 	wrongDefaultDesign := DefaultDesign()
+	wrongDefaultDesign.Title.Text = "精选影库"
 	wrongMovie, err := svc.RenderPreview(ctx, RenderRequest{
 		LibraryID:   "lib-synth-movies",
 		LibraryName: "合成电影库",
@@ -1126,14 +1098,11 @@ func TestCancelJobPreservesCancelledStatusAndHonorsContext(t *testing.T) {
 		t.Fatalf("memory SaveJob overwrote cancelled job: %+v", memGot)
 	}
 
-	// Verify RenderFBZContext & RenderSubXContext honor cancelled contexts.
+	// Verify RenderFBZContext honors cancelled contexts.
 	canceledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := RenderFBZContext(canceledCtx, svc.fonts, RenderRequest{Design: DefaultDesign()}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("RenderFBZContext expected context.Canceled, got %v", err)
-	}
-	if _, err := RenderSubXContext(canceledCtx, svc.fonts, RenderRequest{Design: DefaultDesign()}); !errors.Is(err, context.Canceled) {
-		t.Fatalf("RenderSubXContext expected context.Canceled, got %v", err)
 	}
 }
 
@@ -1515,11 +1484,12 @@ func TestPreviewURLDeliveryLibraryCoverBackupImageScheduleRunAndPosterCache(t *t
 		t.Fatalf("expected 4 initial poster fetches, got %d", posterFetches)
 	}
 
-	// 2. GET /preview/{token} returns valid PNG image; ?download=1 adds Content-Disposition.
+	// 2. GET /preview/{token} returns valid image (JPEG/PNG); ?download=1 adds Content-Disposition.
 	imgRec := httptest.NewRecorder()
 	r.ServeHTTP(imgRec, httptest.NewRequest(http.MethodGet, env.Data.PreviewURL, nil))
-	if imgRec.Code != http.StatusOK || imgRec.Header().Get("Content-Type") != "image/png" {
-		t.Fatalf("GET preview artifact: code=%d ct=%q", imgRec.Code, imgRec.Header().Get("Content-Type"))
+	ct := imgRec.Header().Get("Content-Type")
+	if imgRec.Code != http.StatusOK || (ct != "image/png" && ct != "image/jpeg") {
+		t.Fatalf("GET preview artifact: code=%d ct=%q", imgRec.Code, ct)
 	}
 	if _, _, err := DecodeImage(imgRec.Body.Bytes()); err != nil {
 		t.Fatalf("decode preview artifact PNG: %v", err)
@@ -1889,9 +1859,9 @@ func gifFrameAvgDiff(a, b *image.Paletted) float64 {
 
 func TestAllFBZStylesProduceMovingGIF(t *testing.T) {
 	t.Parallel()
-	// 1. DefaultDesign() defaults to animated FBZ GIF.
+	// 1. DefaultDesign() defaults to animated MP GIF.
 	def := DefaultDesign()
-	if def.Mode != "fbz" || !def.Animated || def.Format != "gif" || def.Resolution != "720p" || def.Frames != 16 || def.FPS != 10 {
+	if def.Mode != "fbz" || !def.Animated || def.Format != "gif" || def.Resolution != "720p" || def.Frames != 16 || def.FPS != 15 {
 		t.Fatalf("DefaultDesign() unexpected animation defaults: %+v", def)
 	}
 
@@ -1976,28 +1946,6 @@ func TestAllFBZStylesProduceMovingGIF(t *testing.T) {
 			t.Fatalf("RenderFBZContext(%s): %v", spec.ID, err)
 		}
 		verifyMovingGIF("fbz/"+spec.ID, res)
-	}
-
-	// 4. Verify animated SubX mode also renders genuinely moving multi-frame GIFs.
-	for _, layout := range []string{"poster-wall", "spotlight"} {
-		d := DefaultDesign()
-		d.Mode = "subx"
-		d.Layout = layout
-		d.Animated = true
-		d.Format = "gif"
-		d.Frames = 8
-		d.FPS = 10
-		d.Title.Text = "SubX 动图 " + layout
-		res, err := RenderSubXContext(context.Background(), fm, RenderRequest{
-			Design:      d,
-			PosterBytes: posters,
-			PreviewMode: "fast",
-			ItemCount:   64,
-		})
-		if err != nil {
-			t.Fatalf("RenderSubXContext(%s): %v", layout, err)
-		}
-		verifyMovingGIF("subx/"+layout, res)
 	}
 }
 
@@ -2407,14 +2355,14 @@ func TestSmartFrameForBoxAndColorHelperAndMPDesignParams(t *testing.T) {
 		TitleOffsetY: -999,
 	}
 	norm := NormalizeDesign(rawD)
-	if norm.AnimDuration != 20 || norm.ReduceColors != "strong" || norm.ColorMode != "image" || norm.TitleOffsetY != -160 {
+	if norm.AnimDuration != 60 || norm.ReduceColors != "strong" || norm.ColorMode != "image" || norm.TitleOffsetY != -500 {
 		t.Fatalf("unexpected normalized MP params: %+v", norm)
 	}
 	if norm.ColorRatio == nil || *norm.ColorRatio != 0.0 {
 		t.Fatalf("expected explicit ColorRatio=0.0 preserved, got %v", norm.ColorRatio)
 	}
 	normDef := NormalizeDesign(DesignSchema{Mode: "fbz", AnimDuration: 1, ReduceColors: "bogus", TitleOffsetY: 999})
-	if normDef.AnimDuration != 4 || normDef.ReduceColors != "medium" || normDef.TitleOffsetY != 160 || normDef.ColorRatio == nil || *normDef.ColorRatio != 0.8 {
+	if normDef.AnimDuration != 1 || normDef.ReduceColors != "medium" || normDef.TitleOffsetY != 500 || normDef.ColorRatio == nil || *normDef.ColorRatio != 0.8 {
 		t.Fatalf("unexpected default/clamped MP params: %+v", normDef)
 	}
 
