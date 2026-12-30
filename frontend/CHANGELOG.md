@@ -1,5 +1,13 @@
 # MediaHub 更新日志
 
+## [2.1.47] - 2026-12-30
+
+> 2.1.47 版本：修复天空（`hdsky.me`）等 NexusPHP 站点搜索页采用表单 POST 下载种子导致命中后报错的问题，并补齐受控 POST 种子下载、bencode 校验与敏感参数脱敏规则（PR #110）。
+
+- **修复 · HDSky 等 NexusPHP 站点表单 POST 种子解析（PR #110）**：修复天空（`hdsky.me`）等 NexusPHP 站点搜索页使用 `<form action="...download.php..." method="POST">` 而非 `<a href>` 导致命中后报「缺少有效的种子下载链接或磁力链接」的问题，保持原有 `<a href>` 与 `magnet:` 解析优先级不变。
+- **新增 · 受控 HTTP POST 种子下载与 bencode 校验（PR #110）**：种子下载链路新增受控 HTTP POST 支持（空请求体、同源 Referer 与跨域重定向防泄露）及完整 bencode 种子字典校验，拦截非种子 HTML 错误页/登录页；`download_method` 透传与服务端 `dlCache` 恢复完全向后兼容，无数据库迁移。
+- **加固 · PT/RSS 错误脱敏与回归测试（PR #110）**：补齐 PT 下载与自定义 RSS 错误脱敏规则（覆盖 `par=`、`sign=` 及 Cookie 键值对），并新增 HDSky 表单解析、POST 下载、GET 回归与脱敏单元测试。
+
 ## [2.1.46] - 2026-12-30
 
 > 2.1.46 版本：优化订阅中心「洗版策略设置」卡片展示时机，改为默认隐藏、仅在选中「待洗版」筛选时显示并同步响应浏览器历史状态（PR #109）。
