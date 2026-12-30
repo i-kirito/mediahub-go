@@ -18,11 +18,15 @@
 
 .sc-page {
     width: 100%;
-    max-width: none;
+    max-width: 2440px;
     min-width: 0;
     box-sizing: border-box;
     color: var(--ra-text-1);
     font-variant-numeric: tabular-nums;
+}
+
+.sc-page.ra-page-shell {
+    max-width: 2440px;
 }
 
 .sc-muted {
@@ -1784,9 +1788,22 @@ html.dark .ra-act-btn--rose:hover:not(:disabled) {
     }
 }
 
-@container sc-wall (min-width: 1280px) {
+@container sc-wall (min-width: 1140px) {
     .sc-poster-wall {
         grid-template-columns: repeat(8, minmax(0, 1fr));
+        gap: 12px;
+    }
+}
+
+@container sc-wall (min-width: 1620px) {
+    .sc-poster-wall {
+        grid-template-columns: repeat(12, minmax(0, 1fr));
+        gap: 10px;
+    }
+}
+
+@container sc-wall (min-width: 1960px) {
+    .sc-poster-wall {
         gap: 12px;
     }
 }
@@ -6286,6 +6303,44 @@ html.dark .sc-poster-wash-btn--done:active:not(:disabled) {
     .sc-poster-wash-btn--primary,
     .sc-poster-wash-btn--done {
         padding: 0 8px;
+    }
+}
+
+@container sc-wall (min-width: 1140px) and (max-width: 1419.98px) {
+    .sc-poster-wash-actions {
+        gap: 4px;
+        padding: 6px;
+    }
+    .sc-poster-wash-btn {
+        height: 27px;
+        font-size: 10.5px;
+        gap: 3px;
+    }
+    .sc-poster-wash-btn--primary,
+    .sc-poster-wash-btn--done {
+        padding: 0 6px;
+    }
+    .sc-poster-wash-btn--done i {
+        display: none;
+    }
+}
+
+@container sc-wall (min-width: 1620px) and (max-width: 2135.98px) {
+    .sc-poster-wash-actions {
+        gap: 4px;
+        padding: 6px;
+    }
+    .sc-poster-wash-btn {
+        height: 27px;
+        font-size: 10.5px;
+        gap: 3px;
+    }
+    .sc-poster-wash-btn--primary,
+    .sc-poster-wash-btn--done {
+        padding: 0 6px;
+    }
+    .sc-poster-wash-btn--done i {
+        display: none;
     }
 }
 
