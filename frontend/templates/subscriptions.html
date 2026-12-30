@@ -5,7 +5,7 @@
 
 {% block head %}
 <link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261223-full">
-<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v12">
+<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v13">
 {% endblock %}
 
 {% block content %}
@@ -462,7 +462,6 @@
                     <div class="min-w-0">
                         <div class="sc-card-title-row">
                             <h2 class="sc-card-title">榜单自动订阅</h2>
-                            <span class="sc-chip sc-chip-neutral">默认每 6 小时 · 跳过已有</span>
                         </div>
                     </div>
                 </div>
@@ -471,14 +470,8 @@
                         <span>启用榜单自动订阅</span>
                         <input id="sc-pop-enabled" type="checkbox">
                     </label>
-                    <button type="button" id="sc-btn-popular-refresh-charts" class="ra-head-btn ra-btn-sm">
-                        <i class="fa-solid fa-arrows-rotate text-xs"></i><span>刷新榜单</span>
-                    </button>
                     <button type="button" id="sc-btn-popular-sync-charts" class="ra-head-btn ra-btn-sm">
-                        <i class="fa-solid fa-cloud-arrow-down text-xs"></i><span>同步榜单</span>
-                    </button>
-                    <button type="button" id="sc-btn-popular-save" class="ra-act-btn ra-act-btn--violet">
-                        <i class="fa-solid fa-floppy-disk"></i><span>保存</span>
+                        <i class="fa-solid fa-arrows-rotate text-xs"></i><span>同步榜单</span>
                     </button>
                     <button type="button" id="sc-btn-popular-run" class="ra-act-btn ra-act-btn--solid-blue">
                         <i class="fa-solid fa-bolt"></i><span>立即运行</span>
@@ -487,12 +480,7 @@
             </div>
 
             <div class="sc-sources-shell space-y-3">
-                <div class="sc-pop-sources-head">
-                    <div>
-                        <h3 class="sc-section-label">FBZ 排行榜榜单（打开即可自动订阅）</h3>
-                        <div id="sc-pop-catalog-meta" class="sc-pop-meta-strip">正在从 FBZ 获取实时榜单目录...</div>
-                    </div>
-                </div>
+                <div id="sc-pop-catalog-meta" class="sc-pop-meta-strip">正在从 FBZ 获取榜单目录...</div>
                 <div class="sc-pop-toolbar">
                     <div id="sc-pop-filter-pills" class="sc-pop-filter-pills" role="group" aria-label="FBZ 榜单筛选">
                         <button type="button" class="sc-pop-filter-btn is-active" data-sc-pop-filter="all">全部</button>
@@ -552,6 +540,11 @@
                             <label class="sc-field-label" for="sc-pop-tv-tpl">剧集默认规则模板</label>
                             <select id="sc-pop-tv-tpl" class="sc-select"></select>
                         </div>
+                    </div>
+                    <div class="sc-pop-fold-foot">
+                        <button type="button" id="sc-btn-popular-save" class="ra-act-btn ra-act-btn--violet">
+                            <i class="fa-solid fa-floppy-disk"></i><span>保存策略</span>
+                        </button>
                     </div>
                 </div>
             </details>
@@ -1099,7 +1092,7 @@
                     <span class="sc-card-icon sc-card-icon--blue"><i class="fa-solid fa-layer-group"></i></span>
                     <div class="min-w-0">
                         <h2 class="sc-card-title">资源源总控</h2>
-                        <p class="sc-card-sub">优先级数值越小，自动巡检越先尝试；洁净室原生适配多源资源站，凭据 AES-256-GCM 加密存储且绝不回显明文，遇站方验证仅提示不绕过</p>
+                        <p class="sc-card-sub">按优先级自动检索与转存，凭据加密存储</p>
                     </div>
                 </div>
                 <div class="sc-card-actions">
@@ -1122,7 +1115,7 @@
                     <span class="sc-card-icon sc-card-icon--emerald"><i class="fa-solid fa-magnifying-glass"></i></span>
                     <div class="min-w-0">
                         <h3 class="sc-card-title">聚合多站检索与 115 验活</h3>
-                        <p class="sc-card-sub">自动叠加 Phase 1A 规则门控（放行单文件 .iso、拦截 /BDMV/ 碎片与赌博广告词）与多源择优评分，支持一键 115 转存</p>
+                        <p class="sc-card-sub">跨源聚合检索与一键 115 转存</p>
                     </div>
                 </div>
                 <div class="sc-card-actions">
@@ -1743,12 +1736,13 @@
         </header>
         <div class="sc-modal-body space-y-3">
             <input type="hidden" id="sc-rh-f-key">
-            <div>
+            <div id="sc-rh-modal-error-banner" class="hidden sc-rh-modal-error-banner" role="alert"></div>
+            <div id="sc-rh-wrap-base-url">
                 <label id="sc-rh-f-base-url-label" class="sc-field-label" for="sc-rh-f-base-url">站点主地址</label>
                 <input id="sc-rh-f-base-url" type="url" class="sc-input font-mono" placeholder="https://example.com/">
             </div>
 
-            <div class="sc-surface-tonal space-y-3">
+            <div id="sc-rh-wrap-creds" class="sc-surface-tonal space-y-3">
                 <div class="text-xs font-bold flex items-center gap-1.5">
                     <i class="fa-solid fa-lock"></i><span>加密凭据（留空保持原密文不变；勾选清除才清空；绝不回填明文）</span>
                 </div>
@@ -1797,9 +1791,29 @@
             </div>
 
             <label class="sc-check-inline pt-1">
-                <input id="sc-rh-f-enabled" type="checkbox"><span>启用该资源站参与聚合搜索</span>
+                <input id="sc-rh-f-enabled" type="checkbox"><span id="sc-rh-f-enabled-label">启用该资源站参与聚合搜索</span>
             </label>
 
+            <div id="sc-rh-legacy-fields" class="hidden sc-surface-tonal space-y-3">
+                <div class="sc-form-grid-2">
+                    <div>
+                        <label class="sc-field-label" for="sc-rh-f-legacy-priority">优先级（越小越优先）</label>
+                        <input id="sc-rh-f-legacy-priority" type="number" min="0" max="9999" class="sc-input" value="10">
+                    </div>
+                    <div id="sc-rh-wrap-legacy-credit" class="hidden">
+                        <label class="sc-field-label" for="sc-rh-f-legacy-credit">解锁积分上限</label>
+                        <input id="sc-rh-f-legacy-credit" type="number" min="0" class="sc-input" value="0">
+                    </div>
+                </div>
+                <div class="sc-rh-legacy-plugin-row">
+                    <span class="text-xs sc-muted">内置插件源的账号与接口参数请在插件中心管理</span>
+                    <a href="/plugins" class="ra-act-btn ra-act-btn--slate sc-rh-plugin-link">
+                        <i class="fa-solid fa-puzzle-piece"></i><span>前往插件中心配置</span>
+                    </a>
+                </div>
+            </div>
+
+            <div id="sc-rh-wrap-advanced">
             <details class="sc-advanced-fold">
                 <summary class="sc-advanced-fold-summary">
                     <span>高级参数（代理 / 镜像 / 用户名 / 优先级 / 积分 / 抓取与离线）</span>
@@ -1862,6 +1876,7 @@
                     </div>
                 </div>
             </details>
+            </div>
         </div>
         <footer class="ra-modal-foot sc-modal-foot" data-modal-actions>
             <button type="button" class="ra-head-btn ra-btn-sm" data-sc-close-modal="sc-rh-provider-modal">取消</button>
@@ -1890,6 +1905,6 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v12"></script>
+<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v13"></script>
 <script src="/static/js/pt-custom-rss.js?v={{ asset_version }}-crss-v1"></script>
 {% endblock %}
