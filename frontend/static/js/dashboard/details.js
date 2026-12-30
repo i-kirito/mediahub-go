@@ -52,6 +52,8 @@
 
     const state = {
         kind: null, period: null, source: null, requestId: 0, timer: null,
+        closeTimer: null, abortController: null,
+        downloadsFingerprint: null, downloadsMounted: false, downloadsRoot: null,
         samples: [], previousFocus: null, bodyOverflow: ''
     };
     let chartUid = 0;
@@ -454,67 +456,687 @@
             <section class="detail-section"><div class="detail-section-head"><h3 class="detail-section-title">近期 PT 推送命中</h3><span class="detail-section-note">最新 ${pushes.length} 条</span></div>${pushesHtml}</section></div>`;
     }
 
-    async function loadDownloads(force) {
-        const url = force ? '/api/dashboard/downloads?refresh=1' : '/api/dashboard/downloads';
-        const response = await fetchJSON(url, { noCache: true });
-        const data = (response && response.data) || {};
+    function dlSetText(el, val) {
+        if (!el) return;
+        const str = String(val == null ? '' : val);
+        if (el.textContent !== str) el.textContent = str;
+    }
+
+    function dlSetClass(el, cls) {
+        if (!el) return;
+        if (el.className !== cls) el.className = cls;
+    }
+
+    function dlSetAttr(el, name, val) {
+        if (!el || typeof el.setAttribute !== 'function') return;
+        const str = String(val == null ? '' : val);
+        if (typeof el.getAttribute !== 'function' || el.getAttribute(name) !== str) {
+            el.setAttribute(name, str);
+        }
+    }
+
+    function dlSetStyleWidth(el, widthStr) {
+        if (!el || !el.style) return;
+        if (el.style.width !== widthStr) el.style.width = widthStr;
+    }
+
+    function dlDedupeKey(base, seen) {
+        if (!seen) return base;
+        const count = (seen.get(base) || 0) + 1;
+        seen.set(base, count);
+        return count === 1 ? base : `${base}#${count}`;
+    }
+
+    function dlTaskKey(task, seen) {
+        if (window.DashboardDownloadsOverview && typeof window.DashboardDownloadsOverview.getTaskKey === 'function') {
+            return window.DashboardDownloadsOverview.getTaskKey(task, seen);
+        }
+        const t = task && typeof task === 'object' ? task : {};
+        const clientPart = t.client_id !== undefined && t.client_id !== null && String(t.client_id).trim() !== ''
+            ? `c:${String(t.client_id).trim()}`
+            : `cn:${String(t.client_name || '').trim()}`;
+        const hash = String(t.hash || '').trim().toLowerCase();
+        if (hash) return dlDedupeKey(`${clientPart}::hash:${hash}`, seen);
+        const id = t.id !== undefined && t.id !== null ? String(t.id).trim() : '';
+        if (id) return dlDedupeKey(`${clientPart}::id:${id}`, seen);
+        return dlDedupeKey(`${clientPart}::name:${String(t.name || '').trim()}::${Number(t.size) || 0}`, seen);
+    }
+
+    function dlClientKey(client, seen) {
+        if (window.DashboardDownloadsOverview && typeof window.DashboardDownloadsOverview.getClientKey === 'function') {
+            return window.DashboardDownloadsOverview.getClientKey(client, seen);
+        }
+        const c = client && typeof client === 'object' ? client : {};
+        if (c.id !== undefined && c.id !== null && String(c.id).trim() !== '') {
+            return dlDedupeKey(`cid:${String(c.id).trim()}`, seen);
+        }
+        return dlDedupeKey(`cname:${String(c.type || '').trim().toLowerCase()}::${String(c.name || '').trim()}`, seen);
+    }
+
+    function dlPushKey(hit, seen) {
+        if (window.DashboardDownloadsOverview && typeof window.DashboardDownloadsOverview.getPushKey === 'function') {
+            return window.DashboardDownloadsOverview.getPushKey(hit, seen);
+        }
+        const h = hit && typeof hit === 'object' ? hit : {};
+        if (h.id !== undefined && h.id !== null && String(h.id).trim() !== '') {
+            return dlDedupeKey(`pid:${String(h.id).trim()}`, seen);
+        }
+        return dlDedupeKey(`ptitle:${String(h.site_name || '').trim()}::${String(h.title || '').trim()}::${String(h.created_at || '').trim()}`, seen);
+    }
+
+    function dlT115Key(item, seen) {
+        if (window.DashboardDownloadsOverview && typeof window.DashboardDownloadsOverview.getTransfer115Key === 'function') {
+            return window.DashboardDownloadsOverview.getTransfer115Key(item, seen);
+        }
+        const it = item && typeof item === 'object' ? item : {};
+        if (it.id !== undefined && it.id !== null && String(it.id).trim() !== '') {
+            return dlDedupeKey(`t115:${String(it.id).trim()}`, seen);
+        }
+        return dlDedupeKey(`t115title:${String(it.title || '').trim()}::${String(it.created_at || '').trim()}`, seen);
+    }
+
+    function dlReconcile(container, items, getKey, createNode, updateNode) {
+        if (window.DashboardDownloadsOverview && typeof window.DashboardDownloadsOverview.reconcileKeyedChildren === 'function') {
+            return window.DashboardDownloadsOverview.reconcileKeyedChildren(container, items, getKey, createNode, updateNode);
+        }
+        if (!container) return;
+        const existingByKey = new Map();
+        for (const child of Array.from(container.children || [])) {
+            const key = (child.dataset && child.dataset.dlKey)
+                || (typeof child.getAttribute === 'function' ? child.getAttribute('data-dl-key') : '');
+            if (key) existingByKey.set(key, child);
+            else if (typeof child.remove === 'function') child.remove();
+            else if (typeof container.removeChild === 'function') container.removeChild(child);
+        }
+        const nextKeys = new Set();
+        const ordered = [];
+        for (let i = 0; i < items.length; i++) {
+            const item = items[i];
+            const key = getKey(item, i);
+            nextKeys.add(key);
+            let node = existingByKey.get(key);
+            if (!node) {
+                node = createNode(item, key);
+                if (node.dataset) node.dataset.dlKey = key;
+                else if (typeof node.setAttribute === 'function') node.setAttribute('data-dl-key', key);
+            }
+            updateNode(node, item, key);
+            ordered.push(node);
+        }
+        for (const [key, node] of existingByKey.entries()) {
+            if (!nextKeys.has(key)) {
+                if (typeof node.remove === 'function') node.remove();
+                else if (typeof container.removeChild === 'function') container.removeChild(node);
+            }
+        }
+        for (let i = 0; i < ordered.length; i++) {
+            const desired = ordered[i];
+            const currentAtIdx = container.children ? container.children[i] : null;
+            if (currentAtIdx !== desired) {
+                if (typeof container.insertBefore === 'function') container.insertBefore(desired, currentAtIdx || null);
+                else if (typeof container.appendChild === 'function') container.appendChild(desired);
+            }
+        }
+    }
+
+    function computeDetailDownloadsFingerprint(data) {
+        if (window.DashboardDownloadsOverview && typeof window.DashboardDownloadsOverview.computeDetailFingerprint === 'function') {
+            return window.DashboardDownloadsOverview.computeDetailFingerprint(data);
+        }
+        const d = data && typeof data === 'object' ? data : {};
+        const clients = Array.isArray(d.clients) ? d.clients : [];
+        const tasks = Array.isArray(d.tasks) ? d.tasks : [];
+        const pushes = Array.isArray(d.pt_pushes) ? d.pt_pushes : [];
+        const t115 = d.transfers_115 || {};
+        const t115Items = Array.isArray(t115.items) ? t115.items : [];
+        const cSeen = new Map(), tSeen = new Map(), pSeen = new Map(), xSeen = new Map();
+        return JSON.stringify({
+            dl: finite(d.dl_speed),
+            up: finite(d.up_speed),
+            downloading: finite(d.downloading),
+            seeding: finite(d.seeding),
+            paused: finite(d.paused),
+            completed: finite(d.completed),
+            total: finite(d.total),
+            online: finite(d.online_clients),
+            configured: finite(d.configured_clients),
+            clients: clients.map(c => [dlClientKey(c, cSeen), String(c.name || ''), String(c.type || '').toLowerCase(), Boolean(c.enabled), Boolean(c.online), finite(c.task_count), finite(c.dl_speed), finite(c.up_speed), String(c.error || '')]),
+            tasks: tasks.map(t => [dlTaskKey(t, tSeen), String(t.name || ''), Math.max(0, Math.min(100, Math.round(finite(t.progress) * 10) / 10)), finite(t.size), finite(t.dl_speed), finite(t.up_speed), String(t.state || '').toLowerCase(), String(t.client_name || ''), String(t.category || '')]),
+            pushes: pushes.map(h => [dlPushKey(h, pSeen), String(h.title || ''), String(h.site_name || ''), String(h.status || '').toLowerCase(), Boolean(h.dry_run), finite(h.size_bytes), String(h.created_at || '')]),
+            t115: {
+                total: finite(t115.total),
+                recent24h: finite(t115.recent_24h),
+                items: t115Items.map(it => [dlT115Key(it, xSeen), String(it.title || ''), String(it.status || 'pending'), Boolean(it.dry_run), finite(it.processed_items), finite(it.total_items), String(it.created_at || '')]),
+            },
+        });
+    }
+
+    function createDetailKpiNode(icon, label) {
+        const card = document.createElement('article');
+        card.className = 'detail-kpi';
+        const i = document.createElement('i');
+        i.className = `fa-solid ${icon}`;
+        const labelEl = document.createElement('span');
+        labelEl.className = 'detail-kpi-label';
+        labelEl.textContent = label;
+        const valEl = document.createElement('strong');
+        valEl.className = 'detail-kpi-value';
+        const noteEl = document.createElement('small');
+        noteEl.className = 'detail-kpi-note';
+        card.appendChild(i);
+        card.appendChild(labelEl);
+        card.appendChild(valEl);
+        card.appendChild(noteEl);
+        return { card, valEl, noteEl };
+    }
+
+    function createDetailEmptyNode(icon, title, note) {
+        const box = document.createElement('div');
+        box.className = 'detail-empty';
+        const i = document.createElement('i');
+        i.className = `fa-solid ${icon}`;
+        const strong = document.createElement('strong');
+        strong.textContent = title;
+        const span = document.createElement('span');
+        span.textContent = note;
+        box.appendChild(i);
+        box.appendChild(strong);
+        box.appendChild(span);
+        box._dlEmptyRefs = { icon: i, title: strong, note: span };
+        return box;
+    }
+
+    function createDetailClientNode() {
+        const card = document.createElement('article');
+        card.className = 'detail-dl-client';
+
+        const head = document.createElement('div');
+        head.className = 'detail-dl-client-head';
+        const left = document.createElement('div');
+        left.className = 'min-w-0';
+        const nameEl = document.createElement('strong');
+        const subEl = document.createElement('small');
+        left.appendChild(nameEl);
+        left.appendChild(subEl);
+
+        const pillEl = document.createElement('span');
+        pillEl.className = 'detail-pill is-neutral';
+        head.appendChild(left);
+        head.appendChild(pillEl);
+
+        const speeds = document.createElement('div');
+        speeds.className = 'detail-dl-client-speeds font-mono';
+        const downWrap = document.createElement('span');
+        downWrap.className = 'is-down';
+        const downIcon = document.createElement('i');
+        downIcon.className = 'fa-solid fa-arrow-down';
+        const downText = document.createElement('span');
+        downWrap.appendChild(downIcon);
+        downWrap.appendChild(document.createTextNode(' '));
+        downWrap.appendChild(downText);
+
+        const upWrap = document.createElement('span');
+        upWrap.className = 'is-up';
+        const upIcon = document.createElement('i');
+        upIcon.className = 'fa-solid fa-arrow-up';
+        const upText = document.createElement('span');
+        upWrap.appendChild(upIcon);
+        upWrap.appendChild(document.createTextNode(' '));
+        upWrap.appendChild(upText);
+
+        speeds.appendChild(downWrap);
+        speeds.appendChild(upWrap);
+
+        const errEl = document.createElement('p');
+        errEl.className = 'detail-dl-client-err';
+
+        card.appendChild(head);
+        card.appendChild(speeds);
+
+        card._dlRefs = { nameEl, subEl, pillEl, downText, upText, errEl, errAttached: false };
+        return card;
+    }
+
+    function updateDetailClientNode(card, c) {
+        const refs = card._dlRefs;
+        const statusLabel = !c.enabled ? '已禁用' : (c.online ? '在线' : '离线');
+        const statusCls = !c.enabled ? 'detail-pill is-neutral' : (c.online ? 'detail-pill is-emerald' : 'detail-pill is-rose');
+        const typeLabel = String(c.type || '').toLowerCase() === 'transmission' ? 'Transmission' : 'qBittorrent';
+
+        dlSetText(refs.nameEl, c.name || typeLabel);
+        dlSetText(refs.subEl, `${typeLabel} · ${number(c.task_count)} 任务`);
+        dlSetClass(refs.pillEl, statusCls);
+        dlSetText(refs.pillEl, statusLabel);
+        dlSetText(refs.downText, formatSpeedText(c.dl_speed));
+        dlSetText(refs.upText, formatSpeedText(c.up_speed));
+
+        if (c.error) {
+            dlSetText(refs.errEl, c.error);
+            if (!refs.errAttached) {
+                card.appendChild(refs.errEl);
+                refs.errAttached = true;
+            }
+        } else if (refs.errAttached) {
+            if (typeof refs.errEl.remove === 'function') refs.errEl.remove();
+            else if (typeof card.removeChild === 'function') card.removeChild(refs.errEl);
+            refs.errAttached = false;
+        }
+    }
+
+    function createDetailTaskNode() {
+        const article = document.createElement('article');
+        article.className = 'detail-dl-task';
+
+        const top = document.createElement('div');
+        top.className = 'detail-dl-task-top';
+
+        const titleLine = document.createElement('div');
+        titleLine.className = 'detail-dl-title-line';
+        const titleEl = document.createElement('strong');
+        titleEl.className = 'detail-list-title';
+        titleLine.appendChild(titleEl);
+
+        const pillEl = document.createElement('span');
+        pillEl.className = 'detail-pill is-neutral';
+
+        top.appendChild(titleLine);
+        top.appendChild(pillEl);
+
+        const rawEl = document.createElement('div');
+        rawEl.className = 'detail-dl-raw';
+
+        const meta = document.createElement('div');
+        meta.className = 'detail-dl-task-meta';
+        const metaSubEl = document.createElement('span');
+        const pctEl = document.createElement('b');
+        pctEl.className = 'font-mono';
+        meta.appendChild(metaSubEl);
+        meta.appendChild(pctEl);
+
+        const progressTrack = document.createElement('div');
+        progressTrack.className = 'detail-dl-progress';
+        const progressFill = document.createElement('i');
+        progressTrack.appendChild(progressFill);
+
+        article.appendChild(top);
+        article.appendChild(meta);
+        article.appendChild(progressTrack);
+
+        article._dlRefs = {
+            titleLine,
+            titleEl,
+            badges: [],
+            badgesSig: '',
+            pillEl,
+            rawEl,
+            rawAttached: false,
+            meta,
+            metaSubEl,
+            pctEl,
+            progressFill,
+        };
+        return article;
+    }
+
+    function updateDetailTaskNode(article, t) {
+        const refs = article._dlRefs;
+        const [stateLabel, stateCls] = downloadStateMeta(t.state);
+        const parsed = typeof window.parseTorrentDisplay === 'function'
+            ? window.parseTorrentDisplay(t.name)
+            : { title: t.name || '未命名任务', badges: [], raw: t.name || '' };
+        const pct = Math.max(0, Math.min(100, Math.round(finite(t.progress) * 10) / 10));
+        const speedParts = [];
+        if (finite(t.dl_speed) > 0) speedParts.push(`↓ ${formatSpeedText(t.dl_speed)}`);
+        if (finite(t.up_speed) > 0) speedParts.push(`↑ ${formatSpeedText(t.up_speed)}`);
+        const subParts = [t.client_name || '下载器', formatBytesText(t.size)];
+        if (t.category) subParts.push(t.category);
+        if (speedParts.length) subParts.push(speedParts.join(' · '));
+
+        const rawTitle = parsed.raw || parsed.title;
+        dlSetAttr(article, 'title', rawTitle);
+        dlSetText(refs.titleEl, parsed.title);
+        dlSetClass(refs.pillEl, `detail-pill ${stateCls}`);
+        dlSetText(refs.pillEl, stateLabel);
+
+        const badges = Array.isArray(parsed.badges) ? parsed.badges : [];
+        const badgesSig = badges.join('\x00');
+        if (refs.badgesSig !== badgesSig) {
+            for (const oldTag of refs.badges) {
+                if (typeof oldTag.remove === 'function') oldTag.remove();
+                else if (typeof refs.titleLine.removeChild === 'function') refs.titleLine.removeChild(oldTag);
+            }
+            refs.badges = badges.map(b => {
+                const tag = document.createElement('span');
+                tag.className = 'detail-dl-spec-tag';
+                tag.textContent = b;
+                refs.titleLine.appendChild(tag);
+                return tag;
+            });
+            refs.badgesSig = badgesSig;
+        }
+
+        if (parsed.raw && parsed.raw !== parsed.title) {
+            dlSetAttr(refs.rawEl, 'title', parsed.raw);
+            dlSetText(refs.rawEl, parsed.raw);
+            if (!refs.rawAttached) {
+                article.insertBefore(refs.rawEl, refs.meta);
+                refs.rawAttached = true;
+            }
+        } else if (refs.rawAttached) {
+            if (typeof refs.rawEl.remove === 'function') refs.rawEl.remove();
+            else if (typeof article.removeChild === 'function') article.removeChild(refs.rawEl);
+            refs.rawAttached = false;
+        }
+
+        dlSetText(refs.metaSubEl, subParts.join(' · '));
+        dlSetText(refs.pctEl, `${pct.toFixed(pct >= 100 ? 0 : 1)}%`);
+        dlSetClass(refs.progressFill, stateCls);
+        dlSetStyleWidth(refs.progressFill, `${pct}%`);
+    }
+
+    function createDetailListRowNode(iconName) {
+        const row = document.createElement('div');
+        row.className = 'detail-list-row';
+
+        const iconWrap = document.createElement('span');
+        iconWrap.className = 'detail-list-icon';
+        const icon = document.createElement('i');
+        icon.className = `fa-solid ${iconName}`;
+        iconWrap.appendChild(icon);
+
+        const main = document.createElement('span');
+        main.className = 'detail-list-main';
+        const titleEl = document.createElement('strong');
+        titleEl.className = 'detail-list-title';
+        const subEl = document.createElement('small');
+        subEl.className = 'detail-list-sub';
+        main.appendChild(titleEl);
+        main.appendChild(subEl);
+
+        const pillEl = document.createElement('span');
+        pillEl.className = 'detail-pill is-neutral';
+
+        row.appendChild(iconWrap);
+        row.appendChild(main);
+        row.appendChild(pillEl);
+
+        row._dlRefs = { titleEl, subEl, pillEl };
+        return row;
+    }
+
+    function updateDetailPushRowNode(row, hit) {
+        const refs = row._dlRefs;
+        const [badgeText, badgeCls] = ptPushStatusMeta(hit.status, Boolean(hit.dry_run));
+        const sub = `${hit.site_name || 'PT 站点'}${finite(hit.size_bytes) > 0 ? ' · ' + formatBytesText(hit.size_bytes) : ''} · ${dateText(hit.created_at)}`;
+        dlSetText(refs.titleEl, hit.title || '未命名种子');
+        dlSetText(refs.subEl, sub);
+        dlSetClass(refs.pillEl, `detail-pill ${badgeCls}`);
+        dlSetText(refs.pillEl, badgeText);
+    }
+
+    function updateDetailT115RowNode(row, item) {
+        const refs = row._dlRefs;
+        const st = String(item.status || 'pending');
+        const cls = st === 'completed' || st === 'success' ? 'is-emerald' : (st === 'failed' ? 'is-rose' : 'is-sky');
+        const sub = `${item.processed_items || 0}/${item.total_items || 0} 项${item.dry_run ? ' · Dry-Run' : ''} · ${dateText(item.created_at)}`;
+        dlSetText(refs.titleEl, item.title || '115 转存任务');
+        dlSetText(refs.subEl, sub);
+        dlSetClass(refs.pillEl, `detail-pill ${cls}`);
+        dlSetText(refs.pillEl, st);
+    }
+
+    function ensureDownloadsDetailRoot(body) {
+        if (state.downloadsRoot && state.downloadsRoot.parentNode === body) {
+            return state.downloadsRoot;
+        }
+        const root = document.createElement('div');
+        if (root.dataset) root.dataset.dlDetailRoot = '1';
+        else dlSetAttr(root, 'data-dl-detail-root', '1');
+
+        const kpiGrid = document.createElement('div');
+        kpiGrid.className = 'detail-kpi-grid four';
+        const kpiDl = createDetailKpiNode('fa-arrow-down', '实时下载');
+        const kpiUp = createDetailKpiNode('fa-arrow-up', '实时上传');
+        const kpiTotal = createDetailKpiNode('fa-list-check', '任务总数');
+        const kpiClients = createDetailKpiNode('fa-server', '在线下载器');
+        kpiGrid.appendChild(kpiDl.card);
+        kpiGrid.appendChild(kpiUp.card);
+        kpiGrid.appendChild(kpiTotal.card);
+        kpiGrid.appendChild(kpiClients.card);
+
+        const clientsSection = document.createElement('section');
+        clientsSection.className = 'detail-section';
+        if (clientsSection.style) clientsSection.style.marginTop = '14px';
+        const clientsHead = document.createElement('div');
+        clientsHead.className = 'detail-section-head';
+        const clientsTitle = document.createElement('h3');
+        clientsTitle.className = 'detail-section-title';
+        clientsTitle.textContent = '下载器连接状态';
+        const clientsNote = document.createElement('span');
+        clientsNote.className = 'detail-section-note';
+        clientsNote.textContent = '只读探测 · 5 秒缓存';
+        clientsHead.appendChild(clientsTitle);
+        clientsHead.appendChild(clientsNote);
+        const clientsHost = document.createElement('div');
+        const clientsList = document.createElement('div');
+        clientsList.className = 'detail-dl-clients';
+        const clientsEmpty = createDetailEmptyNode('fa-plug', '暂未配置下载器', '前往系统设置「下载器配置」添加 qBittorrent 或 Transmission 后即可查看实时速率');
+        clientsSection.appendChild(clientsHead);
+        clientsSection.appendChild(clientsHost);
+
+        const splitGrid = document.createElement('div');
+        splitGrid.className = 'detail-section-grid equal';
+
+        const tasksSection = document.createElement('section');
+        tasksSection.className = 'detail-section';
+        const tasksHead = document.createElement('div');
+        tasksHead.className = 'detail-section-head';
+        const tasksTitle = document.createElement('h3');
+        tasksTitle.className = 'detail-section-title';
+        tasksTitle.textContent = '活跃与近期任务';
+        const tasksNote = document.createElement('span');
+        tasksNote.className = 'detail-section-note';
+        tasksHead.appendChild(tasksTitle);
+        tasksHead.appendChild(tasksNote);
+        const tasksHost = document.createElement('div');
+        const tasksList = document.createElement('div');
+        tasksList.className = 'detail-list';
+        const tasksEmpty = createDetailEmptyNode('fa-cloud-arrow-down', '当前暂无活动下载任务', '下载器当前空闲，有新任务后会实时显示');
+        tasksSection.appendChild(tasksHead);
+        tasksSection.appendChild(tasksHost);
+
+        const pushesSection = document.createElement('section');
+        pushesSection.className = 'detail-section';
+        const pushesHead = document.createElement('div');
+        pushesHead.className = 'detail-section-head';
+        const pushesTitle = document.createElement('h3');
+        pushesTitle.className = 'detail-section-title';
+        pushesTitle.textContent = '近期 PT 推种历史';
+        const pushesNote = document.createElement('span');
+        pushesNote.className = 'detail-section-note';
+        pushesHead.appendChild(pushesTitle);
+        pushesHead.appendChild(pushesNote);
+        const pushesHost = document.createElement('div');
+        const pushesList = document.createElement('div');
+        pushesList.className = 'detail-list';
+        const pushesEmpty = createDetailEmptyNode('fa-paper-plane', '暂无近期 PT 推种记录', '执行 PT 自动或手动推种后会显示历史记录');
+        pushesSection.appendChild(pushesHead);
+        pushesSection.appendChild(pushesHost);
+
+        splitGrid.appendChild(tasksSection);
+        splitGrid.appendChild(pushesSection);
+
+        const t115Section = document.createElement('section');
+        t115Section.className = 'detail-section';
+        if (t115Section.style) {
+            t115Section.style.marginTop = '14px';
+            t115Section.style.display = 'none';
+        }
+        const t115Head = document.createElement('div');
+        t115Head.className = 'detail-section-head';
+        const t115Title = document.createElement('h3');
+        t115Title.className = 'detail-section-title';
+        t115Title.textContent = '近期 115 转存记录';
+        const t115Note = document.createElement('span');
+        t115Note.className = 'detail-section-note';
+        t115Head.appendChild(t115Title);
+        t115Head.appendChild(t115Note);
+        const t115List = document.createElement('div');
+        t115List.className = 'detail-list';
+        t115Section.appendChild(t115Head);
+        t115Section.appendChild(t115List);
+
+        root.appendChild(kpiGrid);
+        root.appendChild(clientsSection);
+        root.appendChild(splitGrid);
+        root.appendChild(t115Section);
+
+        root._dlDetailRefs = {
+            kpiDl,
+            kpiUp,
+            kpiTotal,
+            kpiClients,
+            clientsHost,
+            clientsList,
+            clientsEmpty,
+            clientsMode: '',
+            tasksNote,
+            tasksHost,
+            tasksList,
+            tasksEmpty,
+            tasksMode: '',
+            pushesNote,
+            pushesHost,
+            pushesList,
+            pushesEmpty,
+            pushesMode: '',
+            t115Section,
+            t115Note,
+            t115List,
+            t115Visible: false,
+        };
+
+        if (typeof body.replaceChildren === 'function') {
+            body.replaceChildren(root);
+        } else {
+            body.innerHTML = '';
+            body.appendChild(root);
+        }
+        state.downloadsRoot = root;
+        return root;
+    }
+
+    function setHostMode(host, targetEl, currentMode, nextMode) {
+        if (currentMode === nextMode && targetEl.parentNode === host) return nextMode;
+        if (typeof host.replaceChildren === 'function') {
+            host.replaceChildren(targetEl);
+        } else {
+            host.innerHTML = '';
+            host.appendChild(targetEl);
+        }
+        return nextMode;
+    }
+
+    function patchDownloadsDetail(body, rawData) {
+        const data = rawData && typeof rawData === 'object' ? rawData : {};
+        const fp = computeDetailDownloadsFingerprint(data);
+        const alreadyMounted = state.downloadsMounted && state.downloadsRoot && state.downloadsRoot.parentNode === body;
+        if (alreadyMounted && fp === state.downloadsFingerprint) {
+            return { changed: false, skipped: true };
+        }
+
+        const prevScrollTop = Number(body.scrollTop) || 0;
+        const prevScrollLeft = Number(body.scrollLeft) || 0;
+
+        const root = ensureDownloadsDetailRoot(body);
+        const refs = root._dlDetailRefs;
         const clients = Array.isArray(data.clients) ? data.clients : [];
         const tasks = Array.isArray(data.tasks) ? data.tasks : [];
         const pushes = Array.isArray(data.pt_pushes) ? data.pt_pushes : [];
         const t115 = data.transfers_115 || { total: 0, recent_24h: 0, items: [] };
         const t115Items = Array.isArray(t115.items) ? t115.items : [];
 
-        const clientsHtml = clients.length
-            ? `<div class="detail-dl-clients">${clients.map(c => {
-                const statusLabel = !c.enabled ? '已禁用' : (c.online ? '在线' : '离线');
-                const statusCls = !c.enabled ? 'is-neutral' : (c.online ? 'is-emerald' : 'is-rose');
-                const typeLabel = String(c.type || '').toLowerCase() === 'transmission' ? 'Transmission' : 'qBittorrent';
-                return `<article class="detail-dl-client"><div class="detail-dl-client-head"><div class="min-w-0"><strong>${safe(c.name || typeLabel)}</strong><small>${safe(typeLabel)} · ${number(c.task_count)} 任务</small></div><span class="detail-pill ${statusCls}">${safe(statusLabel)}</span></div><div class="detail-dl-client-speeds font-mono"><span class="is-down"><i class="fa-solid fa-arrow-down"></i> ${safe(formatSpeedText(c.dl_speed))}</span><span class="is-up"><i class="fa-solid fa-arrow-up"></i> ${safe(formatSpeedText(c.up_speed))}</span></div>${c.error ? `<p class="detail-dl-client-err">${safe(c.error)}</p>` : ''}</article>`;
-            }).join('')}</div>`
-            : empty('fa-plug', '暂未配置下载器', '前往系统设置「下载器配置」添加 qBittorrent 或 Transmission 后即可查看实时速率');
+        dlSetText(refs.kpiDl.valEl, formatSpeedText(data.dl_speed));
+        dlSetText(refs.kpiDl.noteEl, `下载中 ${number(data.downloading)} 项`);
+        dlSetText(refs.kpiUp.valEl, formatSpeedText(data.up_speed));
+        dlSetText(refs.kpiUp.noteEl, `做种中 ${number(data.seeding)} 项`);
+        dlSetText(refs.kpiTotal.valEl, number(data.total));
+        dlSetText(refs.kpiTotal.noteEl, `暂停 ${number(data.paused)} · 已完成 ${number(data.completed)}`);
+        dlSetText(refs.kpiClients.valEl, `${number(data.online_clients)} / ${number(data.configured_clients)}`);
+        dlSetText(refs.kpiClients.noteEl, `近期推种 ${number(pushes.length)} 条`);
 
-        const tasksHtml = tasks.length
-            ? `<div class="detail-list">${tasks.map(t => {
-                const [stateLabel, stateCls] = downloadStateMeta(t.state);
-                const parsed = typeof window.parseTorrentDisplay === 'function'
-                    ? window.parseTorrentDisplay(t.name)
-                    : { title: t.name || '未命名任务', badges: [], raw: t.name || '' };
-                const pct = Math.max(0, Math.min(100, Math.round(finite(t.progress) * 10) / 10));
-                const speedParts = [];
-                if (finite(t.dl_speed) > 0) speedParts.push(`↓ ${formatSpeedText(t.dl_speed)}`);
-                if (finite(t.up_speed) > 0) speedParts.push(`↑ ${formatSpeedText(t.up_speed)}`);
-                const subParts = [t.client_name || '下载器', formatBytesText(t.size)];
-                if (t.category) subParts.push(t.category);
-                if (speedParts.length) subParts.push(speedParts.join(' · '));
-                const badgeTags = (parsed.badges || []).map(b => `<span class="detail-dl-spec-tag">${safe(b)}</span>`).join('');
-                const rawSub = parsed.raw && parsed.raw !== parsed.title
-                    ? `<div class="detail-dl-raw" title="${safe(parsed.raw)}">${safe(parsed.raw)}</div>`
-                    : '';
-                return `<article class="detail-dl-task" title="${safe(parsed.raw || parsed.title)}"><div class="detail-dl-task-top"><div class="detail-dl-title-line"><strong class="detail-list-title">${safe(parsed.title)}</strong>${badgeTags}</div><span class="detail-pill ${stateCls}">${safe(stateLabel)}</span></div>${rawSub}<div class="detail-dl-task-meta"><span>${safe(subParts.join(' · '))}</span><b class="font-mono">${safe(pct.toFixed(pct >= 100 ? 0 : 1))}%</b></div><div class="detail-dl-progress"><i class="${stateCls}" style="width:${pct}%"></i></div></article>`;
-            }).join('')}</div>`
-            : empty('fa-cloud-arrow-down', '当前暂无活动下载任务', clients.length ? '下载器当前空闲，有新任务后会实时显示' : '配置下载器或启用 PT 推种后将在这里汇总');
+        if (clients.length > 0) {
+            refs.clientsMode = setHostMode(refs.clientsHost, refs.clientsList, refs.clientsMode, 'list');
+            const cSeen = new Map();
+            dlReconcile(refs.clientsList, clients, c => dlClientKey(c, cSeen), createDetailClientNode, updateDetailClientNode);
+        } else {
+            refs.clientsMode = setHostMode(refs.clientsHost, refs.clientsEmpty, refs.clientsMode, 'empty');
+        }
 
-        const pushesHtml = pushes.length
-            ? `<div class="detail-list">${pushes.map(hit => {
-                const [badgeText, badgeCls] = ptPushStatusMeta(hit.status, Boolean(hit.dry_run));
-                const sub = `${hit.site_name || 'PT 站点'}${finite(hit.size_bytes) > 0 ? ' · ' + formatBytesText(hit.size_bytes) : ''} · ${dateText(hit.created_at)}`;
-                return `<div class="detail-list-row"><span class="detail-list-icon"><i class="fa-solid fa-paper-plane"></i></span><span class="detail-list-main"><strong class="detail-list-title">${safe(hit.title || '未命名种子')}</strong><small class="detail-list-sub">${safe(sub)}</small></span><span class="detail-pill ${badgeCls}">${safe(badgeText)}</span></div>`;
-            }).join('')}</div>`
-            : empty('fa-paper-plane', '暂无近期 PT 推种记录', '执行 PT 自动或手动推种后会显示历史记录');
+        dlSetText(refs.tasksNote, `Top ${tasks.length}`);
+        if (tasks.length > 0) {
+            refs.tasksMode = setHostMode(refs.tasksHost, refs.tasksList, refs.tasksMode, 'list');
+            const tSeen = new Map();
+            dlReconcile(refs.tasksList, tasks, t => dlTaskKey(t, tSeen), createDetailTaskNode, updateDetailTaskNode);
+        } else {
+            dlSetText(
+                refs.tasksEmpty._dlEmptyRefs.note,
+                clients.length ? '下载器当前空闲，有新任务后会实时显示' : '配置下载器或启用 PT 推种后将在这里汇总'
+            );
+            refs.tasksMode = setHostMode(refs.tasksHost, refs.tasksEmpty, refs.tasksMode, 'empty');
+        }
 
-        const transfer115Section = t115Items.length
-            ? `<section class="detail-section" style="margin-top:14px"><div class="detail-section-head"><h3 class="detail-section-title">近期 115 转存记录</h3><span class="detail-section-note">近 24h ${number(t115.recent_24h)} · 共 ${number(t115.total)} 条</span></div><div class="detail-list">${t115Items.map(item => {
-                const st = String(item.status || 'pending');
-                const cls = st === 'completed' || st === 'success' ? 'is-emerald' : (st === 'failed' ? 'is-rose' : 'is-sky');
-                const sub = `${item.processed_items || 0}/${item.total_items || 0} 项${item.dry_run ? ' · Dry-Run' : ''} · ${dateText(item.created_at)}`;
-                return `<div class="detail-list-row"><span class="detail-list-icon"><i class="fa-solid fa-cloud-arrow-up"></i></span><span class="detail-list-main"><strong class="detail-list-title">${safe(item.title || '115 转存任务')}</strong><small class="detail-list-sub">${safe(sub)}</small></span><span class="detail-pill ${cls}">${safe(st)}</span></div>`;
-            }).join('')}</div></section>`
-            : '';
+        dlSetText(refs.pushesNote, `最新 ${pushes.length} 条`);
+        if (pushes.length > 0) {
+            refs.pushesMode = setHostMode(refs.pushesHost, refs.pushesList, refs.pushesMode, 'list');
+            const pSeen = new Map();
+            dlReconcile(
+                refs.pushesList,
+                pushes,
+                h => dlPushKey(h, pSeen),
+                () => createDetailListRowNode('fa-paper-plane'),
+                updateDetailPushRowNode
+            );
+        } else {
+            refs.pushesMode = setHostMode(refs.pushesHost, refs.pushesEmpty, refs.pushesMode, 'empty');
+        }
 
-        return `<div class="detail-kpi-grid four">${kpi('fa-arrow-down', '实时下载', formatSpeedText(data.dl_speed), `下载中 ${number(data.downloading)} 项`)}${kpi('fa-arrow-up', '实时上传', formatSpeedText(data.up_speed), `做种中 ${number(data.seeding)} 项`)}${kpi('fa-list-check', '任务总数', number(data.total), `暂停 ${number(data.paused)} · 已完成 ${number(data.completed)}`)}${kpi('fa-server', '在线下载器', `${number(data.online_clients)} / ${number(data.configured_clients)}`, `近期推种 ${number(pushes.length)} 条`)}</div>
-            <section class="detail-section" style="margin-top:14px"><div class="detail-section-head"><h3 class="detail-section-title">下载器连接状态</h3><span class="detail-section-note">只读探测 · 5 秒缓存</span></div>${clientsHtml}</section>
-            <div class="detail-section-grid equal"><section class="detail-section"><div class="detail-section-head"><h3 class="detail-section-title">活跃与近期任务</h3><span class="detail-section-note">Top ${tasks.length}</span></div>${tasksHtml}</section>
-            <section class="detail-section"><div class="detail-section-head"><h3 class="detail-section-title">近期 PT 推种历史</h3><span class="detail-section-note">最新 ${pushes.length} 条</span></div>${pushesHtml}</section></div>${transfer115Section}`;
+        if (t115Items.length > 0) {
+            dlSetText(refs.t115Note, `近 24h ${number(t115.recent_24h)} · 共 ${number(t115.total)} 条`);
+            if (!refs.t115Visible) {
+                if (refs.t115Section.style) refs.t115Section.style.display = '';
+                refs.t115Visible = true;
+            }
+            const xSeen = new Map();
+            dlReconcile(
+                refs.t115List,
+                t115Items,
+                it => dlT115Key(it, xSeen),
+                () => createDetailListRowNode('fa-cloud-arrow-up'),
+                updateDetailT115RowNode
+            );
+        } else if (refs.t115Visible) {
+            if (refs.t115Section.style) refs.t115Section.style.display = 'none';
+            refs.t115Visible = false;
+        }
+
+        if (alreadyMounted) {
+            if (body.scrollTop !== prevScrollTop) body.scrollTop = prevScrollTop;
+            if (body.scrollLeft !== prevScrollLeft) body.scrollLeft = prevScrollLeft;
+        }
+
+        state.downloadsFingerprint = fp;
+        state.downloadsMounted = true;
+        return { changed: true, skipped: false };
+    }
+
+    async function loadDownloadsData(force, signal) {
+        const url = force ? '/api/dashboard/downloads?refresh=1' : '/api/dashboard/downloads';
+        const response = await fetchJSON(url, { noCache: true, signal });
+        if (!response || response.status !== 'success' || !response.data) {
+            throw new Error((response && response.message) || '下载状态暂不可用');
+        }
+        return response.data;
     }
 
     async function loadOperations(period, force) {
@@ -639,13 +1261,40 @@
         if (!state.kind) return;
         clearTimeout(state.calendarTimer);
         if (!poll) state.calendarPolls = 0;
+        if (state.abortController) {
+            try { state.abortController.abort(); } catch (_) {}
+            state.abortController = null;
+        }
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        state.abortController = controller;
         const requestId = ++state.requestId;
         const body = $('dashboard-detail-body');
         const refresh = $('dashboard-detail-refresh');
         if (!body) return;
-        if (!poll) body.innerHTML = '<div class="detail-loading"><i></i><i></i><i></i><i></i><i></i><i></i></div>';
-        refresh?.querySelector('i')?.classList.add('fa-spin');
+
+        const isDownloads = state.kind === 'downloads';
+        const hasMountedDownloads = isDownloads && state.downloadsMounted && state.downloadsRoot && state.downloadsRoot.parentNode === body;
+
+        if (!poll && !hasMountedDownloads) {
+            body.innerHTML = '<div class="detail-loading"><i></i><i></i><i></i><i></i><i></i><i></i></div>';
+        }
+        const shouldSpin = !isDownloads || !poll;
+        if (shouldSpin) refresh?.querySelector('i')?.classList.add('fa-spin');
+
         try {
+            if (isDownloads) {
+                const data = await loadDownloadsData(force, controller ? controller.signal : undefined);
+                if (requestId !== state.requestId || state.kind !== 'downloads' || (controller && controller.signal && controller.signal.aborted)) {
+                    return;
+                }
+                patchDownloadsDetail(body, data);
+                if (window.DashboardDownloadsOverview && typeof window.DashboardDownloadsOverview.applyData === 'function') {
+                    window.DashboardDownloadsOverview.applyData(data);
+                }
+                dlSetText($('dashboard-detail-updated'), `更新于 ${new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})}`);
+                return;
+            }
+
             let html;
             let calendarUpdating = false;
             if (state.kind === 'storage') html = await loadStorage(force);
@@ -656,7 +1305,6 @@
                 calendarUpdating = calendar.updating;
             }
             else if (state.kind === 'subscriptions') html = await loadSubscriptions(force);
-            else if (state.kind === 'downloads') html = await loadDownloads(force);
             else if (state.kind === 'system') html = await loadSystem(force);
             else if (state.kind === 'added') html = await loadAdded(force);
             else html = await loadNowPlaying(force);
@@ -667,12 +1315,18 @@
                     if (state.kind === 'calendar' && requestId === state.requestId) render(false, true);
                 }, 3000);
             }
-            $('dashboard-detail-updated').textContent = `更新于 ${new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})}`;
+            dlSetText($('dashboard-detail-updated'), `更新于 ${new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})}`);
         } catch (error) {
-            if (requestId !== state.requestId) return;
+            if ((error && error.name === 'AbortError') || requestId !== state.requestId) return;
+            if (isDownloads && state.downloadsMounted && state.downloadsRoot && state.downloadsRoot.parentNode === body) {
+                return;
+            }
             body.innerHTML = empty('fa-triangle-exclamation', '详情加载失败', error.message || '请检查服务连接后重新刷新');
         } finally {
-            refresh?.querySelector('i')?.classList.remove('fa-spin');
+            if (state.abortController === controller) state.abortController = null;
+            if (requestId === state.requestId) {
+                refresh?.querySelector('i')?.classList.remove('fa-spin');
+            }
         }
     }
 
@@ -698,10 +1352,19 @@
     function open(kind, card) {
         const config = CONFIG[kind];
         if (!config) return;
+        clearTimeout(state.closeTimer);
+        state.closeTimer = null;
+        if (state.abortController) {
+            try { state.abortController.abort(); } catch (_) {}
+            state.abortController = null;
+        }
         const modal = $('dashboard-detail-modal'), panel = $('dashboard-detail-panel');
         state.kind = kind;
         state.period = config.defaultPeriod || '';
         state.source = card;
+        state.downloadsFingerprint = null;
+        state.downloadsMounted = false;
+        state.downloadsRoot = null;
         if (kind === 'system') state.samples = [];
         state.previousFocus = document.activeElement;
         state.bodyOverflow = document.body.style.overflow;
@@ -717,7 +1380,21 @@
         modal.setAttribute('aria-hidden', 'false');
         requestAnimationFrame(() => requestAnimationFrame(() => modal.classList.add('is-visible')));
         setTimeout(() => $('dashboard-detail-refresh')?.focus({preventScroll:true}), 260);
-        render(false);
+        if (kind === 'downloads') {
+            const body = $('dashboard-detail-body');
+            const cached = window.DashboardDownloadsOverview && typeof window.DashboardDownloadsOverview.getLastData === 'function'
+                ? window.DashboardDownloadsOverview.getLastData()
+                : null;
+            if (cached && body) {
+                patchDownloadsDetail(body, cached);
+                dlSetText($('dashboard-detail-updated'), `更新于 ${new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})}`);
+                render(false, true);
+            } else {
+                render(false, false);
+            }
+        } else {
+            render(false, false);
+        }
         startPolling();
     }
 
@@ -726,10 +1403,19 @@
         if (!modal || !state.kind) return;
         clearInterval(state.timer); state.timer = null;
         clearTimeout(state.calendarTimer);
+        clearTimeout(state.closeTimer);
+        if (state.abortController) {
+            try { state.abortController.abort(); } catch (_) {}
+            state.abortController = null;
+        }
         state.requestId += 1;
+        state.downloadsFingerprint = null;
+        state.downloadsMounted = false;
+        state.downloadsRoot = null;
         modal.classList.add('is-closing');
         modal.classList.remove('is-visible');
-        setTimeout(() => {
+        state.closeTimer = setTimeout(() => {
+            state.closeTimer = null;
             modal.classList.remove('is-open', 'is-closing');
             modal.setAttribute('aria-hidden', 'true');
             $('dashboard-detail-body').innerHTML = '';
@@ -743,7 +1429,7 @@
         clearInterval(state.timer);
         if (state.kind === 'system') state.timer = setInterval(() => { if (!document.hidden) render(true); }, 5000);
         else if (state.kind === 'nowplaying') state.timer = setInterval(() => { if (!document.hidden) render(true); }, 10000);
-        else if (state.kind === 'downloads') state.timer = setInterval(() => { if (!document.hidden) render(true); }, 10000);
+        else if (state.kind === 'downloads') state.timer = setInterval(() => { if (!document.hidden) render(true, true); }, 10000);
     }
 
     function init() {

@@ -493,150 +493,694 @@ async function fetchSubscriptionsOverview() {
     }
 }
 
-/* ---- 下载概览卡片 ---- */
+/* ---- 下载概览卡片（无闪烁指纹对比 + 按稳定 key 原地差量更新） ---- */
+const DOWNLOADS_OVERVIEW_CACHE_KEY = 'ep_dashboard_downloads_overview_v1';
+const DOWNLOADS_OVERVIEW_CACHE_TTL = 60000;
+
+const _dlOverviewState = {
+    seq: 0,
+    controller: null,
+    hasRendered: false,
+    lastFingerprint: null,
+    lastData: null,
+    activeManualRefreshes: 0,
+    spinTimer: null,
+};
+
+function _dlSetText(el, val) {
+    if (!el) return;
+    const str = String(val == null ? '' : val);
+    if (el.textContent !== str) el.textContent = str;
+}
+
+function _dlSetClass(el, cls) {
+    if (!el) return;
+    if (el.className !== cls) el.className = cls;
+}
+
+function _dlSetAttr(el, name, val) {
+    if (!el || typeof el.setAttribute !== 'function') return;
+    const str = String(val == null ? '' : val);
+    if (typeof el.getAttribute !== 'function' || el.getAttribute(name) !== str) {
+        el.setAttribute(name, str);
+    }
+}
+
+function _dlSetStyleWidth(el, widthStr) {
+    if (!el || !el.style) return;
+    if (el.style.width !== widthStr) el.style.width = widthStr;
+}
+
+function _dlDedupeKey(base, seen) {
+    if (!seen) return base;
+    const count = (seen.get(base) || 0) + 1;
+    seen.set(base, count);
+    return count === 1 ? base : `${base}#${count}`;
+}
+
+function getDownloadTaskKey(task, seen) {
+    const t = task && typeof task === 'object' ? task : {};
+    const clientPart = t.client_id !== undefined && t.client_id !== null && String(t.client_id).trim() !== ''
+        ? `c:${String(t.client_id).trim()}`
+        : `cn:${String(t.client_name || '').trim()}`;
+    const hash = String(t.hash || '').trim().toLowerCase();
+    if (hash) return _dlDedupeKey(`${clientPart}::hash:${hash}`, seen);
+    const id = t.id !== undefined && t.id !== null ? String(t.id).trim() : '';
+    if (id) return _dlDedupeKey(`${clientPart}::id:${id}`, seen);
+    return _dlDedupeKey(`${clientPart}::name:${String(t.name || '').trim()}::${Number(t.size) || 0}`, seen);
+}
+
+function getDownloadClientKey(client, seen) {
+    const c = client && typeof client === 'object' ? client : {};
+    if (c.id !== undefined && c.id !== null && String(c.id).trim() !== '') {
+        return _dlDedupeKey(`cid:${String(c.id).trim()}`, seen);
+    }
+    return _dlDedupeKey(`cname:${String(c.type || '').trim().toLowerCase()}::${String(c.name || '').trim()}`, seen);
+}
+
+function getDownloadPushKey(hit, seen) {
+    const h = hit && typeof hit === 'object' ? hit : {};
+    if (h.id !== undefined && h.id !== null && String(h.id).trim() !== '') {
+        return _dlDedupeKey(`pid:${String(h.id).trim()}`, seen);
+    }
+    return _dlDedupeKey(`ptitle:${String(h.site_name || '').trim()}::${String(h.title || '').trim()}::${String(h.created_at || '').trim()}`, seen);
+}
+
+function getDownloadTransfer115Key(item, seen) {
+    const it = item && typeof item === 'object' ? item : {};
+    if (it.id !== undefined && it.id !== null && String(it.id).trim() !== '') {
+        return _dlDedupeKey(`t115:${String(it.id).trim()}`, seen);
+    }
+    return _dlDedupeKey(`t115title:${String(it.title || '').trim()}::${String(it.created_at || '').trim()}`, seen);
+}
+
+function reconcileKeyedChildren(container, items, getKey, createNode, updateNode) {
+    if (!container) return;
+    const existingByKey = new Map();
+    const currentChildren = Array.from(container.children || []);
+    for (const child of currentChildren) {
+        const key = (child.dataset && child.dataset.dlKey)
+            || (typeof child.getAttribute === 'function' ? child.getAttribute('data-dl-key') : '');
+        if (key) {
+            existingByKey.set(key, child);
+        } else if (typeof child.remove === 'function') {
+            child.remove();
+        } else if (typeof container.removeChild === 'function') {
+            container.removeChild(child);
+        }
+    }
+
+    const nextKeys = new Set();
+    const orderedNodes = [];
+    for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        const key = getKey(item, i);
+        nextKeys.add(key);
+        let node = existingByKey.get(key);
+        if (!node) {
+            node = createNode(item, key);
+            if (node.dataset) node.dataset.dlKey = key;
+            else if (typeof node.setAttribute === 'function') node.setAttribute('data-dl-key', key);
+        }
+        updateNode(node, item, key);
+        orderedNodes.push(node);
+    }
+
+    for (const [key, node] of existingByKey.entries()) {
+        if (!nextKeys.has(key)) {
+            if (typeof node.remove === 'function') node.remove();
+            else if (typeof container.removeChild === 'function') container.removeChild(node);
+        }
+    }
+
+    for (let i = 0; i < orderedNodes.length; i++) {
+        const desired = orderedNodes[i];
+        const currentAtIdx = container.children ? container.children[i] : null;
+        if (currentAtIdx !== desired) {
+            if (typeof container.insertBefore === 'function') {
+                container.insertBefore(desired, currentAtIdx || null);
+            } else if (typeof container.appendChild === 'function') {
+                container.appendChild(desired);
+            }
+        }
+    }
+}
+
+function computeDownloadsCardFingerprint(d) {
+    if (!d || typeof d !== 'object') return '';
+    const configured = Number(d.configured_clients) || 0;
+    const online = Number(d.online_clients) || 0;
+    const tasks = Array.isArray(d.tasks) ? d.tasks : [];
+    const pushes = Array.isArray(d.pt_pushes) ? d.pt_pushes : [];
+    const t115Items = Array.isArray(d.transfers_115?.items) ? d.transfers_115.items : [];
+
+    let mode = 'empty:idle';
+    let rows = [];
+    const seen = new Map();
+    if (tasks.length > 0) {
+        mode = 'tasks';
+        rows = tasks.slice(0, 4).map(t => [
+            getDownloadTaskKey(t, seen),
+            String(t.name || ''),
+            Math.max(0, Math.min(100, Math.round((Number(t.progress) || 0) * 10) / 10)),
+            Number(t.size) || 0,
+            Number(t.dl_speed) || 0,
+            Number(t.up_speed) || 0,
+            String(t.state || '').toLowerCase(),
+        ]);
+    } else if (pushes.length > 0) {
+        mode = 'pushes';
+        rows = pushes.slice(0, 4).map(h => [
+            getDownloadPushKey(h, seen),
+            String(h.title || ''),
+            String(h.site_name || ''),
+            String(h.status || '').toLowerCase(),
+            Boolean(h.dry_run),
+        ]);
+    } else if (t115Items.length > 0) {
+        mode = 't115';
+        rows = t115Items.slice(0, 4).map(it => [
+            getDownloadTransfer115Key(it, seen),
+            String(it.title || ''),
+            String(it.status || 'pending'),
+        ]);
+    } else if (configured === 0) {
+        mode = 'empty:unconfigured';
+    } else if (online === 0) {
+        mode = 'empty:offline';
+    }
+
+    return JSON.stringify({
+        configured,
+        online,
+        dl: Number(d.dl_speed) || 0,
+        up: Number(d.up_speed) || 0,
+        downloading: Math.max(0, Number(d.downloading) || 0),
+        seeding: Math.max(0, Number(d.seeding) || 0),
+        paused: Math.max(0, Number(d.paused) || 0),
+        pushesCount: pushes.length,
+        mode,
+        rows,
+    });
+}
+
+function computeDownloadsDetailFingerprint(d) {
+    if (!d || typeof d !== 'object') return '';
+    const clients = Array.isArray(d.clients) ? d.clients : [];
+    const tasks = Array.isArray(d.tasks) ? d.tasks : [];
+    const pushes = Array.isArray(d.pt_pushes) ? d.pt_pushes : [];
+    const t115 = d.transfers_115 || {};
+    const t115Items = Array.isArray(t115.items) ? t115.items : [];
+
+    const clientSeen = new Map();
+    const taskSeen = new Map();
+    const pushSeen = new Map();
+    const t115Seen = new Map();
+
+    return JSON.stringify({
+        dl: Number(d.dl_speed) || 0,
+        up: Number(d.up_speed) || 0,
+        downloading: Number(d.downloading) || 0,
+        seeding: Number(d.seeding) || 0,
+        paused: Number(d.paused) || 0,
+        completed: Number(d.completed) || 0,
+        total: Number(d.total) || 0,
+        online: Number(d.online_clients) || 0,
+        configured: Number(d.configured_clients) || 0,
+        clients: clients.map(c => [
+            getDownloadClientKey(c, clientSeen),
+            String(c.name || ''),
+            String(c.type || '').toLowerCase(),
+            Boolean(c.enabled),
+            Boolean(c.online),
+            Number(c.task_count) || 0,
+            Number(c.dl_speed) || 0,
+            Number(c.up_speed) || 0,
+            String(c.error || ''),
+        ]),
+        tasks: tasks.map(t => [
+            getDownloadTaskKey(t, taskSeen),
+            String(t.name || ''),
+            Math.max(0, Math.min(100, Math.round((Number(t.progress) || 0) * 10) / 10)),
+            Number(t.size) || 0,
+            Number(t.dl_speed) || 0,
+            Number(t.up_speed) || 0,
+            String(t.state || '').toLowerCase(),
+            String(t.client_name || ''),
+            String(t.category || ''),
+        ]),
+        pushes: pushes.map(h => [
+            getDownloadPushKey(h, pushSeen),
+            String(h.title || ''),
+            String(h.site_name || ''),
+            String(h.status || '').toLowerCase(),
+            Boolean(h.dry_run),
+            Number(h.size_bytes) || 0,
+            String(h.created_at || ''),
+        ]),
+        t115: {
+            total: Number(t115.total) || 0,
+            recent24h: Number(t115.recent_24h) || 0,
+            items: t115Items.map(it => [
+                getDownloadTransfer115Key(it, t115Seen),
+                String(it.title || ''),
+                String(it.status || 'pending'),
+                Boolean(it.dry_run),
+                Number(it.processed_items) || 0,
+                Number(it.total_items) || 0,
+                String(it.created_at || ''),
+            ]),
+        },
+    });
+}
+
+function _createDownloadCardTaskRow() {
+    const row = document.createElement('div');
+    row.className = 'dash-dl-task-row';
+
+    const head = document.createElement('div');
+    head.className = 'dash-dl-task-head';
+
+    const left = document.createElement('div');
+    left.className = 'dash-dl-task-left';
+
+    const dot = document.createElement('span');
+    dot.className = 'dash-dl-state-dot is-sky';
+    _dlSetAttr(dot, 'aria-hidden', 'true');
+
+    const title = document.createElement('span');
+    title.className = 'dash-dl-task-title';
+
+    left.appendChild(dot);
+    left.appendChild(title);
+
+    const telemetry = document.createElement('div');
+    telemetry.className = 'dash-dl-task-telemetry font-mono';
+
+    const speed = document.createElement('span');
+    speed.className = 'dash-dl-speed-tag is-idle';
+
+    const size = document.createElement('span');
+    size.className = 'dash-dl-size-tag font-mono';
+
+    const pct = document.createElement('span');
+    pct.className = 'dash-dl-pct';
+
+    telemetry.appendChild(speed);
+    telemetry.appendChild(pct);
+
+    head.appendChild(left);
+    head.appendChild(telemetry);
+
+    const track = document.createElement('div');
+    track.className = 'dash-dl-progress-track';
+
+    const fill = document.createElement('div');
+    fill.className = 'dash-dl-progress-fill is-idle';
+    track.appendChild(fill);
+
+    row.appendChild(head);
+    row.appendChild(track);
+
+    row._dlRefs = {
+        left,
+        dot,
+        title,
+        badges: [],
+        badgesSig: '',
+        telemetry,
+        speed,
+        size,
+        sizeAttached: false,
+        pct,
+        fill,
+    };
+    return row;
+}
+
+function _updateDownloadCardTaskRow(row, t) {
+    const refs = row._dlRefs;
+    const parsed = parseTorrentDisplay(t.name);
+    const pct = Math.max(0, Math.min(100, Math.round((Number(t.progress) || 0) * 10) / 10));
+    const st = String(t.state || '').toLowerCase();
+    const dlSpeed = Number(t.dl_speed) || 0;
+    const upSpeed = Number(t.up_speed) || 0;
+    const sizeBytes = Number(t.size) || 0;
+    const isSeeding = st === 'seeding' || st === 'completed';
+    const isError = st === 'error';
+    const isAmber = st === 'paused' || st === 'stalled' || st === 'queued';
+
+    let dotCls = 'dash-dl-state-dot is-sky';
+    if (dlSpeed > 0) dotCls = 'dash-dl-state-dot is-sky is-live';
+    else if (isError) dotCls = 'dash-dl-state-dot is-rose';
+    else if (isSeeding) dotCls = 'dash-dl-state-dot is-emerald';
+    else if (isAmber) dotCls = 'dash-dl-state-dot is-amber';
+
+    let fillCls = 'dash-dl-progress-fill is-sky';
+    if (pct <= 0) fillCls = 'dash-dl-progress-fill is-idle';
+    else if (isError) fillCls = 'dash-dl-progress-fill is-rose';
+    else if (isSeeding) fillCls = 'dash-dl-progress-fill is-emerald';
+    else if (isAmber && dlSpeed <= 0) fillCls = 'dash-dl-progress-fill is-amber';
+
+    let speedText = '等待中';
+    let speedCls = 'dash-dl-speed-tag is-idle';
+    if (dlSpeed > 0) {
+        speedText = `↓ ${formatDashSpeed(dlSpeed)}`;
+        speedCls = 'dash-dl-speed-tag is-down';
+    } else if (upSpeed > 0) {
+        speedText = `↑ ${formatDashSpeed(upSpeed)}`;
+        speedCls = 'dash-dl-speed-tag is-up';
+    } else if (isSeeding) {
+        speedText = '做种中';
+    } else if (st === 'paused') {
+        speedText = '已暂停';
+    } else if (isError) {
+        speedText = '异常';
+    }
+
+    const rawTitle = parsed.raw || parsed.title;
+    _dlSetAttr(row, 'title', rawTitle);
+    _dlSetAttr(refs.title, 'title', rawTitle);
+    _dlSetText(refs.title, parsed.title);
+    _dlSetClass(refs.dot, dotCls);
+
+    const badgesSig = parsed.badges.join('\x00');
+    if (refs.badgesSig !== badgesSig) {
+        for (const oldBadge of refs.badges) {
+            if (typeof oldBadge.remove === 'function') oldBadge.remove();
+            else if (typeof refs.left.removeChild === 'function') refs.left.removeChild(oldBadge);
+        }
+        refs.badges = parsed.badges.map((b, idx) => {
+            const span = document.createElement('span');
+            span.className = `dash-dl-spec-tag${idx === 1 || b === '4K' ? ' is-accent' : ''}`;
+            span.textContent = b;
+            refs.left.appendChild(span);
+            return span;
+        });
+        refs.badgesSig = badgesSig;
+    }
+
+    _dlSetClass(refs.speed, speedCls);
+    _dlSetText(refs.speed, speedText);
+
+    if (sizeBytes > 0) {
+        _dlSetText(refs.size, formatDashBytes(sizeBytes));
+        if (!refs.sizeAttached) {
+            refs.telemetry.insertBefore(refs.size, refs.pct);
+            refs.sizeAttached = true;
+        }
+    } else if (refs.sizeAttached) {
+        if (typeof refs.size.remove === 'function') refs.size.remove();
+        else if (typeof refs.telemetry.removeChild === 'function') refs.telemetry.removeChild(refs.size);
+        refs.sizeAttached = false;
+    }
+
+    _dlSetText(refs.pct, `${pct.toFixed(pct >= 100 ? 0 : 1)}%`);
+    _dlSetClass(refs.fill, fillCls);
+    _dlSetStyleWidth(refs.fill, `${pct}%`);
+}
+
+function _createDownloadCardPushRow() {
+    const row = document.createElement('div');
+    row.className = 'dash-bento-row';
+
+    const dot = document.createElement('span');
+    dot.className = 'dash-bento-row-dot is-sky';
+
+    const title = document.createElement('span');
+    title.className = 'dash-bento-row-title';
+
+    const siteChip = document.createElement('span');
+    siteChip.className = 'dash-bento-chip is-neutral';
+
+    const statusChip = document.createElement('span');
+    statusChip.className = 'dash-bento-chip is-neutral';
+
+    row.appendChild(dot);
+    row.appendChild(title);
+    row.appendChild(siteChip);
+    row.appendChild(statusChip);
+
+    row._dlRefs = { title, siteChip, statusChip };
+    return row;
+}
+
+function _updateDownloadCardPushRow(row, hit) {
+    const refs = row._dlRefs;
+    const badge = formatDashPushBadge(hit.status, Boolean(hit.dry_run));
+    _dlSetText(refs.title, hit.title || '未命名推种');
+    _dlSetText(refs.siteChip, hit.site_name || 'PT');
+    _dlSetClass(refs.statusChip, `dash-bento-chip ${badge.cls}`);
+    _dlSetText(refs.statusChip, badge.label);
+}
+
+function _createDownloadCardT115Row() {
+    const row = document.createElement('div');
+    row.className = 'dash-bento-row';
+
+    const dot = document.createElement('span');
+    dot.className = 'dash-bento-row-dot is-emerald';
+
+    const title = document.createElement('span');
+    title.className = 'dash-bento-row-title';
+
+    const statusChip = document.createElement('span');
+    statusChip.className = 'dash-bento-chip is-sky';
+
+    row.appendChild(dot);
+    row.appendChild(title);
+    row.appendChild(statusChip);
+
+    row._dlRefs = { title, statusChip };
+    return row;
+}
+
+function _updateDownloadCardT115Row(row, item) {
+    const refs = row._dlRefs;
+    const st = String(item.status || 'pending');
+    const cls = st === 'completed' || st === 'success' ? 'is-emerald' : (st === 'failed' ? 'is-rose' : 'is-sky');
+    _dlSetText(refs.title, item.title || '115 转存');
+    _dlSetClass(refs.statusChip, `dash-bento-chip ${cls}`);
+    _dlSetText(refs.statusChip, st);
+}
+
+function _createDownloadCardEmptyRow() {
+    const row = document.createElement('div');
+    row.className = 'dash-bento-empty';
+    const icon = document.createElement('i');
+    const text = document.createElement('span');
+    row.appendChild(icon);
+    row.appendChild(text);
+    row._dlRefs = { icon, text, iconAttached: true };
+    return row;
+}
+
+function _updateDownloadCardEmptyRow(row, info) {
+    const refs = row._dlRefs;
+    if (info.icon) {
+        _dlSetClass(refs.icon, `fa-solid ${info.icon}`);
+        if (!refs.iconAttached) {
+            row.insertBefore(refs.icon, refs.text);
+            refs.iconAttached = true;
+        }
+    } else if (refs.iconAttached) {
+        if (typeof refs.icon.remove === 'function') refs.icon.remove();
+        else if (typeof row.removeChild === 'function') row.removeChild(refs.icon);
+        refs.iconAttached = false;
+    }
+    _dlSetText(refs.text, info.text);
+}
+
+function _readDownloadsOverviewCache() {
+    try {
+        if (typeof sessionStorage === 'undefined' || !sessionStorage) return null;
+        const raw = sessionStorage.getItem(DOWNLOADS_OVERVIEW_CACHE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || !parsed.data || typeof parsed.data !== 'object') return null;
+        if (Date.now() - Number(parsed.ts || 0) >= DOWNLOADS_OVERVIEW_CACHE_TTL) return null;
+        return parsed.data;
+    } catch (_) {
+        return null;
+    }
+}
+
+function _writeDownloadsOverviewCache(data) {
+    try {
+        if (typeof sessionStorage === 'undefined' || !sessionStorage) return;
+        sessionStorage.setItem(DOWNLOADS_OVERVIEW_CACHE_KEY, JSON.stringify({ data, ts: Date.now() }));
+    } catch (_) {}
+}
+
+function applyDownloadsOverviewData(d) {
+    if (!d || typeof d !== 'object') return { changed: false, skipped: true };
+    _dlOverviewState.lastData = d;
+    _writeDownloadsOverviewCache(d);
+
+    const listEl = document.getElementById('dl-overview-list');
+    if (!listEl) return { changed: false, skipped: true };
+
+    const fingerprint = computeDownloadsCardFingerprint(d);
+    if (_dlOverviewState.hasRendered && fingerprint === _dlOverviewState.lastFingerprint) {
+        return { changed: false, skipped: true };
+    }
+
+    const updateChip = (wrapId, countId, count) => {
+        const n = Math.max(0, Number(count) || 0);
+        _dlSetText(document.getElementById(countId), n);
+        const wrap = document.getElementById(wrapId);
+        if (wrap && wrap.classList) {
+            const shouldZero = n === 0;
+            if (typeof wrap.classList.contains !== 'function' || wrap.classList.contains('is-zero') !== shouldZero) {
+                wrap.classList.toggle('is-zero', shouldZero);
+            }
+        }
+    };
+
+    const configured = Number(d.configured_clients) || 0;
+    const online = Number(d.online_clients) || 0;
+    const tasks = Array.isArray(d.tasks) ? d.tasks : [];
+    const pushes = Array.isArray(d.pt_pushes) ? d.pt_pushes : [];
+    const t115Items = Array.isArray(d.transfers_115?.items) ? d.transfers_115.items : [];
+
+    const pill = document.getElementById('dl-client-pill');
+    if (pill) {
+        if (configured === 0) {
+            _dlSetText(pill, '未配置');
+            _dlSetClass(pill, 'dash-bento-pill is-neutral');
+        } else if (online > 0) {
+            _dlSetText(pill, `${online}/${configured} 在线`);
+            _dlSetClass(pill, 'dash-bento-pill is-emerald');
+        } else {
+            _dlSetText(pill, '离线');
+            _dlSetClass(pill, 'dash-bento-pill is-amber');
+        }
+    }
+
+    _dlSetText(document.getElementById('dl-speed-down'), formatDashSpeed(d.dl_speed));
+    _dlSetText(document.getElementById('dl-speed-up'), formatDashSpeed(d.up_speed));
+    updateChip('dl-chip-wrap-downloading', 'dl-chip-downloading', d.downloading);
+    updateChip('dl-chip-wrap-seeding', 'dl-chip-seeding', d.seeding);
+    updateChip('dl-chip-wrap-paused', 'dl-chip-paused', d.paused);
+    updateChip('dl-chip-wrap-pushes', 'dl-chip-pushes', pushes.length);
+
+    const seen = new Map();
+    if (tasks.length > 0) {
+        reconcileKeyedChildren(
+            listEl,
+            tasks.slice(0, 4),
+            t => `task:${getDownloadTaskKey(t, seen)}`,
+            _createDownloadCardTaskRow,
+            _updateDownloadCardTaskRow
+        );
+    } else if (pushes.length > 0) {
+        reconcileKeyedChildren(
+            listEl,
+            pushes.slice(0, 4),
+            h => `push:${getDownloadPushKey(h, seen)}`,
+            _createDownloadCardPushRow,
+            _updateDownloadCardPushRow
+        );
+    } else if (t115Items.length > 0) {
+        reconcileKeyedChildren(
+            listEl,
+            t115Items.slice(0, 4),
+            it => `t115:${getDownloadTransfer115Key(it, seen)}`,
+            _createDownloadCardT115Row,
+            _updateDownloadCardT115Row
+        );
+    } else {
+        const emptyInfo = configured === 0
+            ? { key: 'empty:unconfigured', icon: 'fa-plug', text: '暂未配置下载器，可在系统设置中接入' }
+            : (online === 0
+                ? { key: 'empty:offline', icon: 'fa-circle-pause', text: '下载器当前离线，点击卡片查看详情' }
+                : { key: 'empty:idle', icon: 'fa-circle-check', text: '下载器空闲，当前暂无活动任务' });
+        reconcileKeyedChildren(
+            listEl,
+            [emptyInfo],
+            info => info.key,
+            _createDownloadCardEmptyRow,
+            _updateDownloadCardEmptyRow
+        );
+    }
+
+    _dlOverviewState.hasRendered = true;
+    _dlOverviewState.lastFingerprint = fingerprint;
+    return { changed: true, skipped: false };
+}
+
+function _renderDownloadsCardInitialError(listEl, text) {
+    if (!listEl || _dlOverviewState.hasRendered) return;
+    reconcileKeyedChildren(
+        listEl,
+        [{ key: 'empty:error', icon: '', text }],
+        info => info.key,
+        _createDownloadCardEmptyRow,
+        _updateDownloadCardEmptyRow
+    );
+}
+
 async function fetchDownloadsOverview(forceRefresh = false) {
     const listEl = document.getElementById('dl-overview-list');
     if (!listEl) return;
-    const setText = (id, val) => {
-        const el = document.getElementById(id);
-        if (el) el.textContent = String(val);
+
+    if (!_dlOverviewState.hasRendered) {
+        const cached = _dlOverviewState.lastData || _readDownloadsOverviewCache();
+        if (cached) {
+            applyDownloadsOverviewData(cached);
+        }
+    }
+
+    const reqSeq = ++_dlOverviewState.seq;
+    if (_dlOverviewState.controller) {
+        try { _dlOverviewState.controller.abort(); } catch (_) {}
+        _dlOverviewState.controller = null;
+    }
+
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    _dlOverviewState.controller = controller;
+
+    const dashSignal = typeof getDashboardSignal === 'function' ? getDashboardSignal() : undefined;
+    const onDashAbort = () => {
+        if (controller) {
+            try { controller.abort(); } catch (_) {}
+        }
     };
-    const updateChip = (wrapId, countId, count) => {
-        const n = Math.max(0, Number(count) || 0);
-        setText(countId, n);
-        const wrap = document.getElementById(wrapId);
-        if (wrap) wrap.classList.toggle('is-zero', n === 0);
-    };
-    try {
-        const url = forceRefresh ? '/api/dashboard/downloads?refresh=1' : '/api/dashboard/downloads';
-        const json = await fetchJSON(url, { noCache: true, signal: getDashboardSignal() });
-        if (!json || json.status !== 'success' || !json.data) {
-            listEl.innerHTML = '<div class="dash-bento-empty"><span>下载状态暂不可用</span></div>';
+    if (dashSignal && controller) {
+        if (dashSignal.aborted) {
+            onDashAbort();
             return;
         }
-        const d = json.data;
-        const configured = Number(d.configured_clients) || 0;
-        const online = Number(d.online_clients) || 0;
-        const tasks = Array.isArray(d.tasks) ? d.tasks : [];
-        const pushes = Array.isArray(d.pt_pushes) ? d.pt_pushes : [];
-        const t115Items = Array.isArray(d.transfers_115?.items) ? d.transfers_115.items : [];
-
-        const pill = document.getElementById('dl-client-pill');
-        if (pill) {
-            if (configured === 0) {
-                pill.textContent = '未配置';
-                pill.className = 'dash-bento-pill is-neutral';
-            } else if (online > 0) {
-                pill.textContent = `${online}/${configured} 在线`;
-                pill.className = 'dash-bento-pill is-emerald';
-            } else {
-                pill.textContent = '离线';
-                pill.className = 'dash-bento-pill is-amber';
-            }
+        if (typeof dashSignal.addEventListener === 'function') {
+            dashSignal.addEventListener('abort', onDashAbort, { once: true });
         }
+    }
 
-        setText('dl-speed-down', formatDashSpeed(d.dl_speed));
-        setText('dl-speed-up', formatDashSpeed(d.up_speed));
-        updateChip('dl-chip-wrap-downloading', 'dl-chip-downloading', d.downloading);
-        updateChip('dl-chip-wrap-seeding', 'dl-chip-seeding', d.seeding);
-        updateChip('dl-chip-wrap-paused', 'dl-chip-paused', d.paused);
-        updateChip('dl-chip-wrap-pushes', 'dl-chip-pushes', pushes.length);
-
-        const renderTaskRows = (items) => items.slice(0, 4).map(t => {
-            const parsed = parseTorrentDisplay(t.name);
-            const pct = Math.max(0, Math.min(100, Math.round((Number(t.progress) || 0) * 10) / 10));
-            const st = String(t.state || '').toLowerCase();
-            const dlSpeed = Number(t.dl_speed) || 0;
-            const upSpeed = Number(t.up_speed) || 0;
-            const sizeBytes = Number(t.size) || 0;
-            const isSeeding = st === 'seeding' || st === 'completed';
-            const isError = st === 'error';
-            const isAmber = st === 'paused' || st === 'stalled' || st === 'queued';
-
-            let dotCls = 'is-sky';
-            if (dlSpeed > 0) dotCls = 'is-sky is-live';
-            else if (isError) dotCls = 'is-rose';
-            else if (isSeeding) dotCls = 'is-emerald';
-            else if (isAmber) dotCls = 'is-amber';
-
-            let fillCls = 'is-sky';
-            if (pct <= 0) fillCls = 'is-idle';
-            else if (isError) fillCls = 'is-rose';
-            else if (isSeeding) fillCls = 'is-emerald';
-            else if (isAmber && dlSpeed <= 0) fillCls = 'is-amber';
-
-            let speedText = '等待中';
-            let speedCls = 'is-idle';
-            if (dlSpeed > 0) {
-                speedText = `↓ ${formatDashSpeed(dlSpeed)}`;
-                speedCls = 'is-down';
-            } else if (upSpeed > 0) {
-                speedText = `↑ ${formatDashSpeed(upSpeed)}`;
-                speedCls = 'is-up';
-            } else if (isSeeding) {
-                speedText = '做种中';
-            } else if (st === 'paused') {
-                speedText = '已暂停';
-            } else if (isError) {
-                speedText = '异常';
-            }
-
-            const badgesHtml = parsed.badges.map((b, idx) =>
-                `<span class="dash-dl-spec-tag${idx === 1 || b === '4K' ? ' is-accent' : ''}">${escapeHtml(b)}</span>`
-            ).join('');
-            const sizeHtml = sizeBytes > 0
-                ? `<span class="dash-dl-size-tag font-mono">${escapeHtml(formatDashBytes(sizeBytes))}</span>`
-                : '';
-
-            return `<div class="dash-dl-task-row" title="${escapeHtml(parsed.raw || parsed.title)}">
-                <div class="dash-dl-task-head">
-                    <div class="dash-dl-task-left">
-                        <span class="dash-dl-state-dot ${dotCls}" aria-hidden="true"></span>
-                        <span class="dash-dl-task-title" title="${escapeHtml(parsed.raw || parsed.title)}">${escapeHtml(parsed.title)}</span>
-                        ${badgesHtml}
-                    </div>
-                    <div class="dash-dl-task-telemetry font-mono">
-                        <span class="dash-dl-speed-tag ${speedCls}">${escapeHtml(speedText)}</span>
-                        ${sizeHtml}
-                        <span class="dash-dl-pct">${pct.toFixed(pct >= 100 ? 0 : 1)}%</span>
-                    </div>
-                </div>
-                <div class="dash-dl-progress-track"><div class="dash-dl-progress-fill ${fillCls}" style="width:${pct}%"></div></div>
-            </div>`;
-        }).join('');
-
-        if (tasks.length > 0) {
-            listEl.innerHTML = renderTaskRows(tasks);
-        } else if (pushes.length > 0) {
-            listEl.innerHTML = pushes.slice(0, 4).map(hit => {
-                const badge = formatDashPushBadge(hit.status, Boolean(hit.dry_run));
-                return `<div class="dash-bento-row">
-                    <span class="dash-bento-row-dot is-sky"></span>
-                    <span class="dash-bento-row-title">${escapeHtml(hit.title || '未命名推种')}</span>
-                    <span class="dash-bento-chip is-neutral">${escapeHtml(hit.site_name || 'PT')}</span>
-                    <span class="dash-bento-chip ${badge.cls}">${escapeHtml(badge.label)}</span>
-                </div>`;
-            }).join('');
-        } else if (t115Items.length > 0) {
-            listEl.innerHTML = t115Items.slice(0, 4).map(item => {
-                const st = String(item.status || 'pending');
-                const cls = st === 'completed' || st === 'success' ? 'is-emerald' : (st === 'failed' ? 'is-rose' : 'is-sky');
-                return `<div class="dash-bento-row">
-                    <span class="dash-bento-row-dot is-emerald"></span>
-                    <span class="dash-bento-row-title">${escapeHtml(item.title || '115 转存')}</span>
-                    <span class="dash-bento-chip ${cls}">${escapeHtml(st)}</span>
-                </div>`;
-            }).join('');
-        } else if (configured === 0) {
-            listEl.innerHTML = '<div class="dash-bento-empty"><i class="fa-solid fa-plug"></i><span>暂未配置下载器，可在系统设置中接入</span></div>';
-        } else if (online === 0) {
-            listEl.innerHTML = '<div class="dash-bento-empty"><i class="fa-solid fa-circle-pause"></i><span>下载器当前离线，点击卡片查看详情</span></div>';
-        } else {
-            listEl.innerHTML = '<div class="dash-bento-empty"><i class="fa-solid fa-circle-check"></i><span>下载器空闲，当前暂无活动任务</span></div>';
+    try {
+        const url = forceRefresh ? '/api/dashboard/downloads?refresh=1' : '/api/dashboard/downloads';
+        const json = await fetchJSON(url, {
+            noCache: true,
+            signal: controller ? controller.signal : dashSignal,
+        });
+        if (reqSeq !== _dlOverviewState.seq || (controller && controller.signal && controller.signal.aborted)) {
+            return { stale: true, changed: false };
         }
+        if (!json || json.status !== 'success' || !json.data) {
+            _renderDownloadsCardInitialError(listEl, '下载状态暂不可用');
+            return { changed: false, skipped: true };
+        }
+        return applyDownloadsOverviewData(json.data);
     } catch (e) {
-        if (e && e.name !== 'AbortError') {
-            listEl.innerHTML = '<div class="dash-bento-empty"><span>下载概览暂不可用</span></div>';
+        if (e && e.name === 'AbortError') return { aborted: true, changed: false };
+        if (reqSeq !== _dlOverviewState.seq) return { stale: true, changed: false };
+        _renderDownloadsCardInitialError(listEl, '下载概览暂不可用');
+        return { error: true, changed: false };
+    } finally {
+        if (dashSignal && typeof dashSignal.removeEventListener === 'function') {
+            dashSignal.removeEventListener('abort', onDashAbort);
+        }
+        if (_dlOverviewState.controller === controller) {
+            _dlOverviewState.controller = null;
         }
     }
 }
@@ -644,13 +1188,49 @@ async function fetchDownloadsOverview(forceRefresh = false) {
 function refreshDownloadsOverview(event) {
     if (event) event.stopPropagation();
     const icon = document.getElementById('dl-refresh-icon');
+    _dlOverviewState.activeManualRefreshes += 1;
+    if (_dlOverviewState.spinTimer) {
+        clearTimeout(_dlOverviewState.spinTimer);
+        _dlOverviewState.spinTimer = null;
+    }
     if (icon) icon.classList.add('fa-spin');
-    fetchDownloadsOverview(true).finally(() => {
-        setTimeout(() => {
-            if (icon) icon.classList.remove('fa-spin');
-        }, 450);
+    return fetchDownloadsOverview(true).finally(() => {
+        _dlOverviewState.activeManualRefreshes = Math.max(0, _dlOverviewState.activeManualRefreshes - 1);
+        if (_dlOverviewState.activeManualRefreshes === 0) {
+            _dlOverviewState.spinTimer = setTimeout(() => {
+                _dlOverviewState.spinTimer = null;
+                if (_dlOverviewState.activeManualRefreshes === 0 && icon) {
+                    icon.classList.remove('fa-spin');
+                }
+            }, 350);
+        }
     });
 }
+
+window.DashboardDownloadsOverview = {
+    getLastData: () => _dlOverviewState.lastData || _readDownloadsOverviewCache(),
+    applyData: applyDownloadsOverviewData,
+    computeCardFingerprint: computeDownloadsCardFingerprint,
+    computeDetailFingerprint: computeDownloadsDetailFingerprint,
+    getTaskKey: getDownloadTaskKey,
+    getClientKey: getDownloadClientKey,
+    getPushKey: getDownloadPushKey,
+    getTransfer115Key: getDownloadTransfer115Key,
+    reconcileKeyedChildren,
+    resetState: () => {
+        if (_dlOverviewState.controller) {
+            try { _dlOverviewState.controller.abort(); } catch (_) {}
+        }
+        if (_dlOverviewState.spinTimer) clearTimeout(_dlOverviewState.spinTimer);
+        _dlOverviewState.seq = 0;
+        _dlOverviewState.controller = null;
+        _dlOverviewState.hasRendered = false;
+        _dlOverviewState.lastFingerprint = null;
+        _dlOverviewState.lastData = null;
+        _dlOverviewState.activeManualRefreshes = 0;
+        _dlOverviewState.spinTimer = null;
+    },
+};
 
 /* ---- 系统监控(缓存优先 + 后台刷新) ---- */
 const SYSMON_CACHE_KEY = 'ep_system_monitor_cache_v2';

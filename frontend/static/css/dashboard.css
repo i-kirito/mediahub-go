@@ -533,6 +533,9 @@ html.dark .dash-dl-divider { background: rgba(255, 255, 255, 0.11); }
     font-variant-numeric: tabular-nums;
     transition: background-color 0.18s ease, color 0.18s ease;
 }
+.dash-status-chip b {
+    font-variant-numeric: tabular-nums;
+}
 .dash-status-chip.is-sky { color: #0284c7; background: rgba(14, 165, 233, 0.12); }
 .dash-status-chip.is-emerald { color: #059669; background: rgba(16, 185, 129, 0.12); }
 .dash-status-chip.is-amber { color: #d97706; background: rgba(245, 158, 11, 0.12); }
@@ -844,6 +847,7 @@ html.dark .dash-dl-spec-tag.is-accent {
     font-size: 10.5px;
     font-weight: 700;
     white-space: nowrap;
+    font-variant-numeric: tabular-nums;
 }
 .dash-dl-speed-tag.is-down { color: #0284c7; }
 html.dark .dash-dl-speed-tag.is-down { color: #38bdf8; }
@@ -856,6 +860,7 @@ html.dark .dash-dl-speed-tag.is-idle { color: #64748b; }
     font-weight: 600;
     color: #94a3b8;
     white-space: nowrap;
+    font-variant-numeric: tabular-nums;
 }
 html.dark .dash-dl-size-tag { color: #64748b; }
 .dash-dl-pct {
@@ -865,6 +870,7 @@ html.dark .dash-dl-size-tag { color: #64748b; }
     min-width: 36px;
     text-align: right;
     white-space: nowrap;
+    font-variant-numeric: tabular-nums;
 }
 html.dark .dash-dl-pct { color: #e2e8f0; }
 
@@ -1875,7 +1881,7 @@ html.dark .dashboard-detail-header { border-bottom-color: rgb(255 255 255 / .07)
 .dashboard-detail-header h2 { margin: 0; font-size: 20px; line-height: 1.25; font-weight: 900; letter-spacing: -.02em; }
 .dashboard-detail-header p { margin: 3px 0 0; font-size: 11px; color: #9ca3af; font-weight: 600; }
 .dashboard-detail-header-actions { display: flex; align-items: center; gap: 8px; }
-.dashboard-detail-updated { color: #9ca3af; font-size: 10px; font-weight: 600; white-space: nowrap; margin-right: 4px; }
+.dashboard-detail-updated { color: #9ca3af; font-size: 10px; font-weight: 600; white-space: nowrap; margin-right: 4px; font-variant-numeric: tabular-nums; }
 .dashboard-detail-icon-btn {
     width: 36px;
     height: 36px;
@@ -1956,7 +1962,7 @@ html.dark .detail-kpi { background: linear-gradient(145deg, rgba(var(--detail-ac
 .detail-kpi-label { display: block; margin-top: 12px; color: #9ca3af; font-size: 10px; font-weight: 700; }
 .detail-kpi-value { display: block; margin-top: 2px; color: #111827; font-size: 24px; line-height: 1.1; font-weight: 900; font-variant-numeric: tabular-nums; }
 html.dark .detail-kpi-value { color: #f9fafb; }
-.detail-kpi-note { display: block; margin-top: 5px; color: #9ca3af; font-size: 9px; font-weight: 600; }
+.detail-kpi-note { display: block; margin-top: 5px; color: #9ca3af; font-size: 9px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .detail-section-grid { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(260px, .75fr); gap: 14px; margin-top: 14px; }
 .detail-section-grid.equal { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .detail-section {
@@ -1971,7 +1977,7 @@ html.dark .detail-section { background: rgb(255 255 255 / .032); border-color: r
 .detail-section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
 .detail-section-title { color: #374151; font-size: 12px; font-weight: 900; }
 html.dark .detail-section-title { color: #e5e7eb; }
-.detail-section-note { color: #9ca3af; font-size: 9px; font-weight: 600; }
+.detail-section-note { color: #9ca3af; font-size: 9px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .detail-chart { width: 100%; height: 180px; overflow: visible; }
 .detail-chart-grid { stroke: rgb(148 163 184 / .16); stroke-width: 1; }
 .detail-chart-area { fill: url(#detailAreaGradient); }
@@ -1992,7 +1998,7 @@ html.dark .detail-list-row { background: rgb(255 255 255 / .035); }
 .detail-list-main { flex: 1; min-width: 0; }
 .detail-list-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #374151; font-size: 11px; font-weight: 800; }
 html.dark .detail-list-title { color: #e5e7eb; }
-.detail-list-sub { display: block; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #9ca3af; font-size: 9px; font-weight: 600; }
+.detail-list-sub { display: block; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #9ca3af; font-size: 9px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .detail-list-value { flex: none; color: var(--detail-accent); font-size: 11px; font-weight: 900; }
 .detail-user-row { position: relative; padding-left: 8px; background: linear-gradient(105deg, rgba(var(--detail-accent-rgb), .055), rgb(248 250 252 / .82)); border: 1px solid rgba(var(--detail-accent-rgb), .07); }
 html.dark .detail-user-row { background: linear-gradient(105deg, rgba(var(--detail-accent-rgb), .09), rgb(255 255 255 / .025)); border-color: rgba(var(--detail-accent-rgb), .11); }
@@ -2110,6 +2116,7 @@ html.dark .detail-dl-client-head strong { color: #f8fafc; }
     font-size: 9px;
     font-weight: 600;
     color: #94a3b8;
+    font-variant-numeric: tabular-nums;
 }
 .detail-dl-client-speeds {
     display: flex;
@@ -2158,6 +2165,7 @@ html.dark .detail-dl-task { background: rgb(255 255 255 / .035); }
     font-weight: 600;
     color: #94a3b8;
     min-width: 0;
+    font-variant-numeric: tabular-nums;
 }
 .detail-dl-task-meta > span {
     overflow: hidden;
@@ -2183,6 +2191,7 @@ html.dark .detail-dl-progress { background: rgba(255, 255, 255, 0.1); }
     height: 100%;
     border-radius: inherit;
     background: linear-gradient(90deg, #0ea5e9, #38bdf8);
+    transition: width 0.35s ease;
 }
 .detail-dl-progress > i.is-emerald { background: linear-gradient(90deg, #10b981, #34d399); }
 .detail-dl-progress > i.is-indigo { background: linear-gradient(90deg, #6366f1, #818cf8); }
@@ -2276,7 +2285,7 @@ html.dark .detail-loading > i { background: linear-gradient(90deg, #25262b, #333
     .dashboard-detail-panel, .dashboard-detail-backdrop, .dashboard-detail-card,
     .detail-bar-fill, .detail-gauge-ring,
     .dash-sub-card, .dash-dl-task-row, .dash-dl-state-dot.is-live,
-    .dash-bento-link, .dash-bento-refresh-btn, .dash-dl-progress-fill { transition: none !important; animation: none !important; }
+    .dash-bento-link, .dash-bento-refresh-btn, .dash-dl-progress-fill, .detail-dl-progress > i { transition: none !important; animation: none !important; }
 }
 
 /* 骨架屏卡片 */

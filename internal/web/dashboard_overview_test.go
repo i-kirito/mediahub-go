@@ -424,6 +424,9 @@ func TestDashboardDownloads_MockQBittorrentCacheAndRedaction(t *testing.T) {
 	if resp.Data.Tasks[0].Name != "Severance.S02E01.2160p" || resp.Data.Tasks[0].Progress != 62.5 {
 		t.Fatalf("expected active downloading task first, got %+v", resp.Data.Tasks[0])
 	}
+	if resp.Data.Tasks[0].Hash != "h1" || resp.Data.Tasks[0].ClientID <= 0 {
+		t.Fatalf("expected stable task key fields (hash=h1, client_id>0), got %+v", resp.Data.Tasks[0])
+	}
 	if len(resp.Data.PTPushes) != 1 || resp.Data.PTPushes[0].Title != "PT.Push.Sample.2160p" {
 		t.Fatalf("expected PT push fallback record, got %+v", resp.Data.PTPushes)
 	}

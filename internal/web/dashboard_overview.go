@@ -173,6 +173,9 @@ type dashboardDownloadClient struct {
 }
 
 type dashboardDownloadTask struct {
+	ID         string  `json:"id,omitempty"`
+	Hash       string  `json:"hash,omitempty"`
+	ClientID   int64   `json:"client_id,omitempty"`
 	Name       string  `json:"name"`
 	Progress   float64 `json:"progress"`
 	Size       int64   `json:"size"`
@@ -595,6 +598,9 @@ func (h *dashboardOverviewHandler) buildDownloadsData(ctx context.Context, now t
 				}
 
 				res.tasks = append(res.tasks, dashboardDownloadTask{
+					ID:         strings.TrimSpace(t.ID),
+					Hash:       strings.TrimSpace(t.Hash),
+					ClientID:   res.client.ID,
 					Name:       t.Name,
 					Progress:   progress,
 					Size:       maxInt64(0, t.SizeBytes),
@@ -643,7 +649,13 @@ func (h *dashboardOverviewHandler) buildDownloadsData(ctx context.Context, now t
 		if allTasks[i].Progress != allTasks[j].Progress {
 			return allTasks[i].Progress > allTasks[j].Progress
 		}
-		return allTasks[i].Name < allTasks[j].Name
+		if allTasks[i].Name != allTasks[j].Name {
+			return allTasks[i].Name < allTasks[j].Name
+		}
+		if allTasks[i].Hash != allTasks[j].Hash {
+			return allTasks[i].Hash < allTasks[j].Hash
+		}
+		return allTasks[i].ID < allTasks[j].ID
 	})
 	if len(allTasks) > dashboardMaxDownloadTasks {
 		allTasks = allTasks[:dashboardMaxDownloadTasks]
