@@ -1202,8 +1202,8 @@ func TestJuyingRound3ReviewFixesNonStringFieldsAnd400RuneBoundary(t *testing.T) 
 			secRotatedTok = "ROTATEDTOK3002"
 			secCSRF       = "CSRFTOK3003"
 		)
-		// Prefix length chosen so "聚影请求失败 (400): " (~14 runes) + pad places secOrigTok straddling rune 400.
-		pad := strings.Repeat("x", 380)
+		// Prefix length chosen so "聚影请求失败 (400): " (14 runes) + 376 pad = 390, placing >= 10 runes of secOrigTok before rune 400.
+		pad := strings.Repeat("x", 376)
 		longDetail := pad + secOrigTok + strings.Repeat("y", 60)
 
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1234,12 +1234,13 @@ func TestJuyingRound3ReviewFixesNonStringFieldsAnd400RuneBoundary(t *testing.T) 
 		if err == nil || chk == nil || chk.OK {
 			t.Fatalf("expected checkin error, got res=%+v err=%v", chk, err)
 		}
-		prefix8 := secOrigTok[:8]
-		if strings.Contains(err.Error(), secOrigTok) || strings.Contains(err.Error(), prefix8) {
-			t.Fatalf("origTok or its prefix %q leaked across 400-rune boundary in error: %q", prefix8, err.Error())
-		}
-		if strings.Contains(chk.Message, secOrigTok) || strings.Contains(chk.Message, prefix8) {
-			t.Fatalf("origTok or its prefix %q leaked across 400-rune boundary in CheckinResult.Message: %q", prefix8, chk.Message)
+		for _, needle := range []string{secOrigTok, secOrigTok[:6], secOrigTok[:8]} {
+			if strings.Contains(err.Error(), needle) {
+				t.Fatalf("origTok or prefix %q leaked across 400-rune boundary in error: %q", needle, err.Error())
+			}
+			if strings.Contains(chk.Message, needle) {
+				t.Fatalf("origTok or prefix %q leaked across 400-rune boundary in CheckinResult.Message: %q", needle, chk.Message)
+			}
 		}
 	})
 }
