@@ -134,10 +134,10 @@ func fbzReduceColorsCap(reduce string, cardPreview bool) int {
 // MoviePilot's hold-then-transition beat rhythm so GIFs hold crisp still frames
 // with long delays and animate smoothly only during transitions.
 func planFBZTimeline(spec FBZStyleSpec, d DesignSchema, fastPreview bool) ([]float64, []int) {
-	return planFBZTimelineMode(spec, d, fastPreview, false)
+	return planFBZTimelineMode(spec, d, fastPreview, false, spec.Slots)
 }
 
-func planFBZTimelineMode(spec FBZStyleSpec, d DesignSchema, fastPreview bool, cardPreview bool) ([]float64, []int) {
+func planFBZTimelineMode(spec FBZStyleSpec, d DesignSchema, fastPreview bool, cardPreview bool, posterCount int) ([]float64, []int) {
 	transSteps := clampInt(int(math.Round(float64(d.Frames)*0.45)), 2, 10)
 	if cardPreview {
 		transSteps = clampInt(transSteps, 2, 4)
@@ -153,12 +153,15 @@ func planFBZTimelineMode(spec FBZStyleSpec, d DesignSchema, fastPreview bool, ca
 
 	if spec.ID == "fbz_404" {
 		const (
-			beats   = 4
 			holdEnd = 0.38
 			outSpan = 0.20
 			inStart = 0.88
 			inSpan  = 0.12
 		)
+		beats := max(1, min(4, posterCount))
+		if posterCount <= 0 {
+			beats = 4
+		}
 		baseHold404 := clampInt(int(math.Round(float64(transSteps*stepCS)*1.45)), 85, 145)
 		hold404CS := clampInt(int(math.Round(float64(baseHold404)*durScale)), 50, 220)
 		holdFullCS := clampInt(int(math.Round(float64(hold404CS)*0.80)), 40, 180)
@@ -193,6 +196,9 @@ func planFBZTimelineMode(spec FBZStyleSpec, d DesignSchema, fastPreview bool, ca
 	}
 
 	beats, hold := fbzStyleBeatsAndHold(spec.ID)
+	if spec.ID != "fbz_prologue" && posterCount > 0 {
+		beats = posterCount
+	}
 	baseHold := clampInt(int(math.Round(float64(transSteps*stepCS)*hold/(1.0-hold))), 80, 180)
 	holdCS := clampInt(int(math.Round(float64(baseHold)*durScale)), 50, 260)
 
@@ -236,20 +242,26 @@ func RenderFBZContext(ctx context.Context, fm *FontManager, req RenderRequest) (
 	modeTrim := strings.ToLower(strings.TrimSpace(req.PreviewMode))
 	cardPreview := modeTrim == "card"
 	fastPreview := modeTrim == "fast" || cardPreview
-	w, h := d.Width, d.Height
-	if d.Animated || d.Format == "gif" {
+	isAnim := d.Animated || d.Format == "gif"
+	var w, h int
+	if isAnim {
 		if cardPreview {
 			w, h = 320, 180
-		} else if fastPreview {
-			w, h = 640, 360
-		} else if d.Resolution == "540p" {
-			w, h = 960, 540
 		} else {
-			w, h = 1280, 720
+			w, h = AnimResolutionDims(d.AnimResolution)
 		}
-	} else if fastPreview && w > 1280 {
-		h = max(int(math.Round(float64(h)*1280.0/float64(w))), 180)
-		w = 1280
+	} else {
+		if cardPreview {
+			w, h = 480, 270
+		} else if d.Width > 0 && d.Height > 0 {
+			w, h = d.Width, d.Height
+		} else {
+			w, h = StaticResolutionDims(d.Resolution)
+		}
+		if fastPreview && !cardPreview && w > 1280 {
+			h = max(int(math.Round(float64(h)*1280.0/float64(w))), 180)
+			w = 1280
+		}
 	}
 
 	title := strings.TrimSpace(d.Title.Text)
@@ -260,15 +272,12 @@ func RenderFBZContext(ctx context.Context, fm *FontManager, req RenderRequest) (
 		title = spec.Name
 	}
 	subtitle := strings.TrimSpace(d.Subtitle.Text)
-	if subtitle == "" {
-		subtitle = strings.ToUpper(spec.ID)
-	}
 	badgeText := resolveBadgeText(d.Badge, req.ItemCount)
 
 	var bgImg *image.RGBA
 	if len(req.BgBytes) > 0 {
 		if dec, _, err := DecodeImage(req.BgBytes); err == nil {
-			bgImg = SmartCrop(dec, w, h, !d.Animated && !fastPreview)
+			bgImg = SmartCrop(dec, w, h, !isAnim && !fastPreview)
 			if d.Background.Blur > 0 {
 				bgImg = FastBlur(bgImg, d.Background.Blur)
 			}
@@ -276,13 +285,16 @@ func RenderFBZContext(ctx context.Context, fm *FontManager, req RenderRequest) (
 		}
 	}
 
-	posters := decodeOrFallbackPostersForStyle(fm, req.PosterBytes, spec.Slots, title, spec.PreferPoster)
+	slots := spec.Slots
+	if isAnim && d.AnimImageCount > slots && len(req.PosterBytes) > slots {
+		slots = min(d.AnimImageCount, len(req.PosterBytes))
+	}
+	posters := decodeOrFallbackPostersForStyle(fm, req.PosterBytes, slots, title, spec.PreferPoster)
 
-	isAnim := d.Animated || d.Format == "gif"
 	var phases []float64
 	var delaysCS []int
 	if isAnim {
-		phases, delaysCS = planFBZTimelineMode(spec, d, fastPreview, cardPreview)
+		phases, delaysCS = planFBZTimelineMode(spec, d, fastPreview, cardPreview, len(posters))
 	} else {
 		phases = []float64{0.0}
 		delaysCS = []int{10}
@@ -442,48 +454,81 @@ func resolveMPSubColor(d DesignSchema, fallback color.NRGBA) color.NRGBA {
 	return ParseHexColor(d.Subtitle.Color, fallback)
 }
 
-func resolveMPTitleFont(styleID string, d DesignSchema) string {
+func resolveMPTitleFont(styleID string, d DesignSchema, text string) string {
 	f := strings.TrimSpace(d.Title.Font)
 	if f != "" && !strings.EqualFold(f, "auto") {
 		return f
 	}
-	switch styleID {
-	case "fbz_imax":
-		return "heavy"
-	case "fbz_surround":
-		return "heavy"
-	case "fbz_fan":
-		return "cinema"
-	default:
-		return "auto"
+	if st, ok := NormalizeFBZStyle(styleID); ok {
+		if !isCJKString(text) && st.Type.MainFontLatin != "" {
+			return st.Type.MainFontLatin
+		}
+		if st.Type.MainFont != "" {
+			return st.Type.MainFont
+		}
 	}
+	return "auto"
+}
+
+func resolveMPSubFont(styleID string, d DesignSchema) string {
+	f := strings.TrimSpace(d.Subtitle.Font)
+	if f != "" && !strings.EqualFold(f, "auto") {
+		return f
+	}
+	if st, ok := NormalizeFBZStyle(styleID); ok && st.Type.SubFont != "" {
+		return st.Type.SubFont
+	}
+	return "intersemi"
+}
+
+// mpAppliedTypeSpec applies MP settings overrides onto the style's 1080p TypeSpec (catalog.py apply_overrides).
+func mpAppliedTypeSpec(styleID string, d DesignSchema, s float64) (mainSize, subSize, gap, subLineGap, mainTrackRatio, mainTrackLatinRatio, subTrackRatio float64) {
+	st, ok := NormalizeFBZStyle(styleID)
+	if !ok {
+		st = StyleInfoByIndex(1)
+	}
+	ts := st.Type
+	scale := d.TitleScale
+	if scale <= 0 {
+		scale = 1.0
+	}
+	mBase := ts.MainSize
+	if d.ZhFontSize != nil && *d.ZhFontSize > 0 {
+		mBase = *d.ZhFontSize
+	} else if def := DefaultDesign(); d.Title.Size > 0 && d.Title.Size != def.Title.Size {
+		mBase = ts.MainSize * clampFloat(float64(d.Title.Size)/float64(max(def.Title.Size, 1)), 0.45, 1.8)
+	}
+	sBase := ts.SubSize
+	if d.EnFontSize != nil && *d.EnFontSize > 0 {
+		sBase = *d.EnFontSize
+	} else if def := DefaultDesign(); d.Subtitle.Size > 0 && d.Subtitle.Size != def.Subtitle.Size {
+		sBase = ts.SubSize * clampFloat(float64(d.Subtitle.Size)/float64(max(def.Subtitle.Size, 1)), 0.50, 1.8)
+	}
+	spBase := ts.Spacing
+	if d.TitleSpacing != nil && *d.TitleSpacing >= 0 {
+		spBase = *d.TitleSpacing
+	}
+	lineGapBase := ts.SubLineGap
+	if d.EnLineSpacing != nil && *d.EnLineSpacing >= 0 {
+		lineGapBase = *d.EnLineSpacing
+	}
+	mTrack := ts.MainTracking
+	mTrackLatin := ts.MainTrackingLatin
+	if d.ZhLetterSpacing != nil {
+		r := *d.ZhLetterSpacing / 100.0
+		mTrack = r
+		mTrackLatin = r
+	}
+	sTrack := ts.SubTracking
+	if d.EnLetterSpacing != nil {
+		sTrack = *d.EnLetterSpacing / 100.0
+	}
+	return mBase * scale * s, sBase * scale * s, spBase * scale * s, lineGapBase * scale * s, mTrack, mTrackLatin, sTrack
 }
 
 func mpMainSubSizes(styleID string, d DesignSchema, s float64) (float64, float64, float64) {
-	// Exact 1080p baseline sizes & spacing from mp_ref/catalog.py.
-	mainBase, subBase, spaceBase := 192.0, 60.0, 34.0
-	switch styleID {
-	case "fbz_prologue":
-		mainBase, subBase, spaceBase = 192, 60, 34
-	case "fbz_imax":
-		mainBase, subBase, spaceBase = 240, 60, 40
-	case "fbz_404":
-		mainBase, subBase, spaceBase = 150, 58, 22
-	case "fbz_trailer":
-		mainBase, subBase, spaceBase = 250, 60, 38
-	case "fbz_surround":
-		mainBase, subBase, spaceBase = 214, 60, 30
-	case "fbz_depth":
-		mainBase, subBase, spaceBase = 186, 60, 30
-	case "fbz_detail":
-		mainBase, subBase, spaceBase = 186, 60, 30
-	case "fbz_fan":
-		mainBase, subBase, spaceBase = 196, 58, 18
-	}
-	def := DefaultDesign()
-	mainScale := clampFloat(float64(d.Title.Size)/float64(max(def.Title.Size, 1)), 0.45, 1.8)
-	subScale := clampFloat(float64(d.Subtitle.Size)/float64(max(def.Subtitle.Size, 1)), 0.50, 1.8)
-	return mainBase * mainScale * s, subBase * subScale * s, spaceBase * s
+	m, sb, g, _, _, _, _ := mpAppliedTypeSpec(styleID, d, s)
+	return m, sb, g
 }
 
 func scaleMPRadius(mpRad float64, userPosterRadius int) int {
@@ -673,8 +718,15 @@ func renderMPTitleBlock(
 	subVisible := (d.Subtitle.Visible == nil || *d.Subtitle.Visible) && strings.TrimSpace(subtitle) != ""
 	badgeVisible := (d.Badge.Visible == nil || *d.Badge.Visible) && strings.TrimSpace(badgeText) != "" && !strings.EqualFold(strings.TrimSpace(badgeText), "MEDIAHUB")
 
-	mainSize, subSize, gap := mpMainSubSizes(opts.StyleID, d, s)
-	titleFont := resolveMPTitleFont(opts.StyleID, d)
+	mainSize, subSize, gap, subLineGap, mainTrackRatio, mainTrackLatinRatio, subTrackRatio := mpAppliedTypeSpec(opts.StyleID, d, s)
+	titleFont := resolveMPTitleFont(opts.StyleID, d, title)
+	if customKey := fm.RegisterLocalFontPath(d.ZhFontCustom); customKey != "" {
+		titleFont = customKey
+	}
+	subFont := resolveMPSubFont(opts.StyleID, d)
+	if customKey := fm.RegisterLocalFontPath(d.EnFontCustom); customKey != "" {
+		subFont = customKey
+	}
 	titleWeight := d.Title.Weight
 	if titleWeight <= 0 {
 		titleWeight = 800
@@ -687,7 +739,20 @@ func renderMPTitleBlock(
 	// Auto-shrink then wrap main title up to 2 lines (typography.py).
 	var mainLines []string
 	effMainSize := mainSize
-	effMainSpacing := d.Title.LetterSpacing * s
+	trackRatio := mainTrackLatinRatio
+	if isCJKString(title) {
+		trackRatio = mainTrackRatio
+		if trackRatio > 0 {
+			nRunes := len([]rune(strings.ReplaceAll(title, " ", "")))
+			if nRunes == 2 {
+				trackRatio *= 1.5
+			} else if nRunes == 3 {
+				trackRatio *= 1.15
+			}
+		}
+	}
+	effMainSpacing := trackRatio * mainSize
+	subTrackingPx := subTrackRatio * subSize
 	mainH := 0.0
 	lineStep := 0.0
 	if titleVisible && strings.TrimSpace(title) != "" {
@@ -723,10 +788,10 @@ func renderMPTitleBlock(
 		sw := float64(len([]rune(tagText))) * subSize * 0.6
 		if fm != nil {
 			sw = fm.MeasureTextWidth(tagText, textDrawOptions{
-				FontKey:       d.Subtitle.Font,
+				FontKey:       subFont,
 				Size:          subSize,
 				Weight:        600,
-				LetterSpacing: 1.0 * s,
+				LetterSpacing: subTrackingPx,
 			})
 		}
 		maxTagText := math.Max(opts.MaxWidth*0.72, 40)
@@ -851,11 +916,11 @@ func renderMPTitleBlock(
 			CompositeOverAt(layer, bLayer, tx, ty, 1.0)
 			if fm != nil {
 				fm.DrawText(layer, tagText, float64(tx)+float64(tagW)/2.0, float64(ty)+float64(tagH)*0.68, textDrawOptions{
-					FontKey:       d.Subtitle.Font,
+					FontKey:       subFont,
 					Size:          subSize,
 					Color:         opts.SubFill,
 					Weight:        600,
-					LetterSpacing: 1.0 * s,
+					LetterSpacing: subTrackingPx,
 					Align:         "center",
 					MaxWidth:      float64(tagW) - padX*1.6,
 				})
@@ -886,16 +951,23 @@ func renderMPTitleBlock(
 		if opts.Align == "center" {
 			tx = float64(layerW) / 2.0
 		}
-		fm.DrawText(layer, plainSub, tx, rowY+subSize*0.85, textDrawOptions{
-			FontKey:       d.Subtitle.Font,
-			Size:          subSize,
-			Color:         opts.SubFill,
-			Weight:        600,
-			LetterSpacing: 1.5 * s,
-			ShadowAlpha:   shadowAlpha * 0.8,
-			Align:         opts.Align,
-			MaxWidth:      opts.MaxWidth,
-		})
+		subLines := []string{plainSub}
+		if fm.MeasureTextWidth(plainSub, textDrawOptions{FontKey: subFont, Size: subSize, Weight: 600, LetterSpacing: subTrackingPx}) > opts.MaxWidth && strings.Contains(plainSub, " ") {
+			subLines = splitTitleLines(plainSub)
+		}
+		subStep := subSize*1.06 + subLineGap
+		for si, sl := range subLines {
+			fm.DrawText(layer, sl, tx, rowY+subSize*0.85+float64(si)*subStep, textDrawOptions{
+				FontKey:       subFont,
+				Size:          subSize,
+				Color:         opts.SubFill,
+				Weight:        600,
+				LetterSpacing: subTrackingPx,
+				ShadowAlpha:   shadowAlpha * 0.8,
+				Align:         opts.Align,
+				MaxWidth:      opts.MaxWidth,
+			})
+		}
 	}
 
 	// Find rightmost non-empty ink column for clamping (used by Gallery).
@@ -1026,22 +1098,23 @@ func newFBZFrameCache(spec FBZStyleSpec, d DesignSchema, w, h int, posters []*im
 	styleAccent := ParseHexColor(spec.Accent, mpMint)
 	accentMode := d.ColorMode
 	customAccent := d.AccentColor
-	if accentMode == "" || accentMode == "auto" {
-		// Backward-compat: if user only edited badge.bg_color away from default while color_mode is auto.
-		if defBg := DefaultDesign().Badge.BgColor; strings.TrimSpace(d.Badge.BgColor) != "" && !strings.EqualFold(strings.TrimSpace(d.Badge.BgColor), defBg) && customAccent == "" {
-			styleAccent = ParseHexColor(d.Badge.BgColor, styleAccent)
-		}
-	}
-	c.accent, c.tint = ExtractDominantTintAndAccent(posters[0], styleAccent, accentMode, customAccent)
+	configAccent := d.ConfigAccentColor
+	c.accent, c.tint = ExtractDominantTintAndAccentWithConfig(posters[0], styleAccent, accentMode, customAccent, configAccent)
 	c.colorRatio = 0.8
 	if d.ColorRatio != nil {
 		c.colorRatio = clampFloat(*d.ColorRatio, 0, 1)
 	}
 	c.baseColor = resolveMPBaseColor(c.tint, c.colorRatio)
 
-	blurRad := d.Background.Blur
-	if blurRad <= 0 {
-		blurRad = max(int(math.Round(36.0*s)), 8)
+	blurSetting := 50.0
+	if d.BlurSize != nil {
+		blurSetting = *d.BlurSize
+	} else if d.Background.Blur > 0 {
+		blurSetting = float64(d.Background.Blur)
+	}
+	blurRad := 0
+	if blurSetting > 0 {
+		blurRad = max(int(math.Round(blurSetting*0.9*s)), 1)
 	}
 	bgBright := clampFloat(d.Background.Brightness, 0.25, 1.8)
 
@@ -1643,7 +1716,12 @@ func (c *fbzFrameCache) prepareTrailerLayers(
 	c.overlay = image.NewRGBA(image.Rect(0, 0, w, h))
 
 	marginX := float64(w) * 0.05
-	_, subSize, _ := mpMainSubSizes("fbz_trailer", d, s)
+	_, subSize, _, _, _, _, subTrackRatio := mpAppliedTypeSpec("fbz_trailer", d, s)
+	subFont := resolveMPSubFont("fbz_trailer", d)
+	if customKey := fm.RegisterLocalFontPath(d.EnFontCustom); customKey != "" {
+		subFont = customKey
+	}
+	subTrackPx := subTrackRatio * subSize
 
 	// Top-left slanted mint ribbon.
 	ribbonY := float64(h) * 0.085
@@ -1661,7 +1739,7 @@ func (c *fbzFrameCache) prepareTrailerLayers(
 		sw := float64(len([]rune(ribbonText))) * subSize * 0.6
 		if fm != nil {
 			sw = fm.MeasureTextWidth(ribbonText, textDrawOptions{
-				FontKey: d.Subtitle.Font, Size: subSize, Weight: 700, LetterSpacing: 1.0 * s,
+				FontKey: subFont, Size: subSize, Weight: 700, LetterSpacing: subTrackPx,
 			})
 		}
 		sw = math.Min(sw, float64(w)*0.33)
@@ -1672,8 +1750,8 @@ func (c *fbzFrameCache) prepareTrailerLayers(
 		}, c.accent, 3)
 		if fm != nil {
 			fm.DrawText(c.overlay, ribbonText, marginX, ribbonY+padY+subSize*0.80, textDrawOptions{
-				FontKey: d.Subtitle.Font, Size: subSize, Color: mpCard,
-				Weight: 700, LetterSpacing: 1.0 * s, Align: "left", MaxWidth: float64(w) * 0.33,
+				FontKey: subFont, Size: subSize, Color: mpCard,
+				Weight: 700, LetterSpacing: subTrackPx, Align: "left", MaxWidth: float64(w) * 0.33,
 			})
 		}
 		ribbonBottom = ribbonY + rH

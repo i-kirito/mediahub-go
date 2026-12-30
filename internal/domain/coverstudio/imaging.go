@@ -2126,8 +2126,12 @@ func hsvToRGB(h, s, v float64) color.NRGBA {
 // always extracts a dominant chromatic tint from img (macaron-normalized and
 // darkened 0.85x) for subtle dark-ground tinting, and resolves accent according
 // to colorMode ("auto" -> styleAccent, "image" -> HSV boosted tint, "custom" ->
-// parsed customHex with styleAccent fallback).
-func ExtractDominantTintAndAccent(img *image.RGBA, styleAccent color.NRGBA, colorMode, customHex string) (accent, tint color.NRGBA) {
+// parsed customColor, "config" -> parsed configColor, with styleAccent fallback).
+func ExtractDominantTintAndAccent(img *image.RGBA, styleAccent color.NRGBA, colorMode, customColor string) (accent, tint color.NRGBA) {
+	return ExtractDominantTintAndAccentWithConfig(img, styleAccent, colorMode, customColor, "")
+}
+
+func ExtractDominantTintAndAccentWithConfig(img *image.RGBA, styleAccent color.NRGBA, colorMode, customColor, configColor string) (accent, tint color.NRGBA) {
 	tint = color.NRGBA{R: 120, G: 110, B: 100, A: 255}
 	if img != nil {
 		b := img.Bounds()
@@ -2189,13 +2193,12 @@ func ExtractDominantTintAndAccent(img *image.RGBA, styleAccent color.NRGBA, colo
 		hv, sv, _ := rgbToHSV(tint.R, tint.G, tint.B)
 		accent = hsvToRGB(hv, clampFloat(sv, 0.45, 0.72), 0.95)
 	case "custom":
-		if strings.TrimSpace(customHex) != "" {
-			sentinel := color.NRGBA{R: 1, G: 2, B: 3, A: 4}
-			parsed := ParseHexColor(customHex, sentinel)
-			if parsed != sentinel {
-				parsed.A = 255
-				accent = parsed
-			}
+		if parsed, ok := ParseMPColor(customColor); ok {
+			accent = parsed
+		}
+	case "config":
+		if parsed, ok := ParseMPColor(configColor); ok {
+			accent = parsed
 		}
 	}
 	return accent, tint

@@ -1,805 +1,651 @@
-<!-- 封面工坊（FBZ 动态封面 + SubX 创意工坊双引擎 · Apple Bento Pro Studio） -->
-<div id="cover-studio-modal" data-app-modal role="dialog" aria-modal="true" aria-labelledby="cs-modal-title"
-     class="cs-modal-backdrop hidden">
-    <div id="cover-studio-dialog" class="cs-modal-dialog">
-        <!-- 顶部导航栏 -->
-        <header class="cs-header">
-            <div class="cs-header-brand">
-                <div class="cs-brand-icon">
-                    <i class="fa-solid fa-wand-magic-sparkles"></i>
-                </div>
-                <div class="cs-brand-text">
-                    <div class="cs-brand-title-row">
-                        <h3 id="cs-modal-title" class="cs-title">封面工坊</h3>
-                        <span id="cs-status-pill" class="cs-pill cs-pill-info">就绪</span>
-                    </div>
-                    <p id="cs-subtitle-bar" class="cs-subtitle">FBZ 8 款动态 GIF 封面 · SubX 8 布局 × 16 精选主题 · 纯 Go 实时渲染</p>
-                </div>
-            </div>
-            <div class="cs-header-actions">
-                <button type="button" id="cs-refresh-btn" class="cs-icon-btn" title="刷新状态与媒体库">
-                    <i class="fa-solid fa-rotate"></i>
-                </button>
-                <button type="button" id="cs-close-btn" class="cs-icon-btn cs-close-btn" aria-label="关闭封面工坊">
-                    <i class="fa-solid fa-xmark"></i>
-                </button>
-            </div>
-        </header>
-
-        <!-- 顶部反馈通知条 -->
-        <div id="cs-notice-bar" class="cs-notice hidden" role="status" aria-live="polite" data-type="info">
-            <span id="cs-notice-text" class="cs-notice-text"></span>
-            <button type="button" id="cs-notice-close" class="cs-notice-close" aria-label="关闭提示">
+<!-- 动态封面工坊 · 1:1 复刻 MoviePilot MediaCoverGenerator -->
+<div id="cover-studio-modal" data-app-modal role="dialog" aria-modal="true" aria-labelledby="mcg-modal-title"
+     class="mcg-modal-backdrop hidden">
+    <div id="cover-studio-dialog" class="mcg-modal-dialog">
+        <!-- 顶部窗口关闭栏（极简，不干扰原版 .mcg 详情页/设置页结构） -->
+        <div class="mcg-modal-bar">
+            <span id="mcg-modal-crumb" class="mcg-modal-crumb">动态封面工坊</span>
+            <button type="button" id="mcg-close-btn" class="mcg-close-btn" aria-label="关闭动态封面工坊" title="关闭">
                 <i class="fa-solid fa-xmark"></i>
             </button>
         </div>
 
-        <!-- 6 大功能分区标签栏 -->
-        <nav class="cs-tabs-bar" aria-label="封面工坊功能区">
-            <div class="cs-tabs-track" id="cs-tabs">
-                <button type="button" data-cs-tab="studio" class="cs-tab is-active"><i class="fa-solid fa-sliders"></i><span>工坊设计</span></button>
-                <button type="button" data-cs-tab="templates" class="cs-tab"><i class="fa-solid fa-layer-group"></i><span>模板库</span></button>
-                <button type="button" data-cs-tab="assets" class="cs-tab"><i class="fa-solid fa-images"></i><span>素材库</span></button>
-                <button type="button" data-cs-tab="fonts" class="cs-tab"><i class="fa-solid fa-font"></i><span>字体管理</span></button>
-                <button type="button" data-cs-tab="schedules" class="cs-tab"><i class="fa-solid fa-clock"></i><span>定时任务</span></button>
-                <button type="button" data-cs-tab="history" class="cs-tab"><i class="fa-solid fa-clock-rotate-left"></i><span>任务与恢复</span></button>
+        <!-- 操作反馈条 -->
+        <div id="mcg-toast" class="mcg-toast hidden" role="status" aria-live="polite">
+            <span id="mcg-toast-text" class="mcg-toast-text"></span>
+            <button type="button" id="mcg-toast-close" class="mcg-toast-close" aria-label="关闭提示">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+        </div>
+
+        <!-- 主体滚动区域 -->
+        <div id="mcg-scroll-body" class="mcg-scroll-body">
+            <!-- ==================== View 1: 详情页 (build_page) ==================== -->
+            <div id="mcg-page-view" class="mcg">
+                <!-- 顶部横幅 Hero -->
+                <div class="mcg-hero">
+                    <img id="mcg-hero-art" class="mcg-hero-art hidden" alt="">
+                    <div class="mcg-hero-shade"></div>
+                    <div class="mcg-hero-body">
+                        <div class="mcg-hero-copy">
+                            <div class="mcg-eyebrow">ANIMATED COVER STUDIO</div>
+                            <h2 id="mcg-modal-title" class="mcg-hero-title">动态封面工坊</h2>
+                            <div class="mcg-hero-sub">让媒体库封面动起来。每款风格都能生成 GIF 动态封面，详细参数在右下角的齿轮设置里。</div>
+                        </div>
+                        <div id="mcg-hero-actions" class="mcg-hero-actions">
+                            <button type="button" id="mcg-generate-all-btn" data-mcg-action="generate-all" class="mcg-btn mcg-btn-gold">
+                                <i class="fa-solid fa-play"></i><span>生成全部封面</span>
+                            </button>
+                            <button type="button" id="mcg-refresh-btn" data-mcg-action="refresh" class="mcg-btn mcg-btn-glass">
+                                <i class="fa-solid fa-rotate-right"></i><span>刷新</span>
+                            </button>
+                        </div>
+                    </div>
+                    <div id="mcg-stats" class="mcg-stats">
+                        <div class="mcg-stat">
+                            <div class="mcg-stat-label">状态</div>
+                            <div id="mcg-stat-status" class="mcg-stat-value">空闲</div>
+                        </div>
+                        <div class="mcg-stat">
+                            <div class="mcg-stat-label">默认风格</div>
+                            <div id="mcg-stat-style" class="mcg-stat-value">序幕 · 动态</div>
+                        </div>
+                        <div class="mcg-stat">
+                            <div class="mcg-stat-label">媒体库</div>
+                            <div id="mcg-stat-libs" class="mcg-stat-value">—</div>
+                        </div>
+                        <div class="mcg-stat">
+                            <div class="mcg-stat-label">上次运行</div>
+                            <div id="mcg-stat-lastrun" class="mcg-stat-value">尚未运行</div>
+                        </div>
+                    </div>
+                    <div id="mcg-progress" class="mcg-progress hidden">
+                        <div id="mcg-progress-bar" class="mcg-progress-bar"></div>
+                    </div>
+                    <div id="mcg-progress-note" class="mcg-progress-note hidden"></div>
+                </div>
+
+                <!-- 4 个详情页签 -->
+                <div class="mcg-tabs" role="tablist" aria-label="动态封面工坊页签">
+                    <button type="button" role="tab" data-mcg-tab="style" class="mcg-tab mcg-tab-on" aria-selected="true">
+                        <i class="fa-solid fa-swatchbook"></i><span>风格</span>
+                    </button>
+                    <button type="button" role="tab" data-mcg-tab="libraries" class="mcg-tab" aria-selected="false">
+                        <i class="fa-solid fa-photo-film"></i><span>媒体库</span>
+                    </button>
+                    <button type="button" role="tab" data-mcg-tab="history" class="mcg-tab" aria-selected="false">
+                        <i class="fa-solid fa-clock-rotate-left"></i><span>历史</span>
+                    </button>
+                    <button type="button" role="tab" data-mcg-tab="maintain" class="mcg-tab" aria-selected="false">
+                        <i class="fa-solid fa-wrench"></i><span>维护</span>
+                    </button>
+                </div>
+
+                <!-- Tab 1: 风格 -->
+                <section id="mcg-panel-style" data-mcg-panel="style" class="mcg-panel mcg-panel-on">
+                    <div id="mcg-warnings" class="mcg-notice hidden">
+                        <i class="fa-solid fa-circle-info mcg-notice-icon"></i>
+                        <div id="mcg-warnings-text"></div>
+                    </div>
+
+                    <div class="mcg-heading">
+                        <div class="mcg-heading-left">
+                            <div class="mcg-heading-title">封面风格</div>
+                            <div id="mcg-style-heading-note" class="mcg-heading-note">点击卡片即可切换，下次生成时生效。预览图为示例素材。</div>
+                        </div>
+                        <div class="mcg-seg" role="group" aria-label="动态或静态">
+                            <button type="button" data-mcg-variant="animated" class="mcg-seg-item mcg-seg-on">
+                                <span>动态</span><span class="mcg-rec">推荐</span>
+                            </button>
+                            <button type="button" data-mcg-variant="static" class="mcg-seg-item">静态</button>
+                        </div>
+                    </div>
+
+                    <div id="mcg-targets" class="mcg-targets hidden"></div>
+                    <div id="mcg-target-bar" class="mcg-target-bar hidden"></div>
+                    <div id="mcg-local-bar" class="mcg-target-bar mcg-local-bar hidden"></div>
+                    <div id="mcg-style-gallery" class="mcg-gallery"></div>
+                </section>
+
+                <!-- Tab 2: 媒体库 -->
+                <section id="mcg-panel-libraries" data-mcg-panel="libraries" class="mcg-panel">
+                    <div class="mcg-heading">
+                        <div class="mcg-heading-left">
+                            <div class="mcg-heading-title">媒体库</div>
+                            <div class="mcg-heading-note">每个媒体库可以用同一款风格，也可以单独设置；还可以只更新其中一个，方便试用新风格。</div>
+                        </div>
+                    </div>
+                    <div id="mcg-libs-container"></div>
+                </section>
+
+                <!-- Tab 3: 历史 -->
+                <section id="mcg-panel-history" data-mcg-panel="history" class="mcg-panel">
+                    <div class="mcg-heading">
+                        <div class="mcg-heading-left">
+                            <div class="mcg-heading-title">历史封面</div>
+                            <div id="mcg-history-heading-note" class="mcg-heading-note">共 0 张。每个媒体库最多保留 10 张，可在设置中调整。</div>
+                        </div>
+                    </div>
+                    <div id="mcg-history-container"></div>
+                </section>
+
+                <!-- Tab 4: 维护 -->
+                <section id="mcg-panel-maintain" data-mcg-panel="maintain" class="mcg-panel">
+                    <div class="mcg-grid-2">
+                        <div class="mcg-box">
+                            <div class="mcg-box-title">运行检查</div>
+                            <div class="mcg-box-note">生成失败时可以先看这里。</div>
+                            <div id="mcg-checks-list"></div>
+                        </div>
+                        <div class="mcg-maintain-col">
+                            <div class="mcg-box">
+                                <div class="mcg-box-title">
+                                    <span>封面与素材缓存</span>
+                                    <span id="mcg-cache-images-chip" class="mcg-chip">0 B</span>
+                                </div>
+                                <div class="mcg-box-note">删除下载的素材和历史封面。媒体库里已经生效的封面不受影响；自定义保存目录中只会删除插件生成的文件。</div>
+                                <div id="mcg-clean-images-actions" class="mcg-confirm"></div>
+                            </div>
+                            <div class="mcg-box mcg-box-spaced">
+                                <div class="mcg-box-title">
+                                    <span>字体缓存</span>
+                                    <span id="mcg-cache-fonts-chip" class="mcg-chip">0 B</span>
+                                </div>
+                                <div class="mcg-box-note">字体损坏或想重新下载时使用，下次生成时自动重新获取。</div>
+                                <div id="mcg-clean-fonts-actions" class="mcg-confirm"></div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
             </div>
-        </nav>
 
-        <!-- 主体滚动内容区 -->
-        <main id="cs-body" class="cs-body">
-            <!-- 1. 工坊设计（2 栏平衡 Sticky Workbench） -->
-            <section data-cs-section="studio" class="cs-section">
-                <div class="cs-studio-grid">
-                    <!-- 左侧：粘性影院预览工作台 + 动效风格画廊 -->
-                    <div class="cs-preview-column">
-                        <!-- 顶栏 + 16:9 影院实时监看屏 -->
-                        <div class="cs-bento-card cs-stage-card">
-                            <div class="cs-library-bar">
-                                <div class="cs-library-select-wrap">
-                                    <i class="fa-solid fa-photo-film cs-library-icon" aria-hidden="true"></i>
-                                    <select id="cs-library-select" class="cs-select cs-library-select" aria-label="目标媒体库"></select>
-                                </div>
-                                <div class="cs-action-bar">
-                                    <button type="button" id="cs-save-project-btn" class="cs-btn cs-btn-secondary"><i class="fa-solid fa-floppy-disk"></i><span>保存配置</span></button>
-                                    <button type="button" id="cs-apply-one-btn" class="cs-btn cs-btn-primary"><i class="fa-solid fa-cloud-arrow-up"></i><span>应用当前库</span></button>
-                                    <button type="button" id="cs-apply-all-btn" class="cs-btn cs-btn-accent"><i class="fa-solid fa-layer-group"></i><span>批量应用</span></button>
-                                </div>
-                            </div>
+            <!-- ==================== View 2: 设置页 (build_form) ==================== -->
+            <div id="mcg-form-view" class="mcg mcg-form hidden">
+                <div class="mcg-form-header">
+                    <div class="mcg-form-header-title">
+                        <i class="fa-solid fa-gear mcg-form-header-icon"></i>
+                        <span>动态封面工坊 · 设置</span>
+                    </div>
+                    <div class="mcg-form-header-actions">
+                        <button type="button" id="mcg-back-to-page-btn" class="mcg-btn mcg-btn-quiet mcg-btn-sm">
+                            <i class="fa-solid fa-arrow-left"></i><span>返回详情页</span>
+                        </button>
+                        <button type="button" id="mcg-save-settings-btn" class="mcg-btn mcg-btn-gold mcg-btn-sm">
+                            <i class="fa-solid fa-floppy-disk"></i><span>保存设置</span>
+                        </button>
+                    </div>
+                </div>
 
-                            <!-- 16:9 影院实时监看舞台 -->
-                            <div class="cs-stage-frame">
-                                <!-- 顶部悬浮控制条（统一 flex 容器避免窄宽桌面重叠） -->
-                                <div class="cs-stage-topbar">
-                                    <!-- 左上悬浮：实时动效状态胶囊 -->
-                                    <div id="cs-motion-pill" class="cs-stage-pill-left" role="status" aria-live="polite">
-                                        <span id="cs-motion-dot" class="cs-live-dot is-live"></span>
-                                        <span id="cs-motion-pill-text">动态 GIF · 16帧 · 10fps</span>
-                                    </div>
+                <!-- 6 个设置页签 -->
+                <div class="mcg-form-tabs" role="tablist" aria-label="设置分组">
+                    <button type="button" role="tab" data-mcg-form-tab="basic-tab" class="mcg-form-tab mcg-form-tab-on" aria-selected="true">
+                        <i class="fa-solid fa-sliders"></i><span>基础</span>
+                    </button>
+                    <button type="button" role="tab" data-mcg-form-tab="style-tab" class="mcg-form-tab" aria-selected="false">
+                        <i class="fa-solid fa-swatchbook"></i><span>风格</span>
+                    </button>
+                    <button type="button" role="tab" data-mcg-form-tab="title-tab" class="mcg-form-tab" aria-selected="false">
+                        <i class="fa-solid fa-heading"></i><span>标题</span>
+                    </button>
+                    <button type="button" role="tab" data-mcg-form-tab="more-tab" class="mcg-form-tab" aria-selected="false">
+                        <i class="fa-solid fa-font"></i><span>字体排版</span>
+                    </button>
+                    <button type="button" role="tab" data-mcg-form-tab="motion-tab" class="mcg-form-tab" aria-selected="false">
+                        <i class="fa-solid fa-film"></i><span>GIF 动图</span>
+                    </button>
+                    <button type="button" role="tab" data-mcg-form-tab="storage-tab" class="mcg-form-tab" aria-selected="false">
+                        <i class="fa-solid fa-folder-open"></i><span>目录与历史</span>
+                    </button>
+                </div>
 
-                                    <!-- 右上悬浮：视图切换 + 快捷操作 -->
-                                    <div class="cs-stage-overlay-right">
-                                        <div class="cs-stage-view-switch" role="tablist" aria-label="预览视图切换">
-                                            <button type="button" data-cs-stage-view="preview" class="cs-stage-view-btn is-active">实时渲染预览</button>
-                                            <button type="button" data-cs-stage-view="current" class="cs-stage-view-btn">当前库现有封面</button>
-                                        </div>
-                                        <div class="cs-stage-actions">
-                                            <button type="button" id="cs-refresh-posters-btn" class="cs-stage-btn" title="重新拉取库海报"><i class="fa-solid fa-shuffle"></i><span>换海报</span></button>
-                                            <button type="button" id="cs-render-btn" class="cs-stage-btn" title="立即重新渲染"><i class="fa-solid fa-rotate-right"></i><span>重绘</span></button>
-                                            <button type="button" id="cs-download-btn" class="cs-stage-btn" title="下载当前预览"><i class="fa-solid fa-download"></i><span>下载</span></button>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <!-- 加载遮罩 -->
-                                <div id="cs-preview-loading" class="cs-stage-loading hidden" hidden>
-                                    <i class="fa-solid fa-spinner fa-spin"></i>
-                                    <span id="cs-preview-loading-text">正在服务端渲染动态 GIF 封面…</span>
-                                </div>
-
-                                <!-- 错误回退层 -->
-                                <div id="cs-preview-error" class="cs-stage-error hidden" hidden>
-                                    <i class="fa-solid fa-triangle-exclamation cs-stage-error-icon"></i>
-                                    <p id="cs-preview-error-text" class="cs-stage-error-text">预览渲染失败，请重试</p>
-                                    <button type="button" id="cs-retry-preview-btn" class="cs-btn cs-btn-primary cs-btn-sm"><i class="fa-solid fa-rotate-right"></i><span>重试预览</span></button>
-                                </div>
-
-                                <!-- 实时渲染预览图 -->
-                                <img id="cs-preview-img" class="cs-preview-img cs-preview-hidden" alt="封面实时预览">
-
-                                <!-- 当前库线上现有封面对照层 -->
-                                <div id="cs-current-cover-stage" class="cs-current-cover-stage hidden">
-                                    <img id="cs-current-cover-img" class="cs-current-cover-img hidden" alt="当前媒体库封面">
-                                    <div id="cs-current-cover-empty" class="cs-current-cover-empty">
-                                        <i class="fa-regular fa-image cs-empty-icon"></i>
-                                        <span>暂无现有封面</span>
-                                    </div>
-                                    <div class="cs-current-cover-caption">
-                                        <span id="cs-current-cover-title" class="cs-current-cover-title">当前媒体库封面</span>
-                                        <span id="cs-current-cover-sub" class="cs-current-cover-sub">应用新封面时将自动备份旧封面</span>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <!-- 舞台底部元数据摘要条 -->
-                            <div class="cs-stage-footer">
-                                <p id="cs-preview-meta" class="cs-stage-meta">FBZ 动态 GIF · 自动控容 ≤ 8 MiB</p>
-                                <div class="cs-stage-footer-right">
-                                    <span id="cs-poster-selection-pill" class="cs-pill cs-pill-info">自动海报</span>
-                                    <button type="button" id="cs-clear-posters-btn" class="cs-btn cs-btn-secondary cs-btn-sm hidden">恢复自动海报</button>
-                                </div>
+                <!-- Setting Tab 1: 基础 -->
+                <div data-mcg-form-pane="basic-tab" class="mcg-form-pane mcg-form-pane-on">
+                    <div class="mcg-section">
+                        <div class="mcg-section-head">
+                            <div class="mcg-section-mark"><i class="fa-solid fa-power-off"></i></div>
+                            <div>
+                                <div class="mcg-section-title">运行</div>
+                                <div class="mcg-section-note">启用插件并决定什么时候更新封面</div>
                             </div>
                         </div>
-
-                        <!-- 模式切换 & 可视化风格/主题画廊 -->
-                        <div class="cs-bento-card">
-                            <div class="cs-mode-header">
-                                <div class="cs-segmented" role="tablist" aria-label="渲染引擎切换">
-                                    <button type="button" data-cs-mode="fbz" class="cs-seg-btn is-active"><i class="fa-solid fa-film"></i><span>FBZ 动态封面 8款</span></button>
-                                    <button type="button" data-cs-mode="subx" class="cs-seg-btn"><i class="fa-solid fa-palette"></i><span>SubX 创意工坊</span></button>
-                                </div>
-                                <div class="cs-mode-flags">
-                                    <label class="cs-ios-pill" for="cs-animated-toggle">
-                                        <input type="checkbox" id="cs-animated-toggle" class="cs-ios-input" checked>
-                                        <span class="cs-ios-track"><span class="cs-ios-thumb"></span></span>
-                                        <span class="cs-ios-label">动态 GIF</span>
-                                    </label>
-                                    <select id="cs-format-select" class="cs-select cs-select-sm" aria-label="输出格式">
-                                        <option value="gif" selected>GIF</option>
-                                        <option value="png">PNG</option>
-                                        <option value="jpeg">JPEG</option>
-                                    </select>
-                                    <select id="cs-res-select" class="cs-select cs-select-sm" aria-label="GIF 分辨率档位">
-                                        <option value="720p" selected>720p</option>
-                                        <option value="540p">540p</option>
-                                    </select>
-                                </div>
+                        <div class="mcg-row mcg-row-3">
+                            <label class="mcg-switch-field" for="mcg-f-enabled">
+                                <span class="mcg-switch-meta">
+                                    <span class="mcg-switch-label">启用插件</span>
+                                </span>
+                                <span class="mcg-switch">
+                                    <input type="checkbox" id="mcg-f-enabled" class="mcg-switch-input" checked>
+                                    <span class="mcg-switch-track"><span class="mcg-switch-thumb"></span></span>
+                                </span>
+                            </label>
+                            <label class="mcg-switch-field" for="mcg-f-transfer-monitor">
+                                <span class="mcg-switch-meta">
+                                    <span class="mcg-switch-label">入库后自动更新</span>
+                                    <span class="mcg-field-hint">媒体入库后刷新其所在媒体库的封面</span>
+                                </span>
+                                <span class="mcg-switch">
+                                    <input type="checkbox" id="mcg-f-transfer-monitor" class="mcg-switch-input" checked>
+                                    <span class="mcg-switch-track"><span class="mcg-switch-thumb"></span></span>
+                                </span>
+                            </label>
+                            <label class="mcg-switch-field" for="mcg-f-notify">
+                                <span class="mcg-switch-meta">
+                                    <span class="mcg-switch-label">任务完成时通知</span>
+                                    <span class="mcg-field-hint">手动或定时任务结束后发送消息</span>
+                                </span>
+                                <span class="mcg-switch">
+                                    <input type="checkbox" id="mcg-f-notify" class="mcg-switch-input">
+                                    <span class="mcg-switch-track"><span class="mcg-switch-thumb"></span></span>
+                                </span>
+                            </label>
+                            <label class="mcg-switch-field" for="mcg-f-update-now">
+                                <span class="mcg-switch-meta">
+                                    <span class="mcg-switch-label">保存后立即更新一次</span>
+                                </span>
+                                <span class="mcg-switch">
+                                    <input type="checkbox" id="mcg-f-update-now" class="mcg-switch-input">
+                                    <span class="mcg-switch-track"><span class="mcg-switch-thumb"></span></span>
+                                </span>
+                            </label>
+                            <div class="mcg-field">
+                                <label class="mcg-field-label" for="mcg-f-delay">入库后等待（秒）</label>
+                                <input type="number" id="mcg-f-delay" class="mcg-input" min="0" value="60">
+                                <div class="mcg-field-hint">等待媒体服务器扫描完成，多次入库会合并处理</div>
                             </div>
-
-                            <!-- FBZ 8 款动态微缩构图卡片（4×2） -->
-                            <div id="cs-fbz-panel" class="cs-picker-block">
-                                <div id="cs-fbz-grid" class="cs-diorama-grid"></div>
+                            <div class="mcg-field">
+                                <label class="mcg-field-label" for="mcg-f-cron">定时更新</label>
+                                <input type="text" id="mcg-f-cron" class="mcg-input" placeholder="5 位 cron 表达式，留空不启用">
                             </div>
-
-                            <!-- SubX 8 可视化布局 + 16 精选主题 -->
-                            <div id="cs-subx-panel" class="cs-picker-block hidden">
-                                <div class="cs-subblock-title">布局构图（8 款）</div>
-                                <div id="cs-layout-grid" class="cs-subx-layout-grid"></div>
-                                <div class="cs-subblock-title cs-mt-3">精选主题预设（16 套）</div>
-                                <div id="cs-theme-grid" class="cs-theme-grid"></div>
-                            </div>
+                        </div>
+                        <div class="mcg-row mcg-row-1 mcg-mt-12">
+                            <label class="mcg-switch-field" for="mcg-f-rotate-style">
+                                <span class="mcg-switch-meta">
+                                    <span class="mcg-switch-label">定时轮换风格</span>
+                                    <span class="mcg-field-hint">每次定时更新换下一款风格，所有媒体库保持统一；单独设置过风格的媒体库不变</span>
+                                </span>
+                                <span class="mcg-switch">
+                                    <input type="checkbox" id="mcg-f-rotate-style" class="mcg-switch-input">
+                                    <span class="mcg-switch-track"><span class="mcg-switch-thumb"></span></span>
+                                </span>
+                            </label>
                         </div>
                     </div>
 
-                    <!-- 右侧：统一 4 标签页 Pro 参数检查器 -->
-                    <div class="cs-inspector-column">
-                        <div class="cs-bento-card cs-inspector-card">
-                            <div class="cs-inspector-tabs" role="tablist" aria-label="参数分组">
-                                <button type="button" data-cs-inspector="motion" class="cs-insp-tab is-active"><i class="fa-solid fa-clapperboard"></i><span>动效与网格</span></button>
-                                <button type="button" data-cs-inspector="typography" class="cs-insp-tab"><i class="fa-solid fa-font"></i><span>标题与角标</span></button>
-                                <button type="button" data-cs-inspector="backdrop" class="cs-insp-tab"><i class="fa-solid fa-droplet"></i><span>背景与滤镜</span></button>
-                                <button type="button" data-cs-inspector="layers" class="cs-insp-tab"><i class="fa-solid fa-layer-group"></i><span>海报与图层</span></button>
+                    <div class="mcg-section">
+                        <div class="mcg-section-head">
+                            <div class="mcg-section-mark"><i class="fa-solid fa-server"></i></div>
+                            <div>
+                                <div class="mcg-section-title">媒体服务器</div>
+                                <div class="mcg-section-note">选择要更新封面的服务器和媒体库</div>
                             </div>
-
-                            <!-- Tab 1: 动效与网格 -->
-                            <div data-cs-inspector-pane="motion" class="cs-insp-pane">
-                                <div class="cs-insp-group">
-                                    <div class="cs-insp-group-head">
-                                        <span class="cs-insp-group-title">GIF 动效节奏</span>
-                                        <div class="cs-preset-pills">
-                                            <button type="button" data-cs-motion-preset="smooth" class="cs-mini-pill">流畅</button>
-                                            <button type="button" data-cs-motion-preset="balanced" class="cs-mini-pill is-active">均衡</button>
-                                            <button type="button" data-cs-motion-preset="light" class="cs-mini-pill">轻巧</button>
-                                        </div>
-                                    </div>
-                                    <div class="cs-slider-stack">
-                                        <div class="cs-slider-field" data-cs-anim-field="true">
-                                            <div class="cs-slider-head">
-                                                <label for="cs-frames-input" class="cs-label">GIF 帧数</label>
-                                                <span id="cs-frames-val" class="cs-val-pill">16 帧</span>
-                                            </div>
-                                            <input id="cs-frames-input" type="range" min="4" max="30" step="1" value="16" class="cs-range">
-                                        </div>
-                                        <div class="cs-slider-field" data-cs-anim-field="true">
-                                            <div class="cs-slider-head">
-                                                <label for="cs-fps-input" class="cs-label">GIF 帧率 (FPS)</label>
-                                                <span id="cs-fps-val" class="cs-val-pill">10 FPS</span>
-                                            </div>
-                                            <input id="cs-fps-input" type="range" min="4" max="20" step="1" value="10" class="cs-range">
-                                        </div>
-                                        <div class="cs-slider-field" data-cs-anim-field="true">
-                                            <div class="cs-slider-head">
-                                                <label for="cs-anim-duration" class="cs-label">循环时长</label>
-                                                <span id="cs-anim-duration-val" class="cs-val-pill">12 秒</span>
-                                            </div>
-                                            <input id="cs-anim-duration" type="range" min="4" max="20" step="1" value="12" class="cs-range">
-                                        </div>
-                                        <div class="cs-field" data-cs-anim-field="true">
-                                            <span class="cs-label">GIF 降色档位</span>
-                                            <input type="hidden" id="cs-reduce-colors" value="medium">
-                                            <div class="cs-seg-group" role="group" aria-label="GIF 降色档位">
-                                                <button type="button" data-cs-reduce-colors="off" class="cs-seg-opt">原色 256</button>
-                                                <button type="button" data-cs-reduce-colors="medium" class="cs-seg-opt is-active">适中 192</button>
-                                                <button type="button" data-cs-reduce-colors="strong" class="cs-seg-opt">轻量 96</button>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <div class="cs-insp-group">
-                                    <div class="cs-insp-group-head">
-                                        <span class="cs-insp-group-title">海报卡片与排版几何</span>
-                                    </div>
-                                    <div class="cs-slider-grid">
-                                        <div class="cs-slider-field">
-                                            <div class="cs-slider-head">
-                                                <label for="cs-poster-radius" class="cs-label">卡片圆角</label>
-                                                <span id="cs-poster-radius-val" class="cs-val-pill">20 px</span>
-                                            </div>
-                                            <input id="cs-poster-radius" type="range" min="0" max="80" step="1" value="20" class="cs-range">
-                                        </div>
-                                        <div class="cs-slider-field">
-                                            <div class="cs-slider-head">
-                                                <label for="cs-poster-opacity" class="cs-label">海报不透明度</label>
-                                                <span id="cs-poster-opacity-val" class="cs-val-pill">96%</span>
-                                            </div>
-                                            <input id="cs-poster-opacity" type="range" min="0.01" max="1" step="0.01" value="0.96" class="cs-range">
-                                        </div>
-                                        <div class="cs-slider-field">
-                                            <div class="cs-slider-head">
-                                                <label for="cs-poster-gap" class="cs-label">海报间隙</label>
-                                                <span id="cs-poster-gap-val" class="cs-val-pill">22 px</span>
-                                            </div>
-                                            <input id="cs-poster-gap" type="range" min="0" max="80" step="1" value="22" class="cs-range">
-                                        </div>
-                                        <div class="cs-slider-field">
-                                            <div class="cs-slider-head">
-                                                <label for="cs-poster-scale" class="cs-label">缩放比例</label>
-                                                <span id="cs-poster-scale-val" class="cs-val-pill">1.00×</span>
-                                            </div>
-                                            <input id="cs-poster-scale" type="range" min="0.4" max="1.8" step="0.01" value="1.0" class="cs-range">
-                                        </div>
-                                        <div class="cs-slider-field">
-                                            <div class="cs-slider-head">
-                                                <label for="cs-poster-cols" class="cs-label">网格列数</label>
-                                                <span id="cs-poster-cols-val" class="cs-val-pill">3 列</span>
-                                            </div>
-                                            <input id="cs-poster-cols" type="range" min="1" max="6" step="1" value="3" class="cs-range">
-                                        </div>
-                                        <div class="cs-slider-field">
-                                            <div class="cs-slider-head">
-                                                <label for="cs-poster-rows" class="cs-label">网格行数</label>
-                                                <span id="cs-poster-rows-val" class="cs-val-pill">2 行</span>
-                                            </div>
-                                            <input id="cs-poster-rows" type="range" min="1" max="4" step="1" value="2" class="cs-range">
-                                        </div>
-                                        <div class="cs-slider-field cs-span-2">
-                                            <div class="cs-slider-head">
-                                                <label for="cs-poster-rotation" class="cs-label">倾斜旋转角度</label>
-                                                <span id="cs-poster-rotation-val" class="cs-val-pill">-10°</span>
-                                            </div>
-                                            <input id="cs-poster-rotation" type="range" min="-45" max="45" step="1" value="-10" class="cs-range">
-                                        </div>
-                                    </div>
-                                </div>
+                        </div>
+                        <div class="mcg-row mcg-row-2">
+                            <div class="mcg-field">
+                                <div class="mcg-field-label">媒体服务器</div>
+                                <div id="mcg-f-servers" class="mcg-check-chips"></div>
+                                <div class="mcg-field-hint">支持 Emby 和 Jellyfin</div>
                             </div>
-
-                            <!-- Tab 2: 标题与角标 -->
-                            <div data-cs-inspector-pane="typography" class="cs-insp-pane hidden">
-                                <div class="cs-insp-group">
-                                    <div class="cs-insp-group-head">
-                                        <span class="cs-insp-group-title">主标题与副标题</span>
-                                    </div>
-                                    <div class="cs-form-grid">
-                                        <div class="cs-field cs-span-2">
-                                            <label for="cs-title-text" class="cs-label">主标题</label>
-                                            <input id="cs-title-text" type="text" class="cs-input" placeholder="如：4K 精选电影">
-                                        </div>
-                                        <div class="cs-field cs-span-2">
-                                            <label for="cs-subtitle-text" class="cs-label">副标题</label>
-                                            <input id="cs-subtitle-text" type="text" class="cs-input" placeholder="CINEMA COLLECTION">
-                                        </div>
-                                        <div class="cs-field cs-span-2">
-                                            <label for="cs-title-font" class="cs-label">标题字体（内置预设 / 自定义上传）</label>
-                                            <select id="cs-title-font" class="cs-select"></select>
-                                        </div>
-                                        <div class="cs-field cs-span-2">
-                                            <span class="cs-label">字重</span>
-                                            <input type="hidden" id="cs-title-weight" value="800">
-                                            <div class="cs-seg-group" role="group" aria-label="字重选择">
-                                                <button type="button" data-cs-weight="500" class="cs-seg-opt">500</button>
-                                                <button type="button" data-cs-weight="600" class="cs-seg-opt">600</button>
-                                                <button type="button" data-cs-weight="700" class="cs-seg-opt">700</button>
-                                                <button type="button" data-cs-weight="800" class="cs-seg-opt is-active">800</button>
-                                                <button type="button" data-cs-weight="900" class="cs-seg-opt">900</button>
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    <!-- 精致色块胶囊（替代全宽黑色原生条） -->
-                                    <div class="cs-color-stack">
-                                        <div class="cs-color-row">
-                                            <span class="cs-label">标题颜色</span>
-                                            <div class="cs-color-control">
-                                                <label class="cs-color-pill" for="cs-title-color">
-                                                    <span id="cs-title-color-swatch" class="cs-color-chip" style="background:#ffffff"></span>
-                                                    <input id="cs-title-color" type="color" class="cs-color-native" value="#ffffff">
-                                                    <span id="cs-title-color-hex" class="cs-color-hex">#FFFFFF</span>
-                                                </label>
-                                                <div class="cs-quick-dots">
-                                                    <button type="button" data-cs-swatch-target="cs-title-color" data-cs-swatch-color="#ffffff" class="cs-quick-dot" style="background:#ffffff" title="纯白"></button>
-                                                    <button type="button" data-cs-swatch-target="cs-title-color" data-cs-swatch-color="#fef3c7" class="cs-quick-dot" style="background:#fef3c7" title="暖金白"></button>
-                                                    <button type="button" data-cs-swatch-target="cs-title-color" data-cs-swatch-color="#e0f2fe" class="cs-quick-dot" style="background:#e0f2fe" title="星蓝白"></button>
-                                                    <button type="button" data-cs-swatch-target="cs-title-color" data-cs-swatch-color="#fde68a" class="cs-quick-dot" style="background:#fde68a" title="鎏金"></button>
-                                                    <button type="button" data-cs-swatch-target="cs-title-color" data-cs-swatch-color="#0f172a" class="cs-quick-dot" style="background:#0f172a" title="墨黑"></button>
-                                                </div>
-                                            </div>
-                                        </div>
-                                        <div class="cs-color-row">
-                                            <span class="cs-label">副标题颜色</span>
-                                            <div class="cs-color-control">
-                                                <label class="cs-color-pill" for="cs-subtitle-color">
-                                                    <span id="cs-subtitle-color-swatch" class="cs-color-chip" style="background:#cbd5e1"></span>
-                                                    <input id="cs-subtitle-color" type="color" class="cs-color-native" value="#cbd5e1">
-                                                    <span id="cs-subtitle-color-hex" class="cs-color-hex">#CBD5E1</span>
-                                                </label>
-                                                <div class="cs-quick-dots">
-                                                    <button type="button" data-cs-swatch-target="cs-subtitle-color" data-cs-swatch-color="#cbd5e1" class="cs-quick-dot" style="background:#cbd5e1" title="浅银灰"></button>
-                                                    <button type="button" data-cs-swatch-target="cs-subtitle-color" data-cs-swatch-color="#f59e0b" class="cs-quick-dot" style="background:#f59e0b" title="琥珀金"></button>
-                                                    <button type="button" data-cs-swatch-target="cs-subtitle-color" data-cs-swatch-color="#38bdf8" class="cs-quick-dot" style="background:#38bdf8" title="霓虹蓝"></button>
-                                                    <button type="button" data-cs-swatch-target="cs-subtitle-color" data-cs-swatch-color="#f472b6" class="cs-quick-dot" style="background:#f472b6" title="绯红粉"></button>
-                                                    <button type="button" data-cs-swatch-target="cs-subtitle-color" data-cs-swatch-color="#475569" class="cs-quick-dot" style="background:#475569" title="石板灰"></button>
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    <div class="cs-slider-grid cs-mt-2">
-                                        <div class="cs-slider-field">
-                                            <div class="cs-slider-head">
-                                                <label for="cs-title-size" class="cs-label">主标题字号</label>
-                                                <span id="cs-title-size-val" class="cs-val-pill">124 px</span>
-                                            </div>
-                                            <input id="cs-title-size" type="range" min="36" max="260" step="1" value="124" class="cs-range">
-                                        </div>
-                                        <div class="cs-slider-field">
-                                            <div class="cs-slider-head">
-                                                <label for="cs-subtitle-size" class="cs-label">副标题字号</label>
-                                                <span id="cs-subtitle-size-val" class="cs-val-pill">38 px</span>
-                                            </div>
-                                            <input id="cs-subtitle-size" type="range" min="18" max="120" step="1" value="38" class="cs-range">
-                                        </div>
-                                        <div class="cs-slider-field">
-                                            <div class="cs-slider-head">
-                                                <label for="cs-title-spacing" class="cs-label">标题字距</label>
-                                                <span id="cs-title-spacing-val" class="cs-val-pill">2.0</span>
-                                            </div>
-                                            <input id="cs-title-spacing" type="range" min="-4" max="30" step="0.5" value="2" class="cs-range">
-                                        </div>
-                                        <div class="cs-slider-field">
-                                            <div class="cs-slider-head">
-                                                <label for="cs-title-shadow" class="cs-label">阴影强度</label>
-                                                <span id="cs-title-shadow-val" class="cs-val-pill">0.75</span>
-                                            </div>
-                                            <input id="cs-title-shadow" type="range" min="0" max="1" step="0.01" value="0.75" class="cs-range">
-                                        </div>
-                                        <div class="cs-slider-field cs-span-2">
-                                            <div class="cs-slider-head">
-                                                <label for="cs-title-offset-y" class="cs-label">标题上下偏移</label>
-                                                <span id="cs-title-offset-y-val" class="cs-val-pill">0 px</span>
-                                            </div>
-                                            <input id="cs-title-offset-y" type="range" min="-160" max="160" step="2" value="0" class="cs-range">
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <div class="cs-insp-group">
-                                    <div class="cs-insp-group-head">
-                                        <span class="cs-insp-group-title">角标徽章</span>
-                                    </div>
-                                    <div class="cs-form-grid">
-                                        <div class="cs-field cs-span-2">
-                                            <label for="cs-badge-text" class="cs-label">角标文案</label>
-                                            <input id="cs-badge-text" type="text" class="cs-input" placeholder="MEDIAHUB">
-                                        </div>
-                                    </div>
-                                    <div class="cs-color-row cs-mt-2">
-                                        <span class="cs-label">角标底色</span>
-                                        <div class="cs-color-control">
-                                            <label class="cs-color-pill" for="cs-badge-bg">
-                                                <span id="cs-badge-bg-swatch" class="cs-color-chip" style="background:#6366f1"></span>
-                                                <input id="cs-badge-bg" type="color" class="cs-color-native" value="#6366f1">
-                                                <span id="cs-badge-bg-hex" class="cs-color-hex">#6366F1</span>
-                                            </label>
-                                            <div class="cs-quick-dots">
-                                                <button type="button" data-cs-swatch-target="cs-badge-bg" data-cs-swatch-color="#6366f1" class="cs-quick-dot" style="background:#6366f1" title="靛紫"></button>
-                                                <button type="button" data-cs-swatch-target="cs-badge-bg" data-cs-swatch-color="#f59e0b" class="cs-quick-dot" style="background:#f59e0b" title="暖金"></button>
-                                                <button type="button" data-cs-swatch-target="cs-badge-bg" data-cs-swatch-color="#10b981" class="cs-quick-dot" style="background:#10b981" title="翡翠"></button>
-                                                <button type="button" data-cs-swatch-target="cs-badge-bg" data-cs-swatch-color="#e11d48" class="cs-quick-dot" style="background:#e11d48" title="绯红"></button>
-                                                <button type="button" data-cs-swatch-target="cs-badge-bg" data-cs-swatch-color="#0ea5e9" class="cs-quick-dot" style="background:#0ea5e9" title="海蓝"></button>
-                                            </div>
-                                        </div>
-                                    </div>
-                                    <label class="cs-toggle-row cs-mt-2" for="cs-badge-autocount">
-                                        <span class="cs-toggle-title">自动统计媒体库条目数</span>
-                                        <span class="cs-ios-switch">
-                                            <input type="checkbox" id="cs-badge-autocount" class="cs-ios-input" checked>
-                                            <span class="cs-ios-track"><span class="cs-ios-thumb"></span></span>
-                                        </span>
-                                    </label>
-                                </div>
+                            <div class="mcg-field">
+                                <label class="mcg-field-label" for="mcg-f-sort-by">选图顺序</label>
+                                <select id="mcg-f-sort-by" class="mcg-select">
+                                    <option value="Random">随机</option>
+                                    <option value="DateCreated">最新入库</option>
+                                    <option value="PremiereDate">最新发行</option>
+                                </select>
+                                <div class="mcg-field-hint">决定从媒体库里挑选哪些条目的图片</div>
                             </div>
-
-                            <!-- Tab 3: 背景与滤镜 -->
-                            <div data-cs-inspector-pane="backdrop" class="cs-insp-pane hidden">
-                                <div class="cs-insp-group">
-                                    <div class="cs-insp-group-head">
-                                        <span class="cs-insp-group-title">精选渐变预设</span>
-                                    </div>
-                                    <div class="cs-gradient-presets">
-                                        <button type="button" data-cs-bg-preset="deep-indigo" data-cs-c1="#0f172a" data-cs-c2="#1e1b4b" class="cs-grad-chip">
-                                            <span class="cs-grad-orb" style="background:linear-gradient(135deg,#0f172a,#312e81)"></span><span>深空蓝紫</span>
-                                        </button>
-                                        <button type="button" data-cs-bg-preset="night-cinema" data-cs-c1="#0b090a" data-cs-c2="#2a1f14" class="cs-grad-chip">
-                                            <span class="cs-grad-orb" style="background:linear-gradient(135deg,#0b090a,#451a03)"></span><span>暗夜影院</span>
-                                        </button>
-                                        <button type="button" data-cs-bg-preset="amber-gold" data-cs-c1="#271608" data-cs-c2="#78350f" class="cs-grad-chip">
-                                            <span class="cs-grad-orb" style="background:linear-gradient(135deg,#271608,#b45309)"></span><span>琥珀暖金</span>
-                                        </button>
-                                        <button type="button" data-cs-bg-preset="emerald-forest" data-cs-c1="#06211b" data-cs-c2="#115e59" class="cs-grad-chip">
-                                            <span class="cs-grad-orb" style="background:linear-gradient(135deg,#06211b,#0f766e)"></span><span>翡翠深林</span>
-                                        </button>
-                                        <button type="button" data-cs-bg-preset="crimson-neon" data-cs-c1="#1b0609" data-cs-c2="#5c0a17" class="cs-grad-chip">
-                                            <span class="cs-grad-orb" style="background:linear-gradient(135deg,#1b0609,#9f1239)"></span><span>绯红霓虹</span>
-                                        </button>
-                                    </div>
-
-                                    <div class="cs-color-stack cs-mt-2">
-                                        <div class="cs-color-row">
-                                            <span class="cs-label">背景主色</span>
-                                            <div class="cs-color-control">
-                                                <label class="cs-color-pill" for="cs-bg-color1">
-                                                    <span id="cs-bg-color1-swatch" class="cs-color-chip" style="background:#0f172a"></span>
-                                                    <input id="cs-bg-color1" type="color" class="cs-color-native" value="#0f172a">
-                                                    <span id="cs-bg-color1-hex" class="cs-color-hex">#0F172A</span>
-                                                </label>
-                                            </div>
-                                        </div>
-                                        <div class="cs-color-row">
-                                            <span class="cs-label">背景副色</span>
-                                            <div class="cs-color-control">
-                                                <label class="cs-color-pill" for="cs-bg-color2">
-                                                    <span id="cs-bg-color2-swatch" class="cs-color-chip" style="background:#1e1b4b"></span>
-                                                    <input id="cs-bg-color2" type="color" class="cs-color-native" value="#1e1b4b">
-                                                    <span id="cs-bg-color2-hex" class="cs-color-hex">#1E1B4B</span>
-                                                </label>
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    <div class="cs-field cs-mt-2">
-                                        <span class="cs-label">渐变方向</span>
-                                        <input type="hidden" id="cs-bg-dir" value="diagonal">
-                                        <div class="cs-seg-group" role="group" aria-label="渐变方向">
-                                            <button type="button" data-cs-bg-dir="diagonal" class="cs-seg-opt is-active">斜向</button>
-                                            <button type="button" data-cs-bg-dir="horizontal" class="cs-seg-opt">水平</button>
-                                            <button type="button" data-cs-bg-dir="vertical" class="cs-seg-opt">垂直</button>
-                                            <button type="button" data-cs-bg-dir="radial" class="cs-seg-opt">径向</button>
-                                        </div>
-                                    </div>
-
-                                    <div class="cs-field cs-mt-2">
-                                        <label for="cs-bg-asset" class="cs-label">自定义背景图</label>
-                                        <select id="cs-bg-asset" class="cs-select">
-                                            <option value="">纯渐变背景</option>
-                                        </select>
-                                    </div>
-                                </div>
-
-                                <div class="cs-insp-group">
-                                    <div class="cs-insp-group-head">
-                                        <span class="cs-insp-group-title">FBZ 点缀色与底色混合</span>
-                                    </div>
-                                    <div class="cs-field">
-                                        <span class="cs-label">点缀色模式</span>
-                                        <input type="hidden" id="cs-color-mode" value="auto">
-                                        <div class="cs-seg-group" role="group" aria-label="点缀色模式">
-                                            <button type="button" data-cs-color-mode="auto" class="cs-seg-opt is-active">风格默认</button>
-                                            <button type="button" data-cs-color-mode="image" class="cs-seg-opt">跟随主图</button>
-                                            <button type="button" data-cs-color-mode="custom" class="cs-seg-opt">自定义</button>
-                                        </div>
-                                    </div>
-                                    <div class="cs-color-row cs-mt-2">
-                                        <span class="cs-label">自定义点缀色</span>
-                                        <div class="cs-color-control">
-                                            <label class="cs-color-pill" for="cs-accent-color">
-                                                <span id="cs-accent-color-swatch" class="cs-color-chip" style="background:#58dda3"></span>
-                                                <input id="cs-accent-color" type="color" class="cs-color-native" value="#58dda3">
-                                                <span id="cs-accent-color-hex" class="cs-color-hex">#58DDA3</span>
-                                            </label>
-                                            <div class="cs-quick-dots">
-                                                <button type="button" data-cs-swatch-target="cs-accent-color" data-cs-swatch-color="#58dda3" class="cs-quick-dot" style="background:#58dda3" title="薄荷绿"></button>
-                                                <button type="button" data-cs-swatch-target="cs-accent-color" data-cs-swatch-color="#38bdf8" class="cs-quick-dot" style="background:#38bdf8" title="天空蓝"></button>
-                                                <button type="button" data-cs-swatch-target="cs-accent-color" data-cs-swatch-color="#f59e0b" class="cs-quick-dot" style="background:#f59e0b" title="琥珀金"></button>
-                                                <button type="button" data-cs-swatch-target="cs-accent-color" data-cs-swatch-color="#f472b6" class="cs-quick-dot" style="background:#f472b6" title="霓虹粉"></button>
-                                            </div>
-                                        </div>
-                                    </div>
-                                    <div class="cs-slider-field cs-mt-2">
-                                        <div class="cs-slider-head">
-                                            <label for="cs-color-ratio" class="cs-label">颜色混合占比</label>
-                                            <span id="cs-color-ratio-val" class="cs-val-pill">80%</span>
-                                        </div>
-                                        <input id="cs-color-ratio" type="range" min="0" max="1" step="0.05" value="0.8" class="cs-range">
-                                    </div>
-                                </div>
-
-                                <div class="cs-insp-group">
-                                    <div class="cs-insp-group-head">
-                                        <span class="cs-insp-group-title">遮罩与影院滤镜</span>
-                                    </div>
-                                    <div class="cs-color-row">
-                                        <span class="cs-label">遮罩颜色</span>
-                                        <div class="cs-color-control">
-                                            <label class="cs-color-pill" for="cs-overlay-color">
-                                                <span id="cs-overlay-color-swatch" class="cs-color-chip" style="background:#090b14"></span>
-                                                <input id="cs-overlay-color" type="color" class="cs-color-native" value="#090b14">
-                                                <span id="cs-overlay-color-hex" class="cs-color-hex">#090B14</span>
-                                            </label>
-                                            <div class="cs-quick-dots">
-                                                <button type="button" data-cs-swatch-target="cs-overlay-color" data-cs-swatch-color="#090b14" class="cs-quick-dot" style="background:#090b14" title="暗夜黑"></button>
-                                                <button type="button" data-cs-swatch-target="cs-overlay-color" data-cs-swatch-color="#0c1222" class="cs-quick-dot" style="background:#0c1222" title="深靛蓝"></button>
-                                                <button type="button" data-cs-swatch-target="cs-overlay-color" data-cs-swatch-color="#1a0e04" class="cs-quick-dot" style="background:#1a0e04" title="暗暖棕"></button>
-                                                <button type="button" data-cs-swatch-target="cs-overlay-color" data-cs-swatch-color="#18050b" class="cs-quick-dot" style="background:#18050b" title="暗酒红"></button>
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    <div class="cs-field cs-mt-2">
-                                        <span class="cs-label">遮罩方向</span>
-                                        <input type="hidden" id="cs-overlay-dir" value="left">
-                                        <div class="cs-seg-group" role="group" aria-label="遮罩方向">
-                                            <button type="button" data-cs-overlay-dir="left" class="cs-seg-opt is-active">左侧</button>
-                                            <button type="button" data-cs-overlay-dir="bottom" class="cs-seg-opt">底部</button>
-                                            <button type="button" data-cs-overlay-dir="right" class="cs-seg-opt">右侧</button>
-                                            <button type="button" data-cs-overlay-dir="top" class="cs-seg-opt">顶部</button>
-                                            <button type="button" data-cs-overlay-dir="full" class="cs-seg-opt">全幅</button>
-                                        </div>
-                                    </div>
-
-                                    <div class="cs-slider-grid cs-mt-2">
-                                        <div class="cs-slider-field">
-                                            <div class="cs-slider-head">
-                                                <label for="cs-bg-blur" class="cs-label">背景模糊</label>
-                                                <span id="cs-bg-blur-val" class="cs-val-pill">12 px</span>
-                                            </div>
-                                            <input id="cs-bg-blur" type="range" min="0" max="60" step="1" value="12" class="cs-range">
-                                        </div>
-                                        <div class="cs-slider-field">
-                                            <div class="cs-slider-head">
-                                                <label for="cs-bg-brightness" class="cs-label">画面亮度</label>
-                                                <span id="cs-bg-brightness-val" class="cs-val-pill">1.00×</span>
-                                            </div>
-                                            <input id="cs-bg-brightness" type="range" min="0.2" max="2.0" step="0.01" value="1.0" class="cs-range">
-                                        </div>
-                                        <div class="cs-slider-field">
-                                            <div class="cs-slider-head">
-                                                <label for="cs-overlay-opacity" class="cs-label">遮罩不透明度</label>
-                                                <span id="cs-overlay-opacity-val" class="cs-val-pill">62%</span>
-                                            </div>
-                                            <input id="cs-overlay-opacity" type="range" min="0" max="1" step="0.01" value="0.62" class="cs-range">
-                                        </div>
-                                        <div class="cs-slider-field">
-                                            <div class="cs-slider-head">
-                                                <label for="cs-overlay-vignette" class="cs-label">暗角强度</label>
-                                                <span id="cs-overlay-vignette-val" class="cs-val-pill">42%</span>
-                                            </div>
-                                            <input id="cs-overlay-vignette" type="range" min="0" max="1" step="0.01" value="0.42" class="cs-range">
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <!-- Tab 4: 海报与图层 -->
-                            <div data-cs-inspector-pane="layers" class="cs-insp-pane hidden">
-                                <div class="cs-insp-group">
-                                    <div class="cs-insp-group-head">
-                                        <span class="cs-insp-group-title">海报来源与快捷入槽</span>
-                                        <div class="cs-btn-group">
-                                            <button type="button" id="cs-layers-refresh-posters-btn" class="cs-btn cs-btn-secondary cs-btn-sm"><i class="fa-solid fa-shuffle"></i><span>换海报</span></button>
-                                            <button type="button" id="cs-goto-assets-btn" class="cs-btn cs-btn-secondary cs-btn-sm"><i class="fa-solid fa-images"></i><span>素材库</span></button>
-                                        </div>
-                                    </div>
-                                    <p id="cs-layers-poster-hint" class="cs-card-sub">默认自动拉取当前媒体库海报；也可点击下方已上传素材一键入槽。</p>
-                                    <div id="cs-quick-poster-strip" class="cs-quick-poster-strip cs-mt-2"></div>
-                                    <div class="cs-mt-2">
-                                        <button type="button" id="cs-layers-clear-posters-btn" class="cs-btn cs-btn-secondary cs-btn-sm hidden"><i class="fa-solid fa-rotate-left"></i><span>清空自选并恢复自动海报</span></button>
-                                    </div>
-                                </div>
-
-                                <div class="cs-insp-group">
-                                    <div class="cs-insp-group-head">
-                                        <span class="cs-insp-group-title">图层显隐控制</span>
-                                    </div>
-                                    <div class="cs-layer-list">
-                                        <label class="cs-toggle-row" for="cs-layer-title">
-                                            <span class="cs-toggle-title"><i class="fa-solid fa-heading cs-layer-ico"></i>主标题文字</span>
-                                            <span class="cs-ios-switch">
-                                                <input type="checkbox" id="cs-layer-title" class="cs-ios-input" checked>
-                                                <span class="cs-ios-track"><span class="cs-ios-thumb"></span></span>
-                                            </span>
-                                        </label>
-                                        <label class="cs-toggle-row" for="cs-layer-subtitle">
-                                            <span class="cs-toggle-title"><i class="fa-solid fa-align-left cs-layer-ico"></i>副标题文字</span>
-                                            <span class="cs-ios-switch">
-                                                <input type="checkbox" id="cs-layer-subtitle" class="cs-ios-input" checked>
-                                                <span class="cs-ios-track"><span class="cs-ios-thumb"></span></span>
-                                            </span>
-                                        </label>
-                                        <label class="cs-toggle-row" for="cs-layer-badge">
-                                            <span class="cs-toggle-title"><i class="fa-solid fa-tag cs-layer-ico"></i>角标与条目统计</span>
-                                            <span class="cs-ios-switch">
-                                                <input type="checkbox" id="cs-layer-badge" class="cs-ios-input" checked>
-                                                <span class="cs-ios-track"><span class="cs-ios-thumb"></span></span>
-                                            </span>
-                                        </label>
-                                        <label class="cs-toggle-row" for="cs-layer-posters">
-                                            <span class="cs-toggle-title"><i class="fa-solid fa-images cs-layer-ico"></i>海报展示层（SubX）</span>
-                                            <span class="cs-ios-switch">
-                                                <input type="checkbox" id="cs-layer-posters" class="cs-ios-input" checked>
-                                                <span class="cs-ios-track"><span class="cs-ios-thumb"></span></span>
-                                            </span>
-                                        </label>
-                                        <label class="cs-toggle-row" for="cs-layer-overlay">
-                                            <span class="cs-toggle-title"><i class="fa-solid fa-circle-half-stroke cs-layer-ico"></i>遮罩与暗角层（SubX）</span>
-                                            <span class="cs-ios-switch">
-                                                <input type="checkbox" id="cs-layer-overlay" class="cs-ios-input" checked>
-                                                <span class="cs-ios-track"><span class="cs-ios-thumb"></span></span>
-                                            </span>
-                                        </label>
-                                    </div>
-                                </div>
-
-                                <div class="cs-insp-group cs-reset-box">
-                                    <div class="cs-reset-row">
-                                        <div>
-                                            <div class="cs-insp-group-title">重置当前媒体库设计</div>
-                                            <p class="cs-card-sub">恢复默认 FBZ 动态 GIF 封面配置并清除当前库覆盖。</p>
-                                        </div>
-                                        <button type="button" id="cs-reset-project-btn" class="cs-btn cs-btn-danger cs-btn-sm"><i class="fa-solid fa-rotate-left"></i><span>恢复默认</span></button>
-                                    </div>
-                                </div>
+                        </div>
+                        <div class="mcg-row mcg-row-1 mcg-mt-12">
+                            <div class="mcg-field">
+                                <div class="mcg-field-label">批量更新的媒体库</div>
+                                <div id="mcg-f-include-libraries" class="mcg-check-chips"></div>
+                                <div class="mcg-field-hint">留空表示全部媒体库；电视直播不包含在内，需要时单独勾选</div>
                             </div>
                         </div>
                     </div>
                 </div>
-            </section>
 
-            <!-- 2. 模板库 -->
-            <section data-cs-section="templates" class="cs-section hidden">
-                <div class="cs-bento-card">
-                    <div class="cs-card-head">
-                        <div>
-                            <h4 class="cs-card-title">保存当前设计为模板 / JSON 导入导出</h4>
-                            <p class="cs-card-sub">支持跨实例迁移与版本校验，导入时自动清洗悬空素材引用。</p>
+                <!-- Setting Tab 2: 风格 -->
+                <div data-mcg-form-pane="style-tab" class="mcg-form-pane">
+                    <div class="mcg-section">
+                        <div class="mcg-section-head">
+                            <div class="mcg-section-mark"><i class="fa-solid fa-swatchbook"></i></div>
+                            <div>
+                                <div class="mcg-section-title">封面风格</div>
+                                <div class="mcg-section-note">这里是所有媒体库的默认风格。想给某个媒体库单独设置，到插件详情页「风格」页上方选择媒体库</div>
+                            </div>
                         </div>
-                        <div class="cs-btn-group">
-                            <input type="file" id="cs-template-import-input" accept="application/json,.json" class="hidden">
-                            <button type="button" id="cs-template-import-btn" class="cs-btn cs-btn-secondary"><i class="fa-solid fa-file-import"></i><span>导入 JSON</span></button>
+                        <div class="mcg-toggle-wrap">
+                            <div class="mcg-toggle-label">输出类型</div>
+                            <div class="mcg-btn-toggle" role="group" aria-label="输出类型">
+                                <button type="button" data-mcg-form-variant="animated" class="mcg-btn-toggle-item mcg-btn-toggle-on">
+                                    <span>GIF 动态封面</span><span class="mcg-rec">推荐</span>
+                                </button>
+                                <button type="button" data-mcg-form-variant="static" class="mcg-btn-toggle-item">静态图片</button>
+                            </div>
                         </div>
+                        <div id="mcg-form-style-picker" class="mcg-gallery"></div>
                     </div>
-                    <form id="cs-template-form" class="cs-inline-form">
-                        <input id="cs-tpl-name" type="text" class="cs-input" placeholder="模板名称，例如：黑金 4K 影院模板" required>
-                        <input id="cs-tpl-desc" type="text" class="cs-input" placeholder="简短描述（可选）">
-                        <button type="submit" class="cs-btn cs-btn-primary"><i class="fa-solid fa-bookmark"></i><span>保存当前为模板</span></button>
-                    </form>
-                </div>
-                <div id="cs-templates-list" class="cs-cards-grid"></div>
-            </section>
 
-            <!-- 3. 素材库 -->
-            <section data-cs-section="assets" class="cs-section hidden">
-                <div class="cs-bento-card">
-                    <div class="cs-card-head">
-                        <div>
-                            <h4 class="cs-card-title">本地上传与媒体库海报拉取</h4>
-                            <p class="cs-card-sub">严格校验 PNG / JPEG / GIF / WebP 文件魔数与体积上限（≤ 10 MiB）。</p>
+                    <div class="mcg-section">
+                        <div class="mcg-section-head">
+                            <div class="mcg-section-mark"><i class="fa-regular fa-image"></i></div>
+                            <div>
+                                <div class="mcg-section-title">选图与输出</div>
+                                <div class="mcg-section-note">自动匹配：每个画框选比例合适的图，围绕人物取景。只有海报时完整显示海报，不把人物切开</div>
+                            </div>
                         </div>
-                        <div class="cs-btn-group">
-                            <select id="cs-asset-category" class="cs-select cs-select-sm">
-                                <option value="poster">海报素材</option>
-                                <option value="background">自定义背景</option>
-                            </select>
-                            <input type="file" id="cs-asset-upload-input" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden">
-                            <button type="button" id="cs-asset-upload-btn" class="cs-btn cs-btn-primary"><i class="fa-solid fa-upload"></i><span>上传素材</span></button>
-                            <button type="button" id="cs-asset-import-media-btn" class="cs-btn cs-btn-secondary"><i class="fa-solid fa-photo-film"></i><span>从当前库拉取海报</span></button>
+                        <div class="mcg-row mcg-row-2">
+                            <div class="mcg-field">
+                                <div class="mcg-toggle-label">素材图片</div>
+                                <div class="mcg-btn-toggle" role="group" aria-label="素材图片">
+                                    <button type="button" data-mcg-use-primary="auto" class="mcg-btn-toggle-item mcg-btn-toggle-on">
+                                        <span>自动匹配</span><span class="mcg-rec">推荐</span>
+                                    </button>
+                                    <button type="button" data-mcg-use-primary="true" class="mcg-btn-toggle-item">只用海报</button>
+                                    <button type="button" data-mcg-use-primary="false" class="mcg-btn-toggle-item">只用背景图</button>
+                                </div>
+                            </div>
+                            <div class="mcg-field">
+                                <label class="mcg-field-label" for="mcg-f-resolution">静态图分辨率</label>
+                                <select id="mcg-f-resolution" class="mcg-select">
+                                    <option value="1080p">1080p（1920×1080）</option>
+                                    <option value="720p">720p（1280×720）</option>
+                                    <option value="480p">480p（854×480）</option>
+                                </select>
+                            </div>
                         </div>
                     </div>
-                </div>
-                <div id="cs-assets-grid" class="cs-media-grid"></div>
-            </section>
 
-            <!-- 4. 字体管理 -->
-            <section data-cs-section="fonts" class="cs-section hidden">
-                <div class="cs-bento-card">
-                    <div class="cs-card-head">
-                        <div>
-                            <h4 class="cs-card-title">中文渲染保障与自定义字体上传</h4>
-                            <p id="cs-font-summary" class="cs-card-sub">自动发现系统 CJK 字体，支持上传 TTF / OTF / TTC 字体文件。</p>
+                    <div class="mcg-section">
+                        <div class="mcg-section-head">
+                            <div class="mcg-section-mark"><i class="fa-solid fa-palette"></i></div>
+                            <div>
+                                <div class="mcg-section-title">点缀色</div>
+                                <div class="mcg-section-note">标题线条、胶囊标签等处使用的颜色。默认每款风格有自己的颜色，同一排封面看起来更统一</div>
+                            </div>
                         </div>
-                        <div class="cs-btn-group">
-                            <input type="file" id="cs-font-upload-input" accept=".ttf,.otf,.ttc" class="hidden">
-                            <button type="button" id="cs-font-upload-btn" class="cs-btn cs-btn-primary"><i class="fa-solid fa-upload"></i><span>上传字体 (TTF/OTF)</span></button>
+                        <div class="mcg-row mcg-row-2">
+                            <div class="mcg-field">
+                                <label class="mcg-field-label" for="mcg-f-bg-color-mode">颜色来源</label>
+                                <select id="mcg-f-bg-color-mode" class="mcg-select">
+                                    <option value="auto">风格默认</option>
+                                    <option value="image">从图片提取</option>
+                                    <option value="custom">统一使用自定义颜色</option>
+                                    <option value="config">从标题配置读取</option>
+                                </select>
+                            </div>
+                            <div class="mcg-field">
+                                <label class="mcg-field-label" for="mcg-f-color-ratio">底色和压暗强度</label>
+                                <input type="number" id="mcg-f-color-ratio" class="mcg-input" min="0" max="1" step="0.05" value="0.8">
+                                <div class="mcg-field-hint">0 到 1，默认 0.8。越大底色越贴近图片色调，图上的压暗也越重</div>
+                            </div>
                         </div>
-                    </div>
-                    <div class="cs-subblock-title">9 套内置排版字体预设</div>
-                    <div id="cs-font-presets-grid" class="cs-style-grid"></div>
-                </div>
-                <div class="cs-two-col">
-                    <div class="cs-bento-card">
-                        <h4 class="cs-card-title">已上传自定义字体</h4>
-                        <div id="cs-uploaded-fonts-list" class="cs-list-stack"></div>
-                    </div>
-                    <div class="cs-bento-card">
-                        <h4 class="cs-card-title">已发现系统字体</h4>
-                        <div id="cs-system-fonts-list" class="cs-list-stack"></div>
-                    </div>
-                </div>
-            </section>
-
-            <!-- 5. 定时任务 -->
-            <section data-cs-section="schedules" class="cs-section hidden">
-                <div class="cs-bento-card">
-                    <div class="cs-card-head">
-                        <div>
-                            <h4 class="cs-card-title">定时刷新封面（Asia/Shanghai 5 段 Cron）</h4>
-                            <p class="cs-card-sub">按计划自动重绘并回写媒体库封面，覆盖前自动备份旧封面。</p>
+                        <div id="mcg-custom-color-row" class="mcg-row mcg-row-1 mcg-mt-12 hidden">
+                            <div class="mcg-field">
+                                <label class="mcg-field-label" for="mcg-f-custom-bg-color">自定义颜色</label>
+                                <div class="mcg-color-picker-row">
+                                    <input type="text" id="mcg-f-custom-bg-color" class="mcg-input" placeholder="#58DDA3">
+                                    <input type="color" id="mcg-f-custom-bg-color-native" class="mcg-color-native" value="#58dda3" aria-label="拾色器">
+                                </div>
+                                <div class="mcg-field-hint">支持 #十六进制、rgb(...)、颜色英文名</div>
+                            </div>
                         </div>
                     </div>
-                    <form id="cs-schedule-form" class="cs-inline-form">
-                        <input id="cs-sched-name" type="text" class="cs-input" placeholder="任务名称，例如：每日凌晨刷新全库封面" required>
-                        <input id="cs-sched-cron" type="text" class="cs-input cs-mono" placeholder="0 4 * * *" value="0 4 * * *" required>
-                        <select id="cs-sched-scope" class="cs-select cs-select-sm" aria-label="定时任务覆盖范围">
-                            <option value="all">全部媒体库</option>
-                            <option value="current">仅当前选中库</option>
-                        </select>
-                        <label class="cs-switch-inline">
-                            <input type="checkbox" id="cs-sched-apply" class="cs-checkbox" checked>
-                            <span>自动写入媒体服务器</span>
-                        </label>
-                        <button type="submit" class="cs-btn cs-btn-primary"><i class="fa-solid fa-plus"></i><span>添加定时任务</span></button>
-                    </form>
-                    <div class="cs-cron-presets">
-                        <button type="button" data-cs-cron="0 4 * * *" class="cs-chip">每天 04:00</button>
-                        <button type="button" data-cs-cron="30 3 * * 1" class="cs-chip">每周一 03:30</button>
-                        <button type="button" data-cs-cron="0 */12 * * *" class="cs-chip">每 12 小时</button>
-                    </div>
-                </div>
-                <div id="cs-schedules-list" class="cs-list-stack"></div>
-            </section>
-
-            <!-- 6. 任务队列、历史与旧封面一键恢复 -->
-            <section data-cs-section="history" class="cs-section hidden">
-                <div class="cs-bento-card">
-                    <div class="cs-card-head">
-                        <h4 class="cs-card-title">异步生成队列</h4>
-                        <button type="button" id="cs-reload-history-btn" class="cs-btn cs-btn-secondary"><i class="fa-solid fa-rotate"></i><span>刷新</span></button>
-                    </div>
-                    <div id="cs-jobs-list" class="cs-list-stack"></div>
                 </div>
 
-                <div class="cs-two-col">
-                    <div class="cs-bento-card">
-                        <h4 class="cs-card-title">旧封面备份与一键恢复</h4>
-                        <p class="cs-card-sub">每次覆盖写入 FBZ/Emby 封面之前自动快照，支持随时无损还原。</p>
-                        <div id="cs-backups-list" class="cs-list-stack cs-mt-3"></div>
-                    </div>
-                    <div class="cs-bento-card">
-                        <h4 class="cs-card-title">最近渲染历史</h4>
-                        <div id="cs-history-grid" class="cs-media-grid cs-mt-3"></div>
+                <!-- Setting Tab 3: 标题 -->
+                <div data-mcg-form-pane="title-tab" class="mcg-form-pane">
+                    <div class="mcg-section">
+                        <div class="mcg-section-head">
+                            <div class="mcg-section-mark"><i class="fa-solid fa-heading"></i></div>
+                            <div>
+                                <div class="mcg-section-title">封面标题</div>
+                                <div class="mcg-section-note">未配置的媒体库直接使用媒体库名称，副标题留空</div>
+                            </div>
+                        </div>
+                        <div class="mcg-editor-bar">
+                            <button type="button" id="mcg-title-from-libs-btn" class="mcg-btn mcg-btn-tonal mcg-btn-sm">
+                                <i class="fa-solid fa-wand-magic-sparkles"></i><span>按我的媒体库生成</span>
+                            </button>
+                            <button type="button" id="mcg-title-example-btn" class="mcg-btn mcg-btn-text mcg-btn-sm">
+                                <i class="fa-regular fa-file-lines"></i><span>填入示例</span>
+                            </button>
+                        </div>
+                        <div class="mcg-editor">
+                            <textarea id="mcg-f-title-config" class="mcg-textarea" rows="16" spellcheck="false" aria-label="封面标题 YAML 配置"></textarea>
+                        </div>
                     </div>
                 </div>
-            </section>
-        </main>
+
+                <!-- Setting Tab 4: 字体排版 -->
+                <div data-mcg-form-pane="more-tab" class="mcg-form-pane">
+                    <div class="mcg-section">
+                        <div class="mcg-section-head">
+                            <div class="mcg-section-mark"><i class="fa-solid fa-wand-magic-sparkles"></i></div>
+                            <div>
+                                <div class="mcg-section-title">字体搭配</div>
+                                <div class="mcg-section-note">每款风格都有设计好的字体和字号。想换字体可以点这里，字号和间距仍然跟随风格</div>
+                            </div>
+                        </div>
+                        <div id="mcg-typography-picker" class="mcg-gallery mcg-gallery-three"></div>
+                    </div>
+
+                    <div class="mcg-section">
+                        <div class="mcg-section-head">
+                            <div class="mcg-section-mark"><i class="fa-solid fa-font"></i></div>
+                            <div>
+                                <div class="mcg-section-title">字体</div>
+                                <div class="mcg-section-note">内置字体会自动下载；也可以填字体链接或容器内的本地路径</div>
+                            </div>
+                        </div>
+                        <div class="mcg-row mcg-row-2">
+                            <div class="mcg-field">
+                                <label class="mcg-field-label" for="mcg-f-zh-font-preset">主标题字体</label>
+                                <select id="mcg-f-zh-font-preset" class="mcg-select"></select>
+                                <div class="mcg-field-hint">标题含中文时请选中文字体</div>
+                            </div>
+                            <div class="mcg-field">
+                                <label class="mcg-field-label" for="mcg-f-en-font-preset">副标题字体</label>
+                                <select id="mcg-f-en-font-preset" class="mcg-select"></select>
+                                <div class="mcg-field-hint">副标题含中文而字体不支持时，会自动换成能显示的字体</div>
+                            </div>
+                            <div class="mcg-field">
+                                <label class="mcg-field-label" for="mcg-f-zh-font-custom">自定义主标题字体</label>
+                                <input type="text" id="mcg-f-zh-font-custom" class="mcg-input" placeholder="留空使用上面的选择">
+                                <div class="mcg-field-hint">链接或路径，留空使用上面的选择</div>
+                            </div>
+                            <div class="mcg-field">
+                                <label class="mcg-field-label" for="mcg-f-en-font-custom">自定义副标题字体</label>
+                                <input type="text" id="mcg-f-en-font-custom" class="mcg-input" placeholder="留空使用上面的选择">
+                                <div class="mcg-field-hint">链接或路径，留空使用上面的选择</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="mcg-section">
+                        <div class="mcg-section-head">
+                            <div class="mcg-section-mark"><i class="fa-solid fa-text-height"></i></div>
+                            <div>
+                                <div class="mcg-section-title">精细调整</div>
+                                <div class="mcg-section-note">以 1080p 为基准，其他分辨率会等比缩放。全部留空就是每款风格的原始设计，填了才覆盖</div>
+                            </div>
+                        </div>
+                        <div class="mcg-row mcg-row-3">
+                            <div class="mcg-field">
+                                <label class="mcg-field-label" for="mcg-f-title-scale">整体缩放</label>
+                                <input type="number" id="mcg-f-title-scale" class="mcg-input" min="0.1" step="0.05" value="1">
+                                <div class="mcg-field-hint">默认 1.0，同时缩放字号和间距</div>
+                            </div>
+                            <div class="mcg-field">
+                                <label class="mcg-field-label" for="mcg-f-zh-font-size">主标题字号</label>
+                                <input type="number" id="mcg-f-zh-font-size" class="mcg-input" min="1" placeholder="跟随风格">
+                                <div class="mcg-field-hint">留空跟随风格，放不下时自动缩小</div>
+                            </div>
+                            <div class="mcg-field">
+                                <label class="mcg-field-label" for="mcg-f-en-font-size">副标题字号</label>
+                                <input type="number" id="mcg-f-en-font-size" class="mcg-input" min="1" placeholder="跟随风格">
+                                <div class="mcg-field-hint">留空跟随风格，放不下时自动缩小</div>
+                            </div>
+                            <div class="mcg-field">
+                                <label class="mcg-field-label" for="mcg-f-zh-letter-spacing">主标题字距</label>
+                                <input type="number" id="mcg-f-zh-letter-spacing" class="mcg-input" step="0.5" placeholder="跟随风格">
+                                <div class="mcg-field-hint">字号的百分比，可以为负。留空跟随风格</div>
+                            </div>
+                            <div class="mcg-field">
+                                <label class="mcg-field-label" for="mcg-f-en-letter-spacing">副标题字距</label>
+                                <input type="number" id="mcg-f-en-letter-spacing" class="mcg-input" step="0.5" placeholder="跟随风格">
+                                <div class="mcg-field-hint">字号的百分比，可以为负。留空跟随风格</div>
+                            </div>
+                            <div class="mcg-field">
+                                <label class="mcg-field-label" for="mcg-f-title-spacing">主副标题间距</label>
+                                <input type="number" id="mcg-f-title-spacing" class="mcg-input" min="0" placeholder="跟随风格">
+                                <div class="mcg-field-hint">留空跟随风格</div>
+                            </div>
+                            <div class="mcg-field">
+                                <label class="mcg-field-label" for="mcg-f-en-line-spacing">副标题行距</label>
+                                <input type="number" id="mcg-f-en-line-spacing" class="mcg-input" min="0" placeholder="跟随风格">
+                                <div class="mcg-field-hint">副标题折行时使用。留空跟随风格</div>
+                            </div>
+                            <div class="mcg-field">
+                                <label class="mcg-field-label" for="mcg-f-zh-font-offset">标题上下偏移</label>
+                                <input type="number" id="mcg-f-zh-font-offset" class="mcg-input" placeholder="0">
+                                <div class="mcg-field-hint">上移填负值，默认 0</div>
+                            </div>
+                            <div class="mcg-field">
+                                <label class="mcg-field-label" for="mcg-f-blur-size">背景虚化强度</label>
+                                <input type="number" id="mcg-f-blur-size" class="mcg-input" min="0" value="50">
+                                <div class="mcg-field-hint">预告、景深、详情、扇面的虚化背景使用，默认 50</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Setting Tab 5: GIF 动图 -->
+                <div data-mcg-form-pane="motion-tab" class="mcg-form-pane">
+                    <div class="mcg-notice">
+                        <i class="fa-solid fa-circle-info mcg-notice-icon"></i>
+                        <div>Hills、yamby、小幻影视都能播放。客户端请求的宽度小于动图宽度时，Emby 会把它压成静态图，所以尺寸越小越容易动起来。首帧就是完整封面，只显示静态图的客户端也能看到成品。MediaHub 已内置纯 Go 原生 GIF 动图引擎，无需额外安装 ffmpeg 即可直接生成动态封面。</div>
+                    </div>
+                    <div class="mcg-section">
+                        <div class="mcg-section-head">
+                            <div class="mcg-section-mark"><i class="fa-solid fa-film"></i></div>
+                            <div>
+                                <div class="mcg-section-title">GIF 动图</div>
+                                <div class="mcg-section-note">只有使用动态封面时才生效。画面大部分时间静止、只在转场时运动，320×180 一张通常 1.5 到 3 MB</div>
+                            </div>
+                        </div>
+                        <div class="mcg-row mcg-row-3">
+                            <div class="mcg-field">
+                                <label class="mcg-field-label" for="mcg-f-anim-res">尺寸</label>
+                                <select id="mcg-f-anim-res" class="mcg-select">
+                                    <option value="480x270">480×270（最清晰，部分客户端会变静态）</option>
+                                    <option value="400x225">400×225（推荐）</option>
+                                    <option value="320x180">320×180（体积最小，兼容最好）</option>
+                                </select>
+                            </div>
+                            <div class="mcg-field">
+                                <label class="mcg-field-label" for="mcg-f-anim-colors">颜色数量</label>
+                                <select id="mcg-f-anim-colors" class="mcg-select">
+                                    <option value="off">256 色（画质最好）</option>
+                                    <option value="medium">192 色（推荐）</option>
+                                    <option value="strong">96 色（体积最小）</option>
+                                </select>
+                            </div>
+                            <div class="mcg-field">
+                                <label class="mcg-field-label" for="mcg-f-anim-count">轮播图片数量</label>
+                                <input type="number" id="mcg-f-anim-count" class="mcg-input" min="3" max="12" value="6">
+                                <div class="mcg-field-hint">3 到 12 张，默认 6。不少于这款风格一屏需要的数量</div>
+                            </div>
+                        </div>
+                        <div class="mcg-row mcg-row-2 mcg-mt-12">
+                            <div class="mcg-field">
+                                <label class="mcg-field-label" for="mcg-f-anim-duration">循环时长（秒）</label>
+                                <input type="number" id="mcg-f-anim-duration" class="mcg-input" min="1" max="60" value="12">
+                                <div class="mcg-field-hint">默认 12。图片多时可以加长，转场不会显得匆忙</div>
+                            </div>
+                            <div class="mcg-field">
+                                <label class="mcg-field-label" for="mcg-f-anim-fps">帧率</label>
+                                <input type="number" id="mcg-f-anim-fps" class="mcg-input" min="1" max="30" value="15">
+                                <div class="mcg-field-hint">默认 15，GIF 不需要更高</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Setting Tab 6: 目录与历史 -->
+                <div data-mcg-form-pane="storage-tab" class="mcg-form-pane">
+                    <div class="mcg-section">
+                        <div class="mcg-section-head">
+                            <div class="mcg-section-mark"><i class="fa-regular fa-folder-open"></i></div>
+                            <div>
+                                <div class="mcg-section-title">自定义图片</div>
+                                <div class="mcg-section-note">不想用媒体库图片时，可以指定自己的素材。电视直播通常只有台标，建议在这里放图</div>
+                            </div>
+                        </div>
+                        <div class="mcg-row mcg-row-1">
+                            <div class="mcg-field">
+                                <label class="mcg-field-label" for="mcg-f-covers-input">自定义图片目录</label>
+                                <input type="text" id="mcg-f-covers-input" class="mcg-input" placeholder="/mnt/custom">
+                                <div class="mcg-field-hint">放在与媒体库同名的子目录，如 /mnt/custom/电影/a.jpg，填 /mnt/custom。插件不会改动该目录</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="mcg-section">
+                        <div class="mcg-section-head">
+                            <div class="mcg-section-mark"><i class="fa-solid fa-clock-rotate-left"></i></div>
+                            <div>
+                                <div class="mcg-section-title">历史封面</div>
+                                <div class="mcg-section-note">生成结果的本地备份，可在详情页查看和删除</div>
+                            </div>
+                        </div>
+                        <div class="mcg-row mcg-row-3">
+                            <label class="mcg-switch-field" for="mcg-f-save-recent">
+                                <span class="mcg-switch-meta">
+                                    <span class="mcg-switch-label">保存生成的封面</span>
+                                </span>
+                                <span class="mcg-switch">
+                                    <input type="checkbox" id="mcg-f-save-recent" class="mcg-switch-input" checked>
+                                    <span class="mcg-switch-track"><span class="mcg-switch-thumb"></span></span>
+                                </span>
+                            </label>
+                            <div class="mcg-field">
+                                <label class="mcg-field-label" for="mcg-f-history-limit">每个媒体库保留</label>
+                                <input type="number" id="mcg-f-history-limit" class="mcg-input" min="1" max="100" value="10">
+                                <div class="mcg-field-hint">1 到 100 张，默认 10</div>
+                            </div>
+                            <div class="mcg-field">
+                                <label class="mcg-field-label" for="mcg-f-page-history-limit">详情页最多显示</label>
+                                <input type="number" id="mcg-f-page-history-limit" class="mcg-input" min="1" max="500" value="50">
+                                <div class="mcg-field-hint">1 到 500 张，默认 50</div>
+                            </div>
+                        </div>
+                        <div class="mcg-row mcg-row-1 mcg-mt-12">
+                            <div class="mcg-field">
+                                <label class="mcg-field-label" for="mcg-f-covers-output">保存目录</label>
+                                <input type="text" id="mcg-f-covers-output" class="mcg-input" placeholder="留空保存到插件数据目录">
+                                <div class="mcg-field-hint">留空保存到插件数据目录；清理缓存时只删除插件生成的文件</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="mcg-form-footer">
+                    <button type="button" id="mcg-footer-back-btn" class="mcg-btn mcg-btn-quiet">
+                        <i class="fa-solid fa-arrow-left"></i><span>返回详情页</span>
+                    </button>
+                    <button type="button" id="mcg-footer-save-btn" class="mcg-btn mcg-btn-gold">
+                        <i class="fa-solid fa-floppy-disk"></i><span>保存设置</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- 右下角悬浮齿轮按钮：进入设置页 -->
+        <button type="button" id="mcg-settings-fab" class="mcg-fab" aria-label="打开设置" title="设置">
+            <i class="fa-solid fa-gear"></i>
+            <span class="mcg-fab-label">设置</span>
+        </button>
     </div>
 </div>

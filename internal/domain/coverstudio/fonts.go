@@ -312,6 +312,11 @@ func fontHasRune(f *opentype.Font, r rune) bool {
 	return err == nil && idx != 0
 }
 
+var (
+	systemFontsCacheOnce sync.Once
+	systemFontsCached    []*loadedFont
+)
+
 // Discover scans standard Alpine/Debian/Ubuntu/macOS directories and user font storage.
 func (fm *FontManager) Discover() {
 	candidates := []string{
@@ -414,31 +419,35 @@ func (fm *FontManager) Discover() {
 	}
 
 	if !fm.disableSystemScan {
-		for _, c := range candidates {
-			tryLoadSystem(c)
-		}
-		// Additional bounded recursive scan of Debian/Ubuntu/Alpine font roots when
-		// CJK coverage or minimum font set has not yet been discovered.
-		if !foundSystemCJK || len(discovered) < 4 {
-			for _, root := range []string{"/usr/share/fonts/opentype", "/usr/share/fonts/truetype", "/usr/share/fonts"} {
-				if foundSystemCJK && len(discovered) >= 8 {
-					break
-				}
-				_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-					if err != nil || d.IsDir() {
-						return nil
-					}
-					ext := strings.ToLower(filepath.Ext(path))
-					if ext == ".ttf" || ext == ".otf" || ext == ".ttc" || ext == ".otc" {
-						tryLoadSystem(path)
-						if (foundSystemCJK && len(discovered) >= 16) || len(discovered) >= 32 {
-							return fs.SkipAll
-						}
-					}
-					return nil
-				})
+		systemFontsCacheOnce.Do(func() {
+			for _, c := range candidates {
+				tryLoadSystem(c)
 			}
-		}
+			// Additional bounded recursive scan of Debian/Ubuntu/Alpine font roots when
+			// CJK coverage or minimum font set has not yet been discovered.
+			if !foundSystemCJK || len(discovered) < 4 {
+				for _, root := range []string{"/usr/share/fonts/opentype", "/usr/share/fonts/truetype", "/usr/share/fonts"} {
+					if foundSystemCJK && len(discovered) >= 8 {
+						break
+					}
+					_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+						if err != nil || d.IsDir() {
+							return nil
+						}
+						ext := strings.ToLower(filepath.Ext(path))
+						if ext == ".ttf" || ext == ".otf" || ext == ".ttc" || ext == ".otc" {
+							tryLoadSystem(path)
+							if (foundSystemCJK && len(discovered) >= 16) || len(discovered) >= 32 {
+								return fs.SkipAll
+							}
+						}
+						return nil
+					})
+				}
+			}
+			systemFontsCached = discovered
+		})
+		discovered = append([]*loadedFont(nil), systemFontsCached...)
 	}
 
 	var dirUserFonts []*loadedFont
@@ -500,10 +509,11 @@ func (fm *FontManager) rebuildFallbackChainLocked() {
 	}
 
 	knownStems := []string{
-		"glowbold", "glowheavy", "glowcond", "serifblack", "chaohei",
+		"glowbold", "glowheavy", "glowcond", "serifblack", "notoblack", "chaohei",
 		"smiley", "notolight", "notosanscjkscregular", "pangmen",
 		"intersemi", "interbold", "interblack", "dmserif",
-		"anton", "michroma", "caveatbrush", "josefinsans",
+		"poppinsxb", "poppinssemi", "kronaone",
+		"anton", "michroma", "caveatbrush", "emblemaone", "melete", "josefinsans", "lilitaone",
 	}
 
 	consider := func(lf *loadedFont) {
@@ -630,6 +640,95 @@ func (fm *FontManager) RemoveUserFontByFilename(id, filename string) {
 	fm.mu.Unlock()
 }
 
+const maxLocalRegisteredFonts = 32
+
+// RegisterLocalFontPath safely loads a local font file (.ttf/.otf/.ttc) into memory
+// and returns a stable key usable in DrawText/MeasureTextWidth. Returns "" if invalid.
+func (fm *FontManager) RegisterLocalFontPath(rawPath string) string {
+	if fm == nil {
+		return ""
+	}
+	p := strings.TrimSpace(rawPath)
+	if p == "" || strings.HasPrefix(strings.ToLower(p), "http://") || strings.HasPrefix(strings.ToLower(p), "https://") {
+		return ""
+	}
+	if err := validateCustomFontPath(p); err != nil {
+		return ""
+	}
+	clean := filepath.Clean(p)
+	ext := strings.ToLower(filepath.Ext(clean))
+	key := "local:" + clean
+	fm.mu.RLock()
+	if _, exists := fm.userFonts[key]; exists {
+		fm.mu.RUnlock()
+		return key
+	}
+	localCount := 0
+	for k := range fm.userFonts {
+		if strings.HasPrefix(k, "local:") {
+			localCount++
+		}
+	}
+	fm.mu.RUnlock()
+	if localCount >= maxLocalRegisteredFonts {
+		return ""
+	}
+	fi, err := os.Lstat(clean)
+	if err != nil || fi.Mode()&os.ModeSymlink != 0 || fi.IsDir() || fi.Size() <= 0 || fi.Size() > MaxFontUploadBytes {
+		return ""
+	}
+	raw, err := os.ReadFile(clean)
+	if err != nil {
+		return ""
+	}
+	format, hasCJK, parsed, err := ValidateFontBytes(raw)
+	if err != nil || parsed == nil {
+		return ""
+	}
+	fm.mu.Lock()
+	if _, exists := fm.userFonts[key]; exists {
+		fm.mu.Unlock()
+		return key
+	}
+	localCount = 0
+	for k := range fm.userFonts {
+		if strings.HasPrefix(k, "local:") {
+			localCount++
+		}
+	}
+	if localCount >= maxLocalRegisteredFonts {
+		fm.mu.Unlock()
+		return ""
+	}
+	fm.userFonts[key] = &loadedFont{
+		Record: FontRecord{
+			ID:        key,
+			Name:      filepath.Base(clean),
+			Family:    strings.TrimSuffix(filepath.Base(clean), ext),
+			Source:    "local",
+			Format:    format,
+			HasCJK:    hasCJK,
+			SizeBytes: fi.Size(),
+			Path:      clean,
+		},
+		Parsed: parsed,
+	}
+	fm.mu.Unlock()
+	return key
+}
+
+// ClearUserFonts removes all user-uploaded fonts from memory and rebuilds the fallback chain.
+// System fonts are never modified or deleted.
+func (fm *FontManager) ClearUserFonts() {
+	if fm == nil {
+		return
+	}
+	fm.mu.Lock()
+	clear(fm.userFonts)
+	fm.rebuildFallbackChainLocked()
+	fm.mu.Unlock()
+}
+
 // SystemFonts returns metadata for all discovered system fonts.
 func (fm *FontManager) SystemFonts() []FontRecord {
 	fm.mu.RLock()
@@ -663,6 +762,7 @@ func (fm *FontManager) resolveFontChain(fontKey string) (*opentype.Font, *openty
 	defer fm.mu.RUnlock()
 
 	key := strings.TrimSpace(fontKey)
+	lkey := strings.ToLower(key)
 	preset := LookupFontPreset(key)
 
 	var cjkFB *opentype.Font
@@ -688,46 +788,116 @@ func (fm *FontManager) resolveFontChain(fontKey string) (*opentype.Font, *openty
 	}
 
 	var primary *opentype.Font
-	switch preset.ID {
-	case "stream", "auto":
+	// Direct match against all 23 MP font keys (glowbold, serifblack, intersemi, CaveatBrush, etc.).
+	switch lkey {
+	case "glowbold":
 		primary = pickPreset("glowbold")
-		if lf := pickPreset("intersemi", "interbold"); lf != nil {
-			latinFB = lf
-		}
-	case "cinema":
-		primary = pickPreset("serifblack")
-		if lf := pickPreset("dmserif"); lf != nil {
-			latinFB = lf
-		}
-	case "poster":
+	case "glowheavy":
+		primary = pickPreset("glowheavy", "chaohei", "glowbold")
+		preset.StyleHint = "bold"
+	case "glowcond":
 		primary = pickPreset("glowcond", "chaohei")
-		if lf := pickPreset("anton", "interblack"); lf != nil {
-			latinFB = lf
-		}
-	case "heavy":
-		primary = pickPreset("glowheavy", "chaohei", "glowcond")
-		if lf := pickPreset("interblack", "interbold"); lf != nil {
-			latinFB = lf
-		}
+		preset.StyleHint = "condensed"
+	case "serifblack":
+		primary = pickPreset("serifblack")
+		preset.StyleHint = "serif"
+	case "notoblack":
+		primary = pickPreset("notoblack", "glowheavy")
+		preset.StyleHint = "bold"
+	case "notolight":
+		primary = pickPreset("notolight", "notosanscjkscregular")
+		preset.StyleHint = "wide"
 	case "smiley":
 		primary = pickPreset("smiley")
-		if lf := pickPreset("intersemi", "interbold"); lf != nil {
-			latinFB = lf
-		}
-	case "wide":
-		primary = pickPreset("notolight", "notosanscjkscregular")
-		if lf := pickPreset("michroma", "intersemi"); lf != nil {
-			latinFB = lf
-		}
-	case "brush":
+		preset.StyleHint = "italic"
+	case "pangmen":
 		primary = pickPreset("pangmen")
-		if lf := pickPreset("caveatbrush", "dmserif"); lf != nil {
-			latinFB = lf
+		preset.StyleHint = "brush"
+	case "interbold":
+		primary = pickPreset("interbold", "intersemi")
+		if primary != nil {
+			latinFB = primary
 		}
-	case "ink":
-		primary = pickPreset("pangmen")
-		if lf := pickPreset("josefinsans", "intersemi"); lf != nil {
-			latinFB = lf
+		preset.StyleHint = "bold"
+	case "interblack":
+		primary = pickPreset("interblack", "interbold")
+		if primary != nil {
+			latinFB = primary
+		}
+		preset.StyleHint = "bold"
+	case "intersemi":
+		primary = pickPreset("intersemi", "interbold")
+		if primary != nil {
+			latinFB = primary
+		}
+	case "anton":
+		primary = pickPreset("anton", "interblack")
+		if primary != nil {
+			latinFB = primary
+		}
+		preset.StyleHint = "condensed"
+	case "dmserif":
+		primary = pickPreset("dmserif")
+		if primary != nil {
+			latinFB = primary
+		}
+		preset.StyleHint = "serif"
+	case "poppinsxb", "poppinssemi", "kronaone", "michroma", "caveatbrush", "emblemaone", "melete", "josefinsans", "lilitaone":
+		primary = pickPreset(lkey)
+		if primary != nil {
+			latinFB = primary
+		}
+		if lkey == "michroma" || lkey == "kronaone" || lkey == "melete" {
+			preset.StyleHint = "wide"
+		} else if lkey == "caveatbrush" || lkey == "emblemaone" || lkey == "lilitaone" {
+			preset.StyleHint = "brush"
+		} else if lkey == "josefinsans" {
+			preset.StyleHint = "ink"
+		}
+	}
+
+	if primary == nil {
+		switch preset.ID {
+		case "stream", "auto":
+			primary = pickPreset("glowbold")
+			if lf := pickPreset("intersemi", "interbold"); lf != nil {
+				latinFB = lf
+			}
+		case "cinema":
+			primary = pickPreset("serifblack")
+			if lf := pickPreset("dmserif"); lf != nil {
+				latinFB = lf
+			}
+		case "poster":
+			primary = pickPreset("glowcond", "chaohei")
+			if lf := pickPreset("anton", "interblack"); lf != nil {
+				latinFB = lf
+			}
+		case "heavy":
+			primary = pickPreset("glowheavy", "chaohei", "glowcond")
+			if lf := pickPreset("interblack", "interbold"); lf != nil {
+				latinFB = lf
+			}
+		case "smiley":
+			primary = pickPreset("smiley")
+			if lf := pickPreset("intersemi", "interbold"); lf != nil {
+				latinFB = lf
+			}
+		case "wide":
+			primary = pickPreset("notolight", "notosanscjkscregular")
+			if lf := pickPreset("michroma", "intersemi"); lf != nil {
+				latinFB = lf
+			}
+		case "brush":
+			primary = pickPreset("pangmen")
+			if lf := pickPreset("caveatbrush", "dmserif"); lf != nil {
+				latinFB = lf
+			}
+		case "ink":
+			primary = pickPreset("pangmen")
+			if lf := pickPreset("josefinsans", "intersemi"); lf != nil {
+				latinFB = lf
+			}
 		}
 	}
 

@@ -1,2068 +1,1198 @@
 (() => {
     'use strict';
 
-    const API_BASE = '/api/plugins/cover_studio';
-    const modal = document.getElementById('cover-studio-modal');
-    if (!modal) return;
+    const API = '/api/plugins/cover_studio';
+    const HISTORY_PAGE_STEP = 8;
 
-    const COLOR_FIELD_IDS = [
-        'cs-title-color',
-        'cs-subtitle-color',
-        'cs-badge-bg',
-        'cs-bg-color1',
-        'cs-bg-color2',
-        'cs-overlay-color',
-        'cs-accent-color',
+    const NUMERIC_OVERRIDE_FIELDS = [
+        'zh_font_size',
+        'en_font_size',
+        'zh_font_offset',
+        'title_spacing',
+        'en_line_spacing',
+        'zh_letter_spacing',
+        'en_letter_spacing',
     ];
 
-    const MOTION_PRESETS = Object.freeze({
-        smooth: { frames: 18, fps: 12 },
-        balanced: { frames: 16, fps: 10 },
-        light: { frames: 10, fps: 8 },
-    });
-
     const state = {
-        activeTab: 'studio',
-        activeInspector: 'motion',
-        stageView: 'preview',
-        fbzStaticOptOut: false,
-        gatewayReady: false,
-        catalog: { fbz_styles: [], subx_layouts: [], curated_themes: [], font_presets: [] },
-        libraries: [],
-        projects: new Map(),
-        templates: [],
-        assets: [],
-        fonts: { presets: [], system: [], uploads: [], has_cjk: false },
-        schedules: [],
-        jobs: [],
-        history: [],
-        backups: [],
-        selectedLibraryId: '',
-        design: defaultDesign(),
-        previewUrl: '',
-        previewObjectUrl: null,
-        previewBlob: null,
-        previewMime: 'image/gif',
-        previewStats: { width: 768, height: 432, frames: 12, sizeBytes: 0, mime: 'image/gif' },
-        previewTimer: null,
-        previewSeq: 0,
-        previewAbortController: null,
-        previewImageCleanup: null,
-        coverLoadSeq: 0,
-        jobPollTimer: null,
-        loadingJobs: false,
-        jobPollFailures: 0,
-        lastBackupsSig: '',
-        lastHistorySig: '',
-        hadActiveJobs: false,
-        rendering: false,
+        open: false,
+        view: 'page', // 'page' | 'form'
+        pageTab: 'style', // 'style' | 'libraries' | 'history' | 'maintain'
+        formTab: 'basic-tab', // 'basic-tab' | 'style-tab' | 'title-tab' | 'more-tab' | 'motion-tab' | 'storage-tab'
+        styleTarget: '', // '' = all libraries, otherwise library ID
+        historyShown: HISTORY_PAGE_STEP,
+        cleanArmed: '', // '' | 'images' | 'fonts'
+        pageState: null,
+        form: null,
+        pollTimer: null,
+        busy: false,
+        initialized: false,
     };
 
-    function defaultLayers() {
-        return [
-            { id: 'background', kind: 'background', visible: true },
-            { id: 'posters', kind: 'posters', visible: true },
-            { id: 'overlay', kind: 'overlay', visible: true },
-            { id: 'badge', kind: 'badge', visible: true },
-            { id: 'title', kind: 'title', visible: true },
-            { id: 'subtitle', kind: 'subtitle', visible: true },
-        ];
-    }
-
-    function defaultDesign() {
-        return {
-            version: 1,
-            mode: 'fbz',
-            fbz_style: 'fbz_imax',
-            theme_id: 'curated:cinema-gold',
-            layout: 'poster-wall',
-            width: 1920,
-            height: 1080,
-            format: 'gif',
-            animated: true,
-            resolution: '720p',
-            frames: 16,
-            fps: 10,
-            anim_duration: 12,
-            reduce_colors: 'medium',
-            color_mode: 'auto',
-            accent_color: '#58dda3',
-            color_ratio: 0.8,
-            title_offset_y: 0,
-            background: { color: '#0f172a', color2: '#1e1b4b', direction: 'diagonal', asset_id: '', blur: 12, brightness: 1.0 },
-            posters: { asset_ids: [], columns: 3, rows: 2, gap: 22, radius: 20, rotation: -10, scale: 1.0, offset_x: 0, offset_y: 0, opacity: 0.96 },
-            overlay: { color: '#090b14', opacity: 0.62, direction: 'left', vignette: 0.42 },
-            title: { text: '精选影库', font: 'auto', size: 124, x: 0.07, y: 0.46, color: '#ffffff', weight: 800, letter_spacing: 2, shadow: 0.75, align: 'left', visible: true },
-            subtitle: { text: 'CINEMA COLLECTION', font: 'wide', size: 38, x: 0.072, y: 0.59, color: '#cbd5e1', weight: 600, letter_spacing: 6, shadow: 0.5, align: 'left', visible: true },
-            badge: { text: 'MEDIAHUB', auto_count: true, font: 'stream', size: 28, color: '#ffffff', bg_color: '#6366f1', radius: 999, visible: true },
-            layers: defaultLayers(),
-        };
-    }
-
-    function ensureDesignShape(d) {
-        const def = defaultDesign();
-        const out = d || def;
-        out.background = { ...def.background, ...(out.background || {}) };
-        out.posters = { ...def.posters, ...(out.posters || {}) };
-        if (!Array.isArray(out.posters.asset_ids)) out.posters.asset_ids = [];
-        out.overlay = { ...def.overlay, ...(out.overlay || {}) };
-        out.title = { ...def.title, ...(out.title || {}) };
-        out.subtitle = { ...def.subtitle, ...(out.subtitle || {}) };
-        out.badge = { ...def.badge, ...(out.badge || {}) };
-        if (!Array.isArray(out.layers) || out.layers.length === 0) {
-            out.layers = defaultLayers();
-        }
-        return out;
+    function $(id) {
+        return document.getElementById(id);
     }
 
     function escapeHtml(val) {
-        return String(val ?? '').replace(/[&<>'"]/g, ch => ({
-            '&': '&amp;',
-            '<': '&lt;',
-            '>': '&gt;',
-            "'": '&#39;',
-            '"': '&quot;',
-        }[ch]));
+        return String(val == null ? '' : val)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
     }
 
     function getCsrfToken() {
-        const meta = document.querySelector?.('meta[name="csrf-token"]');
+        const meta = document.querySelector('meta[name="csrf-token"]');
         if (meta && meta.content) return meta.content;
-        const m = String(document.cookie || '').match(/(?:^|;\s*)(?:csrf_token|csrftoken)=([^;]+)/i);
+        const m = String(document.cookie || '').match(/(?:^|;\s*)csrftoken=([^;]+)/);
         return m ? decodeURIComponent(m[1]) : '';
     }
 
-    async function apiRequest(path, opts = {}) {
-        const headers = { ...(opts.headers || {}) };
-        const method = String(opts.method || 'GET').toUpperCase();
+    async function apiFetch(path, opts = {}) {
+        const headers = Object.assign({ Accept: 'application/json' }, opts.headers || {});
+        const method = (opts.method || 'GET').toUpperCase();
         if (method !== 'GET' && method !== 'HEAD') {
             const csrf = getCsrfToken();
-            if (csrf && !headers['X-CSRF-Token']) headers['X-CSRF-Token'] = csrf;
+            if (csrf) headers['X-CSRF-Token'] = csrf;
+            if (opts.body !== undefined && !headers['Content-Type']) {
+                headers['Content-Type'] = 'application/json';
+            }
         }
-        const res = await fetch(API_BASE + path, {
+        const res = await fetch(API + path, {
             credentials: 'same-origin',
             ...opts,
+            method,
             headers,
         });
-        if (opts.rawResponse) {
-            if (!res.ok) {
-                let msg = `请求失败 (${res.status})`;
-                try {
-                    const j = await res.json();
-                    msg = j.message || j.error || msg;
-                } catch (_) {}
-                throw new Error(msg);
-            }
-            return res;
+        let data = null;
+        try {
+            data = await res.json();
+        } catch (_) {
+            data = null;
         }
-        const body = await res.json().catch(() => ({}));
-        if (!res.ok || !(body.status === 'success' || body.success === true)) {
-            throw new Error(body.message || body.error || `请求失败 (${res.status})`);
+        if (!res.ok || !data || (data.status !== 'success' && data.success !== true)) {
+            const msg = (data && (data.message || data.detail || data.error)) || `请求失败 (${res.status})`;
+            throw new Error(msg);
         }
-        return body.data;
+        return data.data;
     }
 
-    async function confirmAction(title, message) {
-        if (typeof window.showConfirm === 'function') {
-            return Boolean(await window.showConfirm(title, message));
-        }
-        return typeof window.confirm === 'function' ? window.confirm(`${title}\n${message}`) : true;
-    }
-
-    function showNotice(type, text) {
-        const bar = document.getElementById('cs-notice-bar');
-        const txt = document.getElementById('cs-notice-text');
+    function showToast(msg, isError = false) {
+        const bar = $('mcg-toast');
+        const txt = $('mcg-toast-text');
         if (!bar || !txt) return;
-        bar.dataset.type = type || 'info';
-        txt.textContent = text || '';
+        txt.textContent = String(msg || '');
+        bar.classList.toggle('mcg-toast-error', Boolean(isError));
         bar.classList.remove('hidden');
     }
 
-    function hideNotice() {
-        document.getElementById('cs-notice-bar')?.classList.add('hidden');
+    function hideToast() {
+        const bar = $('mcg-toast');
+        if (bar) bar.classList.add('hidden');
     }
 
-    function formatBytes(n) {
-        const v = Number(n || 0);
-        if (v < 1024) return `${v} B`;
-        if (v < 1048576) return `${(v / 1024).toFixed(1)} KiB`;
-        return `${(v / 1048576).toFixed(2)} MiB`;
+    function styleLabel(index, variant) {
+        const styles = (state.pageState && state.pageState.styles) || [];
+        const entry = styles.find(s => Number(s.index) === Number(index)) || styles[0];
+        const name = entry ? entry.name : '序幕';
+        return `${name} · ${variant === 'animated' ? '动态' : '静态'}`;
     }
 
-    function switchTab(tab) {
-        state.activeTab = tab || 'studio';
-        modal.querySelectorAll('[data-cs-tab]').forEach(btn => {
-            btn.classList.toggle('is-active', btn.dataset.csTab === state.activeTab);
-        });
-        modal.querySelectorAll('[data-cs-section]').forEach(sec => {
-            sec.classList.toggle('hidden', sec.dataset.csSection !== state.activeTab);
-        });
-        if (state.activeTab === 'templates') loadTemplates();
-        if (state.activeTab === 'assets') loadAssets();
-        if (state.activeTab === 'fonts') loadFonts();
-        if (state.activeTab === 'schedules') loadSchedules();
-        if (state.activeTab === 'history') loadJobsHistoryBackups();
-    }
-
-    function switchInspectorTab(pane) {
-        state.activeInspector = pane || 'motion';
-        modal.querySelectorAll('[data-cs-inspector]').forEach(btn => {
-            btn.classList.toggle('is-active', btn.dataset.csInspector === state.activeInspector);
-        });
-        modal.querySelectorAll('[data-cs-inspector-pane]').forEach(el => {
-            el.classList.toggle('hidden', el.dataset.csInspectorPane !== state.activeInspector);
-        });
-        if (state.activeInspector === 'layers') {
-            renderQuickPosterStrip();
+    function stopPoll() {
+        if (state.pollTimer) {
+            clearTimeout(state.pollTimer);
+            state.pollTimer = null;
         }
     }
 
-    function switchStageView(view) {
-        state.stageView = view === 'current' ? 'current' : 'preview';
-        modal.querySelectorAll('[data-cs-stage-view]').forEach(btn => {
-            btn.classList.toggle('is-active', btn.dataset.csStageView === state.stageView);
+    function schedulePollIfRunning() {
+        stopPoll();
+        if (state.open && state.pageState && state.pageState.task && state.pageState.task.running) {
+            state.pollTimer = setTimeout(() => {
+                refreshPageState(false).catch(() => {});
+            }, 2500);
+        }
+    }
+
+    async function refreshPageState(resetCleanArm = true) {
+        if (resetCleanArm) state.cleanArmed = '';
+        const data = await apiFetch('/page-state');
+        state.pageState = data;
+        if (!state.form && data && data.settings) {
+            state.form = JSON.parse(JSON.stringify(data.settings));
+        }
+        renderPage();
+        schedulePollIfRunning();
+        return data;
+    }
+
+    function setView(view) {
+        state.view = view === 'form' ? 'form' : 'page';
+        const pageEl = $('mcg-page-view');
+        const formEl = $('mcg-form-view');
+        const fabEl = $('mcg-settings-fab');
+        const crumbEl = $('mcg-modal-crumb');
+        if (pageEl) pageEl.classList.toggle('hidden', state.view !== 'page');
+        if (formEl) formEl.classList.toggle('hidden', state.view !== 'form');
+        if (fabEl) fabEl.classList.toggle('hidden', state.view !== 'page');
+        if (crumbEl) crumbEl.textContent = state.view === 'form' ? '动态封面工坊 · 设置' : '动态封面工坊';
+        const body = $('mcg-scroll-body');
+        if (body) body.scrollTop = 0;
+        if (state.view === 'form') {
+            loadSettingsIntoForm().catch(err => showToast(err.message, true));
+        }
+    }
+
+    function setPageTab(tab) {
+        const allowed = ['style', 'libraries', 'history', 'maintain'];
+        if (!allowed.includes(tab)) return;
+        state.pageTab = tab;
+        const modal = $('cover-studio-modal');
+        if (!modal) return;
+        modal.querySelectorAll('[data-mcg-tab]').forEach(btn => {
+            const on = btn.dataset.mcgTab === tab;
+            btn.classList.toggle('mcg-tab-on', on);
+            btn.setAttribute('aria-selected', on ? 'true' : 'false');
         });
-        const curStage = document.getElementById('cs-current-cover-stage');
-        if (curStage) {
-            curStage.classList.toggle('hidden', state.stageView !== 'current');
-        }
-    }
-
-    function updateMotionStatusPill(stats) {
-        const dot = document.getElementById('cs-motion-dot');
-        const txt = document.getElementById('cs-motion-pill-text');
-        if (!dot || !txt) return;
-        const d = state.design;
-        const isGif = Boolean(d.animated || d.format === 'gif');
-        dot.classList.toggle('is-live', isGif);
-        const s = stats || state.previewStats || {};
-        if (isGif) {
-            const frames = Number(s.frames > 1 ? s.frames : (d.frames || 16));
-            const fps = Number(d.fps || 10);
-            const sizePart = s.sizeBytes > 0 ? ` · ${formatBytes(s.sizeBytes)}` : '';
-            txt.textContent = `动态 GIF 播放中 · ${frames}帧 · ${fps}fps${sizePart}`;
-        } else {
-            const fmt = String(d.format || 'png').toUpperCase();
-            const dims = s.width && s.height ? `${s.width}×${s.height}` : `${d.width}×${d.height}`;
-            const sizePart = s.sizeBytes > 0 ? ` · ${formatBytes(s.sizeBytes)}` : '';
-            txt.textContent = `静态 ${fmt} · ${dims}${sizePart}`;
-        }
-    }
-
-    function updateColorPillUI(inputId, hexValue) {
-        const hex = String(hexValue || '#000000').trim().toUpperCase();
-        const swatch = document.getElementById(`${inputId}-swatch`);
-        const label = document.getElementById(`${inputId}-hex`);
-        if (swatch) swatch.style.background = hex;
-        if (label) label.textContent = hex;
-    }
-
-    function updateSliderReadouts() {
-        const setTxt = (id, text) => {
-            const el = document.getElementById(id);
-            if (el) el.textContent = text;
-        };
-        const num = (id, fb) => {
-            const v = Number(document.getElementById(id)?.value);
-            return Number.isFinite(v) ? v : fb;
-        };
-        setTxt('cs-frames-val', `${Math.round(num('cs-frames-input', 16))} 帧`);
-        setTxt('cs-fps-val', `${Math.round(num('cs-fps-input', 10))} FPS`);
-        setTxt('cs-anim-duration-val', `${Math.round(num('cs-anim-duration', 12))} 秒`);
-        setTxt('cs-title-offset-y-val', `${Math.round(num('cs-title-offset-y', 0))} px`);
-        setTxt('cs-color-ratio-val', `${Math.round(num('cs-color-ratio', 0.8) * 100)}%`);
-        setTxt('cs-poster-radius-val', `${Math.round(num('cs-poster-radius', 20))} px`);
-        setTxt('cs-poster-opacity-val', `${Math.round(num('cs-poster-opacity', 0.96) * 100)}%`);
-        setTxt('cs-poster-gap-val', `${Math.round(num('cs-poster-gap', 22))} px`);
-        setTxt('cs-poster-scale-val', `${num('cs-poster-scale', 1.0).toFixed(2)}×`);
-        setTxt('cs-poster-cols-val', `${Math.round(num('cs-poster-cols', 3))} 列`);
-        setTxt('cs-poster-rows-val', `${Math.round(num('cs-poster-rows', 2))} 行`);
-        setTxt('cs-poster-rotation-val', `${Math.round(num('cs-poster-rotation', -10))}°`);
-        setTxt('cs-title-size-val', `${Math.round(num('cs-title-size', 124))} px`);
-        setTxt('cs-subtitle-size-val', `${Math.round(num('cs-subtitle-size', 38))} px`);
-        setTxt('cs-title-spacing-val', `${num('cs-title-spacing', 2).toFixed(1)}`);
-        setTxt('cs-title-shadow-val', `${num('cs-title-shadow', 0.75).toFixed(2)}`);
-        setTxt('cs-bg-blur-val', `${Math.round(num('cs-bg-blur', 12))} px`);
-        setTxt('cs-bg-brightness-val', `${num('cs-bg-brightness', 1.0).toFixed(2)}×`);
-        setTxt('cs-overlay-opacity-val', `${Math.round(num('cs-overlay-opacity', 0.62) * 100)}%`);
-        setTxt('cs-overlay-vignette-val', `${Math.round(num('cs-overlay-vignette', 0.42) * 100)}%`);
-
-        const f = Math.round(num('cs-frames-input', 16));
-        const fps = Math.round(num('cs-fps-input', 10));
-        modal.querySelectorAll('[data-cs-motion-preset]').forEach(btn => {
-            const p = MOTION_PRESETS[btn.dataset.csMotionPreset];
-            btn.classList.toggle('is-active', Boolean(p && p.frames === f && p.fps === fps));
+        modal.querySelectorAll('[data-mcg-panel]').forEach(pane => {
+            pane.classList.toggle('mcg-panel-on', pane.dataset.mcgPanel === tab);
         });
     }
 
-    function setPreviewLoading(visible, text) {
-        const loading = document.getElementById('cs-preview-loading');
-        if (!loading) return;
-        const label = document.getElementById('cs-preview-loading-text');
-        if (label && text) label.textContent = text;
-        loading.classList.toggle('hidden', !visible);
-        loading.hidden = !visible;
+    function setFormTab(tab) {
+        const allowed = ['basic-tab', 'style-tab', 'title-tab', 'more-tab', 'motion-tab', 'storage-tab'];
+        if (!allowed.includes(tab)) return;
+        state.formTab = tab;
+        const modal = $('cover-studio-modal');
+        if (!modal) return;
+        modal.querySelectorAll('[data-mcg-form-tab]').forEach(btn => {
+            const on = btn.dataset.mcgFormTab === tab;
+            btn.classList.toggle('mcg-form-tab-on', on);
+            btn.setAttribute('aria-selected', on ? 'true' : 'false');
+        });
+        modal.querySelectorAll('[data-mcg-form-pane]').forEach(pane => {
+            pane.classList.toggle('mcg-form-pane-on', pane.dataset.mcgFormPane === tab);
+        });
     }
 
-    function setPreviewError(message) {
-        const box = document.getElementById('cs-preview-error');
-        const txt = document.getElementById('cs-preview-error-text');
-        const show = Boolean(message);
-        if (txt && show) txt.textContent = message;
-        if (box) {
-            box.classList.toggle('hidden', !show);
-            box.hidden = !show;
-        }
+    // ==================== Render View 1: 详情页 ====================
+
+    function renderPage() {
+        const ctx = state.pageState;
+        if (!ctx) return;
+        renderHero(ctx);
+        renderStylePanel(ctx);
+        renderLibrariesPanel(ctx);
+        renderHistoryPanel(ctx);
+        renderMaintainPanel(ctx);
     }
 
-    function updatePosterSelectionBadge() {
-        const ids = Array.isArray(state.design.posters?.asset_ids) ? state.design.posters.asset_ids : [];
-        const pill = document.getElementById('cs-poster-selection-pill');
-        const clearBtn = document.getElementById('cs-clear-posters-btn');
-        const layerClearBtn = document.getElementById('cs-layers-clear-posters-btn');
-        const hint = document.getElementById('cs-layers-poster-hint');
-        if (pill) {
-            pill.textContent = ids.length > 0 ? `自选 ${ids.length} 张海报` : '自动海报';
-            pill.className = 'cs-pill ' + (ids.length > 0 ? 'cs-pill-ok' : 'cs-pill-info');
-        }
-        if (clearBtn) clearBtn.classList.toggle('hidden', ids.length === 0);
-        if (layerClearBtn) layerClearBtn.classList.toggle('hidden', ids.length === 0);
-        if (hint) {
-            hint.textContent = ids.length > 0
-                ? `已自选 ${ids.length} 张海报入槽；点击下方缩略图可增删，或一键恢复自动拉取。`
-                : '默认自动拉取当前媒体库海报；也可点击下方已上传素材一键入槽。';
-        }
-    }
+    function renderHero(ctx) {
+        const task = ctx.task || {};
+        const running = Boolean(task.running);
 
-    function loadCurrentLibraryCover() {
-        const loadSeq = (state.coverLoadSeq || 0) + 1;
-        state.coverLoadSeq = loadSeq;
-        const img = document.getElementById('cs-current-cover-img');
-        const empty = document.getElementById('cs-current-cover-empty');
-        const titleEl = document.getElementById('cs-current-cover-title');
-        const subEl = document.getElementById('cs-current-cover-sub');
-        const lib = currentLibrary();
-        if (titleEl) {
-            titleEl.textContent = `${lib.name || '当前媒体库'} · 现有封面`;
-        }
-        if (!img || !empty) return;
-        if (!state.gatewayReady || !lib.id || lib.id === 'preview-offline') {
-            img.onload = null;
-            img.onerror = null;
-            img.classList.add('hidden');
-            img.removeAttribute?.('src');
-            empty.classList.remove('hidden');
-            if (subEl) subEl.textContent = state.gatewayReady ? '应用新封面时将自动备份旧封面' : '离线预览模式 · 仅本地预览与下载';
-            return;
-        }
-        const coverUrl = `${API_BASE}/libraries/${encodeURIComponent(lib.id)}/cover?t=${Date.now()}`;
-        if (typeof img.addEventListener === 'function') {
-            img.onload = () => {
-                if (loadSeq !== state.coverLoadSeq) return;
-                if (img.naturalWidth > 0) {
-                    img.classList.remove('hidden');
-                    empty.classList.add('hidden');
-                    if (subEl) subEl.textContent = `当前线上封面 (${img.naturalWidth}×${img.naturalHeight}) · 覆盖前自动备份`;
-                } else {
-                    img.classList.add('hidden');
-                    empty.classList.remove('hidden');
+        const heroArt = $('mcg-hero-art');
+        if (heroArt) {
+            if (ctx.hero_image) {
+                if (heroArt.getAttribute('src') !== ctx.hero_image) {
+                    heroArt.src = ctx.hero_image;
                 }
-            };
-            img.onerror = () => {
-                if (loadSeq !== state.coverLoadSeq) return;
-                img.classList.add('hidden');
-                empty.classList.remove('hidden');
-                if (subEl) subEl.textContent = '当前媒体库尚未设置封面，可直接生成应用';
-            };
-        }
-        img.src = coverUrl;
-    }
-
-    function formatPosterSourceLabel(source, count) {
-        const n = Number(count || 0);
-        switch (String(source || '').toLowerCase()) {
-            case 'media': return n > 0 ? `真实海报 ${n} 张` : '真实海报';
-            case 'custom': return n > 0 ? `自选素材 ${n} 张` : '自选素材';
-            case 'assets': return n > 0 ? `库素材 ${n} 张` : '库素材';
-            case 'placeholder': return '内置艺术占位';
-            default: return '';
-        }
-    }
-
-    function blobToDataUrl(blob) {
-        return new Promise((resolve, reject) => {
-            if (typeof FileReader !== 'function' || !blob) {
-                reject(new Error('浏览器不支持 DataURL 回退'));
-                return;
-            }
-            const reader = new FileReader();
-            reader.onload = () => resolve(String(reader.result || ''));
-            reader.onerror = () => reject(new Error('读取预览图片数据失败'));
-            reader.readAsDataURL(blob);
-        });
-    }
-
-    function clearPreviewImageCleanup() {
-        if (typeof state.previewImageCleanup === 'function') {
-            const fn = state.previewImageCleanup;
-            state.previewImageCleanup = null;
-            try { fn(); } catch (_) {}
-        }
-    }
-
-    function loadImageElement(img, src, fallbackBlob, seq) {
-        if (!img) return Promise.resolve();
-        if (typeof img.addEventListener !== 'function' || typeof window.Image !== 'function') {
-            img.src = src;
-            img.classList?.remove('cs-preview-hidden');
-            return Promise.resolve();
-        }
-        const trySrc = (candidateSrc) => new Promise((resolve, reject) => {
-            clearPreviewImageCleanup();
-            let settled = false;
-            const cleanup = () => {
-                clearTimeout(timer);
-                img.removeEventListener('load', onLoad);
-                img.removeEventListener('error', onError);
-                if (state.previewImageCleanup === cleanup) {
-                    state.previewImageCleanup = null;
-                }
-                if (!settled) {
-                    settled = true;
-                    resolve();
-                }
-            };
-            const timer = setTimeout(() => {
-                if (settled) return;
-                settled = true;
-                cleanup();
-                reject(new Error('预览图片解码超时'));
-            }, 15000);
-            const onLoad = () => {
-                if (settled) return;
-                const currentAttr = typeof img.getAttribute === 'function' ? img.getAttribute('src') : null;
-                if (currentAttr && currentAttr !== candidateSrc) {
-                    return;
-                }
-                settled = true;
-                cleanup();
-                if (seq !== state.previewSeq) {
-                    resolve();
-                    return;
-                }
-                if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-                    img.classList?.remove('cs-preview-hidden');
-                    resolve();
-                } else {
-                    reject(new Error('预览图片尺寸为空'));
-                }
-            };
-            const onError = () => {
-                if (settled) return;
-                settled = true;
-                cleanup();
-                reject(new Error('浏览器未能解码预览图片'));
-            };
-            const prevRawSrc = img.src;
-            const prevSrc = img.getAttribute?.('src') ?? prevRawSrc;
-            state.previewImageCleanup = cleanup;
-            img.addEventListener('load', onLoad);
-            img.addEventListener('error', onError);
-            img.src = candidateSrc;
-            if ((candidateSrc === prevSrc || candidateSrc === prevRawSrc) && img.complete && img.naturalWidth > 0) {
-                onLoad();
-            }
-        });
-
-        return trySrc(src).catch(async (err) => {
-            if (seq !== state.previewSeq) return;
-            if (fallbackBlob && typeof src === 'string' && !src.startsWith('data:')) {
-                const dataUrl = await blobToDataUrl(fallbackBlob);
-                if (seq !== state.previewSeq) return;
-                return trySrc(dataUrl);
-            }
-            throw err;
-        });
-    }
-
-    function getLayerVisible(kind) {
-        const layers = Array.isArray(state.design.layers) ? state.design.layers : defaultLayers();
-        const found = layers.find(l => String(l.kind || '').toLowerCase() === kind);
-        return found ? found.visible !== false : true;
-    }
-
-    function setLayerVisible(kind, visible) {
-        if (!Array.isArray(state.design.layers) || state.design.layers.length === 0) {
-            state.design.layers = defaultLayers();
-        }
-        const found = state.design.layers.find(l => String(l.kind || '').toLowerCase() === kind);
-        if (found) found.visible = Boolean(visible);
-        else state.design.layers.push({ id: kind, kind, visible: Boolean(visible) });
-    }
-
-    function syncControlsFromDesign() {
-        const d = ensureDesignShape(state.design);
-        state.design = d;
-
-        modal.querySelectorAll('[data-cs-mode]').forEach(btn => {
-            btn.classList.toggle('is-active', btn.dataset.csMode === d.mode);
-        });
-        document.getElementById('cs-fbz-panel')?.classList.toggle('hidden', d.mode !== 'fbz');
-        document.getElementById('cs-subx-panel')?.classList.toggle('hidden', d.mode !== 'subx');
-
-        const setVal = (id, v) => {
-            const el = document.getElementById(id);
-            if (!el) return;
-            if (el.type === 'checkbox') el.checked = Boolean(v);
-            else el.value = v ?? '';
-        };
-        setVal('cs-animated-toggle', d.animated);
-        setVal('cs-format-select', d.animated ? 'gif' : (d.format || 'png'));
-        setVal('cs-res-select', d.resolution || '720p');
-        setVal('cs-title-text', d.title?.text || '');
-        setVal('cs-title-font', d.title?.font || 'auto');
-        setVal('cs-title-color', d.title?.color || '#ffffff');
-        setVal('cs-title-size', d.title?.size || 124);
-        setVal('cs-title-weight', d.title?.weight || 800);
-        setVal('cs-title-spacing', d.title?.letter_spacing ?? 2);
-        setVal('cs-title-shadow', d.title?.shadow ?? 0.75);
-        setVal('cs-subtitle-text', d.subtitle?.text || '');
-        setVal('cs-subtitle-color', d.subtitle?.color || '#cbd5e1');
-        setVal('cs-subtitle-size', d.subtitle?.size || 38);
-        setVal('cs-badge-text', d.badge?.text || '');
-        setVal('cs-badge-bg', d.badge?.bg_color || '#6366f1');
-        setVal('cs-badge-autocount', d.badge?.auto_count !== false);
-        setVal('cs-bg-color1', d.background?.color || '#0f172a');
-        setVal('cs-bg-color2', d.background?.color2 || '#1e1b4b');
-        setVal('cs-bg-dir', d.background?.direction || 'diagonal');
-        setVal('cs-bg-asset', d.background?.asset_id || '');
-        setVal('cs-bg-blur', d.background?.blur ?? 12);
-        setVal('cs-bg-brightness', d.background?.brightness ?? 1.0);
-        setVal('cs-overlay-color', d.overlay?.color || '#090b14');
-        setVal('cs-overlay-opacity', d.overlay?.opacity ?? 0.62);
-        setVal('cs-overlay-dir', d.overlay?.direction || 'left');
-        setVal('cs-overlay-vignette', d.overlay?.vignette ?? 0.42);
-        setVal('cs-poster-cols', d.posters?.columns || 3);
-        setVal('cs-poster-rows', d.posters?.rows || 2);
-        setVal('cs-poster-gap', d.posters?.gap ?? 22);
-        setVal('cs-poster-radius', d.posters?.radius ?? 20);
-        setVal('cs-poster-rotation', d.posters?.rotation ?? -10);
-        setVal('cs-poster-scale', d.posters?.scale ?? 1.0);
-        setVal('cs-poster-opacity', d.posters?.opacity ?? 0.96);
-        setVal('cs-frames-input', d.frames || 16);
-        setVal('cs-fps-input', d.fps || 10);
-        setVal('cs-anim-duration', d.anim_duration || 12);
-        setVal('cs-reduce-colors', d.reduce_colors || 'medium');
-        setVal('cs-color-mode', d.color_mode || 'auto');
-        setVal('cs-accent-color', d.accent_color || '#58dda3');
-        setVal('cs-color-ratio', d.color_ratio ?? 0.8);
-        setVal('cs-title-offset-y', d.title_offset_y ?? 0);
-
-        setVal('cs-layer-title', d.title?.visible !== false && getLayerVisible('title'));
-        setVal('cs-layer-subtitle', d.subtitle?.visible !== false && getLayerVisible('subtitle'));
-        setVal('cs-layer-badge', d.badge?.visible !== false && getLayerVisible('badge'));
-        setVal('cs-layer-posters', getLayerVisible('posters'));
-        setVal('cs-layer-overlay', getLayerVisible('overlay'));
-
-        // Sync segmented controls
-        modal.querySelectorAll('[data-cs-weight]').forEach(btn => {
-            btn.classList.toggle('is-active', Number(btn.dataset.csWeight) === Number(d.title?.weight || 800));
-        });
-        modal.querySelectorAll('[data-cs-bg-dir]').forEach(btn => {
-            btn.classList.toggle('is-active', btn.dataset.csBgDir === (d.background?.direction || 'diagonal'));
-        });
-        modal.querySelectorAll('[data-cs-overlay-dir]').forEach(btn => {
-            btn.classList.toggle('is-active', btn.dataset.csOverlayDir === (d.overlay?.direction || 'left'));
-        });
-        modal.querySelectorAll('[data-cs-reduce-colors]').forEach(btn => {
-            btn.classList.toggle('is-active', btn.dataset.csReduceColors === (d.reduce_colors || 'medium'));
-        });
-        modal.querySelectorAll('[data-cs-color-mode]').forEach(btn => {
-            btn.classList.toggle('is-active', btn.dataset.csColorMode === (d.color_mode || 'auto'));
-        });
-
-        // Sync color swatch capsules
-        COLOR_FIELD_IDS.forEach(id => {
-            const el = document.getElementById(id);
-            if (el) updateColorPillUI(id, el.value);
-        });
-
-        const isAnim = Boolean(d.animated || d.format === 'gif');
-        ['cs-res-select', 'cs-frames-input', 'cs-fps-input', 'cs-anim-duration'].forEach(id => {
-            const el = document.getElementById(id);
-            if (!el) return;
-            el.disabled = !isAnim;
-            el.closest?.('.cs-slider-field, .cs-field')?.classList?.toggle('cs-is-dimmed', !isAnim);
-        });
-        modal.querySelectorAll('[data-cs-motion-preset], [data-cs-reduce-colors]').forEach(btn => {
-            btn.disabled = !isAnim;
-        });
-
-        updateSliderReadouts();
-        updateMotionStatusPill();
-        updatePosterSelectionBadge();
-        renderPickers();
-    }
-
-    function readDesignFromControls() {
-        const d = ensureDesignShape(state.design);
-        state.design = d;
-        const val = id => document.getElementById(id)?.value ?? '';
-        const num = (id, fb) => {
-            const el = document.getElementById(id);
-            if (!el) return fb;
-            const n = Number(el.value);
-            return Number.isFinite(n) ? n : fb;
-        };
-        const chk = (id, fb = false) => {
-            const el = document.getElementById(id);
-            return el ? Boolean(el.checked) : fb;
-        };
-
-        const animEl = document.getElementById('cs-animated-toggle');
-        const fmtEl = document.getElementById('cs-format-select');
-        if (animEl) {
-            d.animated = Boolean(animEl.checked);
-        }
-        if (fmtEl && fmtEl.value) {
-            d.format = d.animated ? 'gif' : fmtEl.value;
-            if (d.format === 'gif') d.animated = true;
-        } else {
-            d.format = d.animated ? 'gif' : (d.format || 'png');
-        }
-        d.resolution = val('cs-res-select') || d.resolution || '720p';
-        d.frames = num('cs-frames-input', d.frames || 16);
-        d.fps = num('cs-fps-input', d.fps || 10);
-        d.anim_duration = num('cs-anim-duration', d.anim_duration || 12);
-        if (document.getElementById('cs-reduce-colors')) d.reduce_colors = val('cs-reduce-colors') || 'medium';
-        if (document.getElementById('cs-color-mode')) d.color_mode = val('cs-color-mode') || 'auto';
-        if (document.getElementById('cs-accent-color')) d.accent_color = val('cs-accent-color') || '#58dda3';
-        d.color_ratio = num('cs-color-ratio', d.color_ratio ?? 0.8);
-        d.title_offset_y = num('cs-title-offset-y', d.title_offset_y ?? 0);
-
-        if (document.getElementById('cs-title-text')) d.title.text = val('cs-title-text');
-        if (document.getElementById('cs-title-font')) d.title.font = val('cs-title-font') || 'auto';
-        if (document.getElementById('cs-title-color')) d.title.color = val('cs-title-color') || '#ffffff';
-        d.title.size = num('cs-title-size', d.title.size || 124);
-        d.title.weight = num('cs-title-weight', d.title.weight || 800);
-        d.title.letter_spacing = num('cs-title-spacing', d.title.letter_spacing ?? 2);
-        d.title.shadow = num('cs-title-shadow', d.title.shadow ?? 0.75);
-        d.title.visible = chk('cs-layer-title', d.title.visible !== false);
-
-        if (document.getElementById('cs-subtitle-text')) d.subtitle.text = val('cs-subtitle-text');
-        if (document.getElementById('cs-subtitle-color')) d.subtitle.color = val('cs-subtitle-color') || '#cbd5e1';
-        d.subtitle.size = num('cs-subtitle-size', d.subtitle.size || 38);
-        d.subtitle.visible = chk('cs-layer-subtitle', d.subtitle.visible !== false);
-
-        if (document.getElementById('cs-badge-text')) d.badge.text = val('cs-badge-text');
-        if (document.getElementById('cs-badge-bg')) d.badge.bg_color = val('cs-badge-bg') || '#6366f1';
-        d.badge.auto_count = chk('cs-badge-autocount', d.badge.auto_count !== false);
-        d.badge.visible = chk('cs-layer-badge', d.badge.visible !== false);
-
-        if (document.getElementById('cs-bg-color1')) d.background.color = val('cs-bg-color1') || '#0f172a';
-        if (document.getElementById('cs-bg-color2')) d.background.color2 = val('cs-bg-color2') || '#1e1b4b';
-        if (document.getElementById('cs-bg-dir')) d.background.direction = val('cs-bg-dir') || 'diagonal';
-        if (document.getElementById('cs-bg-asset')) d.background.asset_id = val('cs-bg-asset') || '';
-        d.background.blur = num('cs-bg-blur', d.background.blur ?? 12);
-        d.background.brightness = num('cs-bg-brightness', d.background.brightness ?? 1.0);
-
-        if (document.getElementById('cs-overlay-color')) d.overlay.color = val('cs-overlay-color') || '#090b14';
-        d.overlay.opacity = num('cs-overlay-opacity', d.overlay.opacity ?? 0.62);
-        if (document.getElementById('cs-overlay-dir')) d.overlay.direction = val('cs-overlay-dir') || 'left';
-        d.overlay.vignette = num('cs-overlay-vignette', d.overlay.vignette ?? 0.42);
-
-        d.posters.columns = num('cs-poster-cols', d.posters.columns || 3);
-        d.posters.rows = num('cs-poster-rows', d.posters.rows || 2);
-        d.posters.gap = num('cs-poster-gap', d.posters.gap ?? 22);
-        d.posters.radius = num('cs-poster-radius', d.posters.radius ?? 20);
-        d.posters.rotation = num('cs-poster-rotation', d.posters.rotation ?? -10);
-        d.posters.scale = num('cs-poster-scale', d.posters.scale ?? 1.0);
-        d.posters.opacity = num('cs-poster-opacity', d.posters.opacity ?? 0.96);
-
-        setLayerVisible('title', d.title.visible);
-        setLayerVisible('subtitle', d.subtitle.visible);
-        setLayerVisible('badge', d.badge.visible);
-        setLayerVisible('posters', chk('cs-layer-posters', getLayerVisible('posters')));
-        setLayerVisible('overlay', chk('cs-layer-overlay', getLayerVisible('overlay')));
-    }
-
-    function renderFBZPreviewMarkup(st) {
-        const src = `${API_BASE}/fbz-previews/${encodeURIComponent(st.id)}?v=cover-studio-v4`;
-        return `<div class="cs-diorama">
-            <img class="cs-fbz-preview-gif" src="${src}" alt="${escapeHtml(st.name)}" loading="lazy" decoding="async">
-            <span class="cs-fbz-preview-fallback hidden">${escapeHtml(st.name)}</span>
-        </div>`;
-    }
-
-    function renderSubXLayoutThumb(layoutId) {
-        switch (layoutId) {
-            case 'diagonal':
-                return `<div class="cs-layout-thumb"><span class="cs-lt-bar"></span><span class="cs-lt-block" style="right:14%;top:10%;width:16%;height:78%;transform:rotate(-12deg)"></span><span class="cs-lt-block" style="right:34%;top:16%;width:16%;height:78%;transform:rotate(-12deg);opacity:.72"></span></div>`;
-            case 'fan':
-                return `<div class="cs-layout-thumb"><span class="cs-lt-bar"></span><span class="cs-lt-block" style="right:26%;top:22%;width:16%;height:60%;transform:rotate(-18deg);opacity:.65"></span><span class="cs-lt-block" style="right:18%;top:16%;width:16%;height:64%"></span><span class="cs-lt-block" style="right:10%;top:22%;width:16%;height:60%;transform:rotate(18deg);opacity:.78"></span></div>`;
-            case 'stack':
-                return `<div class="cs-layout-thumb"><span class="cs-lt-bar"></span><span class="cs-lt-block" style="right:12%;top:18%;width:22%;height:64%;opacity:.45"></span><span class="cs-lt-block" style="right:20%;top:15%;width:22%;height:68%;opacity:.72"></span><span class="cs-lt-block" style="right:28%;top:12%;width:22%;height:72%"></span></div>`;
-            case 'minimal':
-                return `<div class="cs-layout-thumb"><span class="cs-lt-bar"></span><span class="cs-lt-block" style="right:14%;top:14%;width:26%;height:72%"></span></div>`;
-            case 'filmstrip':
-                return `<div class="cs-layout-thumb"><span class="cs-lt-bar"></span><span class="cs-lt-block" style="right:6%;top:22%;width:52%;height:56%;opacity:.35"></span><span class="cs-lt-block" style="right:36%;top:30%;width:18%;height:40%"></span><span class="cs-lt-block" style="right:14%;top:30%;width:18%;height:40%"></span></div>`;
-            case 'spotlight':
-                return `<div class="cs-layout-thumb"><span class="cs-lt-bar"></span><span class="cs-lt-block" style="right:32%;top:24%;width:14%;height:52%;opacity:.6"></span><span class="cs-lt-block" style="right:18%;top:14%;width:20%;height:72%"></span><span class="cs-lt-block" style="right:8%;top:24%;width:14%;height:52%;opacity:.6"></span></div>`;
-            case 'banner':
-                return `<div class="cs-layout-thumb"><span class="cs-lt-block" style="left:8%;top:10%;width:25%;height:52%"></span><span class="cs-lt-block" style="left:37%;top:10%;width:26%;height:52%;opacity:.82"></span><span class="cs-lt-block" style="left:67%;top:10%;width:25%;height:52%;opacity:.65"></span><span class="cs-lt-bar" style="top:76%;left:10%;width:44%"></span></div>`;
-            default: // poster-wall
-                return `<div class="cs-layout-thumb"><span class="cs-lt-bar"></span><span class="cs-lt-block" style="right:34%;top:10%;width:15%;height:36%"></span><span class="cs-lt-block" style="right:34%;top:52%;width:15%;height:36%;opacity:.75"></span><span class="cs-lt-block" style="right:14%;top:16%;width:15%;height:36%;opacity:.85"></span><span class="cs-lt-block" style="right:14%;top:58%;width:15%;height:36%;opacity:.6"></span></div>`;
-        }
-    }
-
-    function renderPickers() {
-        const fbzGrid = document.getElementById('cs-fbz-grid');
-        if (fbzGrid) {
-            const fbzStyles = state.catalog.fbz_styles || [];
-            const fbzKey = fbzStyles.map(st => `${st.id}:${st.name}:${st.slots || 4}`).join('|');
-            if (!fbzGrid.dataset || fbzGrid.dataset.renderedKey !== fbzKey || !fbzGrid.innerHTML) {
-                fbzGrid.innerHTML = fbzStyles.map(st => `
-                <button type="button" data-cs-fbz="${escapeHtml(st.id)}" class="cs-diorama-card ${state.design.fbz_style === st.id ? 'is-selected' : ''}" title="${escapeHtml(st.description)}">
-                    ${renderFBZPreviewMarkup(st)}
-                    <div class="cs-diorama-meta">
-                        <div class="cs-style-head">
-                            <span class="cs-style-name">${escapeHtml(st.name)}</span>
-                            <span class="cs-style-tag">${Number(st.slots || 4)} 槽</span>
-                        </div>
-                        <div class="cs-style-desc">${escapeHtml(st.description)}</div>
-                    </div>
-                </button>`).join('');
-                if (fbzGrid.dataset) {
-                    fbzGrid.dataset.renderedKey = fbzKey;
-                }
-                fbzGrid.querySelectorAll('.cs-fbz-preview-gif').forEach(img => {
-                    img.addEventListener('error', () => {
-                        img.classList.add('hidden');
-                        img.parentElement?.querySelector('.cs-fbz-preview-fallback')?.classList.remove('hidden');
-                    });
-                });
-                fbzGrid.querySelectorAll('[data-cs-fbz]').forEach(btn => {
-                    btn.addEventListener('click', () => {
-                        state.design.mode = 'fbz';
-                        state.design.fbz_style = btn.dataset.csFbz;
-                        if (!state.fbzStaticOptOut) {
-                            state.design.animated = true;
-                            state.design.format = 'gif';
-                        }
-                        switchStageView('preview');
-                        syncControlsFromDesign();
-                        schedulePreview(80);
-                    });
-                });
+                heroArt.classList.remove('hidden');
             } else {
-                fbzGrid.querySelectorAll('[data-cs-fbz]').forEach(btn => {
-                    btn.classList.toggle('is-selected', btn.dataset.csFbz === state.design.fbz_style);
-                });
+                heroArt.classList.add('hidden');
             }
         }
 
-        const layoutGrid = document.getElementById('cs-layout-grid');
-        if (layoutGrid) {
-            layoutGrid.innerHTML = (state.catalog.subx_layouts || []).map(l => `
-                <button type="button" data-cs-layout="${escapeHtml(l.id)}" class="cs-layout-card ${state.design.layout === l.id ? 'is-selected' : ''}" title="${escapeHtml(l.description)}">
-                    ${renderSubXLayoutThumb(l.id)}
-                    <div class="cs-style-name">${escapeHtml(l.name)}</div>
-                </button>`).join('');
-            layoutGrid.querySelectorAll('[data-cs-layout]').forEach(btn => {
-                btn.addEventListener('click', () => {
-                    state.design.mode = 'subx';
-                    state.design.layout = btn.dataset.csLayout;
-                    switchStageView('preview');
-                    syncControlsFromDesign();
-                    schedulePreview(100);
-                });
+        const actionsEl = $('mcg-hero-actions');
+        if (actionsEl) {
+            if (running) {
+                actionsEl.innerHTML =
+                    '<button type="button" data-mcg-action="refresh" class="mcg-btn mcg-btn-gold"><i class="fa-solid fa-rotate-right"></i><span>刷新进度</span></button>' +
+                    '<button type="button" data-mcg-action="stop-task" class="mcg-btn mcg-btn-glass"><i class="fa-regular fa-circle-stop"></i><span>停止</span></button>';
+            } else {
+                actionsEl.innerHTML =
+                    '<button type="button" data-mcg-action="generate-all" class="mcg-btn mcg-btn-gold"><i class="fa-solid fa-play"></i><span>生成全部封面</span></button>' +
+                    '<button type="button" data-mcg-action="refresh" class="mcg-btn mcg-btn-glass"><i class="fa-solid fa-rotate-right"></i><span>刷新</span></button>';
+            }
+        }
+
+        let statusVal = '空闲';
+        if (running) {
+            const total = Math.max(1, Number(task.total || 1));
+            const done = Math.min(total, Number(task.done || 0));
+            statusVal = `生成中 ${done}/${total}`;
+        } else if (!ctx.enabled) {
+            statusVal = '未启用';
+        }
+
+        const libs = Array.isArray(ctx.libraries) ? ctx.libraries : [];
+        const ownCount = libs.filter(l => l.own_style).length;
+        const libsText = libs.length
+            ? `${Number(ctx.library_active || 0)} / ${libs.length}${ownCount ? ` · ${ownCount} 个单独设置` : ''}`
+            : '—';
+
+        const stEl = $('mcg-stat-status');
+        const styleEl = $('mcg-stat-style');
+        const libsEl = $('mcg-stat-libs');
+        const runEl = $('mcg-stat-lastrun');
+        if (stEl) { stEl.textContent = statusVal; stEl.title = statusVal; }
+        const stLabel = ctx.style_label || styleLabel(ctx.style_index || 1, ctx.style_variant || 'animated');
+        if (styleEl) { styleEl.textContent = stLabel; styleEl.title = stLabel; }
+        if (libsEl) { libsEl.textContent = libsText; libsEl.title = libsText; }
+        const lastRunText = ctx.last_run_text || '尚未运行';
+        if (runEl) { runEl.textContent = lastRunText; runEl.title = lastRunText; }
+
+        const progEl = $('mcg-progress');
+        const barEl = $('mcg-progress-bar');
+        const noteEl = $('mcg-progress-note');
+        if (running) {
+            const total = Math.max(1, Number(task.total || 1));
+            const done = Math.min(total, Number(task.done || 0));
+            const pct = Math.max(4, Math.min(100, Math.floor((done * 100) / total)));
+            if (progEl) progEl.classList.remove('hidden');
+            if (barEl) barEl.style.width = `${pct}%`;
+            if (noteEl) {
+                const cur = task.current ? `正在处理：${task.current}` : '正在准备…';
+                noteEl.textContent = `${cur}（生成在后台进行，可随时关闭此窗口）`;
+                noteEl.classList.remove('hidden');
+            }
+        } else {
+            if (progEl) progEl.classList.add('hidden');
+            if (noteEl) {
+                if (ctx.last_result) {
+                    noteEl.textContent = ctx.last_result;
+                    noteEl.classList.remove('hidden');
+                } else {
+                    noteEl.textContent = '';
+                    noteEl.classList.add('hidden');
+                }
+            }
+        }
+    }
+
+    function renderStylePanel(ctx) {
+        const libs = Array.isArray(ctx.libraries) ? ctx.libraries : [];
+        const target = libs.find(l => l.key === state.styleTarget) || null;
+        if (state.styleTarget && !target) state.styleTarget = '';
+
+        const variant = (target && target.own_style) ? target.own_variant : (ctx.style_variant || 'animated');
+        const styleIndex = (target && target.own_style) ? Number(target.own_index) : Number(ctx.style_index || 1);
+        const warnings = Array.isArray(ctx.warnings) ? ctx.warnings : [];
+
+        const warnBox = $('mcg-warnings');
+        const warnTxt = $('mcg-warnings-text');
+        if (warnBox && warnTxt) {
+            if (warnings.length) {
+                warnTxt.textContent = warnings.join('；');
+                warnBox.classList.remove('hidden');
+            } else {
+                warnBox.classList.add('hidden');
+            }
+        }
+
+        const headingNote = $('mcg-style-heading-note');
+        if (headingNote) {
+            headingNote.textContent = '点击卡片即可切换，下次生成时生效。' + (ctx.local_preview ? '' : '预览图为示例素材。');
+        }
+
+        const stylePanel = $('mcg-panel-style');
+        if (stylePanel) {
+            stylePanel.querySelectorAll('[data-mcg-variant]').forEach(btn => {
+                btn.classList.toggle('mcg-seg-on', btn.dataset.mcgVariant === variant);
             });
         }
 
-        const themeGrid = document.getElementById('cs-theme-grid');
-        if (themeGrid) {
-            themeGrid.innerHTML = (state.catalog.curated_themes || []).map(th => {
-                const dots = (th.preview_hex || []).map(hex => `<span class="cs-swatch-dot" style="background:${escapeHtml(hex)}"></span>`).join('');
-                return `
-                <button type="button" data-cs-theme="${escapeHtml(th.id)}" class="cs-theme-card ${state.design.theme_id === th.id ? 'is-selected' : ''}" title="${escapeHtml(th.description)}">
-                    <div class="cs-swatch-row">${dots}</div>
-                    <div class="cs-style-name">${escapeHtml(th.name)}</div>
-                    <div class="cs-style-desc">${escapeHtml(th.description)}</div>
+        // Library target chips
+        const targetsEl = $('mcg-targets');
+        const targetBarEl = $('mcg-target-bar');
+        if (targetsEl) {
+            if (!libs.length) {
+                targetsEl.classList.add('hidden');
+                targetsEl.innerHTML = '';
+            } else {
+                targetsEl.classList.remove('hidden');
+                let html = '<span class="mcg-targets-label">应用到</span>';
+                html += `<button type="button" data-mcg-target="" class="mcg-target${!target ? ' mcg-target-on' : ''}">所有媒体库</button>`;
+                for (const lib of libs) {
+                    const on = target && target.key === lib.key;
+                    const dot = lib.own_style ? '<span class="mcg-target-dot" title="已单独设置风格"></span>' : '';
+                    html += `<button type="button" data-mcg-target="${escapeHtml(lib.key)}" title="${escapeHtml(lib.name)}" class="mcg-target${on ? ' mcg-target-on' : ''}"><span>${escapeHtml(lib.name)}</span>${dot}</button>`;
+                }
+                targetsEl.innerHTML = html;
+            }
+        }
+
+        if (targetBarEl) {
+            if (!target) {
+                targetBarEl.classList.add('hidden');
+                targetBarEl.innerHTML = '';
+            } else {
+                targetBarEl.classList.remove('hidden');
+                let note = '';
+                let actions = '';
+                if (target.own_style) {
+                    const lbl = styleLabel(target.own_index, target.own_variant);
+                    note = `「${target.name}」单独使用「${lbl}」，不受默认风格影响。`;
+                    actions += `<button type="button" data-mcg-action="clear-lib-style" data-mcg-lib="${escapeHtml(target.key)}" class="mcg-btn mcg-btn-quiet mcg-btn-sm">恢复跟随默认</button>`;
+                } else {
+                    const lbl = styleLabel(ctx.style_index || 1, ctx.style_variant || 'animated');
+                    note = `「${target.name}」现在跟随默认风格「${lbl}」。点下面的卡片可以给它单独设置。`;
+                }
+                actions += `<button type="button" data-mcg-action="generate-one" data-mcg-lib="${escapeHtml(target.key)}" class="mcg-btn mcg-btn-gold mcg-btn-sm">生成这个媒体库</button>`;
+                targetBarEl.innerHTML = `<div>${escapeHtml(note)}</div><div class="mcg-target-actions">${actions}</div>`;
+            }
+        }
+
+        // Local preview bar
+        const localBarEl = $('mcg-local-bar');
+        const source = target || libs.find(l => l.active) || libs[0] || null;
+        const local = ctx.local_preview || null;
+        const running = Boolean(ctx.task && ctx.task.running);
+        if (localBarEl) {
+            if (!source || (running && !local)) {
+                localBarEl.classList.add('hidden');
+                localBarEl.innerHTML = '';
+            } else {
+                localBarEl.classList.remove('hidden');
+                let note = '';
+                let actions = '';
+                if (local) {
+                    note = `下面是你的媒体库「${local.library}」的真实效果（${local.time} 生成）。`;
+                    if (!running) {
+                        actions += '<button type="button" data-mcg-action="clear-preview" class="mcg-btn mcg-btn-quiet mcg-btn-sm">看示例图</button>';
+                        actions += `<button type="button" data-mcg-action="generate-preview" data-mcg-lib="${escapeHtml(source.key)}" class="mcg-btn mcg-btn-gold mcg-btn-sm">用「${escapeHtml(source.name)}」重新生成</button>`;
+                    }
+                } else {
+                    note = '想看看自己的片库用上这些风格的样子？只生成预览，不会改动媒体库封面。';
+                    if (!running) {
+                        actions += `<button type="button" data-mcg-action="generate-preview" data-mcg-lib="${escapeHtml(source.key)}" class="mcg-btn mcg-btn-gold mcg-btn-sm"><i class="fa-regular fa-images"></i><span>用「${escapeHtml(source.name)}」生成预览</span></button>`;
+                    }
+                }
+                localBarEl.innerHTML = `<div>${escapeHtml(note)}</div><div class="mcg-target-actions">${actions}</div>`;
+            }
+        }
+
+        // 8-card style gallery
+        const galleryEl = $('mcg-style-gallery');
+        if (galleryEl) {
+            const styles = Array.isArray(ctx.styles) ? ctx.styles : [];
+            galleryEl.innerHTML = styles.map(st => {
+                const on = Number(st.index) === styleIndex;
+                const desc = variant === 'animated' ? `动态：${st.motion}` : st.desc;
+                const motionLayer = variant === 'animated'
+                    ? `<img class="mcg-style-motion" src="${escapeHtml(st.preview_animated)}" alt="${escapeHtml(st.name)}" loading="lazy"><span class="mcg-gif-tag">GIF</span>`
+                    : '';
+                return `<button type="button" data-mcg-style-index="${Number(st.index)}" class="mcg-style${on ? ' mcg-style-on' : ''}">
+                    <div class="mcg-style-media">
+                        <img class="mcg-style-img" src="${escapeHtml(st.preview_static)}" alt="${escapeHtml(st.name)}" loading="lazy">
+                        ${motionLayer}
+                    </div>
+                    <div class="mcg-style-tick"><i class="fa-solid fa-check"></i></div>
+                    <div class="mcg-style-meta">
+                        <div class="mcg-style-name"><span>${escapeHtml(st.name)}</span></div>
+                        <div class="mcg-style-desc">${escapeHtml(desc)}</div>
+                    </div>
                 </button>`;
             }).join('');
-            themeGrid.querySelectorAll('[data-cs-theme]').forEach(btn => {
-                btn.addEventListener('click', () => {
-                    const found = (state.catalog.curated_themes || []).find(t => t.id === btn.dataset.csTheme);
-                    if (!found) return;
-                    const keepTitle = state.design.title?.text || '';
-                    const keepSub = state.design.subtitle?.text || '';
-                    const keepAnim = Boolean(state.design.mode === 'subx' && state.design.animated);
-                    state.design = ensureDesignShape(structuredClone(found.design));
-                    if (keepTitle) state.design.title.text = keepTitle;
-                    if (keepSub) state.design.subtitle.text = keepSub;
-                    state.design.mode = 'subx';
-                    state.design.theme_id = found.id;
-                    state.design.animated = keepAnim;
-                    state.design.format = keepAnim ? 'gif' : 'png';
-                    switchStageView('preview');
-                    syncControlsFromDesign();
-                    schedulePreview(100);
-                });
-            });
         }
     }
 
-    function renderQuickPosterStrip() {
-        const strip = document.getElementById('cs-quick-poster-strip');
-        if (!strip) return;
-        const posterAssets = (state.assets || []).filter(a => a.category !== 'background').slice(0, 12);
-        if (!posterAssets.length) {
-            strip.innerHTML = `<div class="cs-empty-state cs-span-full">暂无已入库素材，可前往「素材库」上传或拉取当前库海报</div>`;
+    function renderLibrariesPanel(ctx) {
+        const container = $('mcg-libs-container');
+        if (!container) return;
+        const libs = Array.isArray(ctx.libraries) ? ctx.libraries : [];
+        if (!libs.length) {
+            container.innerHTML = '<div class="mcg-empty"><i class="fa-regular fa-folder-open mcg-empty-icon"></i><div>还没有可用的媒体库。请在设置中选择媒体服务器并保存。</div></div>';
             return;
         }
-        const selected = new Set(Array.isArray(state.design.posters?.asset_ids) ? state.design.posters.asset_ids : []);
-        strip.innerHTML = posterAssets.map(a => {
-            const on = selected.has(a.id);
-            return `
-            <button type="button" data-cs-quick-poster="${escapeHtml(a.id)}" class="cs-quick-poster-item ${on ? 'is-selected' : ''}" title="${escapeHtml(a.name)}">
-                <img class="cs-quick-poster-img" src="${API_BASE}/assets/${encodeURIComponent(a.id)}" alt="${escapeHtml(a.name)}" loading="lazy">
-                ${on ? `<span class="cs-quick-poster-check"><i class="fa-solid fa-check"></i></span>` : ''}
+        const rows = libs.map(lib => {
+            const chips = [];
+            if (lib.own_style) {
+                chips.push(`<span class="mcg-chip mcg-chip-gold">${escapeHtml(styleLabel(lib.own_index, lib.own_variant))}</span>`);
+            } else {
+                chips.push('<span class="mcg-chip">跟随默认风格</span>');
+            }
+            const status = lib.status || null;
+            if (status) {
+                chips.push(`<span class="mcg-chip ${status.ok ? 'mcg-chip-ok' : 'mcg-chip-bad'}">${status.ok ? '成功' : '失败'}</span>`);
+            }
+            if (!lib.active) {
+                chips.push('<span class="mcg-chip">未纳入批量更新</span>');
+            }
+            let note = `${lib.server || '媒体服务器'} · 尚未生成`;
+            if (status && !status.ok && status.message) {
+                note = status.message;
+            } else if (status) {
+                note = `${status.time || ''} · ${status.style || ''}`;
+            }
+            return `<div class="mcg-lib">
+                <div class="mcg-lib-art-wrap">
+                    <img class="mcg-lib-art" data-mcg-thumb="1" src="${escapeHtml(lib.thumb)}" alt="${escapeHtml(lib.name)}" loading="lazy">
+                    <i class="fa-regular fa-image mcg-lib-art-placeholder hidden"></i>
+                </div>
+                <div class="mcg-lib-info">
+                    <div class="mcg-lib-name" title="${escapeHtml(lib.name)}">${escapeHtml(lib.name)}</div>
+                    <div class="mcg-lib-note" title="${escapeHtml((status && status.message) || note)}">${escapeHtml(note)}</div>
+                    <div class="mcg-lib-chips">${chips.join('')}</div>
+                </div>
+                <div class="mcg-lib-actions">
+                    <button type="button" data-mcg-action="generate-one" data-mcg-lib="${escapeHtml(lib.key)}" class="mcg-btn mcg-btn-quiet mcg-btn-sm">生成</button>
+                    <button type="button" data-mcg-action="pick-lib-style" data-mcg-lib="${escapeHtml(lib.key)}" class="mcg-btn mcg-btn-quiet mcg-btn-sm">换风格</button>
+                </div>
+            </div>`;
+        }).join('');
+        container.innerHTML = `<div class="mcg-libs">${rows}</div>`;
+        container.querySelectorAll('img[data-mcg-thumb]').forEach(img => {
+            img.addEventListener('error', () => {
+                img.classList.add('hidden');
+                const ph = img.parentElement && img.parentElement.querySelector('.mcg-lib-art-placeholder');
+                if (ph) ph.classList.remove('hidden');
+            });
+        });
+    }
+
+    function renderHistoryPanel(ctx) {
+        const container = $('mcg-history-container');
+        const noteEl = $('mcg-history-heading-note');
+        const all = Array.isArray(ctx.history) ? ctx.history : [];
+        const total = Number(ctx.history_total || all.length);
+        const limit = Number(ctx.history_limit || 10);
+        if (noteEl) {
+            noteEl.textContent = `共 ${total} 张。每个媒体库最多保留 ${limit} 张，可在设置中调整。`;
+        }
+        if (!container) return;
+        if (!all.length) {
+            container.innerHTML = '<div class="mcg-empty"><i class="fa-regular fa-images mcg-empty-icon"></i><div>还没有生成记录。生成一次封面后会出现在这里。</div></div>';
+            return;
+        }
+        const slice = all.slice(0, state.historyShown);
+        const cards = slice.map(item => `
+            <div class="mcg-cover">
+                <img class="mcg-cover-img" src="${escapeHtml(item.src)}" alt="${escapeHtml(item.title)}" loading="lazy">
+                <div class="mcg-cover-meta">
+                    <div class="mcg-cover-text">
+                        <div class="mcg-cover-name" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</div>
+                        <div class="mcg-cover-sub">${escapeHtml(item.mtime)} · ${escapeHtml(item.size)}</div>
+                    </div>
+                    <button type="button" data-mcg-action="delete-history" data-mcg-history-id="${escapeHtml(item.id)}" class="mcg-icon-del" title="删除" aria-label="删除历史封面">
+                        <i class="fa-regular fa-trash-can"></i>
+                    </button>
+                </div>
+            </div>`).join('');
+        let html = `<div class="mcg-history">${cards}</div>`;
+        if (total > slice.length) {
+            html += `<div class="mcg-more"><button type="button" data-mcg-action="history-more" class="mcg-btn mcg-btn-quiet">显示更多（还有 ${total - slice.length} 张）</button></div>`;
+        }
+        container.innerHTML = html;
+    }
+
+    function renderMaintainPanel(ctx) {
+        const checksEl = $('mcg-checks-list');
+        if (checksEl) {
+            const checks = Array.isArray(ctx.checks) ? ctx.checks : [];
+            checksEl.innerHTML = checks.map(ch => {
+                const cls = ch.ok ? 'mcg-check-ok' : 'mcg-check-bad';
+                const icon = ch.ok ? 'fa-regular fa-circle-check' : 'fa-solid fa-circle-exclamation';
+                const note = ch.note ? `<div class="mcg-check-note">${escapeHtml(ch.note)}</div>` : '';
+                return `<div class="mcg-check ${cls}">
+                    <i class="${icon} mcg-check-icon"></i>
+                    <div><div>${escapeHtml(ch.title)}</div>${note}</div>
+                </div>`;
+            }).join('');
+        }
+
+        const imgChip = $('mcg-cache-images-chip');
+        const fontChip = $('mcg-cache-fonts-chip');
+        if (imgChip) imgChip.textContent = ctx.cache_images || '0 B';
+        if (fontChip) fontChip.textContent = ctx.cache_fonts || '0 B';
+
+        const imgActions = $('mcg-clean-images-actions');
+        if (imgActions) {
+            if (state.cleanArmed === 'images') {
+                imgActions.innerHTML =
+                    '<button type="button" data-mcg-action="confirm-clean-images" class="mcg-btn mcg-btn-danger mcg-btn-sm"><i class="fa-solid fa-trash"></i><span>确认清理，不能恢复</span></button>' +
+                    '<button type="button" data-mcg-action="cancel-clean" class="mcg-btn mcg-btn-quiet mcg-btn-sm">取消</button>';
+            } else {
+                imgActions.innerHTML =
+                    '<button type="button" data-mcg-action="arm-clean-images" class="mcg-btn mcg-btn-danger mcg-btn-sm"><i class="fa-solid fa-trash"></i><span>清理</span></button>';
+            }
+        }
+
+        const fontActions = $('mcg-clean-fonts-actions');
+        if (fontActions) {
+            if (state.cleanArmed === 'fonts') {
+                fontActions.innerHTML =
+                    '<button type="button" data-mcg-action="confirm-clean-fonts" class="mcg-btn mcg-btn-danger mcg-btn-sm"><i class="fa-solid fa-font"></i><span>确认清理，不能恢复</span></button>' +
+                    '<button type="button" data-mcg-action="cancel-clean" class="mcg-btn mcg-btn-quiet mcg-btn-sm">取消</button>';
+            } else {
+                fontActions.innerHTML =
+                    '<button type="button" data-mcg-action="arm-clean-fonts" class="mcg-btn mcg-btn-danger mcg-btn-sm"><i class="fa-solid fa-font"></i><span>清理</span></button>';
+            }
+        }
+    }
+
+    // ==================== Render View 2: 设置页 ====================
+
+    async function loadSettingsIntoForm() {
+        const settings = await apiFetch('/settings');
+        state.form = JSON.parse(JSON.stringify(settings));
+        renderFormView();
+    }
+
+    function setInputVal(id, val) {
+        const el = $(id);
+        if (!el) return;
+        el.value = (val === null || val === undefined) ? '' : String(val);
+    }
+
+    function setCheckboxVal(id, checked) {
+        const el = $(id);
+        if (el) el.checked = Boolean(checked);
+    }
+
+    function renderFormView() {
+        const f = state.form;
+        const ctx = state.pageState || {};
+        if (!f) return;
+
+        // Tab 1: 基础
+        setCheckboxVal('mcg-f-enabled', f.enabled);
+        setCheckboxVal('mcg-f-transfer-monitor', f.transfer_monitor);
+        setCheckboxVal('mcg-f-notify', f.notify);
+        setCheckboxVal('mcg-f-update-now', f.update_now);
+        setInputVal('mcg-f-delay', f.delay);
+        setInputVal('mcg-f-cron', f.cron);
+        setCheckboxVal('mcg-f-rotate-style', f.rotate_style);
+        setInputVal('mcg-f-sort-by', f.sort_by || 'Random');
+
+        // Servers chips
+        const serversEl = $('mcg-f-servers');
+        if (serversEl) {
+            const items = Array.isArray(ctx.server_items) ? ctx.server_items : [];
+            const selected = new Set(Array.isArray(f.selected_servers) ? f.selected_servers : []);
+            if (!items.length) {
+                serversEl.innerHTML = '<span class="mcg-check-chip-empty">暂无可用媒体服务器</span>';
+            } else {
+                serversEl.innerHTML = items.map(it => {
+                    const checked = selected.has(it.value);
+                    return `<label class="mcg-check-chip${checked ? ' mcg-check-chip-on' : ''}">
+                        <input type="checkbox" class="mcg-check-chip-input" data-mcg-server-opt="${escapeHtml(it.value)}" ${checked ? 'checked' : ''}>
+                        <span>${escapeHtml(it.title)}</span>
+                    </label>`;
+                }).join('');
+            }
+        }
+
+        // Include libraries chips
+        const incEl = $('mcg-f-include-libraries');
+        if (incEl) {
+            const libs = Array.isArray(ctx.libraries) ? ctx.libraries : [];
+            const selected = new Set(Array.isArray(f.include_libraries) ? f.include_libraries : []);
+            if (!libs.length) {
+                incEl.innerHTML = '<span class="mcg-check-chip-empty">暂无可用媒体库</span>';
+            } else {
+                incEl.innerHTML = libs.map(lib => {
+                    const checked = selected.has(lib.name) || selected.has(lib.id);
+                    return `<label class="mcg-check-chip${checked ? ' mcg-check-chip-on' : ''}">
+                        <input type="checkbox" class="mcg-check-chip-input" data-mcg-include-lib="${escapeHtml(lib.name)}" ${checked ? 'checked' : ''}>
+                        <span>${escapeHtml(lib.name)}</span>
+                    </label>`;
+                }).join('');
+            }
+        }
+
+        // Tab 2: 风格
+        const formEl = $('mcg-form-view');
+        const variant = f.cover_style_variant === 'static' ? 'static' : 'animated';
+        if (formEl) {
+            formEl.querySelectorAll('[data-mcg-form-variant]').forEach(btn => {
+                btn.classList.toggle('mcg-btn-toggle-on', btn.dataset.mcgFormVariant === variant);
+            });
+            const upVal = f.use_primary === true ? 'true' : (f.use_primary === false ? 'false' : 'auto');
+            formEl.querySelectorAll('[data-mcg-use-primary]').forEach(btn => {
+                btn.classList.toggle('mcg-btn-toggle-on', btn.dataset.mcgUsePrimary === upVal);
+            });
+        }
+        renderFormStylePicker();
+
+        setInputVal('mcg-f-resolution', f.resolution || '720p');
+        setInputVal('mcg-f-bg-color-mode', f.bg_color_mode || 'auto');
+        setInputVal('mcg-f-color-ratio', f.color_ratio !== undefined ? f.color_ratio : 0.8);
+        setInputVal('mcg-f-custom-bg-color', f.custom_bg_color || '');
+        const customRow = $('mcg-custom-color-row');
+        if (customRow) {
+            customRow.classList.toggle('hidden', f.bg_color_mode !== 'custom');
+        }
+        const nativeColor = $('mcg-f-custom-bg-color-native');
+        if (nativeColor && /^#[0-9a-fA-F]{6}$/.test(f.custom_bg_color || '')) {
+            nativeColor.value = f.custom_bg_color;
+        }
+
+        // Tab 3: 标题
+        setInputVal('mcg-f-title-config', f.title_config || '');
+
+        // Tab 4: 字体排版
+        populateFontSelects(ctx.font_items || []);
+        renderTypographyPicker();
+        setInputVal('mcg-f-zh-font-preset', f.zh_font_preset || 'auto');
+        setInputVal('mcg-f-en-font-preset', f.en_font_preset || 'auto');
+        setInputVal('mcg-f-zh-font-custom', f.zh_font_custom || '');
+        setInputVal('mcg-f-en-font-custom', f.en_font_custom || '');
+        setInputVal('mcg-f-title-scale', f.title_scale !== undefined ? f.title_scale : 1);
+        setInputVal('mcg-f-zh-font-size', f.zh_font_size);
+        setInputVal('mcg-f-en-font-size', f.en_font_size);
+        setInputVal('mcg-f-zh-letter-spacing', f.zh_letter_spacing);
+        setInputVal('mcg-f-en-letter-spacing', f.en_letter_spacing);
+        setInputVal('mcg-f-title-spacing', f.title_spacing);
+        setInputVal('mcg-f-en-line-spacing', f.en_line_spacing);
+        setInputVal('mcg-f-zh-font-offset', f.zh_font_offset);
+        setInputVal('mcg-f-blur-size', f.blur_size !== undefined ? f.blur_size : 50);
+
+        // Tab 5: GIF 动图
+        setInputVal('mcg-f-anim-res', f.animation_resolution || '400x225');
+        setInputVal('mcg-f-anim-colors', f.animation_reduce_colors || 'medium');
+        setInputVal('mcg-f-anim-count', f.animation_image_count !== undefined ? f.animation_image_count : 6);
+        setInputVal('mcg-f-anim-duration', f.animation_duration !== undefined ? f.animation_duration : 12);
+        setInputVal('mcg-f-anim-fps', f.animation_fps !== undefined ? f.animation_fps : 15);
+
+        // Tab 6: 目录与历史
+        setInputVal('mcg-f-covers-input', f.covers_input || '');
+        setCheckboxVal('mcg-f-save-recent', f.save_recent_covers);
+        setInputVal('mcg-f-history-limit', f.covers_history_limit_per_library !== undefined ? f.covers_history_limit_per_library : 10);
+        setInputVal('mcg-f-page-history-limit', f.covers_page_history_limit !== undefined ? f.covers_page_history_limit : 50);
+        setInputVal('mcg-f-covers-output', f.covers_output || '');
+    }
+
+    function renderFormStylePicker() {
+        const picker = $('mcg-form-style-picker');
+        const f = state.form;
+        const styles = (state.pageState && state.pageState.styles) || [];
+        if (!picker || !f) return;
+        const variant = f.cover_style_variant === 'static' ? 'static' : 'animated';
+        const selectedBase = f.cover_style_base || 'static_1';
+        picker.innerHTML = styles.map(st => {
+            const val = `static_${st.index}`;
+            const on = selectedBase === val;
+            const desc = variant === 'animated' ? `动态：${st.motion}` : st.desc;
+            const motionLayer = variant === 'animated'
+                ? `<img class="mcg-style-motion" src="${escapeHtml(st.preview_animated)}" alt="${escapeHtml(st.name)}" loading="lazy"><span class="mcg-gif-tag">GIF</span>`
+                : '';
+            return `<button type="button" data-mcg-form-style="${val}" class="mcg-style${on ? ' mcg-style-on' : ''}">
+                <div class="mcg-style-media">
+                    <img class="mcg-style-img" src="${escapeHtml(st.preview_static)}" alt="${escapeHtml(st.name)}" loading="lazy">
+                    ${motionLayer}
+                </div>
+                <div class="mcg-style-tick"><i class="fa-solid fa-check"></i></div>
+                <div class="mcg-style-meta">
+                    <div class="mcg-style-name"><span>${escapeHtml(st.name)}</span></div>
+                    <div class="mcg-style-desc">${escapeHtml(desc)}</div>
+                </div>
             </button>`;
         }).join('');
-        strip.querySelectorAll('[data-cs-quick-poster]').forEach(btn => {
-            btn.addEventListener('click', () => {
-                const id = btn.dataset.csQuickPoster;
-                const cur = Array.isArray(state.design.posters.asset_ids) ? [...state.design.posters.asset_ids] : [];
-                const idx = cur.indexOf(id);
-                if (idx >= 0) cur.splice(idx, 1);
-                else cur.push(id);
-                state.design.posters.asset_ids = cur;
-                updatePosterSelectionBadge();
-                renderQuickPosterStrip();
-                schedulePreview(120);
+    }
+
+    function populateFontSelects(items) {
+        const zhSel = $('mcg-f-zh-font-preset');
+        const enSel = $('mcg-f-en-font-preset');
+        if (!Array.isArray(items) || !items.length) return;
+        const optsHtml = items.map(it => `<option value="${escapeHtml(it.value)}">${escapeHtml(it.title)}</option>`).join('');
+        if (zhSel && zhSel.dataset.populated !== '1') {
+            zhSel.innerHTML = optsHtml;
+            zhSel.dataset.populated = '1';
+        }
+        if (enSel && enSel.dataset.populated !== '1') {
+            enSel.innerHTML = optsHtml;
+            enSel.dataset.populated = '1';
+        }
+    }
+
+    function renderTypographyPicker() {
+        const el = $('mcg-typography-picker');
+        const f = state.form;
+        const presets = (state.pageState && state.pageState.typography_presets) || [];
+        if (!el || !f) return;
+        el.innerHTML = presets.map(p => {
+            const on = !f.zh_font_custom && !f.en_font_custom
+                && f.zh_font_preset === p.zh_font_preset
+                && f.en_font_preset === p.en_font_preset;
+            const rec = p.recommended ? '<span class="mcg-rec">推荐</span>' : '';
+            return `<button type="button" data-mcg-typo-preset="${escapeHtml(p.key)}" class="mcg-style${on ? ' mcg-style-on' : ''}">
+                <img class="mcg-style-img" src="${API}/typography-previews/${encodeURIComponent(p.key)}" alt="${escapeHtml(p.name)}" loading="lazy">
+                <div class="mcg-style-tick"><i class="fa-solid fa-check"></i></div>
+                <div class="mcg-style-meta">
+                    <div class="mcg-style-name"><span class="mcg-style-name-inline"><span>${escapeHtml(p.name)}</span>${rec}</span></div>
+                    <div class="mcg-style-desc">${escapeHtml(p.desc)}</div>
+                </div>
+            </button>`;
+        }).join('');
+    }
+
+    function applyTypographyPreset(key) {
+        const presets = (state.pageState && state.pageState.typography_presets) || [];
+        const p = presets.find(x => x.key === key);
+        if (!state.form || !p) return;
+        const f = collectFormFromDOM();
+        f.zh_font_preset = p.zh_font_preset;
+        f.en_font_preset = p.en_font_preset;
+        f.zh_font_custom = '';
+        f.en_font_custom = '';
+        if (key === 'auto') {
+            for (const field of NUMERIC_OVERRIDE_FIELDS) {
+                f[field] = null;
+            }
+            f.title_scale = 1.0;
+        }
+        renderFormView();
+    }
+
+    function readNullableFloat(id) {
+        const el = $(id);
+        if (!el) return null;
+        const raw = String(el.value || '').trim();
+        if (raw === '') return null;
+        const n = Number(raw);
+        return Number.isFinite(n) ? n : null;
+    }
+
+    function readFloat(id, fallback) {
+        const n = readNullableFloat(id);
+        return n === null ? fallback : n;
+    }
+
+    function readInt(id, fallback) {
+        const n = readNullableFloat(id);
+        return n === null ? fallback : Math.round(n);
+    }
+
+    function collectFormFromDOM() {
+        const f = state.form ? Object.assign({}, state.form) : {};
+        f.enabled = Boolean($('mcg-f-enabled') && $('mcg-f-enabled').checked);
+        f.transfer_monitor = Boolean($('mcg-f-transfer-monitor') && $('mcg-f-transfer-monitor').checked);
+        f.notify = Boolean($('mcg-f-notify') && $('mcg-f-notify').checked);
+        f.update_now = Boolean($('mcg-f-update-now') && $('mcg-f-update-now').checked);
+        f.delay = readInt('mcg-f-delay', 60);
+        f.cron = String(($('mcg-f-cron') && $('mcg-f-cron').value) || '').trim();
+        f.rotate_style = Boolean($('mcg-f-rotate-style') && $('mcg-f-rotate-style').checked);
+        f.sort_by = ($('mcg-f-sort-by') && $('mcg-f-sort-by').value) || 'Random';
+
+        const serverInputs = document.querySelectorAll('#mcg-f-servers input[data-mcg-server-opt]');
+        if (serverInputs.length > 0) {
+            const servers = [];
+            serverInputs.forEach(el => {
+                if (el.checked) servers.push(el.dataset.mcgServerOpt);
             });
+            f.selected_servers = servers;
+        }
+
+        const includeInputs = document.querySelectorAll('#mcg-f-include-libraries input[data-mcg-include-lib]');
+        if (includeInputs.length > 0) {
+            const includes = [];
+            includeInputs.forEach(el => {
+                if (el.checked) includes.push(el.dataset.mcgIncludeLib);
+            });
+            f.include_libraries = includes;
+        }
+
+        const variant = f.cover_style_variant === 'static' ? 'static' : 'animated';
+        const base = f.cover_style_base || 'static_1';
+        const idxMatch = String(base).match(/(\d+)$/);
+        const idx = idxMatch ? Number(idxMatch[1]) : 1;
+        f.cover_style_variant = variant;
+        f.cover_style_base = `static_${idx}`;
+        f.cover_style = `${variant}_${idx}`;
+
+        f.resolution = ($('mcg-f-resolution') && $('mcg-f-resolution').value) || '720p';
+        f.bg_color_mode = ($('mcg-f-bg-color-mode') && $('mcg-f-bg-color-mode').value) || 'auto';
+        f.color_ratio = readFloat('mcg-f-color-ratio', 0.8);
+        f.custom_bg_color = String(($('mcg-f-custom-bg-color') && $('mcg-f-custom-bg-color').value) || '').trim();
+
+        f.title_config = String(($('mcg-f-title-config') && $('mcg-f-title-config').value) || '');
+
+        f.zh_font_preset = ($('mcg-f-zh-font-preset') && $('mcg-f-zh-font-preset').value) || 'auto';
+        f.en_font_preset = ($('mcg-f-en-font-preset') && $('mcg-f-en-font-preset').value) || 'auto';
+        f.zh_font_custom = String(($('mcg-f-zh-font-custom') && $('mcg-f-zh-font-custom').value) || '').trim();
+        f.en_font_custom = String(($('mcg-f-en-font-custom') && $('mcg-f-en-font-custom').value) || '').trim();
+
+        f.title_scale = readFloat('mcg-f-title-scale', 1.0);
+        f.zh_font_size = readNullableFloat('mcg-f-zh-font-size');
+        f.en_font_size = readNullableFloat('mcg-f-en-font-size');
+        f.zh_letter_spacing = readNullableFloat('mcg-f-zh-letter-spacing');
+        f.en_letter_spacing = readNullableFloat('mcg-f-en-letter-spacing');
+        f.title_spacing = readNullableFloat('mcg-f-title-spacing');
+        f.en_line_spacing = readNullableFloat('mcg-f-en-line-spacing');
+        f.zh_font_offset = readNullableFloat('mcg-f-zh-font-offset');
+        f.blur_size = readFloat('mcg-f-blur-size', 50);
+
+        f.animation_resolution = ($('mcg-f-anim-res') && $('mcg-f-anim-res').value) || '400x225';
+        f.animation_reduce_colors = ($('mcg-f-anim-colors') && $('mcg-f-anim-colors').value) || 'medium';
+        f.animation_image_count = readInt('mcg-f-anim-count', 6);
+        f.animation_duration = readInt('mcg-f-anim-duration', 12);
+        f.animation_fps = readInt('mcg-f-anim-fps', 15);
+
+        f.covers_input = String(($('mcg-f-covers-input') && $('mcg-f-covers-input').value) || '').trim();
+        f.save_recent_covers = Boolean($('mcg-f-save-recent') && $('mcg-f-save-recent').checked);
+        f.covers_history_limit_per_library = readInt('mcg-f-history-limit', 10);
+        f.covers_page_history_limit = readInt('mcg-f-page-history-limit', 50);
+        f.covers_output = String(($('mcg-f-covers-output') && $('mcg-f-covers-output').value) || '').trim();
+
+        state.form = f;
+        return f;
+    }
+
+    async function saveSettings() {
+        const payload = collectFormFromDOM();
+        const saved = await apiFetch('/settings', {
+            method: 'PUT',
+            body: JSON.stringify(payload),
         });
+        state.form = JSON.parse(JSON.stringify(saved));
+        await refreshPageState(true);
+        showToast('设置已保存');
     }
 
-    function renderFontOptions() {
-        const sel = document.getElementById('cs-title-font');
-        if (!sel) return;
-        const presets = state.catalog.font_presets || [];
-        const uploads = state.fonts.uploads || [];
-        let html = presets.map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)} (${escapeHtml(p.id)})</option>`).join('');
-        if (uploads.length > 0) {
-            html += `<optgroup label="已上传字体">` + uploads.map(u => `<option value="${escapeHtml(u.id)}">${escapeHtml(u.name)}</option>`).join('') + `</optgroup>`;
-        }
-        sel.innerHTML = html;
-        sel.value = state.design.title?.font || 'auto';
-    }
+    // ==================== Actions ====================
 
-    function renderLibrarySelector() {
-        const sel = document.getElementById('cs-library-select');
-        if (!sel) return;
-        const libs = state.libraries || [];
-        let html = '';
-        if (libs.length === 0) {
-            html = `<option value="preview-offline">离线预览模式（合成示例库）</option>`;
-            state.selectedLibraryId = 'preview-offline';
-        } else {
-            html = libs.map(l => `<option value="${escapeHtml(l.id)}">${escapeHtml(l.name || l.id)} (${Number(l.item_count || 0)} 项)${l.has_project ? ' · 已配置' : ''}</option>`).join('');
-            if (!state.selectedLibraryId || !libs.some(l => l.id === state.selectedLibraryId)) {
-                state.selectedLibraryId = libs[0].id;
-            }
-        }
-        sel.innerHTML = html;
-        sel.value = state.selectedLibraryId;
-    }
+    async function handleClick(e) {
+        const target = e.target;
+        if (!target || typeof target.closest !== 'function') return;
 
-    function renderBackgroundAssetOptions() {
-        const sel = document.getElementById('cs-bg-asset');
-        if (!sel) return;
-        const cur = state.design.background?.asset_id || '';
-        const opts = [`<option value="">纯渐变背景</option>`];
-        (state.assets || []).forEach(a => {
-            opts.push(`<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)} (${a.width}×${a.height})</option>`);
-        });
-        sel.innerHTML = opts.join('');
-        sel.value = cur;
-    }
-
-    function currentLibrary() {
-        return (state.libraries || []).find(l => l.id === state.selectedLibraryId) || {
-            id: state.selectedLibraryId || 'preview-offline',
-            name: state.design.title?.text || '精选影库',
-            item_count: 24,
-        };
-    }
-
-    function schedulePreview(delayMs = 220) {
-        clearTimeout(state.previewTimer);
-        state.previewTimer = setTimeout(() => renderPreview(), delayMs);
-    }
-
-    async function renderPreview(opts = {}) {
-        readDesignFromControls();
-        const refreshPosters = Boolean(opts && opts.refreshPosters);
-        const seq = ++state.previewSeq;
-        clearPreviewImageCleanup();
-        if (state.previewAbortController) {
-            try { state.previewAbortController.abort(); } catch (_) {}
-            state.previewAbortController = null;
-        }
-        const controller = typeof AbortController === 'function' ? new AbortController() : null;
-        state.previewAbortController = controller;
-
-        const img = document.getElementById('cs-preview-img');
-        const meta = document.getElementById('cs-preview-meta');
-        const isGif = Boolean(state.design.animated || state.design.format === 'gif');
-        setPreviewError('');
-        setPreviewLoading(true, isGif ? '正在服务端渲染动态 GIF 封面…' : '正在服务端渲染封面…');
-        state.rendering = true;
-
-        const timeoutMs = isGif ? 45000 : 25000;
-        let timedOut = false;
-        const fetchTimeout = controller ? setTimeout(() => {
-            timedOut = true;
-            try { controller.abort(); } catch (_) {}
-        }, timeoutMs) : null;
-
-        let nextObjectUrl = null;
-        let committedObjectUrl = false;
-        const revokePendingObjectUrl = () => {
-            if (nextObjectUrl && !committedObjectUrl) {
-                const pendingUrl = nextObjectUrl;
-                nextObjectUrl = null;
-                try { URL.revokeObjectURL(pendingUrl); } catch (_) {}
-            }
-        };
-
-        try {
-            const lib = currentLibrary();
-            const reqOpts = {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    library_id: lib.id,
-                    library_name: lib.name,
-                    item_count: Number(lib.item_count || 0),
-                    design: state.design,
-                    preview_mode: 'fast',
-                    refresh_posters: refreshPosters,
-                }),
-                rawResponse: true,
-            };
-            if (controller) reqOpts.signal = controller.signal;
-            const res = await apiRequest('/preview?delivery=url', reqOpts);
-            if (seq !== state.previewSeq) return;
-
-            const ct = String(res.headers?.get?.('Content-Type') || '').toLowerCase();
-            let nextSrc = '';
-            let nextPreviewUrl = '';
-            let nextBlob = null;
-            let nextMime = 'image/png';
-            let w = state.design.width;
-            let h = state.design.height;
-            let f = '1';
-            let sizeBytes = 0;
-            let posterSource = '';
-            let posterCount = 0;
-
-            if (ct.includes('application/json')) {
-                const payload = await res.json();
-                if (seq !== state.previewSeq) return;
-                if (!(payload && (payload.status === 'success' || payload.success === true) && payload.data?.preview_url)) {
-                    throw new Error(payload?.message || payload?.error || '服务端未返回有效预览地址');
-                }
-                const info = payload.data;
-                nextSrc = String(info.preview_url);
-                nextPreviewUrl = nextSrc;
-                nextMime = info.mime_type || 'image/png';
-                w = info.width || w;
-                h = info.height || h;
-                f = String(info.frames || 1);
-                sizeBytes = Number(info.size_bytes || 0);
-                posterSource = info.poster_source || '';
-                posterCount = Number(info.poster_count || 0);
-            } else if (!ct || ct.startsWith('image/')) {
-                const headerUrl = res.headers?.get?.('X-Cover-Preview-URL') || '';
-                nextMime = res.headers?.get?.('Content-Type') || 'image/png';
-                w = res.headers?.get?.('X-Cover-Width') || w;
-                h = res.headers?.get?.('X-Cover-Height') || h;
-                f = res.headers?.get?.('X-Cover-Frames') || '1';
-                posterSource = res.headers?.get?.('X-Cover-Poster-Source') || '';
-                posterCount = Number(res.headers?.get?.('X-Cover-Poster-Count') || 0);
-                nextBlob = await res.blob();
-                if (seq !== state.previewSeq) return;
-                if (nextBlob && typeof nextBlob.size === 'number' && nextBlob.size === 0) {
-                    throw new Error('服务端返回了空图像数据');
-                }
-                sizeBytes = Number(nextBlob?.size || 0);
-                if (headerUrl) {
-                    nextSrc = headerUrl;
-                    nextPreviewUrl = headerUrl;
-                } else {
-                    nextObjectUrl = URL.createObjectURL(nextBlob);
-                    nextSrc = nextObjectUrl;
-                    nextPreviewUrl = '';
-                }
-            } else {
-                throw new Error(`服务端返回了非图像内容 (${ct || 'unknown'})`);
-            }
-
-            const prevObjectUrl = state.previewObjectUrl;
-            await loadImageElement(img, nextSrc, nextBlob, seq);
-            if (seq !== state.previewSeq) {
-                revokePendingObjectUrl();
-                return;
-            }
-            state.previewUrl = nextPreviewUrl;
-            state.previewObjectUrl = nextObjectUrl;
-            state.previewBlob = nextBlob;
-            state.previewMime = nextMime;
-            state.previewStats = {
-                width: Number(w) || state.design.width,
-                height: Number(h) || state.design.height,
-                frames: Number(f) || 1,
-                sizeBytes,
-                mime: nextMime,
-            };
-            committedObjectUrl = true;
-            if (prevObjectUrl && prevObjectUrl !== nextObjectUrl) {
-                try { URL.revokeObjectURL(prevObjectUrl); } catch (_) {}
-            }
-
-            updateMotionStatusPill(state.previewStats);
-
-            if (meta) {
-                const srcLabel = formatPosterSourceLabel(posterSource, posterCount);
-                const fmtTag = nextMime.includes('gif') ? 'GIF' : (nextMime.includes('jpeg') ? 'JPEG' : 'PNG');
-                const parts = [
-                    state.design.mode.toUpperCase(),
-                    fmtTag,
-                    `${w}×${h}`,
-                    `${f} 帧`,
-                    sizeBytes > 0 ? formatBytes(sizeBytes) : '',
-                    srcLabel,
-                ].filter(Boolean);
-                meta.textContent = parts.join(' · ');
-            }
-        } catch (err) {
-            revokePendingObjectUrl();
-            if (seq !== state.previewSeq) return;
-            if (err?.name === 'AbortError' && !timedOut) return;
-            const msg = timedOut
-                ? `预览渲染超时（>${Math.round(timeoutMs / 1000)}s），请尝试降低帧数或切换静态格式重试`
-                : (err?.message || '未知错误');
-            setPreviewError('预览渲染失败：' + msg);
-            showNotice('error', '预览渲染失败：' + msg);
-        } finally {
-            revokePendingObjectUrl();
-            if (fetchTimeout) clearTimeout(fetchTimeout);
-            if (seq === state.previewSeq) {
-                if (state.previewAbortController === controller) {
-                    state.previewAbortController = null;
-                }
-                state.rendering = false;
-                setPreviewLoading(false);
-            }
-        }
-    }
-
-    function downloadPreview() {
-        const href = state.previewUrl
-            ? `${state.previewUrl}${state.previewUrl.includes('?') ? '&' : '?'}download=1`
-            : state.previewObjectUrl;
-        if (!href) {
-            showNotice('info', '请先生成预览后再下载');
+        // Details tabs
+        const tabBtn = target.closest('[data-mcg-tab]');
+        if (tabBtn) {
+            setPageTab(tabBtn.dataset.mcgTab);
             return;
         }
-        const ext = state.previewMime.includes('gif') ? 'gif' : (state.previewMime.includes('jpeg') ? 'jpg' : 'png');
-        const a = document.createElement('a');
-        a.href = href;
-        a.download = `cover-${currentLibrary().id || 'preview'}.${ext}`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-    }
 
-    async function resetCurrentProject() {
-        const lib = currentLibrary();
-        const ok = await confirmAction('重置当前库封面配置', `确定将「${lib.name}」的封面设计恢复为默认配置吗？`);
-        if (!ok) return;
+        // Settings tabs
+        const formTabBtn = target.closest('[data-mcg-form-tab]');
+        if (formTabBtn) {
+            setFormTab(formTabBtn.dataset.mcgFormTab);
+            return;
+        }
+
+        // Details animated / static switch
+        const varBtn = target.closest('[data-mcg-variant]');
+        if (varBtn) {
+            try {
+                const data = await apiFetch('/set-variant', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        variant: varBtn.dataset.mcgVariant,
+                        library_id: state.styleTarget || '',
+                    }),
+                });
+                state.pageState = data;
+                if (data.settings) state.form = JSON.parse(JSON.stringify(data.settings));
+                renderPage();
+            } catch (err) {
+                showToast(err.message, true);
+            }
+            return;
+        }
+
+        // Library target chip on Style tab
+        const tgtBtn = target.closest('[data-mcg-target]');
+        if (tgtBtn) {
+            state.styleTarget = tgtBtn.dataset.mcgTarget || '';
+            renderStylePanel(state.pageState);
+            return;
+        }
+
+        // Details style card click
+        const styleCard = target.closest('[data-mcg-style-index]');
+        if (styleCard) {
+            const index = Number(styleCard.dataset.mcgStyleIndex);
+            try {
+                const data = await apiFetch('/select-style', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        index,
+                        library_id: state.styleTarget || '',
+                    }),
+                });
+                state.pageState = data;
+                if (data.settings) state.form = JSON.parse(JSON.stringify(data.settings));
+                renderPage();
+                showToast(`已切换为「${styleLabel(index, (state.styleTarget ? ((data.libraries || []).find(l => l.key === state.styleTarget)?.own_variant || data.style_variant) : data.style_variant))}」`);
+            } catch (err) {
+                showToast(err.message, true);
+            }
+            return;
+        }
+
+        // Settings form variant toggle
+        const formVarBtn = target.closest('[data-mcg-form-variant]');
+        if (formVarBtn && state.form) {
+            collectFormFromDOM();
+            state.form.cover_style_variant = formVarBtn.dataset.mcgFormVariant;
+            renderFormView();
+            return;
+        }
+
+        // Settings form style card click
+        const formStyleBtn = target.closest('[data-mcg-form-style]');
+        if (formStyleBtn && state.form) {
+            state.form.cover_style_base = formStyleBtn.dataset.mcgFormStyle;
+            renderFormStylePicker();
+            return;
+        }
+
+        // Settings form use_primary toggle
+        const upBtn = target.closest('[data-mcg-use-primary]');
+        if (upBtn && state.form) {
+            collectFormFromDOM();
+            const v = upBtn.dataset.mcgUsePrimary;
+            state.form.use_primary = v === 'true' ? true : (v === 'false' ? false : 'auto');
+            renderFormView();
+            return;
+        }
+
+        // Settings typography preset card click
+        const typoBtn = target.closest('[data-mcg-typo-preset]');
+        if (typoBtn) {
+            applyTypographyPreset(typoBtn.dataset.mcgTypoPreset);
+            return;
+        }
+
+        // Named actions
+        const actBtn = target.closest('[data-mcg-action]');
+        if (!actBtn) return;
+        const action = actBtn.dataset.mcgAction;
         try {
-            if (state.projects.has(lib.id)) {
-                await apiRequest(`/projects/${encodeURIComponent(lib.id)}`, { method: 'DELETE' });
-                state.projects.delete(lib.id);
-                const foundLib = state.libraries.find(l => l.id === lib.id);
-                if (foundLib) foundLib.has_project = false;
-                renderLibrarySelector();
-            }
-            state.fbzStaticOptOut = false;
-            state.design = defaultDesign();
-            if (lib.name) state.design.title.text = lib.name;
-            syncControlsFromDesign();
-            renderQuickPosterStrip();
-            await renderPreview();
-            showNotice('success', `已重置「${lib.name}」为默认 FBZ 动态 GIF 封面设计`);
-        } catch (err) {
-            showNotice('error', '重置配置失败：' + err.message);
-        }
-    }
-
-    async function saveProject() {
-        readDesignFromControls();
-        const lib = currentLibrary();
-        try {
-            const saved = await apiRequest('/projects', {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    library_id: lib.id,
-                    library_name: lib.name,
-                    design: state.design,
-                }),
-            });
-            state.projects.set(saved.library_id, saved);
-            const foundLib = state.libraries.find(l => l.id === saved.library_id);
-            if (foundLib) foundLib.has_project = true;
-            renderLibrarySelector();
-            showNotice('success', `已保存「${lib.name}」的封面项目配置`);
-        } catch (err) {
-            showNotice('error', '保存配置失败：' + err.message);
-        }
-    }
-
-    async function triggerGenerate(batch) {
-        readDesignFromControls();
-        const lib = currentLibrary();
-        if (batch) {
-            const ok = await confirmAction('批量生成并应用封面', '将为所有媒体库生成封面并写入媒体服务器（覆盖前自动备份旧封面），是否继续？');
-            if (!ok) return;
-        }
-        try {
-            const payload = batch
-                ? { library_ids: state.libraries.map(l => l.id), apply_to_server: true }
-                : { library_id: lib.id, library_name: lib.name, design: state.design, apply_to_server: state.libraries.length > 0 };
-            const job = await apiRequest('/generate', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload),
-            });
-            showNotice('success', `已提交异步生成任务 #${job.id.slice(0, 8)}（共 ${job.total_count} 个库），可在「任务与恢复」查看进度`);
-            startJobPolling();
-            loadJobsHistoryBackups();
-        } catch (err) {
-            showNotice('error', '提交生成任务失败：' + err.message);
-        }
-    }
-
-    async function loadTemplates() {
-        const box = document.getElementById('cs-templates-list');
-        try {
-            state.templates = await apiRequest('/templates');
-            if (!box) return;
-            if (!state.templates.length) {
-                box.innerHTML = `<div class="cs-empty-state">暂无自定义模板，可在上方保存当前设计或导入 JSON 模板</div>`;
-                return;
-            }
-            box.innerHTML = state.templates.map(t => `
-                <div class="cs-bento-card">
-                    <div class="cs-card-head">
-                        <div class="cs-item-main">
-                            <div class="cs-style-name">${escapeHtml(t.name)}</div>
-                            <div class="cs-card-sub">${escapeHtml(t.description || `${t.mode.toUpperCase()} 模板`)}</div>
-                        </div>
-                        <span class="cs-pill cs-pill-info">${escapeHtml(t.mode || 'subx')}</span>
-                    </div>
-                    <div class="cs-btn-group">
-                        <button type="button" data-cs-tpl-apply="${escapeHtml(t.id)}" class="cs-btn cs-btn-primary cs-btn-sm">套用</button>
-                        <a href="${API_BASE}/templates/${encodeURIComponent(t.id)}/export" class="cs-btn cs-btn-secondary cs-btn-sm">导出 JSON</a>
-                        <button type="button" data-cs-tpl-del="${escapeHtml(t.id)}" class="cs-btn cs-btn-danger cs-btn-sm">删除</button>
-                    </div>
-                </div>`).join('');
-            box.querySelectorAll('[data-cs-tpl-apply]').forEach(btn => {
-                btn.addEventListener('click', () => {
-                    const tpl = state.templates.find(x => x.id === btn.dataset.csTplApply);
-                    if (!tpl) return;
-                    state.design = ensureDesignShape(structuredClone(tpl.design));
-                    state.fbzStaticOptOut = state.design.mode === 'fbz' && !state.design.animated;
-                    syncControlsFromDesign();
-                    switchTab('studio');
-                    renderPreview();
-                    showNotice('success', `已套用模板「${tpl.name}」`);
-                });
-            });
-            box.querySelectorAll('[data-cs-tpl-del]').forEach(btn => {
-                btn.addEventListener('click', async () => {
-                    const ok = await confirmAction('删除模板', '确定删除该封面模板吗？此操作不可撤销。');
-                    if (!ok) return;
-                    try {
-                        await apiRequest(`/templates/${encodeURIComponent(btn.dataset.csTplDel)}`, { method: 'DELETE' });
-                        showNotice('success', '模板已删除');
-                        loadTemplates();
-                    } catch (err) {
-                        showNotice('error', err.message);
-                    }
-                });
-            });
-        } catch (err) {
-            if (box) box.innerHTML = `<div class="cs-empty-state">${escapeHtml(err.message)}</div>`;
-        }
-    }
-
-    async function loadAssets() {
-        const box = document.getElementById('cs-assets-grid');
-        try {
-            state.assets = await apiRequest('/assets');
-            renderBackgroundAssetOptions();
-            renderQuickPosterStrip();
-            if (!box) return;
-            if (!state.assets.length) {
-                box.innerHTML = `<div class="cs-empty-state">暂无素材，可上传本地图片或从当前媒体库一键拉取海报</div>`;
-                return;
-            }
-            const selectedPosters = new Set(Array.isArray(state.design.posters?.asset_ids) ? state.design.posters.asset_ids : []);
-            box.innerHTML = state.assets.map(a => {
-                const isSelectedPoster = selectedPosters.has(a.id);
-                return `
-                <div class="cs-media-card">
-                    <img class="cs-media-thumb" src="${API_BASE}/assets/${encodeURIComponent(a.id)}" alt="${escapeHtml(a.name)}" loading="lazy">
-                    <div class="cs-media-body">
-                        <div class="cs-media-name" title="${escapeHtml(a.name)}">${escapeHtml(a.name)}</div>
-                        <div class="cs-media-meta">${a.width}×${a.height} · ${formatBytes(a.size_bytes)}</div>
-                        <div class="cs-btn-group">
-                            <button type="button" data-cs-asset-poster="${escapeHtml(a.id)}" class="cs-btn ${isSelectedPoster ? 'cs-btn-primary' : 'cs-btn-secondary'} cs-btn-sm">${isSelectedPoster ? '已选海报' : '加入海报'}</button>
-                            <button type="button" data-cs-asset-bg="${escapeHtml(a.id)}" class="cs-btn cs-btn-secondary cs-btn-sm">设为背景</button>
-                            <button type="button" data-cs-asset-del="${escapeHtml(a.id)}" class="cs-btn cs-btn-danger cs-btn-sm">删除</button>
-                        </div>
-                    </div>
-                </div>`;
-            }).join('');
-            box.querySelectorAll('[data-cs-asset-poster]').forEach(btn => {
-                btn.addEventListener('click', () => {
-                    const id = btn.dataset.csAssetPoster;
-                    const cur = Array.isArray(state.design.posters.asset_ids) ? [...state.design.posters.asset_ids] : [];
-                    const idx = cur.indexOf(id);
-                    if (idx >= 0) {
-                        cur.splice(idx, 1);
-                        showNotice('info', '已从自选海报槽移出');
-                    } else {
-                        cur.push(id);
-                        showNotice('success', `已加入海报槽（当前共 ${cur.length} 张）`);
-                    }
-                    state.design.posters.asset_ids = cur;
-                    updatePosterSelectionBadge();
-                    loadAssets();
-                    schedulePreview(120);
-                });
-            });
-            box.querySelectorAll('[data-cs-asset-bg]').forEach(btn => {
-                btn.addEventListener('click', () => {
-                    state.design.background.asset_id = btn.dataset.csAssetBg;
-                    syncControlsFromDesign();
-                    switchTab('studio');
-                    renderPreview();
-                    showNotice('success', '已设为当前封面背景');
-                });
-            });
-            box.querySelectorAll('[data-cs-asset-del]').forEach(btn => {
-                btn.addEventListener('click', async () => {
-                    const ok = await confirmAction('删除素材', '确定删除该图片素材吗？');
-                    if (!ok) return;
-                    const delId = btn.dataset.csAssetDel;
-                    try {
-                        await apiRequest(`/assets/${encodeURIComponent(delId)}`, { method: 'DELETE' });
-                        let affectedDesign = false;
-                        if (Array.isArray(state.design.posters?.asset_ids) && state.design.posters.asset_ids.includes(delId)) {
-                            state.design.posters.asset_ids = state.design.posters.asset_ids.filter(id => id !== delId);
-                            affectedDesign = true;
-                        }
-                        if (state.design.background?.asset_id === delId) {
-                            state.design.background.asset_id = '';
-                            affectedDesign = true;
-                        }
-                        updatePosterSelectionBadge();
-                        showNotice('success', '素材已删除');
-                        loadAssets();
-                        if (affectedDesign) {
-                            schedulePreview(120);
-                        }
-                    } catch (err) {
-                        showNotice('error', err.message);
-                    }
-                });
-            });
-        } catch (err) {
-            if (box) box.innerHTML = `<div class="cs-empty-state">${escapeHtml(err.message)}</div>`;
-        }
-    }
-
-    async function loadFonts() {
-        try {
-            state.fonts = await apiRequest('/fonts');
-            renderFontOptions();
-            const sum = document.getElementById('cs-font-summary');
-            if (sum) {
-                sum.textContent = `CJK 中文引擎：${state.fonts.has_cjk ? '已就绪（无豆腐块）' : '待上传 CJK 字体'} · 系统字体 ${(state.fonts.system || []).length} 款 · 自定义 ${(state.fonts.uploads || []).length} 款`;
-            }
-            const presetsBox = document.getElementById('cs-font-presets-grid');
-            if (presetsBox) {
-                presetsBox.innerHTML = (state.fonts.presets || []).map(p => `
-                    <button type="button" data-cs-preset-font="${escapeHtml(p.id)}" class="cs-style-card ${state.design.title?.font === p.id ? 'is-selected' : ''}">
-                        <div class="cs-style-head">
-                            <span class="cs-style-name">${escapeHtml(p.name)}</span>
-                            <span class="cs-style-tag">${escapeHtml(p.id)}</span>
-                        </div>
-                        <div class="cs-style-desc">${escapeHtml(p.description)}</div>
-                    </button>`).join('');
-                presetsBox.querySelectorAll('[data-cs-preset-font]').forEach(btn => {
-                    btn.addEventListener('click', () => {
-                        state.design.title.font = btn.dataset.csPresetFont;
-                        syncControlsFromDesign();
-                        switchTab('studio');
-                        renderPreview();
-                    });
-                });
-            }
-            const upBox = document.getElementById('cs-uploaded-fonts-list');
-            if (upBox) {
-                const uploads = state.fonts.uploads || [];
-                upBox.innerHTML = uploads.length ? uploads.map(f => `
-                    <div class="cs-list-item">
-                        <div class="cs-item-main">
-                            <div class="cs-style-name">${escapeHtml(f.name)}</div>
-                            <div class="cs-media-meta">${escapeHtml(f.format.toUpperCase())} · ${formatBytes(f.size_bytes)} · ${f.has_cjk ? '支持中文' : '西文字体'}</div>
-                        </div>
-                        <button type="button" data-cs-font-del="${escapeHtml(f.id)}" class="cs-btn cs-btn-danger cs-btn-sm">删除</button>
-                    </div>`).join('') : `<div class="cs-empty-state">尚未上传自定义字体</div>`;
-                upBox.querySelectorAll('[data-cs-font-del]').forEach(btn => {
-                    btn.addEventListener('click', async () => {
-                        const ok = await confirmAction('删除自定义字体', '确定删除该字体文件吗？');
-                        if (!ok) return;
-                        try {
-                            await apiRequest(`/fonts/${encodeURIComponent(btn.dataset.csFontDel)}`, { method: 'DELETE' });
-                            showNotice('success', '字体已删除');
-                            loadFonts();
-                        } catch (err) {
-                            showNotice('error', err.message);
-                        }
-                    });
-                });
-            }
-            const sysBox = document.getElementById('cs-system-fonts-list');
-            if (sysBox) {
-                const sys = state.fonts.system || [];
-                sysBox.innerHTML = sys.length ? sys.map(f => `
-                    <div class="cs-list-item">
-                        <div class="cs-item-main">
-                            <div class="cs-style-name">${escapeHtml(f.name)}</div>
-                            <div class="cs-media-meta">${escapeHtml(f.format.toUpperCase())} · ${formatBytes(f.size_bytes)}</div>
-                        </div>
-                        <span class="cs-pill ${f.has_cjk ? 'cs-pill-ok' : 'cs-pill-info'}">${f.has_cjk ? 'CJK 中文' : 'Latin'}</span>
-                    </div>`).join('') : `<div class="cs-empty-state">未扫描到系统字体</div>`;
-            }
-        } catch (err) {
-            showNotice('error', '加载字体失败：' + err.message);
-        }
-    }
-
-    async function loadSchedules() {
-        const box = document.getElementById('cs-schedules-list');
-        try {
-            state.schedules = await apiRequest('/schedules');
-            if (!box) return;
-            if (!state.schedules.length) {
-                box.innerHTML = `<div class="cs-empty-state">暂无定时封面刷新计划</div>`;
-                return;
-            }
-            box.innerHTML = state.schedules.map(sc => {
-                const scopeLabel = Array.isArray(sc.library_ids) && sc.library_ids.length > 0
-                    ? `指定 ${sc.library_ids.length} 个库`
-                    : '全部媒体库';
-                const lastRunInfo = sc.last_run_at
-                    ? ` · 上次 ${escapeHtml(sc.last_run_at.slice(0, 19).replace('T', ' '))} (${escapeHtml(sc.last_status || 'ok')})`
-                    : '';
-                return `
-                <div class="cs-list-item">
-                    <div class="cs-item-main">
-                        <div class="cs-style-name">${escapeHtml(sc.name)}</div>
-                        <div class="cs-media-meta">Cron: <span class="cs-mono">${escapeHtml(sc.cron_expr)}</span> · ${escapeHtml(scopeLabel)} · ${sc.apply_to_server ? '自动回写服务器' : '仅生成存档'}${sc.next_run_at ? ' · 下次 ' + escapeHtml(sc.next_run_at.slice(0, 19).replace('T', ' ')) : ''}${lastRunInfo}${sc.last_error ? ' · 错误: ' + escapeHtml(sc.last_error) : ''}</div>
-                    </div>
-                    <div class="cs-btn-group">
-                        <span class="cs-pill ${sc.enabled ? 'cs-pill-ok' : 'cs-pill-warn'}">${sc.enabled ? '已启用' : '已暂停'}</span>
-                        <button type="button" data-cs-sched-run="${escapeHtml(sc.id)}" class="cs-btn cs-btn-primary cs-btn-sm">立即执行</button>
-                        <button type="button" data-cs-sched-toggle="${escapeHtml(sc.id)}" class="cs-btn cs-btn-secondary cs-btn-sm">${sc.enabled ? '暂停' : '启用'}</button>
-                        <button type="button" data-cs-sched-del="${escapeHtml(sc.id)}" class="cs-btn cs-btn-danger cs-btn-sm">删除</button>
-                    </div>
-                </div>`;
-            }).join('');
-            box.querySelectorAll('[data-cs-sched-run]').forEach(btn => {
-                btn.addEventListener('click', async () => {
-                    try {
-                        const job = await apiRequest(`/schedules/${encodeURIComponent(btn.dataset.csSchedRun)}/run`, { method: 'POST' });
-                        showNotice('success', `已立即触发定时任务，生成任务 #${job.id.slice(0, 8)}（共 ${job.total_count} 个库）`);
-                        startJobPolling();
-                        loadSchedules();
-                        loadJobsHistoryBackups();
-                    } catch (err) {
-                        showNotice('error', '立即执行失败：' + err.message);
-                    }
-                });
-            });
-            box.querySelectorAll('[data-cs-sched-toggle]').forEach(btn => {
-                btn.addEventListener('click', async () => {
-                    const cur = state.schedules.find(x => x.id === btn.dataset.csSchedToggle);
-                    if (!cur) return;
-                    try {
-                        await apiRequest(`/schedules/${encodeURIComponent(cur.id)}`, {
-                            method: 'PUT',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ ...cur, enabled: !cur.enabled }),
-                        });
-                        loadSchedules();
-                    } catch (err) {
-                        showNotice('error', err.message);
-                    }
-                });
-            });
-            box.querySelectorAll('[data-cs-sched-del]').forEach(btn => {
-                btn.addEventListener('click', async () => {
-                    const ok = await confirmAction('删除定时任务', '确定删除该定时封面刷新任务吗？');
-                    if (!ok) return;
-                    try {
-                        await apiRequest(`/schedules/${encodeURIComponent(btn.dataset.csSchedDel)}`, { method: 'DELETE' });
-                        showNotice('success', '定时任务已删除');
-                        loadSchedules();
-                    } catch (err) {
-                        showNotice('error', err.message);
-                    }
-                });
-            });
-        } catch (err) {
-            if (box) box.innerHTML = `<div class="cs-empty-state">${escapeHtml(err.message)}</div>`;
-        }
-    }
-
-    function stopJobPolling() {
-        if (state.jobPollTimer) {
-            clearInterval(state.jobPollTimer);
-            state.jobPollTimer = null;
-        }
-    }
-
-    function startJobPolling() {
-        state.hadActiveJobs = true;
-        if (state.jobPollTimer) return;
-        state.jobPollFailures = 0;
-        state.jobPollTimer = setInterval(() => {
-            if (modal.classList.contains('hidden')) {
-                stopJobPolling();
-                return;
-            }
-            if (state.loadingJobs) return;
-            loadJobsHistoryBackups();
-        }, 1500);
-    }
-
-    async function loadJobsHistoryBackups() {
-        if (state.loadingJobs) return;
-        state.loadingJobs = true;
-        try {
-            const [jobs, history, backups] = await Promise.all([
-                apiRequest('/jobs'),
-                apiRequest('/history'),
-                apiRequest('/backups'),
-            ]);
-            state.jobPollFailures = 0;
-            state.jobs = jobs || [];
-            state.history = history || [];
-            state.backups = backups || [];
-
-            const hasActive = state.jobs.some(j => j.status === 'pending' || j.status === 'running');
-            if (hasActive) {
-                startJobPolling();
-            } else if (state.hadActiveJobs) {
-                state.hadActiveJobs = false;
-                stopJobPolling();
-                loadCurrentLibraryCover();
-            }
-
-            const jobsBox = document.getElementById('cs-jobs-list');
-            if (jobsBox) {
-                jobsBox.innerHTML = state.jobs.length ? state.jobs.map(j => {
-                    const cls = j.status === 'succeeded' ? 'cs-pill-ok' : (j.status === 'failed' ? 'cs-pill-err' : (j.status === 'cancelled' ? 'cs-pill-warn' : 'cs-pill-info'));
-                    const pct = j.total_count > 0 ? Math.min(100, Math.round((Number(j.done_count || 0) / Number(j.total_count)) * 100)) : 0;
-                    const progressHtml = (j.status === 'pending' || j.status === 'running')
-                        ? `<div class="cs-progress-track"><div class="cs-progress-fill" style="width:${pct}%"></div></div>`
-                        : '';
-                    return `
-                    <div class="cs-list-item">
-                        <div class="cs-item-main">
-                            <div class="cs-style-name">#${escapeHtml(j.id.slice(0, 8))} · ${escapeHtml(j.kind)} (${j.done_count}/${j.total_count})</div>
-                            <div class="cs-media-meta">成功 ${j.success_count} · 失败 ${j.failed_count}${j.last_error ? ' · ' + escapeHtml(j.last_error) : ''}</div>
-                            ${progressHtml}
-                        </div>
-                        <div class="cs-btn-group">
-                            <span class="cs-pill ${cls}">${escapeHtml(j.status)}</span>
-                            ${(j.status === 'pending' || j.status === 'running') ? `<button type="button" data-cs-job-cancel="${escapeHtml(j.id)}" class="cs-btn cs-btn-danger cs-btn-sm">取消</button>` : ''}
-                            ${j.output_history_id ? `<a href="${API_BASE}/jobs/${encodeURIComponent(j.id)}/download" class="cs-btn cs-btn-secondary cs-btn-sm">下载</a>` : ''}
-                        </div>
-                    </div>`;
-                }).join('') : `<div class="cs-empty-state">暂无生成任务记录</div>`;
-                jobsBox.querySelectorAll('[data-cs-job-cancel]').forEach(btn => {
-                    btn.addEventListener('click', async () => {
-                        try {
-                            await apiRequest(`/jobs/${encodeURIComponent(btn.dataset.csJobCancel)}/cancel`, { method: 'POST' });
-                            loadJobsHistoryBackups();
-                        } catch (err) {
-                            showNotice('error', err.message);
-                        }
-                    });
-                });
-            }
-
-            const backupsSig = state.backups.length
-                ? state.backups.map(b => `${b.id}:${b.restored_at || ''}:${b.size_bytes || 0}`).join('|')
-                : '__empty__';
-            const backupsBox = document.getElementById('cs-backups-list');
-            if (backupsBox && (backupsSig !== state.lastBackupsSig || !backupsBox.innerHTML)) {
-                state.lastBackupsSig = backupsSig;
-                backupsBox.innerHTML = state.backups.length ? state.backups.map(b => `
-                    <div class="cs-list-item">
-                        <img class="cs-backup-thumb" src="${API_BASE}/backups/${encodeURIComponent(b.id)}/image" alt="${escapeHtml(b.library_name || b.library_id)}" loading="lazy">
-                        <div class="cs-item-main">
-                            <div class="cs-style-name">${escapeHtml(b.library_name || b.library_id)}</div>
-                            <div class="cs-media-meta">${escapeHtml(b.mime_type)} · ${formatBytes(b.size_bytes)} · ${escapeHtml((b.created_at || '').slice(0, 19).replace('T', ' '))}${b.restored_at ? ' · 已恢复' : ''}</div>
-                        </div>
-                        <button type="button" data-cs-backup-restore="${escapeHtml(b.id)}" class="cs-btn cs-btn-primary cs-btn-sm">一键恢复</button>
-                    </div>`).join('') : `<div class="cs-empty-state">暂无旧封面备份（应用新封面覆盖前将自动备份）</div>`;
-                backupsBox.querySelectorAll('[data-cs-backup-restore]').forEach(btn => {
-                    btn.addEventListener('click', async () => {
-                        const ok = await confirmAction('恢复旧封面', '确定将备份的旧封面写回媒体服务器吗？');
-                        if (!ok) return;
-                        try {
-                            await apiRequest(`/backups/${encodeURIComponent(btn.dataset.csBackupRestore)}/restore`, { method: 'POST' });
-                            showNotice('success', '已成功将旧封面恢复至媒体服务器');
-                            loadCurrentLibraryCover();
-                            loadJobsHistoryBackups();
-                        } catch (err) {
-                            showNotice('error', '恢复失败：' + err.message);
-                        }
-                    });
-                });
-            }
-
-            const historySig = state.history.length
-                ? state.history.map(h => `${h.id}:${h.applied ? 1 : 0}:${h.size_bytes || 0}`).join('|')
-                : '__empty__';
-            const histBox = document.getElementById('cs-history-grid');
-            if (histBox && (historySig !== state.lastHistorySig || !histBox.innerHTML)) {
-                state.lastHistorySig = historySig;
-                histBox.innerHTML = state.history.length ? state.history.map(h => `
-                    <div class="cs-media-card">
-                        <img class="cs-media-thumb" src="${API_BASE}/history/${encodeURIComponent(h.id)}/image" alt="${escapeHtml(h.library_name || h.library_id)}" loading="lazy">
-                        <div class="cs-media-body">
-                            <div class="cs-media-name">${escapeHtml(h.library_name || h.library_id)}</div>
-                            <div class="cs-media-meta">${escapeHtml(h.mode.toUpperCase())} · ${escapeHtml(h.style_or_layout)} · ${formatBytes(h.size_bytes)}${h.applied ? ' · 已应用' : ''}</div>
-                            <div class="cs-btn-group">
-                                <a href="${API_BASE}/history/${encodeURIComponent(h.id)}/image?download=1" class="cs-btn cs-btn-secondary cs-btn-sm">下载原图</a>
-                            </div>
-                        </div>
-                    </div>`).join('') : `<div class="cs-empty-state">暂无渲染历史</div>`;
-            }
-        } catch (err) {
-            state.jobPollFailures = (state.jobPollFailures || 0) + 1;
-            if (state.jobPollFailures >= 3) {
-                stopJobPolling();
-            }
-            showNotice('error', '加载任务历史失败：' + err.message);
-        } finally {
-            state.loadingJobs = false;
-        }
-    }
-
-    async function loadInitialData() {
-        setPreviewLoading(true, '正在加载媒体库与动态封面引擎…');
-        setPreviewError('');
-        try {
-            const [status, catalog, libraries, projects, assets, fonts] = await Promise.all([
-                apiRequest('/status'),
-                apiRequest('/catalog'),
-                apiRequest('/libraries').catch(() => []),
-                apiRequest('/projects').catch(() => []),
-                apiRequest('/assets').catch(() => []),
-                apiRequest('/fonts').catch(() => ({ presets: [], system: [], uploads: [], has_cjk: false })),
-            ]);
-            state.gatewayReady = Boolean(status && status.gateway_ready);
-            state.catalog = catalog || state.catalog;
-            state.libraries = Array.isArray(libraries) ? libraries : [];
-            state.projects.clear();
-            (projects || []).forEach(p => state.projects.set(p.library_id, p));
-            state.assets = assets || [];
-            state.fonts = fonts || state.fonts;
-
-            const pill = document.getElementById('cs-status-pill');
-            if (pill && status) {
-                const cjkTag = status.has_cjk_font ? '' : ' · 缺中文字体';
-                pill.textContent = (status.gateway_ready
-                    ? `${String(status.media_server_type || 'emby').toUpperCase()} 已连接`
-                    : '离线预览模式') + cjkTag;
-                pill.className = 'cs-pill ' + (!status.has_cjk_font ? 'cs-pill-warn' : (status.gateway_ready ? 'cs-pill-ok' : 'cs-pill-info'));
-            }
-            renderLibrarySelector();
-            renderFontOptions();
-            renderBackgroundAssetOptions();
-            loadCurrentLibraryCover();
-
-            const savedProj = state.projects.get(state.selectedLibraryId);
-            if (savedProj && savedProj.design) {
-                state.design = ensureDesignShape(structuredClone(savedProj.design));
-                state.fbzStaticOptOut = state.design.mode === 'fbz' && !state.design.animated;
-            } else {
-                state.fbzStaticOptOut = false;
-                state.design = defaultDesign();
-                const lib = currentLibrary();
-                if (lib.name && state.design.title) state.design.title.text = lib.name;
-            }
-            syncControlsFromDesign();
-            renderQuickPosterStrip();
-            await renderPreview();
-        } catch (err) {
-            setPreviewLoading(false);
-            setPreviewError('初始化封面工坊失败：' + (err.message || '未知错误'));
-            showNotice('error', '初始化封面工坊失败：' + err.message);
-        }
-    }
-
-    function bindEvents() {
-        document.getElementById('cs-close-btn')?.addEventListener('click', closeModal);
-        document.getElementById('cs-notice-close')?.addEventListener('click', hideNotice);
-        document.getElementById('cs-refresh-btn')?.addEventListener('click', () => loadInitialData());
-        document.getElementById('cs-refresh-posters-btn')?.addEventListener('click', () => {
-            switchStageView('preview');
-            renderPreview({ refreshPosters: true });
-        });
-        document.getElementById('cs-layers-refresh-posters-btn')?.addEventListener('click', () => {
-            switchStageView('preview');
-            renderPreview({ refreshPosters: true });
-        });
-        document.getElementById('cs-goto-assets-btn')?.addEventListener('click', () => switchTab('assets'));
-        document.getElementById('cs-render-btn')?.addEventListener('click', () => {
-            switchStageView('preview');
-            renderPreview();
-        });
-        document.getElementById('cs-retry-preview-btn')?.addEventListener('click', () => renderPreview());
-        document.getElementById('cs-download-btn')?.addEventListener('click', downloadPreview);
-        document.getElementById('cs-save-project-btn')?.addEventListener('click', saveProject);
-        document.getElementById('cs-reset-project-btn')?.addEventListener('click', resetCurrentProject);
-
-        const clearCustomPosters = () => {
-            state.design.posters.asset_ids = [];
-            updatePosterSelectionBadge();
-            renderQuickPosterStrip();
-            schedulePreview(80);
-            showNotice('info', '已恢复自动拉取媒体库海报');
-        };
-        document.getElementById('cs-clear-posters-btn')?.addEventListener('click', clearCustomPosters);
-        document.getElementById('cs-layers-clear-posters-btn')?.addEventListener('click', clearCustomPosters);
-
-        document.getElementById('cs-apply-one-btn')?.addEventListener('click', () => triggerGenerate(false));
-        document.getElementById('cs-apply-all-btn')?.addEventListener('click', () => triggerGenerate(true));
-        document.getElementById('cs-reload-history-btn')?.addEventListener('click', loadJobsHistoryBackups);
-
-        modal.addEventListener('click', e => {
-            if (e.target === modal) closeModal();
-        });
-
-        modal.querySelectorAll('[data-cs-tab]').forEach(btn => {
-            btn.addEventListener('click', () => switchTab(btn.dataset.csTab));
-        });
-
-        modal.querySelectorAll('[data-cs-inspector]').forEach(btn => {
-            btn.addEventListener('click', () => switchInspectorTab(btn.dataset.csInspector));
-        });
-
-        modal.querySelectorAll('[data-cs-stage-view]').forEach(btn => {
-            btn.addEventListener('click', () => switchStageView(btn.dataset.csStageView));
-        });
-
-        modal.querySelectorAll('[data-cs-mode]').forEach(btn => {
-            btn.addEventListener('click', () => {
-                const nextMode = btn.dataset.csMode;
-                if (nextMode === state.design.mode) return;
-                state.design.mode = nextMode;
-                if (nextMode === 'fbz') {
-                    if (!state.fbzStaticOptOut) {
-                        state.design.animated = true;
-                        state.design.format = 'gif';
-                    }
-                } else {
-                    state.design.animated = false;
-                    state.design.format = 'png';
+            if (action === 'refresh') {
+                await refreshPageState(true);
+                showToast('状态已刷新');
+            } else if (action === 'generate-all') {
+                const res = await apiFetch('/generate-now', { method: 'POST', body: JSON.stringify({}) });
+                if (res && res.state) state.pageState = res.state;
+                renderPage();
+                schedulePollIfRunning();
+                showToast('已开始后台生成全部封面');
+            } else if (action === 'generate-one') {
+                const libId = actBtn.dataset.mcgLib || '';
+                const res = await apiFetch('/generate-now', { method: 'POST', body: JSON.stringify({ library_id: libId }) });
+                if (res && res.state) state.pageState = res.state;
+                renderPage();
+                schedulePollIfRunning();
+                showToast('已开始生成该媒体库封面');
+            } else if (action === 'stop-task') {
+                const res = await apiFetch('/stop-task', { method: 'POST', body: JSON.stringify({}) });
+                if (res && res.state) state.pageState = res.state;
+                renderPage();
+                schedulePollIfRunning();
+                showToast('已发送停止信号');
+            } else if (action === 'clear-lib-style') {
+                const libId = actBtn.dataset.mcgLib || '';
+                const data = await apiFetch('/clear-library-style', { method: 'POST', body: JSON.stringify({ library_id: libId }) });
+                state.pageState = data;
+                renderPage();
+                showToast('已恢复跟随默认风格');
+            } else if (action === 'pick-lib-style') {
+                state.styleTarget = actBtn.dataset.mcgLib || '';
+                setPageTab('style');
+                renderStylePanel(state.pageState);
+            } else if (action === 'generate-preview') {
+                const libId = actBtn.dataset.mcgLib || '';
+                actBtn.disabled = true;
+                try {
+                    showToast('正在用媒体库图片生成 8 款预览…');
+                    const res = await apiFetch('/generate-preview', { method: 'POST', body: JSON.stringify({ library_id: libId }) });
+                    if (res && res.state) state.pageState = res.state;
+                    renderPage();
+                    showToast('媒体库本地预览已生成');
+                } finally {
+                    actBtn.disabled = false;
                 }
-                switchStageView('preview');
-                syncControlsFromDesign();
-                schedulePreview(80);
-            });
-        });
-
-        document.getElementById('cs-library-select')?.addEventListener('change', e => {
-            state.selectedLibraryId = e.target.value;
-            const saved = state.projects.get(state.selectedLibraryId);
-            if (saved && saved.design) {
-                state.design = ensureDesignShape(structuredClone(saved.design));
-                state.fbzStaticOptOut = state.design.mode === 'fbz' && !state.design.animated;
-            } else {
-                state.fbzStaticOptOut = false;
-                state.design = defaultDesign();
-                const lib = currentLibrary();
-                state.design.title.text = lib.name || '精选影库';
+            } else if (action === 'clear-preview') {
+                const data = await apiFetch('/clear-preview', { method: 'POST', body: JSON.stringify({}) });
+                state.pageState = data;
+                renderPage();
+                showToast('已切换回示例图');
+            } else if (action === 'history-more') {
+                state.historyShown += HISTORY_PAGE_STEP;
+                renderHistoryPanel(state.pageState);
+            } else if (action === 'delete-history') {
+                const id = actBtn.dataset.mcgHistoryId || '';
+                await apiFetch(`/history/${encodeURIComponent(id)}`, { method: 'DELETE' });
+                await refreshPageState(false);
+                showToast('已删除该历史封面');
+            } else if (action === 'arm-clean-images') {
+                state.cleanArmed = 'images';
+                renderMaintainPanel(state.pageState);
+            } else if (action === 'confirm-clean-images') {
+                await apiFetch('/clean-images', { method: 'POST', body: JSON.stringify({}) });
+                state.cleanArmed = '';
+                await refreshPageState(true);
+                showToast('已清理封面与素材缓存');
+            } else if (action === 'arm-clean-fonts') {
+                state.cleanArmed = 'fonts';
+                renderMaintainPanel(state.pageState);
+            } else if (action === 'confirm-clean-fonts') {
+                await apiFetch('/clean-fonts', { method: 'POST', body: JSON.stringify({}) });
+                state.cleanArmed = '';
+                await refreshPageState(true);
+                showToast('已清理字体缓存');
+            } else if (action === 'cancel-clean') {
+                state.cleanArmed = '';
+                renderMaintainPanel(state.pageState);
             }
-            syncControlsFromDesign();
-            renderQuickPosterStrip();
-            loadCurrentLibraryCover();
-            schedulePreview(80);
-        });
+        } catch (err) {
+            showToast(err.message || '操作失败', true);
+        }
+    }
 
-        document.getElementById('cs-animated-toggle')?.addEventListener('change', e => {
-            const on = Boolean(e.target.checked);
-            if (state.design.mode === 'fbz') {
-                state.fbzStaticOptOut = !on;
+    function bindEventsOnce() {
+        if (state.initialized) return;
+        state.initialized = true;
+
+        const modal = $('cover-studio-modal');
+        if (!modal) return;
+
+        modal.addEventListener('click', (e) => {
+            if (e.target === modal) {
+                closeModal();
+                return;
             }
-            const fmtSel = document.getElementById('cs-format-select');
-            if (fmtSel) fmtSel.value = on ? 'gif' : 'png';
-            readDesignFromControls();
-            syncControlsFromDesign();
-            schedulePreview(80);
+            handleClick(e);
         });
 
-        document.getElementById('cs-format-select')?.addEventListener('change', e => {
-            const isGif = e.target.value === 'gif';
-            if (state.design.mode === 'fbz') {
-                state.fbzStaticOptOut = !isGif;
-            }
-            const anim = document.getElementById('cs-animated-toggle');
-            if (anim) anim.checked = isGif;
-            readDesignFromControls();
-            syncControlsFromDesign();
-            schedulePreview(80);
+        const closeBtn = $('mcg-close-btn');
+        if (closeBtn) closeBtn.addEventListener('click', closeModal);
+
+        const toastClose = $('mcg-toast-close');
+        if (toastClose) toastClose.addEventListener('click', hideToast);
+
+        const fab = $('mcg-settings-fab');
+        if (fab) fab.addEventListener('click', () => setView('form'));
+
+        const backBtns = [$('mcg-back-to-page-btn'), $('mcg-footer-back-btn')];
+        backBtns.forEach(btn => {
+            if (btn) btn.addEventListener('click', () => setView('page'));
         });
 
-        // Motion rhythm presets
-        modal.querySelectorAll('[data-cs-motion-preset]').forEach(btn => {
-            btn.addEventListener('click', () => {
-                const preset = MOTION_PRESETS[btn.dataset.csMotionPreset];
-                if (!preset) return;
-                state.design.animated = true;
-                state.design.format = 'gif';
-                state.fbzStaticOptOut = false;
-                state.design.frames = preset.frames;
-                state.design.fps = preset.fps;
-                syncControlsFromDesign();
-                schedulePreview(100);
+        const saveBtns = [$('mcg-save-settings-btn'), $('mcg-footer-save-btn')];
+        saveBtns.forEach(btn => {
+            if (btn) btn.addEventListener('click', () => {
+                saveSettings().catch(err => showToast(err.message, true));
             });
         });
 
-        // Weight segmented controls
-        modal.querySelectorAll('[data-cs-weight]').forEach(btn => {
-            btn.addEventListener('click', () => {
-                const w = Number(btn.dataset.csWeight) || 800;
-                state.design.title.weight = w;
-                syncControlsFromDesign();
-                schedulePreview(140);
+        const bgModeSel = $('mcg-f-bg-color-mode');
+        if (bgModeSel) {
+            bgModeSel.addEventListener('change', () => {
+                if (state.form) state.form.bg_color_mode = bgModeSel.value;
+                const row = $('mcg-custom-color-row');
+                if (row) row.classList.toggle('hidden', bgModeSel.value !== 'custom');
             });
-        });
+        }
 
-        // Background gradient presets
-        modal.querySelectorAll('[data-cs-bg-preset]').forEach(btn => {
-            btn.addEventListener('click', () => {
-                if (btn.dataset.csC1) state.design.background.color = btn.dataset.csC1;
-                if (btn.dataset.csC2) state.design.background.color2 = btn.dataset.csC2;
-                syncControlsFromDesign();
-                schedulePreview(120);
+        const customColorText = $('mcg-f-custom-bg-color');
+        const customColorNative = $('mcg-f-custom-bg-color-native');
+        if (customColorNative && customColorText) {
+            customColorNative.addEventListener('input', () => {
+                customColorText.value = customColorNative.value.toUpperCase();
+                if (state.form) state.form.custom_bg_color = customColorText.value;
             });
-        });
-
-        // Gradient & overlay direction segmented buttons
-        modal.querySelectorAll('[data-cs-bg-dir]').forEach(btn => {
-            btn.addEventListener('click', () => {
-                state.design.background.direction = btn.dataset.csBgDir || 'diagonal';
-                syncControlsFromDesign();
-                schedulePreview(120);
-            });
-        });
-
-        modal.querySelectorAll('[data-cs-overlay-dir]').forEach(btn => {
-            btn.addEventListener('click', () => {
-                state.design.overlay.direction = btn.dataset.csOverlayDir || 'left';
-                syncControlsFromDesign();
-                schedulePreview(120);
-            });
-        });
-
-        modal.querySelectorAll('[data-cs-reduce-colors]').forEach(btn => {
-            btn.addEventListener('click', () => {
-                state.design.reduce_colors = btn.dataset.csReduceColors || 'medium';
-                syncControlsFromDesign();
-                schedulePreview(120);
-            });
-        });
-
-        modal.querySelectorAll('[data-cs-color-mode]').forEach(btn => {
-            btn.addEventListener('click', () => {
-                state.design.color_mode = btn.dataset.csColorMode || 'auto';
-                syncControlsFromDesign();
-                schedulePreview(120);
-            });
-        });
-
-        // Quick color swatch dots
-        modal.querySelectorAll('[data-cs-swatch-target]').forEach(btn => {
-            btn.addEventListener('click', () => {
-                const targetId = btn.dataset.csSwatchTarget;
-                const hex = btn.dataset.csSwatchColor;
-                const input = document.getElementById(targetId);
-                if (!input || !hex) return;
-                input.value = hex;
-                updateColorPillUI(targetId, hex);
-                if (targetId === 'cs-accent-color') {
-                    state.design.color_mode = 'custom';
-                    const modeEl = document.getElementById('cs-color-mode');
-                    if (modeEl) modeEl.value = 'custom';
+            customColorText.addEventListener('input', () => {
+                if (state.form) state.form.custom_bg_color = customColorText.value;
+                if (/^#[0-9a-fA-F]{6}$/.test(customColorText.value.trim())) {
+                    customColorNative.value = customColorText.value.trim();
                 }
-                readDesignFromControls();
-                syncControlsFromDesign();
-                schedulePreview(140);
             });
-        });
+        }
 
-        // Native color inputs synced with pill chip & Hex text
-        COLOR_FIELD_IDS.forEach(id => {
-            const el = document.getElementById(id);
+        const titleFromLibsBtn = $('mcg-title-from-libs-btn');
+        if (titleFromLibsBtn) {
+            titleFromLibsBtn.addEventListener('click', () => {
+                const yaml = (state.pageState && state.pageState.title_from_libraries) || '';
+                setInputVal('mcg-f-title-config', yaml);
+                if (state.form) state.form.title_config = yaml;
+                showToast('已按当前媒体库生成标题模板');
+            });
+        }
+
+        const titleExampleBtn = $('mcg-title-example-btn');
+        if (titleExampleBtn) {
+            titleExampleBtn.addEventListener('click', () => {
+                const yaml = (state.pageState && state.pageState.title_example) || '';
+                setInputVal('mcg-f-title-config', yaml);
+                if (state.form) state.form.title_config = yaml;
+                showToast('已填入示例标题配置');
+            });
+        }
+
+        // Sync typography card active ring when user edits font dropdowns or custom font paths
+        ['mcg-f-zh-font-preset', 'mcg-f-en-font-preset', 'mcg-f-zh-font-custom', 'mcg-f-en-font-custom'].forEach(id => {
+            const el = $(id);
             if (!el) return;
-            const onColor = (delay) => {
-                updateColorPillUI(id, el.value);
-                if (id === 'cs-accent-color') {
-                    state.design.color_mode = 'custom';
-                    const modeEl = document.getElementById('cs-color-mode');
-                    if (modeEl) modeEl.value = 'custom';
-                    modal.querySelectorAll('[data-cs-color-mode]').forEach(btn => {
-                        btn.classList.toggle('is-active', btn.dataset.csColorMode === 'custom');
-                    });
-                }
-                readDesignFromControls();
-                schedulePreview(delay);
-            };
-            el.addEventListener('input', () => onColor(280));
-            el.addEventListener('change', () => onColor(120));
-        });
-
-        // Range sliders with instant numeric capsule feedback
-        [
-            'cs-frames-input', 'cs-fps-input', 'cs-anim-duration', 'cs-title-offset-y',
-            'cs-color-ratio', 'cs-poster-radius', 'cs-poster-opacity',
-            'cs-poster-gap', 'cs-poster-scale', 'cs-poster-cols', 'cs-poster-rows',
-            'cs-poster-rotation', 'cs-title-size', 'cs-subtitle-size', 'cs-title-spacing',
-            'cs-title-shadow', 'cs-bg-blur', 'cs-bg-brightness', 'cs-overlay-opacity',
-            'cs-overlay-vignette',
-        ].forEach(id => {
-            const el = document.getElementById(id);
-            if (!el) return;
-            el.addEventListener('input', () => {
-                updateSliderReadouts();
-                readDesignFromControls();
-                updateMotionStatusPill();
-                schedulePreview(320);
-            });
-            el.addEventListener('change', () => {
-                updateSliderReadouts();
-                readDesignFromControls();
-                updateMotionStatusPill();
-                schedulePreview(120);
+            const ev = el.tagName === 'SELECT' ? 'change' : 'input';
+            el.addEventListener(ev, () => {
+                if (!state.form) return;
+                state.form.zh_font_preset = ($('mcg-f-zh-font-preset') && $('mcg-f-zh-font-preset').value) || 'auto';
+                state.form.en_font_preset = ($('mcg-f-en-font-preset') && $('mcg-f-en-font-preset').value) || 'auto';
+                state.form.zh_font_custom = String(($('mcg-f-zh-font-custom') && $('mcg-f-zh-font-custom').value) || '').trim();
+                state.form.en_font_custom = String(($('mcg-f-en-font-custom') && $('mcg-f-en-font-custom').value) || '').trim();
+                renderTypographyPicker();
             });
         });
 
-        // Text inputs, selects & toggles
-        [
-            'cs-res-select', 'cs-title-text', 'cs-title-font', 'cs-subtitle-text',
-            'cs-badge-text', 'cs-badge-autocount', 'cs-bg-asset',
-            'cs-layer-title', 'cs-layer-subtitle', 'cs-layer-badge',
-            'cs-layer-posters', 'cs-layer-overlay',
-        ].forEach(id => {
-            const el = document.getElementById(id);
-            if (!el) return;
-            el.addEventListener('change', () => schedulePreview(140));
-            if (el.tagName === 'INPUT' && el.type === 'text') {
-                el.addEventListener('input', () => schedulePreview(360));
+        // Toggle visual active class on server / include library checkboxes
+        modal.addEventListener('change', (e) => {
+            const inp = e.target;
+            if (!inp || !inp.classList || !inp.classList.contains('mcg-check-chip-input')) return;
+            const label = inp.closest('.mcg-check-chip');
+            if (label) label.classList.toggle('mcg-check-chip-on', inp.checked);
+        });
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && state.open) {
+                closeModal();
             }
-        });
-
-        // Templates save & JSON import
-        document.getElementById('cs-template-form')?.addEventListener('submit', async e => {
-            e.preventDefault();
-            readDesignFromControls();
-            const name = document.getElementById('cs-tpl-name')?.value?.trim();
-            const description = document.getElementById('cs-tpl-desc')?.value?.trim() || '';
-            if (!name) return;
-            try {
-                await apiRequest('/templates', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ name, description, design: state.design }),
-                });
-                document.getElementById('cs-tpl-name').value = '';
-                document.getElementById('cs-tpl-desc').value = '';
-                showNotice('success', `模板「${name}」已保存`);
-                loadTemplates();
-            } catch (err) {
-                showNotice('error', err.message);
-            }
-        });
-
-        const tplImportInput = document.getElementById('cs-template-import-input');
-        document.getElementById('cs-template-import-btn')?.addEventListener('click', () => tplImportInput?.click());
-        tplImportInput?.addEventListener('change', async () => {
-            const file = tplImportInput.files?.[0];
-            tplImportInput.value = '';
-            if (!file) return;
-            try {
-                const text = await file.text();
-                await apiRequest('/templates/import', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: text,
-                });
-                showNotice('success', 'JSON 模板导入成功');
-                loadTemplates();
-            } catch (err) {
-                showNotice('error', '导入模板失败：' + err.message);
-            }
-        });
-
-        // Assets upload & import from media
-        const assetInput = document.getElementById('cs-asset-upload-input');
-        document.getElementById('cs-asset-upload-btn')?.addEventListener('click', () => assetInput?.click());
-        assetInput?.addEventListener('change', async () => {
-            const file = assetInput.files?.[0];
-            assetInput.value = '';
-            if (!file) return;
-            const fd = new FormData();
-            fd.append('file', file);
-            fd.append('category', document.getElementById('cs-asset-category')?.value || 'poster');
-            fd.append('library_id', state.selectedLibraryId || '');
-            try {
-                await apiRequest('/assets', { method: 'POST', body: fd });
-                showNotice('success', '素材上传成功');
-                loadAssets();
-            } catch (err) {
-                showNotice('error', '上传素材失败：' + err.message);
-            }
-        });
-
-        document.getElementById('cs-asset-import-media-btn')?.addEventListener('click', async () => {
-            try {
-                const imported = await apiRequest('/assets/import-media', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ library_id: state.selectedLibraryId, limit: 8 }),
-                });
-                showNotice('success', `已从媒体库拉取 ${(imported || []).length} 张海报素材`);
-                loadAssets();
-            } catch (err) {
-                showNotice('error', '拉取媒体海报失败：' + err.message);
-            }
-        });
-
-        // Fonts upload
-        const fontInput = document.getElementById('cs-font-upload-input');
-        document.getElementById('cs-font-upload-btn')?.addEventListener('click', () => fontInput?.click());
-        fontInput?.addEventListener('change', async () => {
-            const file = fontInput.files?.[0];
-            fontInput.value = '';
-            if (!file) return;
-            const fd = new FormData();
-            fd.append('file', file);
-            try {
-                await apiRequest('/fonts', { method: 'POST', body: fd });
-                showNotice('success', '自定义字体上传成功');
-                loadFonts();
-            } catch (err) {
-                showNotice('error', '字体上传失败：' + err.message);
-            }
-        });
-
-        // Schedules create & preset chips
-        modal.querySelectorAll('[data-cs-cron]').forEach(btn => {
-            btn.addEventListener('click', () => {
-                const el = document.getElementById('cs-sched-cron');
-                if (el) el.value = btn.dataset.csCron;
-            });
-        });
-
-        document.getElementById('cs-schedule-form')?.addEventListener('submit', async e => {
-            e.preventDefault();
-            const name = document.getElementById('cs-sched-name')?.value?.trim();
-            const cronExpr = document.getElementById('cs-sched-cron')?.value?.trim();
-            const applyToServer = Boolean(document.getElementById('cs-sched-apply')?.checked);
-            const scope = document.getElementById('cs-sched-scope')?.value || 'all';
-            const libraryIds = (scope === 'current' && state.selectedLibraryId && state.selectedLibraryId !== 'preview-offline')
-                ? [state.selectedLibraryId]
-                : [];
-            if (!name || !cronExpr) return;
-            try {
-                await apiRequest('/schedules', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ name, cron_expr: cronExpr, library_ids: libraryIds, apply_to_server: applyToServer, enabled: true }),
-                });
-                document.getElementById('cs-sched-name').value = '';
-                showNotice('success', '定时封面刷新任务已添加');
-                loadSchedules();
-            } catch (err) {
-                showNotice('error', '添加定时任务失败：' + err.message);
-            }
-        });
-
-        document.addEventListener('keydown', e => {
-            if (e.key === 'Escape' && !modal.classList.contains('hidden')) closeModal();
         });
     }
 
     async function openModal() {
+        bindEventsOnce();
+        const modal = $('cover-studio-modal');
+        if (!modal) return;
+        state.open = true;
+        state.historyShown = HISTORY_PAGE_STEP;
+        state.cleanArmed = '';
+        hideToast();
         modal.classList.remove('hidden');
-        document.body?.classList?.add('cs-panel-open');
-        hideNotice();
-        switchTab('studio');
-        switchInspectorTab('motion');
-        switchStageView('preview');
-        await loadInitialData();
+        document.body.classList.add('overflow-hidden');
+        setView('page');
+        setPageTab(state.pageTab || 'style');
+        try {
+            await refreshPageState(true);
+        } catch (err) {
+            showToast(err.message || '加载状态失败', true);
+        }
     }
 
     function closeModal() {
-        clearTimeout(state.previewTimer);
-        state.previewTimer = null;
-        stopJobPolling();
-        state.previewSeq++;
-        clearPreviewImageCleanup();
-        if (state.previewAbortController) {
-            try { state.previewAbortController.abort(); } catch (_) {}
-            state.previewAbortController = null;
-        }
-        state.rendering = false;
-        setPreviewLoading(false);
-        modal.classList.add('hidden');
-        document.body?.classList?.remove('cs-panel-open');
+        stopPoll();
+        state.open = false;
+        const modal = $('cover-studio-modal');
+        if (modal) modal.classList.add('hidden');
+        document.body.classList.remove('overflow-hidden');
     }
 
-    bindEvents();
-    window.CoverStudioPanel = Object.freeze({
+    window.CoverStudioPanel = {
         open: openModal,
         close: closeModal,
-        switchTab,
-        switchInspectorTab,
-        switchStageView,
-        renderPreview,
+        setView,
+        setPageTab,
+        setFormTab,
+        refreshPageState,
+        saveSettings,
         state,
-    });
-    window.PluginPanelLoader?.register('cover_studio', { open: openModal });
+    };
+
+    if (window.PluginPanelLoader && typeof window.PluginPanelLoader.register === 'function') {
+        window.PluginPanelLoader.register('cover_studio', {
+            open: openModal,
+        });
+    }
 })();
