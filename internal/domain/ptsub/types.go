@@ -34,6 +34,7 @@ const (
 	StatusPushed           = "pushed"
 	StatusSkippedDuplicate = "skipped_duplicate"
 	StatusSkippedInLibrary = "skipped_in_library"
+	StatusSkippedCloud     = "skipped_cloud"
 	StatusFailed           = "failed"
 )
 
@@ -176,6 +177,7 @@ type EngineConfig struct {
 	PreferFreeOnly     bool   `json:"prefer_free_only"`
 	MaxPushPerTick     int    `json:"max_push_per_tick"`
 	SkipInLibrary      bool   `json:"skip_in_library"`
+	CloudFirstEnabled  bool   `json:"cloud_first_enabled"`
 	UpdatedAt          string `json:"updated_at"`
 }
 
@@ -222,6 +224,7 @@ type EngineConfigUpdateRequest struct {
 	PreferFreeOnly     *bool         `json:"prefer_free_only"`
 	MaxPushPerTick     *int          `json:"max_push_per_tick"`
 	SkipInLibrary      *bool         `json:"skip_in_library"`
+	CloudFirstEnabled  *bool         `json:"cloud_first_enabled"`
 }
 
 // PTSite represents an internal pt_sites row with decrypted credentials (never serialized directly).
@@ -621,6 +624,7 @@ type RSSRunResult struct {
 	WouldPushCount int              `json:"would_push_count"`
 	SkippedDup     int              `json:"skipped_duplicate"`
 	SkippedLibrary int              `json:"skipped_in_library"`
+	SkippedCloud   int              `json:"skipped_cloud"`
 	FailedCount    int              `json:"failed_count"`
 	SiteSummaries  []RSSSiteSummary `json:"site_summaries"`
 	Matches        []RSSMatchDetail `json:"matches"`

@@ -66,6 +66,9 @@ type Service struct {
 	searchCacheMu sync.Mutex
 	searchCache   map[int64]searchCacheEntry
 
+	ptCloudMissMu    sync.Mutex
+	ptCloudMissCache map[string]time.Time
+
 	autoMu            sync.Mutex
 	autoHandlers      AutoRunnerHandlers
 	autoRunning       atomic.Bool

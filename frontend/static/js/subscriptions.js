@@ -2923,6 +2923,7 @@
                     + '<span class="sc-chip sc-chip-primary">命中订阅 ' + escapeHTML(d.matched_total || 0) + '</span>'
                     + '<span class="sc-chip sc-chip-success">已推送 ' + escapeHTML(d.pushed_count || 0) + '</span>'
                     + '<span class="sc-chip sc-chip-neutral">防重跳过 ' + escapeHTML(d.skipped_duplicate || 0) + '</span>'
+                    + (d.skipped_cloud ? '<span class="sc-chip sc-chip-primary">网盘优先 ' + escapeHTML(d.skipped_cloud) + '</span>' : '')
                     + (d.failed_count ? '<span class="sc-chip sc-chip-danger">失败 ' + escapeHTML(d.failed_count) + '</span>' : '')
                     + '</div>' + matchesHTML;
             }
@@ -5325,6 +5326,8 @@
                 return '<span class="sc-chip sc-chip-neutral">已跳过 duplicate</span>';
             case 'skipped_in_library':
                 return '<span class="sc-chip sc-chip-primary">已入库跳过</span>';
+            case 'skipped_cloud':
+                return '<span class="sc-chip sc-chip-primary">网盘优先</span>';
             case 'failed':
                 return '<span class="sc-chip sc-chip-danger">失败 failed</span>';
             default:

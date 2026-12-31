@@ -94,6 +94,7 @@ func (st *Store) ensureAutomationSchema(ctx context.Context) error {
 			fbz_last_status TEXT NOT NULL DEFAULT '',
 			fbz_last_message TEXT NOT NULL DEFAULT '',
 			pending_action TEXT NOT NULL DEFAULT '',
+			fbz_fulfilled_at TEXT NOT NULL DEFAULT '',
 			synced_at TEXT NOT NULL DEFAULT '',
 			PRIMARY KEY (fbz_sub_id, subscription_id)
 		)`,
@@ -123,6 +124,7 @@ func (st *Store) ensureAutomationSchema(ctx context.Context) error {
 	}
 
 	hasPendingAction := false
+	hasFBZFulfilledAt := false
 	infoRows, err := tx.QueryContext(ctx, `PRAGMA table_info(subscription_fbz_links)`)
 	if err != nil {
 		return err
@@ -138,6 +140,9 @@ func (st *Store) ensureAutomationSchema(ctx context.Context) error {
 		if strings.EqualFold(name, "pending_action") {
 			hasPendingAction = true
 		}
+		if strings.EqualFold(name, "fbz_fulfilled_at") {
+			hasFBZFulfilledAt = true
+		}
 	}
 	if err := infoRows.Err(); err != nil {
 		infoRows.Close()
@@ -150,6 +155,20 @@ func (st *Store) ensureAutomationSchema(ctx context.Context) error {
 		if _, err := tx.ExecContext(ctx, `ALTER TABLE subscription_fbz_links ADD COLUMN pending_action TEXT NOT NULL DEFAULT ''`); err != nil {
 			return err
 		}
+	}
+	if !hasFBZFulfilledAt {
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE subscription_fbz_links ADD COLUMN fbz_fulfilled_at TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE subscription_fbz_links
+		SET fbz_fulfilled_at = synced_at
+		WHERE LOWER(TRIM(fbz_last_status)) IN ('fulfilled', 'transferred', 'completed', 'in_progress', 'processing', 'saving')
+		  AND fbz_fulfilled_at = ''
+		  AND synced_at != ''
+	`); err != nil {
+		return err
 	}
 
 	if err := st.migrateCompletedToWashPendingTx(ctx, tx); err != nil {

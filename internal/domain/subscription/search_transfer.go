@@ -399,6 +399,24 @@ func (s *Service) SearchContent(ctx context.Context, id int64, req SearchContent
 		outcome.Candidate = chosen.Title
 	}
 	resp.Transfer = outcome
+	if outcome.Success && !outcome.DryRun && s.store != nil {
+		resSeason := 0
+		var resEpisodes []int
+		fullSeason := true
+		if sub.MediaType == "tv" {
+			resSeason = sub.Season
+			if len(chosen.Episodes) > 0 {
+				resEpisodes = append([]int(nil), chosen.Episodes...)
+				fullSeason = false
+			}
+		}
+		recCtx, recCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		recErr := s.store.RecordCloudTransfer(recCtx, *sub, resSeason, resEpisodes, fullSeason, outcome.Provider, outcome.Candidate, cloudTransferReservationTTL)
+		recCancel()
+		if recErr != nil && s.logger != nil {
+			s.logger.Warn("记录 115 在途转存预留失败", "subscription_id", sub.ID, "provider", outcome.Provider, "error", recErr)
+		}
+	}
 	return resp, nil
 }
 
