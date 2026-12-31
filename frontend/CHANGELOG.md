@@ -1,5 +1,14 @@
 # MediaHub 更新日志
 
+## [2.1.53] - 2026-12-31
+
+> 2.1.53 版本：新增 FBZ 资源源订阅双向联动（PR #121）、统一将订阅中心已开启全部资源源接入工单大厅/缺集/洗版（PR #122）、根治好好看（HHKan）磁力日限额误报与后台空耗配额（PR #123），并彻底移除不再需要的 Web 前台用户中心代码同时保留微信小程序、企微回调与邀请注册（PR #124）。
+
+- **新增 · FBZ 资源源订阅双向联动（PR #121）**：对接 FBZ `/api/resource-sources/subscriptions` 全套 List/Patch/Delete 接口，无损扩展 `fbz_subscription` 来源标签并新建 `subscription_fbz_links` 与 `subscription_fbz_pending_deletes` 持久化关联/待补偿表；启动 5 秒后及每 5 分钟自动正向同步（导入零改动保留 FBZ「已订阅」标记），并支持在入库完成及人工暂停/恢复/删除时反向同步 FBZ（含防并发 TOCTOU 复活与在途去重），订阅中心前端同步新增来源筛选、手动同步按钮与联动徽章。
+- **增强 · 统一对接订阅中心已开启资源源至工单大厅、缺集与洗版（PR #122）**：工单大厅（`/requests_admin`）、缺集管理（`/gaps`）与画质洗版（`/refine` + 订阅中心洗版）全部动态读取并并发检索/转存订阅中心「资源源总控」已开启的所有资源源，告别硬编码四源与单源局限；同步修复动态来源名与 `detail_url` XSS 防护、手动搜片积分限制作用域、自动分发候选校验及磁力/ED2K 协议精准区分。
+- **修复 · 好好看（HHKan）按需懒解析磁力与日限额熔断（PR #123）**：取消后台搜索时批量预拉最多 20 条磁力详情，改为仅在转存前按需懒解析并写入 SQLite `hhkan_magnet_cache` 持久缓存；精确识别上游 toast 日限额响应（收紧关键词并区分传输故障与业务限额），透传真实报错并在北京时间次日 0 点前自动熔断，同时补齐 `MagnetID` 修剪、非法链接拦截与 `NativeClient` 读写锁保护。
+- **重构 · 移除 Web 前台用户中心代码（PR #124）**：删除 19 个 Web 前台专属前端文件（`request.html`、`request/`、`request_login.html`、`request_app.js`、`request-ai-assistant.js`、`request.css`）及 3 个专属后端文件，移除管理后台「前往前台」按钮并收紧 `:10308` 精确路径防火墙与 `/invite` 参数 `|tojson` 转义；完整保留微信小程序 `/api/user/bot/*`、企业微信回调、邀请注册（`/invite`）、后台复用的 `quick_link_files_modal.html`、`GET /api/requests/search` 及全部管理后台页面与数据库历史表。
+
 ## [2.1.52] - 2026-12-31
 
 > 2.1.52 版本：彻底移除影巢（HDHive）插件中已废弃的 Symedia 复用账号来源，并全面精简影巢「解锁设置」界面与重复配置项（PR #120），同时确保历史配置平滑回落至 FBZ 来源。
