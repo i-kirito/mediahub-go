@@ -42,14 +42,14 @@ function makeElement(id, initial) {
   };
 }
 
-test('Tab 3 & Tab 5 simplification: bento-v15 cache bump, zero active backdrop-filter, clean template structure', () => {
+test('Tab 3 & Tab 6 simplification: bento-v16 cache bump, zero active backdrop-filter, clean 6-tab template structure', () => {
   const tpl = read('templates/subscriptions.html');
   const css = read('static/css/subscriptions.css');
 
-  // 1. Cache-busting version bumped to bento-v15
-  assert.match(tpl, /subscriptions\.css\?v=\{\{\s*asset_version\s*\}\}-bento-v15/);
-  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v15/);
-  assert.doesNotMatch(tpl, /-bento-v14\b/);
+  // 1. Cache-busting version bumped to bento-v16
+  assert.match(tpl, /subscriptions\.css\?v=\{\{\s*asset_version\s*\}\}-bento-v16/);
+  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v16/);
+  assert.doesNotMatch(tpl, /-bento-v15\b/);
 
   // 2. Strictly zero active non-none backdrop-filter in subscriptions.css
   const activeBackdrop = [...css.matchAll(/backdrop-filter\s*:\s*([^;]+);/gi)]
@@ -71,11 +71,30 @@ test('Tab 3 & Tab 5 simplification: bento-v15 cache bump, zero active backdrop-f
   const tab3Fold = tab3.slice(tab3.indexOf('class="sc-advanced-fold"'));
   assert.match(tab3Fold, /id="sc-btn-popular-save"[\s\S]*保存策略/, 'advanced fold must include standalone 保存策略 button');
 
-  // 4. Tab 5 plain-language subtitles
-  const tab5 = tpl.slice(tpl.indexOf('id="sc-panel-providers"'));
-  assert.match(tab5, /按优先级自动检索与转存，凭据加密存储/);
-  assert.match(tab5, /跨源聚合检索与一键 115 转存/);
-  assert.doesNotMatch(tab5, /AES-256-GCM|Phase 1A 规则门控/);
+  // 4. Tab 6 providers panel: removed aggregated search / 115 check / snapshots, updated clear subtitle
+  const tab6 = tpl.slice(tpl.indexOf('id="sc-panel-providers"'), tpl.indexOf('MODAL 1:'));
+  assert.match(tab6, /启用即默认开启搜索与入库来源（覆盖追更订阅、求片、缺集与洗版），按优先级自动择优，凭据加密存储/);
+  assert.doesNotMatch(tab6, /聚合多站检索与 115 验活/);
+  assert.doesNotMatch(tab6, /sc-rh-search-/);
+  assert.doesNotMatch(tab6, /sc-rh-snapshots-/);
+  assert.doesNotMatch(tab6, /sc-btn-rh-check115/);
+  assert.doesNotMatch(tab6, /sc-btn-rh-save-selection/);
+  assert.doesNotMatch(tab6, /sc-rh-verify-summary/);
+  assert.doesNotMatch(tab6, /AES-256-GCM|Phase 1A 规则门控/);
+
+  // 5. 6-tab navigation: PT 订阅 & PT 站点 split cleanly
+  const actualTabs = [...tpl.matchAll(/data-sc-tab="([^"]+)"/g)].map(m => m[1]);
+  assert.deepEqual(actualTabs, ['contents', 'templates', 'popular', 'pt', 'pt-sites', 'providers']);
+  assert.match(tpl, /data-sc-tab="pt"[^>]*>[\s\S]*?<span>PT 订阅<\/span>/);
+  assert.match(tpl, /data-sc-tab="pt-sites"[^>]*>[\s\S]*?<span>PT 站点<\/span>/);
+  const ptPanel = tpl.slice(tpl.indexOf('id="sc-panel-pt"'), tpl.indexOf('id="sc-panel-pt-sites"'));
+  const ptSitesPanel = tpl.slice(tpl.indexOf('id="sc-panel-pt-sites"'), tpl.indexOf('id="sc-panel-providers"'));
+  assert.match(ptPanel, /id="sc-pt-search-card"/);
+  assert.match(ptPanel, /id="sc-u115-queue-table-wrap"/);
+  assert.doesNotMatch(ptPanel, /id="sc-pt-sites-card"/);
+  assert.match(ptSitesPanel, /id="sc-pt-sites-card"/);
+  assert.match(ptSitesPanel, /id="sc-pt-sites-grid"/);
+  assert.match(ptSitesPanel, /id="sc-pt-mp-snapshot-details"/);
 });
 
 test('Tab 3 simplification runtime: 0 exposed inputs, gear inline drawer save, search keeps source_plugin, toggle & collect preserve thresholds', async () => {
@@ -1135,28 +1154,21 @@ test('Tab 3 optimization: default enabled filter empty state, Beijing time, dura
   }
 });
 
-test('Tab 5 HDHive panel migration & unified search/snapshots card: no /plugins link on hdhive, inline panel loader, 11 selectable chips, merged details snapshots', async () => {
+test('Tab 6 HDHive/Aiying panel migration & simplified providers controller: single card, inline panel loader, immediate toggle with zero draft/search/snapshots', async () => {
   const tpl = read('templates/subscriptions.html');
   const jsSource = read('static/js/subscriptions.js');
 
-  // 1. Template checks: #plugin-panel-host present, #sc-rh-snapshots-panel merged as <details> inside search card, zero Phase 1A jargon
+  // 1. Template checks: #plugin-panel-host present, single provider card in #sc-panel-providers, zero search/snapshots markup
   assert.match(tpl, /<div id="plugin-panel-host" aria-live="polite"><\/div>/);
   assert.doesNotMatch(tpl, /Phase 1A 规则门控/);
   assert.doesNotMatch(jsSource, /Phase 1A 规则门控/);
-  const tab5 = tpl.slice(tpl.indexOf('id="sc-panel-providers"'), tpl.indexOf('MODAL 1:'));
-  assert.match(tab5, /<details id="sc-rh-snapshots-panel" class="sc-advanced-fold sc-rh-snapshots-fold">/);
-  assert.match(tab5, /id="sc-rh-snapshots-count"/);
-  assert.doesNotMatch(tab5, /Selection Snapshots|selected\s*\/\s*skipped/);
-  // Only 2 top-level .apple-card blocks in Tab 5 (Provider cards + merged Search/Snapshots card)
-  assert.equal((tab5.match(/class="apple-card sc-card/g) || []).length, 2, 'Tab 5 must have exactly 2 cards after merging snapshots into search card');
-  assert.match(tab5, /sc-rh-snapshots-fold[\s\S]*data-app-table-scroll data-no-table-tools/);
+  const tab6 = tpl.slice(tpl.indexOf('id="sc-panel-providers"'), tpl.indexOf('MODAL 1:'));
+  assert.equal((tab6.match(/class="apple-card sc-card/g) || []).length, 1, 'Tab 6 must have exactly 1 card (资源源总控)');
+  assert.doesNotMatch(tab6, /聚合多站检索与 115 验活|sc-rh-search-|sc-rh-snapshots-|sc-btn-rh-check115/);
 
   const ids = [
-    'sc-rh-providers-grid', 'sc-rh-search-provider-chips', 'sc-rh-selected-count', 'sc-rh-unsaved-badge',
-    'sc-rh-verify-summary', 'sc-rh-search-status', 'sc-rh-results-list', 'sc-rh-search-sub',
-    'sc-rh-search-keyword', 'sc-rh-search-verify115', 'sc-rh-search-expand',
-    'sc-rh-snapshots-count', 'sc-rh-snapshots-tbody', 'sc-rh-snapshot-detail',
-    'sc-btn-rh-save-selection', 'sc-btn-rh-verify-selected', 'plugin-panel-host',
+    'sc-panel-contents', 'sc-panel-templates', 'sc-panel-popular', 'sc-panel-pt', 'sc-panel-pt-sites', 'sc-panel-providers',
+    'sc-rh-providers-grid', 'plugin-panel-host',
   ];
   const elements = {};
   ids.forEach(id => { elements[id] = makeElement(id); });
@@ -1221,16 +1233,8 @@ test('Tab 5 HDHive panel migration & unified search/snapshots card: no /plugins 
         };
       },
       getElementById: id => elements[id] || null,
-      querySelector: sel => (sel.includes('subscriptions.js') ? { src: 'http://127.0.0.1:8080/static/js/subscriptions.js?v=test-bento-v15-upload115-fbzsub1' } : null),
-      querySelectorAll(sel) {
-        if (sel === '[data-sc-rh-search-provider]') {
-          return Array.from(ctx.SubscriptionCenter.state.rhDraftSelectedKeys).map(k => ({
-            checked: true,
-            getAttribute: () => k,
-          }));
-        }
-        return [];
-      },
+      querySelector: sel => (sel.includes('subscriptions.js') ? { src: 'http://127.0.0.1:8080/static/js/subscriptions.js?v=test-bento-v16-upload115-fbzsub1' } : null),
+      querySelectorAll: () => [],
       addEventListener() {},
     },
     async fetch(url, opts) {
@@ -1247,44 +1251,14 @@ test('Tab 5 HDHive panel migration & unified search/snapshots card: no /plugins 
         return { ok: true, json: async () => ({ status: 'success', items: sources }) };
       }
       if (url.endsWith('/sources') && method === 'PUT') {
-        if (body && Array.isArray(body.items)) {
-          body.items.forEach(patch => {
-            const s = sources.find(item => item.key === patch.key);
-            if (s && typeof patch.enabled === 'boolean') s.enabled = patch.enabled;
-          });
+        if (body && body.key && typeof body.enabled === 'boolean') {
+          const s = sources.find(item => item.key === body.key);
+          if (s) s.enabled = body.enabled;
         }
         return { ok: true, json: async () => ({ status: 'success', items: sources }) };
       }
       if (url.endsWith('/providers') && method === 'GET') {
         return { ok: true, json: async () => ({ status: 'success', data: providers }) };
-      }
-      if (url.endsWith('/providers/hdhive/ping') && method === 'POST') {
-        return { ok: true, json: async () => ({ status: 'success', data: { provider: 'hdhive', ok: true, status: 'ok', message: '影巢账号已授权就绪', latency_ms: 15 } }) };
-      }
-      if (url.endsWith('/providers/aiying/ping') && method === 'POST') {
-        return { ok: true, json: async () => ({ status: 'success', data: { provider: 'aiying', ok: false, status: 'auth_required', message: '请先在配置面板填写 Telegram API 凭据并完成登录授权', latency_ms: 5 } }) };
-      }
-      if (url.endsWith('/providers/search') && method === 'POST') {
-        return { ok: true, json: async () => ({ status: 'success', data: { provider_statuses: [{ provider: 'hdhive', status: 'ok', count: 1 }], candidates: [] } }) };
-      }
-      if (url.includes('/providers/snapshots')) {
-        return {
-          ok: true,
-          json: async () => ({
-            status: 'success',
-            data: [{
-              id: 88,
-              subscription_id: 0,
-              status: 'ok',
-              message: '命中 1 条',
-              created_at: '2026-12-31T04:10:00Z',
-              decisions: [
-                { title: '影巢片源', source: 'hdhive', outcome: 'selected', score: 120, reason: '规则命中' },
-                { title: '淘汰片源', source: 'mikan', outcome: 'skipped', score: 10, reason: '分辨率不足' },
-              ],
-            }],
-          }),
-        };
       }
       return { ok: true, json: async () => ({ status: 'success', data: {} }) };
     },
@@ -1293,7 +1267,16 @@ test('Tab 5 HDHive panel migration & unified search/snapshots card: no /plugins 
   vm.runInNewContext(jsSource, ctx);
 
   const sc = ctx.SubscriptionCenter;
-  await sc.loadRHProviders();
+  sc.switchTab('providers');
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  // Switching to providers makes ONLY /providers and /sources GET requests (zero /snapshots or /contents requests)
+  const getPaths = apiCalls.filter(c => c.method === 'GET').map(c => c.url);
+  assert.ok(getPaths.some(u => u.endsWith('/providers')));
+  assert.ok(getPaths.some(u => u.endsWith('/sources')));
+  assert.equal(getPaths.some(u => u.includes('/snapshots')), false, 'must not fetch /providers/snapshots');
+  assert.equal(getPaths.some(u => u.includes('/contents')), false, 'must not fetch /contents');
 
   // 2. Both Aiying and HDHive cards have zero /plugins link, render [配置] + [停用]
   const gridHTML = elements['sc-rh-providers-grid'].innerHTML;
@@ -1314,53 +1297,26 @@ test('Tab 5 HDHive panel migration & unified search/snapshots card: no /plugins 
   assert.match(hdhiveBlock, /data-sc-rh-toggle-source="hdhive"/);
   assert.match(hdhiveBlock, />停用</);
 
-  // 3. Both Aiying & HDHive are included in selectable chips (sorted by priority: aiying P10, hdhive P20, sidhub P40, mikan P60)
-  const selectable = sc.getRHSelectableProviders();
-  assert.deepEqual(selectable.map(p => p.provider_key), ['aiying', 'hdhive', 'sidhub', 'mikan']);
-  assert.match(elements['sc-rh-search-provider-chips'].innerHTML, /data-sc-rh-chip="aiying"/);
-  assert.match(elements['sc-rh-search-provider-chips'].innerHTML, /爱影 \(Aiying\)/);
-  assert.match(elements['sc-rh-search-provider-chips'].innerHTML, /data-sc-rh-chip="hdhive"/);
-  assert.match(elements['sc-rh-search-provider-chips'].innerHTML, /影巢 \(HDHive\)/);
-  assert.equal(elements['sc-rh-selected-count'].textContent, '已选 3 / 4 站 · 可用 0 站');
-
-  // 4. Ping hdhive & aiying chips call POST /providers/{key}/ping, and auth_required aiying verify card offers inline 去配置
-  await sc.verifySelectedRHProviders(['hdhive', 'aiying']);
-  assert.ok(apiCalls.some(c => c.url.endsWith('/providers/hdhive/ping') && c.method === 'POST'));
-  assert.ok(apiCalls.some(c => c.url.endsWith('/providers/aiying/ping') && c.method === 'POST'));
-  assert.match(elements['sc-rh-selected-count'].textContent, /可用 1 站/);
-  assert.match(elements['sc-rh-verify-summary'].innerHTML, /data-sc-rh-embedded-panel="aiying">去配置<\/button>/);
-
-  // 5. Save selection submits aiying & hdhive along with site providers to PUT /sources
-  sc.state.rhDraftSelectedKeys.delete('hdhive');
-  sc.state.rhDraftSelectedKeys.delete('aiying');
-  assert.equal(sc.isRHSelectionDirty(), true);
-  await sc.saveRHProviderSelection();
+  // 3. Direct toggle immediately persists enabled state via PUT /sources without any draft save logic
+  const toggleBtn = { disabled: false };
+  await sc.saveSourceSettings(toggleBtn, { key: 'mikan', enabled: true });
   const putSrc = apiCalls.filter(c => c.url.endsWith('/sources') && c.method === 'PUT').pop();
-  assert.deepEqual(putSrc.body.items.find(i => i.key === 'hdhive'), { key: 'hdhive', enabled: false });
-  assert.deepEqual(putSrc.body.items.find(i => i.key === 'aiying'), { key: 'aiying', enabled: false });
+  assert.deepEqual(putSrc.body, { key: 'mikan', enabled: true });
+  assert.equal(sources.find(s => s.key === 'mikan').enabled, true);
 
-  // 6. Search submits aiying & hdhive when selected
-  sc.state.rhDraftSelectedKeys.add('hdhive');
-  sc.state.rhDraftSelectedKeys.add('aiying');
-  elements['sc-rh-search-keyword'].value = '沙丘2';
-  await sc.runRHSearch();
-  const searchCall = apiCalls.find(c => c.url.endsWith('/providers/search'));
-  assert.ok(searchCall.body.providers.includes('hdhive'));
-  assert.ok(searchCall.body.providers.includes('aiying'));
-
-  // 7. Inline panel loader fetches HTML once per panel, loads same-origin CSS/JS with bento-v15, and reuses registration on second open
+  // 4. Inline panel loader fetches HTML once per panel, loads same-origin CSS/JS with bento-v16, and reuses registration on second open
   await sc.openHDHiveConfigPanel();
   assert.equal(openedHDHiveCount, 1);
-  assert.ok(appendedHead.some(el => el.href && el.href.includes('/static/css/plugin-panels/hdhive.css?v=test-bento-v15')));
-  assert.ok(appendedHead.some(el => el.src && el.src.includes('/static/js/plugin-panels/hdhive.js?v=test-bento-v15')));
+  assert.ok(appendedHead.some(el => el.href && el.href.includes('/static/css/plugin-panels/hdhive.css?v=test-bento-v16')));
+  assert.ok(appendedHead.some(el => el.src && el.src.includes('/static/js/plugin-panels/hdhive.js?v=test-bento-v16')));
   await sc.openHDHiveConfigPanel();
   assert.equal(openedHDHiveCount, 2);
   assert.equal(apiCalls.filter(c => c.url === '/api/plugin-center/panels/hdhive').length, 1, 'second hdhive open must reuse mounted panel');
 
   await sc.openAiyingConfigPanel();
   assert.equal(openedAiyingCount, 1);
-  assert.ok(appendedHead.some(el => el.href && el.href.includes('/static/css/plugin-panels/aiying.css?v=test-bento-v15')));
-  assert.ok(appendedHead.some(el => el.src && el.src.includes('/static/js/plugin-panels/aiying.js?v=test-bento-v15')));
+  assert.ok(appendedHead.some(el => el.href && el.href.includes('/static/css/plugin-panels/aiying.css?v=test-bento-v16')));
+  assert.ok(appendedHead.some(el => el.src && el.src.includes('/static/js/plugin-panels/aiying.js?v=test-bento-v16')));
   await sc.openAiyingConfigPanel();
   assert.equal(openedAiyingCount, 2);
   assert.equal(apiCalls.filter(c => c.url === '/api/plugin-center/panels/aiying').length, 1, 'second aiying open must reuse mounted panel');
@@ -1368,13 +1324,129 @@ test('Tab 5 HDHive panel migration & unified search/snapshots card: no /plugins 
   // Non-whitelisted panel ID is rejected safely
   const badOpen = await sc.openEmbeddedPluginPanel('tg_monitor');
   assert.equal(badOpen, false);
+});
 
-  // 8. Snapshots counter, Beijing time, and localized outcome labels
-  await sc.loadRHSnapshots();
-  assert.equal(elements['sc-rh-snapshots-count'].textContent, '1 条');
-  assert.match(elements['sc-rh-snapshots-tbody'].innerHTML, /2026-12-31 12:10:00/);
-  assert.match(elements['sc-rh-snapshot-detail'].innerHTML, />选中</);
-  assert.match(elements['sc-rh-snapshot-detail'].innerHTML, />淘汰</);
+test('Tab 5 PT Sites independent tab: switchTab(pt-sites) visibility, on-demand site & snapshot load, polling isolation, and query/hash/sessionStorage restore', async () => {
+  const jsSource = read('static/js/subscriptions.js');
+  const tabs = ['contents', 'templates', 'popular', 'pt', 'pt-sites', 'providers'];
+  const elements = {
+    'sc-root': makeElement('sc-root'),
+    'sc-pt-sites-grid': makeElement('sc-pt-sites-grid'),
+    'sc-pt-sites-summary': makeElement('sc-pt-sites-summary'),
+    'sc-pt-search-site-select': makeElement('sc-pt-search-site-select'),
+    'sc-pt-search-site-chips': makeElement('sc-pt-search-site-chips'),
+    'sc-pt-site-selected-count': makeElement('sc-pt-site-selected-count'),
+    'sc-pt-snapshot-meta': makeElement('sc-pt-snapshot-meta'),
+    'sc-pt-snapshot-tbody': makeElement('sc-pt-snapshot-tbody'),
+    'sc-pt-search-sub': makeElement('sc-pt-search-sub'),
+    'sc-pt-history-tbody': makeElement('sc-pt-history-tbody'),
+    'sc-u115-queue-tbody': makeElement('sc-u115-queue-tbody'),
+  };
+  tabs.forEach(t => {
+    elements['sc-panel-' + t] = makeElement('sc-panel-' + t, { classes: t === 'contents' ? [] : ['hidden'] });
+  });
+  const tabButtons = tabs.map(t => {
+    const el = makeElement('btn-' + t, { classes: t === 'contents' ? ['is-active'] : [] });
+    let ariaSelected = t === 'contents' ? 'true' : 'false';
+    el.getAttribute = attr => (attr === 'data-sc-tab' ? t : (attr === 'aria-selected' ? ariaSelected : ''));
+    el.setAttribute = (attr, val) => { if (attr === 'aria-selected') ariaSelected = String(val); };
+    return el;
+  });
+
+  const sessionMap = {};
+  const apiCalls = [];
+  const ctx = {
+    URL,
+    URLSearchParams,
+    console,
+    location: { origin: 'http://127.0.0.1:8080', search: '', hash: '' },
+    sessionStorage: {
+      getItem: k => (Object.prototype.hasOwnProperty.call(sessionMap, k) ? sessionMap[k] : null),
+      setItem: (k, v) => { sessionMap[k] = String(v); },
+      removeItem: k => { delete sessionMap[k]; },
+    },
+    setTimeout,
+    clearTimeout,
+    showToast() {},
+    document: {
+      readyState: 'complete',
+      hidden: false,
+      getElementById: id => elements[id] || null,
+      querySelectorAll: sel => (sel === '[data-sc-tab]' ? tabButtons : []),
+      addEventListener() {},
+    },
+    async fetch(url) {
+      apiCalls.push(url);
+      if (url.endsWith('/pt/sites')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: [{ id: 7, name: 'HDHome', domain: 'hdhome.org', adapter_type: 'nexusphp', enabled: true, search_enabled: true, rss_enabled: true }],
+            summary: { total: 1, enabled: 1 },
+          }),
+        };
+      }
+      if (url.endsWith('/pt/mp-snapshot')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: { synced_at: '2026-12-31T08:00:00Z', items: [{ site_name: 'HDHome', username: 'fufu', ratio: 3.5 }] },
+          }),
+        };
+      }
+      if (url.includes('/upload115/history')) {
+        return { ok: true, json: async () => ({ status: 'success', data: { items: [], total: 0, active_summary: null } }) };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: {} }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+
+  const sc = ctx.SubscriptionCenter;
+
+  // 1. Switch to pt-sites first: shows only #sc-panel-pt-sites, loads sites & snapshots, persists sessionStorage, keeps upload115 polling off
+  sc.switchTab('pt-sites');
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  assert.equal(sc.state.activeTab, 'pt-sites');
+  assert.equal(sessionMap.mh_subs_active_tab_v1, 'pt-sites');
+  for (const t of tabs) {
+    assert.equal(elements['sc-panel-' + t].classList.contains('hidden'), t !== 'pt-sites');
+  }
+  const ptSitesBtn = tabButtons.find(b => b.getAttribute('data-sc-tab') === 'pt-sites');
+  assert.equal(ptSitesBtn.classList.contains('is-active'), true);
+  assert.equal(ptSitesBtn.getAttribute('aria-selected'), 'true');
+  assert.equal(sc.state.ptSitesLoaded, true);
+  assert.equal(sc.state.ptSnapshotsLoaded, true);
+  assert.match(elements['sc-pt-sites-grid'].innerHTML, /HDHome/);
+  assert.match(elements['sc-pt-snapshot-tbody'].innerHTML, /fufu/);
+  assert.match(elements['sc-pt-search-site-select'].innerHTML, /HDHome/);
+  assert.equal(sc.state.upload115PollTimer, null, 'upload115 polling must stay inactive on pt-sites');
+
+  // 2. Switch from pt-sites -> pt: reuses loaded sites (no duplicate /pt/sites fetch), starts upload115 polling
+  const siteFetchesBeforePT = apiCalls.filter(u => u.endsWith('/pt/sites')).length;
+  sc.switchTab('pt');
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.equal(apiCalls.filter(u => u.endsWith('/pt/sites')).length, siteFetchesBeforePT, 'pt tab should reuse already-loaded ptSites');
+  assert.notEqual(sc.state.upload115PollTimer, null, 'upload115 polling must start on pt tab');
+
+  // 3. Switch back to pt-sites: immediately stops upload115 polling
+  sc.switchTab('pt-sites');
+  assert.equal(sc.state.upload115PollTimer, null, 'upload115 polling must stop when leaving pt tab');
+
+  // 4. Hash #pt-sites restores pt-sites tab during init()
+  ctx.location.search = '';
+  ctx.location.hash = '#pt-sites';
+  delete sessionMap.mh_subs_active_tab_v1;
+  sc.switchTab('contents');
+  await sc.init();
+  assert.equal(sc.state.activeTab, 'pt-sites');
+  assert.equal(elements['sc-panel-pt-sites'].classList.contains('hidden'), false);
 });
 
 test('PR #126 P1-1 regression: ensureSubscriptionsPluginPanelLoader fallbacks for showToast and showConfirm never recurse', async () => {
@@ -1457,78 +1529,6 @@ test('PR #126 P1-1 regression: ensureSubscriptionsPluginPanelLoader fallbacks fo
   delete ctx.confirm;
   const r3 = await ctx.showConfirm({ title: '测试', message: '无原生 confirm' });
   assert.equal(r3, true);
-});
-
-test('PR #126 P2-2 regression: unlockRHCandidate classifies 115 vs non-115 share links accurately', async () => {
-  const jsSource = read('static/js/subscriptions.js');
-  const resultsEl = makeElement('sc-rh-results-list');
-  const toasts = [];
-  let nextUnlockPayload = null;
-
-  const ctx = {
-    URL,
-    URLSearchParams,
-    console,
-    setTimeout,
-    clearTimeout,
-    showToast(type, title, msg) {
-      toasts.push({ type, title, msg });
-    },
-    document: {
-      readyState: 'complete',
-      getElementById: id => (id === 'sc-rh-results-list' ? resultsEl : null),
-      querySelectorAll: () => [],
-      addEventListener() {},
-    },
-    async fetch(url, opts) {
-      if (url.endsWith('/providers/hdhive/unlock') && opts && opts.method === 'POST') {
-        return { ok: true, json: async () => ({ status: 'success', data: nextUnlockPayload }) };
-      }
-      return { ok: true, json: async () => ({ status: 'success', data: {} }) };
-    },
-  };
-  ctx.window = ctx;
-  vm.runInNewContext(jsSource, ctx);
-
-  const sc = ctx.SubscriptionCenter;
-  sc.state.rhCandidates = [
-    {
-      id: 'slug-anxia',
-      provider: 'hdhive',
-      title: '115 anxia 片源',
-      locked: true,
-      link_type: 'locked',
-      transferable: false,
-      credit_cost: 2,
-      unlock_meta: { slug: 'slug-anxia' },
-    },
-    {
-      id: 'slug-quark',
-      provider: 'hdhive',
-      title: '夸克片源',
-      locked: true,
-      link_type: 'locked',
-      transferable: false,
-      credit_cost: 3,
-      unlock_meta: { slug: 'slug-quark' },
-    },
-  ];
-
-  // 1. anxia.com 115 share link -> link_type='115', transferable=true
-  nextUnlockPayload = { ok: true, share_url: 'https://anxia.com/s/abc', passcode: '1234', message: '' };
-  await sc.unlockRHCandidate(0);
-  assert.equal(sc.state.rhCandidates[0].locked, false);
-  assert.equal(sc.state.rhCandidates[0].link_type, '115');
-  assert.equal(sc.state.rhCandidates[0].transferable, true);
-  assert.match(toasts[0].msg, /现在可直接触发 115 转存/);
-
-  // 2. pan.quark.cn non-115 share link -> link_type='other', transferable=false
-  nextUnlockPayload = { ok: true, share_url: 'https://pan.quark.cn/s/xyz', passcode: 'abcd', message: '' };
-  await sc.unlockRHCandidate(1);
-  assert.equal(sc.state.rhCandidates[1].locked, false);
-  assert.equal(sc.state.rhCandidates[1].link_type, 'other');
-  assert.equal(sc.state.rhCandidates[1].transferable, false);
-  assert.match(toasts[1].msg, /不支持直接转存 115/);
 });
 
 test('Aiying migration: panel priority sync, race-safe loadConfig, close refresh, CSS MISSING 0, and zero active backdrop-filter', async () => {

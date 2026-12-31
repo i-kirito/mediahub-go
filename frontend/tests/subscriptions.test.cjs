@@ -296,6 +296,7 @@ test('SubscriptionCenter JS escapes XSS, renders contents, rule templates, and M
 
   // PT tab: config, sites (redacted credentials, empty edit inputs), real RSS run, search, push, history
   await sc.loadPTTab();
+  await sc.loadPTSitesTab();
   assert.equal(elements['sc-pt-save-path'].value, '/media/待上传/');
   assert.equal(elements['sc-pt-category'].value, '115');
   assert.equal(elements['sc-pt-rss-enabled'].checked, false);
@@ -527,15 +528,15 @@ test('Codex P2 regression: PT search subscription selector loads all pages beyon
   assert.ok(toasts.some(t => t.type === 'warning' && String(t.msg).includes('请至少选择一个 PT 站点')));
 });
 
-test('Subscription Center template, CSS and layout sidebar entry exist with 5 tabs and zero retired automation surface', () => {
+test('Subscription Center template, CSS and layout sidebar entry exist with 6 tabs and zero retired automation surface', () => {
   const tpl = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
   const js = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
   const css = fs.readFileSync(path.join(__dirname, '../static/css/subscriptions.css'), 'utf8');
   const layout = fs.readFileSync(path.join(__dirname, '../templates/layout.html'), 'utf8');
 
-  const expectedTabs = ['contents', 'templates', 'popular', 'pt', 'providers'];
+  const expectedTabs = ['contents', 'templates', 'popular', 'pt', 'pt-sites', 'providers'];
   const actualTabs = [...tpl.matchAll(/data-sc-tab="([^"]+)"/g)].map(m => m[1]);
-  assert.deepEqual(actualTabs, expectedTabs, 'Subscription Center must render exactly the 5 active tabs');
+  assert.deepEqual(actualTabs, expectedTabs, 'Subscription Center must render exactly the 6 active tabs');
   assert.doesNotMatch(tpl, /id="sc-panel-mp-import"/, 'standalone mp-import panel must be merged into sc-panel-templates');
 
   // Merged 规则与导入 panel must contain adaptive rule templates card & MP import without rule sandbox or literal backticks
@@ -549,15 +550,19 @@ test('Subscription Center template, CSS and layout sidebar entry exist with 5 ta
   assert.match(mergedPanel, /id="sc-mp-preview-section"/);
   assert.doesNotMatch(mergedPanel, /`/, 'merged Rules & Import panel must not contain literal backticks');
 
-  // PT 资源搜索与下载 must be the FIRST card inside #sc-panel-pt
+  // PT 资源搜索与下载 must be the FIRST card inside #sc-panel-pt; PT 站点管理 must live in #sc-panel-pt-sites
   const ptStart = tpl.indexOf('id="sc-panel-pt"');
+  const ptSitesStart = tpl.indexOf('id="sc-panel-pt-sites"');
   const provStart = tpl.indexOf('id="sc-panel-providers"');
-  const ptPanel = tpl.slice(ptStart, provStart);
+  const ptPanel = tpl.slice(ptStart, ptSitesStart);
+  const ptSitesPanel = tpl.slice(ptSitesStart, provStart);
   const searchCardIdx = ptPanel.indexOf('id="sc-pt-search-card"');
-  const sitesCardIdx = ptPanel.indexOf('PT 站点管理');
   const engineCardIdx = ptPanel.indexOf('原生 PT 订阅引擎');
-  assert.ok(searchCardIdx !== -1 && sitesCardIdx !== -1 && engineCardIdx !== -1);
-  assert.ok(searchCardIdx < sitesCardIdx && sitesCardIdx < engineCardIdx, 'PT search card must appear first in #sc-panel-pt');
+  assert.ok(searchCardIdx !== -1 && engineCardIdx !== -1);
+  assert.ok(searchCardIdx < engineCardIdx, 'PT search card must appear before engine card in #sc-panel-pt');
+  assert.equal(ptPanel.includes('id="sc-pt-sites-card"'), false, 'PT sites card must be moved out of #sc-panel-pt');
+  assert.match(ptSitesPanel, /id="sc-pt-sites-card"/);
+  assert.match(ptSitesPanel, /PT 站点管理/);
 
   assert.doesNotMatch(tpl, /data-sc-tab="automation"/);
   assert.doesNotMatch(tpl, /<span>自动化<\/span>/);
@@ -574,7 +579,7 @@ test('Subscription Center template, CSS and layout sidebar entry exist with 5 ta
   assert.equal(js.includes(retiredApi), false, 'retired automation API must be absent from JS');
   assert.doesNotMatch(js, /['"`]\/automation\//);
 
-  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v15/);
+  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v16/);
   assert.doesNotMatch(tpl, /\/api\/download-center/);
   assert.match(css, /var\(--ra-card\)/);
   assert.match(css, /var\(--ra-subtle\)/);
@@ -687,9 +692,9 @@ test('Apple Bento rewrite regression: CSS load order, zero missing CSS classes, 
 
   // 1. requests-admin.css MUST be loaded BEFORE subscriptions.css
   const raIdx = tpl.indexOf('/static/css/requests-admin.css?v={{ asset_version }}-20261223-full');
-  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-v15');
+  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-v16');
   assert.ok(raIdx !== -1, 'requests-admin.css link must exist');
-  assert.ok(subIdx !== -1, 'subscriptions.css bento-v15 link must exist');
+  assert.ok(subIdx !== -1, 'subscriptions.css bento-v16 link must exist');
   assert.ok(raIdx < subIdx, 'requests-admin.css must be loaded before subscriptions.css');
 
   // 2. Zero missing Tailwind/CSS classes across subscriptions.html and subscriptions.js
@@ -876,12 +881,10 @@ test('Apple Bento UX regression: confirmAction uses window.showConfirm (with con
   assert.equal(elements['sc-filter-status'].value, '');
 });
 
-test('Phase 1B 资源站 tab: provider cards, masked modal + explicit clear, search/115-check/unlock/transfer, snapshots', async () => {
+test('Phase 1B 资源站 tab: provider cards, masked modal + explicit clear, immediate enable toggle, zero extra search/snapshot requests', async () => {
   const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
   const ids = [
-    'sc-panel-providers', 'sc-rh-providers-grid', 'sc-rh-search-sub', 'sc-rh-search-keyword',
-    'sc-rh-search-verify115', 'sc-rh-search-expand', 'sc-rh-search-provider-chips',
-    'sc-rh-search-status', 'sc-rh-results-list', 'sc-rh-snapshots-tbody', 'sc-rh-snapshot-detail',
+    'sc-panel-providers', 'sc-rh-providers-grid',
     'sc-rh-provider-modal', 'sc-rh-modal-title', 'sc-rh-f-key', 'sc-rh-f-base-url', 'sc-rh-f-mirrors',
     'sc-rh-f-proxy-url', 'sc-rh-f-username', 'sc-rh-f-priority', 'sc-rh-f-max-credit', 'sc-rh-f-enabled',
     'sc-rh-f-cookie', 'sc-rh-f-password', 'sc-rh-f-api-id', 'sc-rh-f-api-key', 'sc-rh-f-app-token',
@@ -890,10 +893,10 @@ test('Phase 1B 资源站 tab: provider cards, masked modal + explicit clear, sea
   ];
   const elements = {};
   ids.forEach(id => { elements[id] = makeElement(id); });
-  elements['sc-rh-search-keyword'].value = 'Dune 2';
 
   let putBody = null;
-  let transferBody = null;
+  let putSourceBody = null;
+  const fetchedURLs = [];
   const ctx = {
     URLSearchParams,
     console,
@@ -907,6 +910,11 @@ test('Phase 1B 资源站 tab: provider cards, masked modal + explicit clear, sea
       addEventListener() {},
     },
     async fetch(url, opts) {
+      fetchedURLs.push({ url, method: (opts && opts.method) || 'GET' });
+      if (url.endsWith('/sources') && opts && opts.method === 'PUT') {
+        putSourceBody = JSON.parse(opts.body);
+        return { ok: true, json: async () => ({ status: 'success', items: [] }) };
+      }
       if (url.endsWith('/sources')) {
         return { ok: true, json: async () => ({ status: 'success', items: [
           { key: 'aiying', name: '爱影', enabled: true, priority: 10, legacy: true },
@@ -934,96 +942,9 @@ test('Phase 1B 资源站 tab: provider cards, masked modal + explicit clear, sea
           }),
         };
       }
-      if (url.includes('/contents?page=1&page_size=100')) {
-        return {
-          ok: true,
-          json: async () => ({
-            status: 'success',
-            data: { total: 1, items: [{ id: 12, title: '沙丘2', media_type: 'movie', tmdb_id: 693134, year: 2024 }] },
-          }),
-        };
-      }
       if (url.endsWith('/providers/framehdr') && opts && opts.method === 'PUT') {
         putBody = JSON.parse(opts.body);
         return { ok: true, json: async () => ({ status: 'success', data: {} }) };
-      }
-      if (url.endsWith('/providers/search')) {
-        return {
-          ok: true,
-          json: async () => ({
-            status: 'success',
-            data: {
-              provider_statuses: [{ provider: 'framehdr', status: 'ok', count: 2 }],
-              candidates: [
-                {
-                  id: 'c1',
-                  provider: 'framehdr',
-                  title: 'Dune 2 4K REMUX <img src=x>',
-                  link_type: '115',
-                  share_url: 'https://115.com/s/swok1?password=abcd',
-                  transferable: true,
-                  locked: false,
-                  score: 140,
-                  score_tags: ['4K/2160P', 'REMUX'],
-                  rule_matched: true,
-                },
-                {
-                  id: 'c2',
-                  provider: 'framehdr',
-                  title: 'Dune 2 Locked',
-                  link_type: 'locked',
-                  transferable: false,
-                  locked: true,
-                  credit_cost: 10,
-                  unlock_meta: { link_id: '202', detail_url: 'https://framehdr.com/detail.php?id=1' },
-                  score: 80,
-                  rule_matched: true,
-                },
-              ],
-            },
-          }),
-        };
-      }
-      if (url.endsWith('/providers/check-115')) {
-        return {
-          ok: true,
-          json: async () => ({
-            status: 'success',
-            data: { results: [{ url: 'https://115.com/s/swok1?password=abcd', status: 'valid', message: '链接有效' }] },
-          }),
-        };
-      }
-      if (url.endsWith('/providers/framehdr/unlock')) {
-        return {
-          ok: true,
-          json: async () => ({
-            status: 'success',
-            data: { ok: true, share_url: 'https://115.com/s/swunlocked?password=uk11', passcode: 'uk11' },
-          }),
-        };
-      }
-      if (url.endsWith('/providers/transfer')) {
-        transferBody = JSON.parse(opts.body);
-        return { ok: true, json: async () => ({ status: 'success', data: { success: true, target_path: '/115转存/电影' } }) };
-      }
-      if (url.includes('/providers/snapshots')) {
-        return {
-          ok: true,
-          json: async () => ({
-            status: 'success',
-            data: [{
-              id: 5,
-              subscription_id: 12,
-              status: 'ok',
-              message: '命中 2 条',
-              created_at: '2026-12-28T12:00:00Z',
-              decisions: [
-                { title: 'Dune 2 4K REMUX', source: 'framehdr', outcome: 'selected', reason: '择优命中', score: 140 },
-                { title: 'Bad/BDMV/00001.m2ts', source: 'mikan', outcome: 'skipped', reason: '命中原盘碎片规则', score: 0 },
-              ],
-            }],
-          }),
-        };
       }
       return { ok: true, json: async () => ({ status: 'success', data: {} }) };
     },
@@ -1034,16 +955,14 @@ test('Phase 1B 资源站 tab: provider cards, masked modal + explicit clear, sea
   const sc = ctx.SubscriptionCenter;
   await sc.loadProvidersTab();
 
-  // Provider card + subscription selector + snapshot viewer rendered
+  // Provider card rendered; zero extra /providers/snapshots or /contents requests
   assert.match(elements['sc-rh-providers-grid'].innerHTML, /帧影/);
   assert.match(elements['sc-rh-providers-grid'].innerHTML, /data-sc-rh-action="ping"/);
   assert.match(elements['sc-rh-providers-grid'].innerHTML, /签到/);
-  assert.match(elements['sc-rh-search-sub'].innerHTML, /沙丘2.*TMDB:693134/);
-  assert.match(elements['sc-rh-snapshots-tbody'].innerHTML, /#5/);
-  assert.match(elements['sc-rh-snapshot-detail'].innerHTML, /选中/);
-  assert.match(elements['sc-rh-snapshot-detail'].innerHTML, /淘汰/);
+  assert.equal(fetchedURLs.some(c => c.url.includes('/snapshots')), false, 'loadProvidersTab must not fetch /providers/snapshots');
+  assert.equal(fetchedURLs.some(c => c.url.includes('/contents')), false, 'loadProvidersTab must not fetch /contents');
 
-  // Masked config modal leaves credential inputs blank & submits explicit clear_cookie
+  // Masked config modal leaves credential inputs blank & submits explicit clear_cookie immediately
   sc.openRHProviderModal(sc.state.rhProviders[0]);
   assert.equal(elements['sc-rh-f-cookie'].value, '');
   assert.match(elements['sc-rh-f-cookie-hint'].textContent, /si\*\*\*\*99/);
@@ -1051,33 +970,16 @@ test('Phase 1B 资源站 tab: provider cards, masked modal + explicit clear, sea
   await sc.saveRHProviderFromModal();
   assert.equal(putBody.clear_cookie, true);
 
-  // Search renders escaped title, score, rule-gate badge, locked unlock button, and real 115 transfer only (no dry-run button)
-  await sc.runRHSearch();
-  assert.doesNotMatch(elements['sc-rh-results-list'].innerHTML, /<img src=x>/);
-  assert.match(elements['sc-rh-results-list'].innerHTML, /评分 140/);
-  assert.match(elements['sc-rh-results-list'].innerHTML, /规则通过/);
-  assert.match(elements['sc-rh-results-list'].innerHTML, /解锁 \(10 积分\)/);
-  assert.match(elements['sc-rh-results-list'].innerHTML, /转存 115/);
-  assert.doesNotMatch(elements['sc-rh-results-list'].innerHTML, /data-sc-rh-transfer-dry="true"/);
-
-  // Batch 115 check updates badge to valid
-  await sc.check115ForCurrentResults();
-  assert.match(elements['sc-rh-results-list'].innerHTML, /115 有效/);
-
-  // Unlock updates locked candidate in place to transferable 115 link
-  await sc.unlockRHCandidate(1);
-  assert.equal(sc.state.rhCandidates[1].locked, false);
-  assert.equal(sc.state.rhCandidates[1].share_url, 'https://115.com/s/swunlocked?password=uk11');
-
-  // Transfer sends real dry_run: false candidate to /providers/transfer
-  await sc.transferRHCandidate(0, false);
-  assert.ok(transferBody && transferBody.dry_run === false);
-  assert.equal(transferBody.candidate.share_url, 'https://115.com/s/swok1?password=abcd');
+  // Direct source toggle immediately persists via PUT /sources without draft state
+  const btn = { disabled: false };
+  await sc.saveSourceSettings(btn, { key: 'framehdr', enabled: false });
+  assert.deepEqual(putSourceBody, { key: 'framehdr', enabled: false });
+  assert.equal(btn.disabled, false);
 });
 
-test('Subscription Center 5-tab switching regression: all 5 tabs toggle cleanly, mp-import aliases to templates, and no retired automation exports remain', async () => {
+test('Subscription Center 6-tab switching regression: all 6 tabs toggle cleanly, mp-import aliases to templates, and no retired automation exports remain', async () => {
   const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
-  const tabs = ['contents', 'templates', 'popular', 'pt', 'providers'];
+  const tabs = ['contents', 'templates', 'popular', 'pt', 'pt-sites', 'providers'];
   const elements = { 'sc-root': makeElement('sc-root') };
   tabs.forEach(t => {
     elements['sc-panel-' + t] = makeElement('sc-panel-' + t, { classes: t === 'contents' ? [] : ['hidden'] });
@@ -2093,9 +1995,9 @@ test('Apple Bento Tabs 2-5 polish regression: header glow, lowered Bento breakpo
   assert.match(sitePillMatch[1], /border-radius\s*:\s*9999px/);
   assert.match(css, /\.sc-pt-site-actions\s*\{[^}]*flex-wrap\s*:\s*nowrap/);
 
-  // 5. Tab 5 subtitle simplified (no hardcoded "8 个资源站" or engineering jargon) and monogram squircle rendered
+  // 5. Tab 6 subtitle simplified (no hardcoded "8 个资源站" or engineering jargon) and monogram squircle rendered
   assert.doesNotMatch(tpl, /洁净室原生适配\s*8\s*个资源站/);
-  assert.match(tpl, /按优先级自动检索与转存，凭据加密存储/);
+  assert.match(tpl, /启用即默认开启搜索与入库来源（覆盖追更订阅、求片、缺集与洗版），按优先级自动择优，凭据加密存储/);
 
   const elements = {
     'sc-root': makeElement('sc-root'),
@@ -3094,46 +2996,27 @@ test('v2.1.25 Feature 2: Tab persistence, PT search localStorage persistence wit
   assert.equal(env2.elements['sc-pt-search-status'].classList.contains('hidden'), true);
 });
 
-test('v2.1.25 Feature 3: Tab 5 RH provider selection toolbar, real ping verification with concurrency cap, save PUT /sources, and prefs persistence', async () => {
+test('v2.1.25 Feature 3 (simplified): Tab 6 RH provider cards immediate toggle, ping, and modal save without draft selection', async () => {
   const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
-  const localMap = {};
   const toasts = [];
   const pingCalls = [];
-  let inFlightPings = 0;
-  let maxInFlightPings = 0;
-  let savedSourcesBody = null;
+  let savedSourceBody = null;
 
   const providersState = [
     { provider_key: 'mikan', display_name: '蜜柑计划', enabled: true, last_status: '' },
     { provider_key: 'framehdr', display_name: '帧影', enabled: true, last_status: '' },
     { provider_key: 'guanying', display_name: '观影', enabled: false, last_status: '' },
-    { provider_key: 'wn4k', display_name: '玩偶4K', enabled: true, last_status: '' },
-    { provider_key: 'sidhub', display_name: 'SidHub', enabled: true, last_status: '' },
   ];
 
-  const ids = [
-    'sc-rh-providers-grid', 'sc-rh-search-provider-chips', 'sc-rh-selected-count',
-    'sc-rh-unsaved-badge', 'sc-btn-rh-verify-selected', 'sc-btn-rh-save-selection',
-    'sc-rh-verify-summary', 'sc-rh-search-verify115', 'sc-rh-search-expand',
-    'sc-rh-search-sub', 'sc-rh-snapshots-tbody', 'sc-rh-snapshot-detail',
-  ];
+  const ids = ['sc-rh-providers-grid'];
   const elements = {};
   ids.forEach(id => { elements[id] = makeElement(id); });
-  elements['sc-rh-unsaved-badge'].classList.add('hidden');
-  elements['sc-rh-verify-summary'].classList.add('hidden');
-  const verifySpan = { textContent: '验证选中站点' };
-  elements['sc-btn-rh-verify-selected'].querySelector = sel => (sel === 'span' ? verifySpan : null);
 
   const ctx = {
     URLSearchParams,
     console,
     setTimeout,
     clearTimeout,
-    localStorage: {
-      getItem: k => (Object.prototype.hasOwnProperty.call(localMap, k) ? localMap[k] : null),
-      setItem: (k, v) => { localMap[k] = String(v); },
-      removeItem: k => { delete localMap[k]; },
-    },
     showToast(type, title, msg) { toasts.push({ type, title, msg }); },
     document: {
       readyState: 'complete',
@@ -3156,32 +3039,18 @@ test('v2.1.25 Feature 3: Tab 5 RH provider selection toolbar, real ping verifica
         };
       }
       if (url.endsWith('/sources') && method === 'PUT') {
-        savedSourcesBody = JSON.parse(opts.body);
-        (savedSourcesBody.items || []).forEach(it => {
-          const found = providersState.find(p => p.provider_key === it.key);
-          if (found) found.enabled = Boolean(it.enabled);
-        });
+        savedSourceBody = JSON.parse(opts.body);
+        const found = providersState.find(p => p.provider_key === savedSourceBody.key);
+        if (found && typeof savedSourceBody.enabled === 'boolean') found.enabled = savedSourceBody.enabled;
         return { ok: true, json: async () => ({ status: 'success', items: [] }) };
       }
       const pingM = url.match(/\/providers\/([^/]+)\/ping$/);
       if (pingM && method === 'POST') {
         const key = decodeURIComponent(pingM[1]);
         pingCalls.push(key);
-        inFlightPings++;
-        if (inFlightPings > maxInFlightPings) maxInFlightPings = inFlightPings;
-        await new Promise(r => setTimeout(r, 10));
-        inFlightPings--;
         const found = providersState.find(p => p.provider_key === key);
-        if (key === 'mikan') {
-          if (found) found.last_status = 'ok';
-          return { ok: true, json: async () => ({ status: 'success', data: { ok: true, status: 'ok', message: '连通正常', latency_ms: 85 } }) };
-        }
-        if (key === 'framehdr') {
-          if (found) { found.last_status = 'auth_required'; found.last_error = 'Cookie 已失效'; }
-          return { ok: true, json: async () => ({ status: 'success', data: { ok: false, status: 'auth_required', message: 'Cookie 已失效', latency_ms: 120 } }) };
-        }
-        if (found) { found.last_status = 'blocked'; found.last_error = 'Cloudflare 拦截'; }
-        return { ok: true, json: async () => ({ status: 'success', data: { ok: false, status: 'blocked', message: 'Cloudflare 拦截', latency_ms: 140 } }) };
+        if (found) found.last_status = 'ok';
+        return { ok: true, json: async () => ({ status: 'success', data: { ok: true, status: 'ok', message: '连通正常', latency_ms: 85 } }) };
       }
       return { ok: true, json: async () => ({ status: 'success', data: [] }) };
     },
@@ -3192,54 +3061,23 @@ test('v2.1.25 Feature 3: Tab 5 RH provider selection toolbar, real ping verifica
   const sc = ctx.SubscriptionCenter;
   await sc.loadProvidersTab();
 
-  // Initial state: 4 selected / 5 total, clean (no unsaved badge)
-  assert.equal(elements['sc-rh-selected-count'].textContent, '已选 4 / 5 站 · 可用 0 站');
-  assert.equal(elements['sc-rh-unsaved-badge'].classList.contains('hidden'), true);
-  assert.match(elements['sc-rh-search-provider-chips'].innerHTML, /data-sc-rh-chip-ping="mikan"/);
+  // Enabled cards rendered top-level; disabled cards in collapsed fold; no search/draft exports remain
+  assert.match(elements['sc-rh-providers-grid'].innerHTML, /蜜柑计划/);
+  assert.match(elements['sc-rh-providers-grid'].innerHTML, /已停用资源源（1 个）/);
+  assert.equal(sc.saveRHProviderSelection, undefined);
+  assert.equal(sc.renderRHProviderChips, undefined);
+  assert.equal(sc.loadRHSnapshots, undefined);
 
-  // Preset 'usable' when 0 usable emits warning toast
-  toasts.length = 0;
-  assert.equal(sc.applyRHSelectionPreset('usable'), false);
-  assert.ok(toasts.some(t => t.type === 'warning' && String(t.msg).includes('尚无已验证可用的资源站')));
+  // Ping updates card status directly
+  await sc.pingRHProvider(providersState[0]);
+  assert.deepEqual(pingCalls, ['mikan']);
+  assert.match(elements['sc-rh-providers-grid'].innerHTML, /正常/);
 
-  // Modify draft selection -> marks dirty & shows unsaved badge
-  sc.state.rhDraftSelectedKeys.add('guanying');
-  sc.syncRHSelectionUI();
-  assert.equal(sc.isRHSelectionDirty(), true);
-  assert.equal(elements['sc-rh-unsaved-badge'].classList.contains('hidden'), false);
-
-  // Verify selected providers -> calls /ping with concurrency <= 3, preserves draft selection, renders summary with 去配置
-  await sc.verifySelectedRHProviders();
-  assert.equal(pingCalls.length, 5);
-  assert.ok(maxInFlightPings <= 3, 'ping concurrency must not exceed 3, got ' + maxInFlightPings);
-  assert.equal(sc.state.rhDraftSelectedKeys.has('guanying'), true, 'draft selection must be preserved after ping refresh');
-  assert.equal(elements['sc-rh-verify-summary'].classList.contains('hidden'), false);
-  assert.match(elements['sc-rh-verify-summary'].innerHTML, /85 ms/);
-  assert.match(elements['sc-rh-verify-summary'].innerHTML, /去配置/);
-  assert.match(elements['sc-rh-search-provider-chips'].innerHTML, /可用/);
-  assert.match(elements['sc-rh-search-provider-chips'].innerHTML, /需Cookie/);
-  assert.match(elements['sc-rh-search-provider-chips'].innerHTML, /CF拦截/);
-
-  // Preset 'usable' now selects only mikan
-  assert.equal(sc.applyRHSelectionPreset('usable'), true);
-  assert.deepEqual(Array.from(sc.state.rhDraftSelectedKeys), ['mikan']);
-
-  // Save selection -> PUT /sources with all items + saves prefs to localStorage + clears unsaved badge
-  elements['sc-rh-search-verify115'].checked = true;
-  elements['sc-rh-search-expand'].checked = true;
-  await sc.saveRHProviderSelection();
-  assert.ok(savedSourcesBody && Array.isArray(savedSourcesBody.items) && savedSourcesBody.items.length === 5);
-  assert.equal(savedSourcesBody.items.find(i => i.key === 'mikan').enabled, true);
-  assert.equal(savedSourcesBody.items.find(i => i.key === 'framehdr').enabled, false);
-  assert.equal(elements['sc-rh-unsaved-badge'].classList.contains('hidden'), true);
-  assert.ok(localMap.mh_subs_rh_prefs_v1, 'RH search prefs must be saved to localStorage');
-
-  // Reload prefs restores verify115 & expand checkboxes
-  elements['sc-rh-search-verify115'].checked = false;
-  elements['sc-rh-search-expand'].checked = false;
-  sc.loadRHPrefs();
-  assert.equal(elements['sc-rh-search-verify115'].checked, true);
-  assert.equal(elements['sc-rh-search-expand'].checked, true);
+  // Toggle immediately sends PUT /sources with no draft save step
+  const toggleBtn = { disabled: false };
+  await sc.saveSourceSettings(toggleBtn, { key: 'guanying', enabled: true });
+  assert.deepEqual(savedSourceBody, { key: 'guanying', enabled: true });
+  assert.doesNotMatch(elements['sc-rh-providers-grid'].innerHTML, /已停用资源源/);
 });
 
 test('PR #75 Review P1-1/P1-2/P1-3 regression: URL/BasicAuth/double-encoded redaction + pushedKeys fidelity, 4-digit/580-ep/out-of-range missing eval, and HTTP 200 status=failed push hint', async () => {
@@ -3384,11 +3222,10 @@ test('PR #75 Review P1-1/P1-2/P1-3 regression: URL/BasicAuth/double-encoded reda
   assert.ok(toasts.some(t => t.type === 'error' && t.title === '推送失败' && String(t.msg).includes('请点击「开始搜种」刷新最新下载链接')));
 });
 
-test('PR #75 Review P2-1/P2-2 regression: ping/modal/source preserveSelection, rhVerifyInFlight guard, empty-save & empty-search guards, and jumpToPTSearchForSubscription banner refresh', async () => {
+test('PR #75 Review P2-1/P2-2 regression: provider modal/source immediate persistence and jumpToPTSearchForSubscription banner refresh', async () => {
   const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
   const toasts = [];
   const apiCalls = [];
-  let releasePing;
 
   const providersState = [
     { provider_key: 'mikan', display_name: '蜜柑计划', enabled: true, last_status: '' },
@@ -3396,21 +3233,9 @@ test('PR #75 Review P2-1/P2-2 regression: ping/modal/source preserveSelection, r
     { provider_key: 'guanying', display_name: '观影', enabled: false, last_status: '' },
   ];
 
-  const chipPingBtns = [
-    { disabled: false, getAttribute: a => (a === 'data-sc-rh-chip-ping' ? 'mikan' : '') },
-    { disabled: false, getAttribute: a => (a === 'data-sc-rh-chip-ping' ? 'framehdr' : '') },
-  ];
-  const uncheckedRHCheckboxes = [
-    { checked: false, getAttribute: a => (a === 'data-sc-rh-search-provider' ? 'mikan' : '') },
-    { checked: false, getAttribute: a => (a === 'data-sc-rh-search-provider' ? 'framehdr' : '') },
-  ];
-
   const ids = [
-    'sc-panel-contents', 'sc-panel-templates', 'sc-panel-popular', 'sc-panel-pt', 'sc-panel-providers',
-    'sc-rh-providers-grid', 'sc-rh-search-provider-chips', 'sc-rh-selected-count',
-    'sc-rh-unsaved-badge', 'sc-btn-rh-verify-selected', 'sc-btn-rh-save-selection',
-    'sc-rh-verify-summary', 'sc-rh-search-sub', 'sc-rh-search-keyword',
-    'sc-rh-search-verify115', 'sc-rh-search-expand', 'sc-rh-results-list',
+    'sc-panel-contents', 'sc-panel-templates', 'sc-panel-popular', 'sc-panel-pt', 'sc-panel-pt-sites', 'sc-panel-providers',
+    'sc-rh-providers-grid',
     'sc-rh-provider-modal', 'sc-rh-f-key', 'sc-rh-f-enabled', 'sc-rh-f-base-url', 'sc-rh-f-mirrors',
     'sc-rh-f-proxy-url', 'sc-rh-f-username', 'sc-rh-f-priority', 'sc-rh-f-max-credit',
     'sc-rh-f-cookie', 'sc-rh-f-clear-cookie', 'sc-rh-f-password', 'sc-rh-f-clear-password',
@@ -3422,11 +3247,7 @@ test('PR #75 Review P2-1/P2-2 regression: ping/modal/source preserveSelection, r
   ];
   const elements = {};
   ids.forEach(id => { elements[id] = makeElement(id); });
-  const verifySpan = { textContent: '验证选中站点' };
-  elements['sc-btn-rh-verify-selected'].querySelector = sel => (sel === 'span' ? verifySpan : null);
-  elements['sc-btn-rh-verify-selected'].disabled = false;
 
-  let blockFirstPing = false;
   const ctx = {
     URLSearchParams,
     console,
@@ -3436,11 +3257,7 @@ test('PR #75 Review P2-1/P2-2 regression: ping/modal/source preserveSelection, r
     document: {
       readyState: 'complete',
       getElementById: id => elements[id] || null,
-      querySelectorAll(sel) {
-        if (sel === '[data-sc-rh-chip-ping]') return chipPingBtns;
-        if (sel === '[data-sc-rh-search-provider]') return uncheckedRHCheckboxes;
-        return [];
-      },
+      querySelectorAll: () => [],
       addEventListener() {},
     },
     async fetch(url, opts) {
@@ -3466,10 +3283,6 @@ test('PR #75 Review P2-1/P2-2 regression: ping/modal/source preserveSelection, r
         return { ok: true, json: async () => ({ status: 'success', data: found }) };
       }
       if (url.includes('/providers/') && url.endsWith('/ping') && method === 'POST') {
-        if (blockFirstPing) {
-          blockFirstPing = false;
-          await new Promise(resolve => { releasePing = resolve; });
-        }
         return { ok: true, json: async () => ({ status: 'success', data: { ok: true, status: 'ok', message: '连通正常', latency_ms: 42 } }) };
       }
       return { ok: true, json: async () => ({ status: 'success', data: [] }) };
@@ -3479,65 +3292,24 @@ test('PR #75 Review P2-1/P2-2 regression: ping/modal/source preserveSelection, r
   vm.runInNewContext(jsSource, ctx);
   const sc = ctx.SubscriptionCenter;
 
-  // --- P2-2a: saveRHProviderSelection guards empty rhProviders ---
-  sc.state.rhProviders = [];
-  assert.equal(await sc.saveRHProviderSelection(), false);
-  assert.equal(apiCalls.some(c => c.url.endsWith('/sources') && c.method === 'PUT'), false);
-
-  // Load real provider list and make an unsaved draft change (check guanying)
   await sc.loadRHProviders();
-  sc.state.rhDraftSelectedKeys.add('guanying');
-  assert.equal(sc.isRHSelectionDirty(), true);
-
-  // --- P2-1a: pingRHProvider updates state.rhVerifyResults and preserves draft selection ---
   await sc.pingRHProvider(providersState[0]);
-  assert.equal(sc.state.rhVerifyResults.mikan.status, 'ok');
-  assert.equal(sc.state.rhDraftSelectedKeys.has('guanying'), true, 'pingRHProvider must preserve unsaved draft selection');
+  assert.ok(apiCalls.some(c => c.url.endsWith('/providers/mikan/ping') && c.method === 'POST'));
 
-  // --- P2-1b: saveRHProviderFromModal clears stale verify cache, syncs single key enabled, preserves other draft ---
-  sc.state.rhVerifyResults.framehdr = { provider_key: 'framehdr', ok: false, status: 'auth_required', message: '旧Cookie失效' };
   elements['sc-rh-f-key'].value = 'framehdr';
   elements['sc-rh-f-enabled'].checked = false;
   await sc.saveRHProviderFromModal();
-  assert.equal(sc.state.rhVerifyResults.framehdr, undefined, 'stale verify result must be cleared after saving modal');
-  assert.equal(sc.state.rhDraftSelectedKeys.has('framehdr'), false, 'disabled key synced out of draft');
-  assert.equal(sc.state.rhDraftSelectedKeys.has('guanying'), true, 'unrelated unsaved draft key must be preserved');
+  assert.equal(providersState.find(p => p.provider_key === 'framehdr').enabled, false);
 
-  // --- P2-1c: saveSourceSettings syncs toggled key and preserves unrelated draft ---
   const dummyBtn = { disabled: false };
   await sc.saveSourceSettings(dummyBtn, { key: 'mikan', enabled: false });
-  assert.equal(sc.state.rhDraftSelectedKeys.has('mikan'), false);
-  assert.equal(sc.state.rhDraftSelectedKeys.has('guanying'), true);
-
-  // --- P2-2b: rhVerifyInFlight prevents concurrent re-entry and disables both batch & chip ping buttons ---
-  blockFirstPing = true;
-  const p1 = sc.verifySelectedRHProviders(['mikan']);
-  assert.equal(sc.state.rhVerifyInFlight, 1);
-  assert.equal(elements['sc-btn-rh-verify-selected'].disabled, true);
-  assert.equal(chipPingBtns[0].disabled, true);
-  assert.equal(chipPingBtns[1].disabled, true);
-  // Second concurrent call is ignored
-  const p2Res = await sc.verifySelectedRHProviders(['framehdr']);
-  assert.deepEqual(Array.from(p2Res), []);
-  releasePing();
-  await p1;
-  assert.equal(sc.state.rhVerifyInFlight, 0);
-  assert.equal(elements['sc-btn-rh-verify-selected'].disabled, false);
-  assert.equal(chipPingBtns[0].disabled, false);
-  assert.equal(verifySpan.textContent, '验证选中站点');
-
-  // --- P2-2c: runRHSearch blocks empty provider selection when checkboxes exist ---
-  toasts.length = 0;
-  const searchBefore = apiCalls.filter(c => c.url.endsWith('/providers/search')).length;
-  elements['sc-rh-search-keyword'].value = '沙丘2';
-  await sc.runRHSearch();
-  assert.equal(apiCalls.filter(c => c.url.endsWith('/providers/search')).length, searchBefore, 'empty RH selection must not call /providers/search');
-  assert.ok(toasts.some(t => t.type === 'warning' && String(t.msg).includes('请至少勾选一个资源站')));
+  assert.equal(providersState.find(p => p.provider_key === 'mikan').enabled, false);
 
   // --- P2-2d: jumpToPTSearchForSubscription refreshes #sc-pt-missing-banner when candidates already loaded ---
   const showA = { id: 301, title: '剧集A', media_type: 'tv', season: 1, start_episode: 1, total_episodes: 10, downloaded_episodes: [1, 2], status: 'active' };
   const showB = { id: 302, title: '剧集B', media_type: 'tv', season: 2, start_episode: 1, total_episodes: 20, downloaded_episodes: [1, 2, 3, 4, 5], status: 'active' };
   sc.state.ptLoaded = true;
+  sc.state.ptSitesLoaded = true;
   sc.state.ptLoadPromise = Promise.resolve();
   sc.state.ptAllSubscriptions = [showA, showB];
   sc.state.ptSearchCandidates = [{ site_id: 1, site_name: 'M-Team', title: '剧集B.S02E06.1080p.mkv', rule_matched: true, rule_score: 90 }];
@@ -3687,9 +3459,7 @@ test('HHKan resourcehub migration regression: chip & card render, dedicated moda
   const sc = ctx.SubscriptionCenter;
 
   await sc.loadRHProviders();
-  // hhkan renders in top chips and provider cards with native config/ping actions
-  assert.match(elements['sc-rh-search-provider-chips'].innerHTML, /data-sc-rh-chip="hhkan"/);
-  assert.match(elements['sc-rh-search-provider-chips'].innerHTML, /好好看 \(HHKan\)/);
+  // hhkan renders in provider cards with native config/ping actions
   assert.match(elements['sc-rh-providers-grid'].innerHTML, /data-sc-rh-action="config" data-sc-rh-key="hhkan"/);
   assert.match(elements['sc-rh-providers-grid'].innerHTML, /内置协议直连/);
 
@@ -4066,15 +3836,8 @@ test('Tab 2 adaptive rule templates Bento grid & rule sandbox removal regression
   assert.doesNotMatch(tab2Html, /sc-rules-bento-grid/, '#sc-panel-templates must not use .sc-rules-bento-grid');
   assert.match(tab2Html, /class="sc-tpl-empty py-8 text-center sc-muted text-xs"/, 'Initial loading placeholder must include .sc-tpl-empty');
 
-  // Keep .sc-split-shell / .sc-split-5-7 intact in Tab 5 (Selection Snapshots)
-  const rhSnapStart = tpl.indexOf('id="sc-rh-snapshots-panel"');
-  assert.ok(rhSnapStart !== -1);
-  const rhSnapSlice = tpl.slice(rhSnapStart, rhSnapStart + 1500);
-  assert.match(rhSnapSlice, /class="sc-split-shell"/);
-  assert.match(rhSnapSlice, /class="sc-split-5-7"/);
-
   // 2. Header copy updated & zero sandbox leftovers in subscriptions.html and subscriptions.js
-  assert.match(tpl, /内容追更订阅 · 规则模板与导入 · 榜单自动订阅 · PT 与多源资源站/);
+  assert.match(tpl, /内容追更订阅 · 规则模板与导入 · 榜单自动订阅 · PT 订阅与站点 · 资源源总控/);
   const forbidden = ['sc-sandbox-', '规则测试沙盒', '沙盒试跑', '规则沙盒与导入', 'data-sc-tpl-action="sandbox"'];
   for (const token of forbidden) {
     assert.equal(tpl.includes(token), false, `subscriptions.html must not contain ${token}`);

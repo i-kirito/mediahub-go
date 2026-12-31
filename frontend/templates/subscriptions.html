@@ -5,12 +5,12 @@
 
 {% block head %}
 <link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261223-full">
-<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v15-upload115-fbzsub1">
+<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v16-upload115-fbzsub1">
 {% endblock %}
 
 {% block content %}
 <div id="sc-root" class="sc-page w-full ra-page-shell mx-auto py-4 pb-28 md:pb-8 px-4 sm:px-6 md:px-8 space-y-4">
-    <!-- 1. 顶部工作区头部卡 & 5-Tab 紧凑分段导航 -->
+    <!-- 1. 顶部工作区头部卡 & 6-Tab 紧凑分段导航 -->
     <div class="sc-header-shell">
         <header class="sc-header">
             <div class="sc-header-brand">
@@ -19,7 +19,7 @@
                 </div>
                 <div class="min-w-0">
                     <h2 class="sc-header-title">订阅中心</h2>
-                    <p class="sc-header-sub">内容追更订阅 · 规则模板与导入 · 榜单自动订阅 · PT 与多源资源站</p>
+                    <p class="sc-header-sub">内容追更订阅 · 规则模板与导入 · 榜单自动订阅 · PT 订阅与站点 · 资源源总控</p>
                 </div>
             </div>
             <div class="ra-mode-seg sc-nav-seg" role="tablist" aria-label="订阅中心功能页签">
@@ -33,7 +33,10 @@
                     <i class="fa-solid fa-fire text-xs"></i><span>榜单自动订阅</span>
                 </button>
                 <button type="button" class="sc-tab-btn" data-sc-tab="pt" role="tab" aria-selected="false">
-                    <i class="fa-solid fa-magnet text-xs"></i><span>PT 订阅与站点</span>
+                    <i class="fa-solid fa-magnet text-xs"></i><span>PT 订阅</span>
+                </button>
+                <button type="button" class="sc-tab-btn" data-sc-tab="pt-sites" role="tab" aria-selected="false">
+                    <i class="fa-solid fa-server text-xs"></i><span>PT 站点</span>
                 </button>
                 <button type="button" class="sc-tab-btn" data-sc-tab="providers" role="tab" aria-selected="false">
                     <i class="fa-solid fa-globe text-xs"></i><span>资源源总控</span>
@@ -595,7 +598,7 @@
         </div>
     </section>
 
-    <!-- ==================== TAB 4: PT 订阅与站点 ==================== -->
+    <!-- ==================== TAB 4: PT 订阅 ==================== -->
     <section id="sc-panel-pt" class="hidden space-y-4">
         <!-- 1. MP-Style PT Resource Search & Download (Promoted First) -->
         <div id="sc-pt-search-card" class="apple-card sc-card space-y-3">
@@ -838,141 +841,7 @@
             </div>
         </div>
 
-        <!-- 2. PT Sites Management (MoviePilot-Style Dense Card Wall) -->
-        <div id="sc-pt-sites-card" class="apple-card sc-card space-y-3">
-            <div class="sc-card-head pt-mp-head">
-                <div class="sc-card-title-wrap pt-mp-title-wrap">
-                    <span class="sc-card-icon sc-card-icon--blue"><i class="fa-solid fa-server"></i></span>
-                    <div class="min-w-0">
-                        <div class="pt-mp-title-line">
-                            <h3 class="sc-card-title">PT 站点管理</h3>
-                            <div id="sc-pt-sites-summary" class="pt-mp-summary-pills" aria-live="polite">
-                                <span class="pt-mp-summary-pill">0 / 0 启用</span>
-                            </div>
-                        </div>
-                        <p class="sc-card-sub">支持 NexusPHP、M-Team v2 API、通用 RSS/Atom 与 Torznab；点击卡片查看详情与编辑，所有明文凭据绝不回显</p>
-                    </div>
-                </div>
-                <div class="sc-card-actions pt-mp-head-actions">
-                    <button type="button" id="sc-btn-pt-refresh-sites" class="ra-head-btn ra-btn-sm">
-                        <i class="fa-solid fa-rotate text-xs"></i><span>刷新数据</span>
-                    </button>
-                    <div class="pt-mp-sync-wrap">
-                        <button type="button" id="sc-btn-pt-sync-mp-toggle" class="ra-act-btn ra-act-btn--violet" aria-expanded="false" aria-controls="sc-pt-mp-sync-popover">
-                            <i class="fa-solid fa-cloud-arrow-down"></i><span>从 MP 同步</span><i class="fa-solid fa-chevron-down pt-mp-sync-caret" aria-hidden="true"></i>
-                        </button>
-                        <div id="sc-pt-mp-sync-popover" class="pt-mp-sync-popover hidden" role="dialog" aria-label="MoviePilot 站点同步选项">
-                            <div class="pt-mp-sync-popover-title">从 MoviePilot 同步站点、数据与图标</div>
-                            <label class="sc-check-inline">
-                                <input id="sc-pt-sync-include-inactive" type="checkbox"><span>含停用站点</span>
-                            </label>
-                            <label class="sc-check-inline">
-                                <input id="sc-pt-sync-force-icons" type="checkbox"><span>强制刷新站点图标</span>
-                            </label>
-                            <div class="pt-mp-sync-popover-actions">
-                                <button type="button" id="sc-btn-pt-sync-mp-now" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
-                                    <i class="fa-solid fa-bolt text-xs"></i><span>立即同步</span>
-                                </button>
-                                <button type="button" id="sc-btn-pt-open-mp-import" class="ra-head-btn ra-btn-sm">
-                                    <i class="fa-solid fa-file-import text-xs"></i><span>JSON / 自定义</span>
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                    <button type="button" id="sc-btn-pt-add-site" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
-                        <i class="fa-solid fa-plus text-xs"></i><span>新增站点</span>
-                    </button>
-                </div>
-            </div>
-
-            <!-- Filter & Sort Toolbar -->
-            <div class="pt-mp-toolbar">
-                <div class="sc-search-wrap pt-mp-search-wrap">
-                    <i class="fa-solid fa-magnifying-glass sc-search-icon" aria-hidden="true"></i>
-                    <input id="sc-pt-sites-search" type="search" class="sc-input sc-input--sm sc-input--search" placeholder="搜索站点名称或域名...">
-                </div>
-                <div class="pt-mp-filter-chips" role="group" aria-label="站点状态筛选">
-                    <button type="button" class="pt-mp-filter-chip is-active" data-sc-pt-site-filter="all" aria-pressed="true">全部</button>
-                    <button type="button" class="pt-mp-filter-chip" data-sc-pt-site-filter="enabled" aria-pressed="false">已启用</button>
-                    <button type="button" class="pt-mp-filter-chip" data-sc-pt-site-filter="disabled" aria-pressed="false">已停用</button>
-                    <button type="button" class="pt-mp-filter-chip" data-sc-pt-site-filter="proxy" aria-pressed="false">走代理</button>
-                </div>
-                <div class="pt-mp-sort-wrap">
-                    <select id="sc-pt-sites-sort" class="sc-select sc-select--sm pt-mp-sort-select" aria-label="PT 站点排序">
-                        <option value="priority">按优先级</option>
-                        <option value="upload">按上传量</option>
-                        <option value="download">按下载量</option>
-                        <option value="ratio">按分享率</option>
-                        <option value="name">按名称</option>
-                    </select>
-                </div>
-            </div>
-
-            <!-- Dense Multi-Column MoviePilot-Style Site Card Wall -->
-            <div class="pt-mp-wall-shell">
-                <div id="sc-pt-sites-grid" class="pt-mp-grid">
-                    <div class="pt-mp-empty sc-muted">暂无 PT 站点，可手动新增或从 MoviePilot 同步</div>
-                </div>
-            </div>
-
-            <!-- Read-only MoviePilot Snapshot Collapsible -->
-            <details id="sc-pt-mp-snapshot-details" class="sc-pt-details">
-                <summary class="sc-pt-details-summary">
-                    <span class="font-bold text-xs flex items-center gap-2">
-                        <i class="fa-solid fa-chart-line"></i><span>MP 只读数据快照</span>
-                        <span id="sc-pt-snapshot-meta" class="sc-chip sc-chip-neutral">未同步</span>
-                    </span>
-                    <span class="sc-pt-details-toggle"><span>展开 / 收起</span><i class="fa-solid fa-chevron-down sc-pt-details-chevron" aria-hidden="true"></i></span>
-                </summary>
-                <div class="pt-3 space-y-3">
-                    <div class="sc-mp-action-bar">
-                        <span class="sc-mp-shield-tip">
-                            <i class="fa-solid fa-shield-halved shrink-0"></i>
-                            <span>默认复用系统 MoviePilot 配置，仅内存只读、绝不落盘</span>
-                        </span>
-                        <button type="button" id="sc-btn-pt-sync-snapshot" class="ra-act-btn ra-act-btn--violet">
-                            <i class="fa-solid fa-cloud-arrow-down"></i><span>只读同步快照</span>
-                        </button>
-                    </div>
-                    <details class="sc-advanced-fold">
-                        <summary class="sc-advanced-fold-summary">
-                            <span>自定义 MP 地址 / Token（留空默认复用系统配置）</span>
-                            <i class="fa-solid fa-chevron-down sc-advanced-fold-chevron" aria-hidden="true"></i>
-                        </summary>
-                        <div class="sc-advanced-fold-body">
-                            <div class="sc-form-grid-2">
-                                <div class="sc-snap-field">
-                                    <label class="sc-field-label" for="sc-pt-snap-base-url">MoviePilot 地址（留空复用已配置）</label>
-                                    <input id="sc-pt-snap-base-url" type="url" class="sc-input sc-input--sm" placeholder="http://moviepilot:3000">
-                                </div>
-                                <div class="sc-snap-field">
-                                    <label class="sc-field-label" for="sc-pt-snap-token">临时 API Token（仅内存只读，不落盘）</label>
-                                    <input id="sc-pt-snap-token" type="password" autocomplete="off" class="sc-input sc-input--sm" placeholder="留空复用系统配置">
-                                </div>
-                            </div>
-                        </div>
-                    </details>
-                    <div class="sc-table-wrap" data-app-table-scroll>
-                        <table class="sc-table">
-                            <thead>
-                                <tr>
-                                    <th>站点</th>
-                                    <th>用户 / 等级</th>
-                                    <th>上传 / 下载 / 分享率</th>
-                                    <th>魔力值 / 做种</th>
-                                    <th>同步时间</th>
-                                </tr>
-                            </thead>
-                            <tbody id="sc-pt-snapshot-tbody">
-                                <tr><td colspan="5" class="text-center py-6 sc-muted">暂无快照数据</td></tr>
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-            </details>
-        </div>
-
-        <!-- 3. Engine Configuration Bar -->
+        <!-- 2. Engine Configuration Bar -->
         <div class="apple-card sc-card space-y-3">
             <div class="sc-card-head">
                 <div class="sc-card-title-wrap">
@@ -1151,7 +1020,144 @@
         </div>
     </section>
 
-    <!-- ==================== TAB 5: 资源源总控 ==================== -->
+    <!-- ==================== TAB 5: PT 站点 ==================== -->
+    <section id="sc-panel-pt-sites" class="hidden space-y-4">
+        <!-- PT Sites Management (MoviePilot-Style Dense Card Wall) -->
+        <div id="sc-pt-sites-card" class="apple-card sc-card space-y-3">
+            <div class="sc-card-head pt-mp-head">
+                <div class="sc-card-title-wrap pt-mp-title-wrap">
+                    <span class="sc-card-icon sc-card-icon--blue"><i class="fa-solid fa-server"></i></span>
+                    <div class="min-w-0">
+                        <div class="pt-mp-title-line">
+                            <h3 class="sc-card-title">PT 站点管理</h3>
+                            <div id="sc-pt-sites-summary" class="pt-mp-summary-pills" aria-live="polite">
+                                <span class="pt-mp-summary-pill">0 / 0 启用</span>
+                            </div>
+                        </div>
+                        <p class="sc-card-sub">支持 NexusPHP、M-Team v2 API、通用 RSS/Atom 与 Torznab；点击卡片查看详情与编辑，所有明文凭据绝不回显</p>
+                    </div>
+                </div>
+                <div class="sc-card-actions pt-mp-head-actions">
+                    <button type="button" id="sc-btn-pt-refresh-sites" class="ra-head-btn ra-btn-sm">
+                        <i class="fa-solid fa-rotate text-xs"></i><span>刷新数据</span>
+                    </button>
+                    <div class="pt-mp-sync-wrap">
+                        <button type="button" id="sc-btn-pt-sync-mp-toggle" class="ra-act-btn ra-act-btn--violet" aria-expanded="false" aria-controls="sc-pt-mp-sync-popover">
+                            <i class="fa-solid fa-cloud-arrow-down"></i><span>从 MP 同步</span><i class="fa-solid fa-chevron-down pt-mp-sync-caret" aria-hidden="true"></i>
+                        </button>
+                        <div id="sc-pt-mp-sync-popover" class="pt-mp-sync-popover hidden" role="dialog" aria-label="MoviePilot 站点同步选项">
+                            <div class="pt-mp-sync-popover-title">从 MoviePilot 同步站点、数据与图标</div>
+                            <label class="sc-check-inline">
+                                <input id="sc-pt-sync-include-inactive" type="checkbox"><span>含停用站点</span>
+                            </label>
+                            <label class="sc-check-inline">
+                                <input id="sc-pt-sync-force-icons" type="checkbox"><span>强制刷新站点图标</span>
+                            </label>
+                            <div class="pt-mp-sync-popover-actions">
+                                <button type="button" id="sc-btn-pt-sync-mp-now" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
+                                    <i class="fa-solid fa-bolt text-xs"></i><span>立即同步</span>
+                                </button>
+                                <button type="button" id="sc-btn-pt-open-mp-import" class="ra-head-btn ra-btn-sm">
+                                    <i class="fa-solid fa-file-import text-xs"></i><span>JSON / 自定义</span>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                    <button type="button" id="sc-btn-pt-add-site" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
+                        <i class="fa-solid fa-plus text-xs"></i><span>新增站点</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Filter & Sort Toolbar -->
+            <div class="pt-mp-toolbar">
+                <div class="sc-search-wrap pt-mp-search-wrap">
+                    <i class="fa-solid fa-magnifying-glass sc-search-icon" aria-hidden="true"></i>
+                    <input id="sc-pt-sites-search" type="search" class="sc-input sc-input--sm sc-input--search" placeholder="搜索站点名称或域名...">
+                </div>
+                <div class="pt-mp-filter-chips" role="group" aria-label="站点状态筛选">
+                    <button type="button" class="pt-mp-filter-chip is-active" data-sc-pt-site-filter="all" aria-pressed="true">全部</button>
+                    <button type="button" class="pt-mp-filter-chip" data-sc-pt-site-filter="enabled" aria-pressed="false">已启用</button>
+                    <button type="button" class="pt-mp-filter-chip" data-sc-pt-site-filter="disabled" aria-pressed="false">已停用</button>
+                    <button type="button" class="pt-mp-filter-chip" data-sc-pt-site-filter="proxy" aria-pressed="false">走代理</button>
+                </div>
+                <div class="pt-mp-sort-wrap">
+                    <select id="sc-pt-sites-sort" class="sc-select sc-select--sm pt-mp-sort-select" aria-label="PT 站点排序">
+                        <option value="priority">按优先级</option>
+                        <option value="upload">按上传量</option>
+                        <option value="download">按下载量</option>
+                        <option value="ratio">按分享率</option>
+                        <option value="name">按名称</option>
+                    </select>
+                </div>
+            </div>
+
+            <!-- Dense Multi-Column MoviePilot-Style Site Card Wall -->
+            <div class="pt-mp-wall-shell">
+                <div id="sc-pt-sites-grid" class="pt-mp-grid">
+                    <div class="pt-mp-empty sc-muted">暂无 PT 站点，可手动新增或从 MoviePilot 同步</div>
+                </div>
+            </div>
+
+            <!-- Read-only MoviePilot Snapshot Collapsible -->
+            <details id="sc-pt-mp-snapshot-details" class="sc-pt-details">
+                <summary class="sc-pt-details-summary">
+                    <span class="font-bold text-xs flex items-center gap-2">
+                        <i class="fa-solid fa-chart-line"></i><span>MP 只读数据快照</span>
+                        <span id="sc-pt-snapshot-meta" class="sc-chip sc-chip-neutral">未同步</span>
+                    </span>
+                    <span class="sc-pt-details-toggle"><span>展开 / 收起</span><i class="fa-solid fa-chevron-down sc-pt-details-chevron" aria-hidden="true"></i></span>
+                </summary>
+                <div class="pt-3 space-y-3">
+                    <div class="sc-mp-action-bar">
+                        <span class="sc-mp-shield-tip">
+                            <i class="fa-solid fa-shield-halved shrink-0"></i>
+                            <span>默认复用系统 MoviePilot 配置，仅内存只读、绝不落盘</span>
+                        </span>
+                        <button type="button" id="sc-btn-pt-sync-snapshot" class="ra-act-btn ra-act-btn--violet">
+                            <i class="fa-solid fa-cloud-arrow-down"></i><span>只读同步快照</span>
+                        </button>
+                    </div>
+                    <details class="sc-advanced-fold">
+                        <summary class="sc-advanced-fold-summary">
+                            <span>自定义 MP 地址 / Token（留空默认复用系统配置）</span>
+                            <i class="fa-solid fa-chevron-down sc-advanced-fold-chevron" aria-hidden="true"></i>
+                        </summary>
+                        <div class="sc-advanced-fold-body">
+                            <div class="sc-form-grid-2">
+                                <div class="sc-snap-field">
+                                    <label class="sc-field-label" for="sc-pt-snap-base-url">MoviePilot 地址（留空复用已配置）</label>
+                                    <input id="sc-pt-snap-base-url" type="url" class="sc-input sc-input--sm" placeholder="http://moviepilot:3000">
+                                </div>
+                                <div class="sc-snap-field">
+                                    <label class="sc-field-label" for="sc-pt-snap-token">临时 API Token（仅内存只读，不落盘）</label>
+                                    <input id="sc-pt-snap-token" type="password" autocomplete="off" class="sc-input sc-input--sm" placeholder="留空复用系统配置">
+                                </div>
+                            </div>
+                        </div>
+                    </details>
+                    <div class="sc-table-wrap" data-app-table-scroll>
+                        <table class="sc-table">
+                            <thead>
+                                <tr>
+                                    <th>站点</th>
+                                    <th>用户 / 等级</th>
+                                    <th>上传 / 下载 / 分享率</th>
+                                    <th>魔力值 / 做种</th>
+                                    <th>同步时间</th>
+                                </tr>
+                            </thead>
+                            <tbody id="sc-pt-snapshot-tbody">
+                                <tr><td colspan="5" class="text-center py-6 sc-muted">暂无快照数据</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </details>
+        </div>
+    </section>
+
+    <!-- ==================== TAB 6: 资源源总控 ==================== -->
     <section id="sc-panel-providers" class="hidden space-y-4">
         <!-- Provider Status Cards Grid -->
         <div class="apple-card sc-card space-y-4">
@@ -1160,7 +1166,7 @@
                     <span class="sc-card-icon sc-card-icon--blue"><i class="fa-solid fa-layer-group"></i></span>
                     <div class="min-w-0">
                         <h2 class="sc-card-title">资源源总控</h2>
-                        <p class="sc-card-sub">按优先级自动检索与转存，凭据加密存储</p>
+                        <p class="sc-card-sub">启用即默认开启搜索与入库来源（覆盖追更订阅、求片、缺集与洗版），按优先级自动择优，凭据加密存储</p>
                     </div>
                 </div>
                 <div class="sc-card-actions">
@@ -1174,117 +1180,6 @@
                     <div class="col-span-full py-8 text-center sc-muted text-xs">正在加载资源站列表...</div>
                 </div>
             </div>
-        </div>
-
-        <!-- Aggregated Multi-Provider Search -->
-        <div class="apple-card sc-card space-y-3">
-            <div class="sc-card-head">
-                <div class="sc-card-title-wrap">
-                    <span class="sc-card-icon sc-card-icon--emerald"><i class="fa-solid fa-magnifying-glass"></i></span>
-                    <div class="min-w-0">
-                        <h3 class="sc-card-title">聚合多站检索与 115 验活</h3>
-                        <p class="sc-card-sub">跨源聚合检索与一键 115 转存</p>
-                    </div>
-                </div>
-                <div class="sc-card-actions">
-                    <button type="button" id="sc-btn-rh-check115" class="ra-act-btn ra-act-btn--emerald">
-                        <i class="fa-solid fa-shield-halved"></i><span>验活 115</span>
-                    </button>
-                </div>
-            </div>
-
-            <div class="sc-search-bar-3col">
-                <div>
-                    <label class="sc-field-label" for="sc-rh-search-sub">绑定内容订阅（可选，加载完整订阅列表与规则）</label>
-                    <select id="sc-rh-search-sub" class="sc-select"></select>
-                </div>
-                <div>
-                    <label class="sc-field-label" for="sc-rh-search-keyword">搜索关键词</label>
-                    <div class="sc-search-wrap">
-                        <i class="fa-solid fa-magnifying-glass sc-search-icon" aria-hidden="true"></i>
-                        <input id="sc-rh-search-keyword" type="search" class="sc-input sc-input--search" placeholder="输入片名、番剧名或英文标题...">
-                    </div>
-                </div>
-                <div class="sc-search-bar-actions">
-                    <label class="sc-check-inline">
-                        <input id="sc-rh-search-verify115" type="checkbox"><span>检索后自动验活 115</span>
-                    </label>
-                    <label class="sc-check-inline">
-                        <input id="sc-rh-search-expand" type="checkbox"><span>展开白名单外链</span>
-                    </label>
-                    <button type="button" id="sc-btn-rh-search" class="ra-head-btn ra-head-btn--primary ra-btn-sm ml-auto">
-                        <i class="fa-solid fa-magnifying-glass text-xs"></i><span>多站搜索</span>
-                    </button>
-                </div>
-            </div>
-
-            <div id="sc-rh-selection-toolbar" class="sc-rh-selection-toolbar">
-                <div class="sc-rh-selection-left">
-                    <span class="sc-site-scope-label">检索站点</span>
-                    <span id="sc-rh-selected-count" class="sc-chip sc-chip-neutral">已选 0 / 0 站 · 可用 0 站</span>
-                    <span id="sc-rh-unsaved-badge" class="sc-chip sc-chip-warning hidden">未保存</span>
-                    <div class="sc-site-preset-btns">
-                        <button type="button" class="sc-mini-btn" data-sc-rh-preset="all">全选</button>
-                        <button type="button" class="sc-mini-btn" data-sc-rh-preset="usable">仅选可用</button>
-                        <button type="button" class="sc-mini-btn" data-sc-rh-preset="clear">清空</button>
-                    </div>
-                </div>
-                <div class="sc-rh-selection-right">
-                    <button type="button" id="sc-btn-rh-verify-selected" class="ra-act-btn ra-act-btn--slate">
-                        <i class="fa-solid fa-plug-circle-check"></i><span>验证选中站点</span>
-                    </button>
-                    <button type="button" id="sc-btn-rh-save-selection" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
-                        <i class="fa-solid fa-floppy-disk text-xs"></i><span>保存勾选</span>
-                    </button>
-                </div>
-            </div>
-
-            <div id="sc-rh-search-provider-chips" class="sc-rh-chips-list flex flex-wrap gap-2 text-xs"></div>
-            <div id="sc-rh-verify-summary" class="hidden sc-rh-verify-summary"></div>
-            <div id="sc-rh-search-status" class="hidden flex flex-wrap gap-2 text-xs"></div>
-            <div id="sc-rh-results-list" class="space-y-2.5">
-                <div class="py-8 text-center sc-muted text-xs">启用至少一个资源站或勾选站点标签后，输入关键词点击「多站搜索」</div>
-            </div>
-
-            <!-- Selection Snapshot Viewer (merged collapsible inside search card) -->
-            <details id="sc-rh-snapshots-panel" class="sc-advanced-fold sc-rh-snapshots-fold">
-                <summary class="sc-advanced-fold-summary">
-                    <span class="sc-rh-snapshots-summary-left">
-                        <i class="fa-solid fa-clock-rotate-left"></i>
-                        <span>择优决策快照</span>
-                        <span id="sc-rh-snapshots-count" class="sc-chip sc-chip-neutral">0 条</span>
-                    </span>
-                    <span class="sc-rh-snapshots-summary-right">
-                        <button type="button" id="sc-btn-rh-refresh-snapshots" class="ra-head-btn ra-btn-sm">
-                            <i class="fa-solid fa-rotate text-xs"></i><span>刷新快照</span>
-                        </button>
-                        <i class="fa-solid fa-chevron-down sc-advanced-fold-chevron" aria-hidden="true"></i>
-                    </span>
-                </summary>
-                <div class="sc-advanced-fold-body">
-                    <div class="sc-split-shell">
-                        <div class="sc-split-5-7">
-                            <div class="sc-table-wrap sc-table-wrap--minimal" data-app-table-scroll data-no-table-tools>
-                                <table class="sc-table sc-table--compact">
-                                    <thead>
-                                        <tr>
-                                            <th>快照 / 时间（北京时间）</th>
-                                            <th>状态 / 摘要</th>
-                                            <th class="text-right">查看</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody id="sc-rh-snapshots-tbody">
-                                        <tr><td colspan="3" class="text-center py-6 sc-muted">暂无择优决策快照</td></tr>
-                                    </tbody>
-                                </table>
-                            </div>
-                            <div id="sc-rh-snapshot-detail" class="sc-surface-tonal space-y-2.5">
-                                <div class="text-xs sc-muted">点击左侧快照条目查看详细的选中与淘汰判定记录</div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </details>
         </div>
     </section>
 
@@ -1860,7 +1755,7 @@
             </div>
 
             <label class="sc-check-inline pt-1">
-                <input id="sc-rh-f-enabled" type="checkbox"><span id="sc-rh-f-enabled-label">启用该资源站参与聚合搜索</span>
+                <input id="sc-rh-f-enabled" type="checkbox"><span id="sc-rh-f-enabled-label">启用该资源站（默认参与搜索与入库）</span>
             </label>
 
             <div id="sc-rh-legacy-fields" class="hidden sc-surface-tonal space-y-3">
@@ -1976,6 +1871,6 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v15-upload115-fbzsub1"></script>
+<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v16-upload115-fbzsub1"></script>
 <script src="/static/js/pt-custom-rss.js?v={{ asset_version }}-crss-v1"></script>
 {% endblock %}
