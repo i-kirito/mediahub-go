@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
+	"fmt"
+	"io"
 	"math"
 	"net"
 	"net/url"
@@ -20,6 +22,7 @@ import (
 	gogram "github.com/amarnathcjd/gogram"
 	tg "github.com/amarnathcjd/gogram/telegram"
 	"mediahub-go/internal/domain/resources"
+	"mediahub-go/internal/platform/logx"
 )
 
 var botName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{3,31}$`)
@@ -27,6 +30,10 @@ var floodWaitLegacy = regexp.MustCompile(`FLOOD_(?:PREMIUM_)?WAIT_?([0-9]+)\b`)
 var floodWaitExpanded = regexp.MustCompile(`FLOOD_(?:PREMIUM_)?WAIT_X[^\n]*?[^0-9-]([0-9]+)\s*seconds\b`)
 var migrationLegacy = regexp.MustCompile(`(?:PHONE|NETWORK|USER)_MIGRATE_([1-5])\b`)
 var migrationExpanded = regexp.MustCompile(`(?:PHONE|NETWORK|USER)_MIGRATE_X[^\n]*?\bDC\s*([1-5])\b`)
+var loadingNotice = regexp.MustCompile(`正在搜索|搜索中|查询中|检索中|请稍候|请稍等|加载中|处理中`)
+var safeRPCToken = regexp.MustCompile(`^[A-Z0-9_]{1,64}$`)
+
+const stableUnmatchedPolls = 5
 
 var (
 	ErrPasswordRequired = errors.New("请输入 Telegram 两步验证密码")
@@ -118,23 +125,28 @@ func connectTimeout(ctx context.Context) (time.Duration, error) {
 func openClient(ctx context.Context, cfg Config, dc int) (*telegramClient, error) {
 	proxy, err := parseProxy(cfg.Proxy)
 	if err != nil {
+		logGogramError(ctx, cfg.Logger, "open_client", err, resources.Failed)
 		return nil, resources.Failed
 	}
 	if cfg.AppID <= 0 || cfg.AppHash == "" {
+		logGogramError(ctx, cfg.Logger, "open_client", resources.Unauthorized, resources.Unauthorized)
 		return nil, resources.Unauthorized
 	}
 	if cfg.Session != "" {
 		cfg.Session, err = ImportString(cfg.Session, cfg.AppID)
 		if err != nil {
+			logGogramError(ctx, cfg.Logger, "open_client", err, resources.Unauthorized)
 			return nil, resources.Unauthorized
 		}
 	}
 	timeout, err := connectTimeout(ctx)
 	if err != nil {
+		logGogramError(ctx, cfg.Logger, "open_client", err, err)
 		return nil, err
 	}
-	tunnel, err := startTunnel(context.WithoutCancel(ctx), proxy)
+	tunnel, err := startTunnelWithLogger(context.WithoutCancel(ctx), proxy, cfg.Logger)
 	if err != nil {
+		logGogramError(ctx, cfg.Logger, "open_client", err, resources.Failed)
 		return nil, resources.Failed
 	}
 	raw, err := tg.NewClient(tg.ClientConfig{
@@ -143,6 +155,7 @@ func openClient(ctx context.Context, cfg Config, dc int) (*telegramClient, error
 		LogLevel: tg.LogDisable, Timeout: timeout, ReqTimeout: timeout,
 	})
 	if err != nil {
+		logGogramError(ctx, cfg.Logger, "open_client", err, resources.Failed)
 		tunnel.stop()
 		return nil, resources.Failed
 	}
@@ -165,7 +178,9 @@ func openClient(ctx context.Context, cfg Config, dc int) (*telegramClient, error
 			err = ctx.Err()
 		}
 	}
-	if err = client.requestError(err); err != nil {
+	rawErr := err
+	if err = client.requestError(rawErr); err != nil {
+		logGogramError(ctx, cfg.Logger, "open_client", rawErr, err)
 		client.Close()
 		return nil, err
 	}
@@ -233,6 +248,9 @@ func (p *GogramConnections) Open(ctx context.Context, cfg Config) (Conversation,
 	if p.current != nil {
 		err := p.current.client.requestError(nil)
 		if err == nil && p.current.client.IsConnected() {
+			if cfg.Logger != nil {
+				p.current.logger = cfg.Logger
+			}
 			return p.current, nil
 		}
 		p.rejected = errors.Is(err, resources.Unauthorized)
@@ -275,6 +293,7 @@ func openGogram(ctx context.Context, cfg Config) (*gogramConversation, error) {
 		name = "ayclub_bot"
 	}
 	if !ValidateBot(name) {
+		logGogramError(ctx, cfg.Logger, "resolve_username", resources.Failed, resources.Failed)
 		return nil, resources.Failed
 	}
 	client, err := openClient(ctx, cfg, 0)
@@ -283,8 +302,9 @@ func openGogram(ctx context.Context, cfg Config) (*gogramConversation, error) {
 	}
 	request, cancel := client.requestContext(ctx)
 	defer cancel()
-	value, err := client.MakeRequestCtx(request, &tg.ContactsResolveUsernameParams{Username: name})
-	if err = client.requestError(err); err != nil {
+	value, rawErr := client.MakeRequestCtx(request, &tg.ContactsResolveUsernameParams{Username: name})
+	if err = client.requestError(rawErr); err != nil {
+		logGogramError(request, cfg.Logger, "resolve_username", rawErr, err)
 		client.Close()
 		return nil, err
 	}
@@ -292,11 +312,17 @@ func openGogram(ctx context.Context, cfg Config) (*gogramConversation, error) {
 		if peer, ok := resolved.Peer.(*tg.PeerUser); ok {
 			for _, record := range resolved.Users {
 				if user, ok := record.(*tg.UserObj); ok && user.Bot && user.ID == peer.UserID && user.AccessHash != 0 {
-					return &gogramConversation{client: client, peer: &tg.InputPeerUser{UserID: user.ID, AccessHash: user.AccessHash}}, nil
+					return &gogramConversation{
+						client:  client,
+						peer:    &tg.InputPeerUser{UserID: user.ID, AccessHash: user.AccessHash},
+						logger:  cfg.Logger,
+						secrets: []string{cfg.AppHash, cfg.Session, cfg.Proxy},
+					}, nil
 				}
 			}
 		}
 	}
+	logGogramError(request, cfg.Logger, "resolve_username", resources.Failed, resources.Failed)
 	client.Close()
 	return nil, resources.Failed
 }
@@ -305,6 +331,87 @@ type gogramConversation struct {
 	client  *telegramClient
 	peer    *tg.InputPeerUser
 	onClose func(*gogramConversation)
+	logger  *logx.Logger
+	secrets []string
+}
+
+func classifyTelegramError(err error) (errClass string, rpcCode int64, rpcMessage string) {
+	if err == nil {
+		return "", 0, ""
+	}
+	var rpcErr *gogram.ErrResponseCode
+	if errors.As(err, &rpcErr) && rpcErr != nil {
+		msg := strings.TrimSpace(rpcErr.Message)
+		if !safeRPCToken.MatchString(msg) {
+			msg = logx.UpstreamExcerpt(msg, 64)
+		}
+		return "rpc_error", rpcErr.Code, msg
+	}
+	var code resources.Code
+	if errors.As(err, &code) {
+		return string(code), 0, ""
+	}
+	var flood FloodWait
+	if errors.As(err, &flood) {
+		return "flood_wait", 420, "FLOOD_WAIT"
+	}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline_exceeded", 0, ""
+	case errors.Is(err, context.Canceled):
+		return "canceled", 0, ""
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "eof", 0, ""
+	case errors.Is(err, net.ErrClosed):
+		return "net_closed", 0, ""
+	case errors.Is(err, ErrProxy):
+		return "invalid_proxy", 0, ""
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		if netErr.Timeout() {
+			return "net_timeout", 0, ""
+		}
+		return "net_error", 0, ""
+	}
+	return fmt.Sprintf("%T", err), 0, ""
+}
+
+func logGogramError(ctx context.Context, logger *logx.Logger, stage string, rawErr, mappedErr error) {
+	if logger == nil {
+		return
+	}
+	errClass, rpcCode, rpcMessage := classifyTelegramError(rawErr)
+	args := []any{
+		"stage", stage,
+		"reason", resources.Reason(mappedErr),
+		"err_class", errClass,
+	}
+	if rpcCode != 0 {
+		args = append(args, "rpc_code", rpcCode)
+	}
+	if rpcMessage != "" {
+		args = append(args, "rpc_message", rpcMessage)
+	}
+	logger.WarnContext(ctx, "Aiying Telegram operation failed", args...)
+}
+
+func isTransportFailure(rawErr, mappedErr error, allowTimeoutDiscard bool) bool {
+	if mappedErr == nil || errors.Is(mappedErr, resources.Unauthorized) {
+		return false
+	}
+	var flood FloodWait
+	if errors.As(mappedErr, &flood) {
+		return false
+	}
+	if !allowTimeoutDiscard && (errors.Is(rawErr, context.DeadlineExceeded) || errors.Is(rawErr, context.Canceled)) {
+		return false
+	}
+	var rpcErr *gogram.ErrResponseCode
+	if errors.As(rawErr, &rpcErr) && rpcErr != nil {
+		return false
+	}
+	return true
 }
 
 // The connection belongs to GogramConnections; returning a healthy conversation
@@ -327,10 +434,14 @@ func (c *gogramConversation) Send(ctx context.Context, text string) (int32, erro
 	id := int64(binary.LittleEndian.Uint64(random[:]))
 	request, cancel := c.client.requestContext(ctx)
 	defer cancel()
-	value, err := c.client.MakeRequestCtx(request, &tg.MessagesSendMessageParams{
+	value, rawErr := c.client.MakeRequestCtx(request, &tg.MessagesSendMessageParams{
 		Peer: c.peer, Message: text, RandomID: id, NoWebpage: true,
 	})
-	if err = c.client.requestError(err); err != nil {
+	if err := c.client.requestError(rawErr); err != nil {
+		logGogramError(request, c.logger, "send", rawErr, err)
+		if isTransportFailure(rawErr, err, true) {
+			c.client.tunnel.report(resources.Failed)
+		}
 		return 0, err
 	}
 	var updates []tg.Update
@@ -354,35 +465,234 @@ func (c *gogramConversation) Send(ctx context.Context, text string) (int32, erro
 			}
 		}
 	}
+	logGogramError(request, c.logger, "send", resources.Failed, resources.Failed)
 	return 0, resources.Failed
+}
+
+type historySummary struct {
+	rowsTotal      int
+	skippedOut     int
+	skippedID      int
+	skippedFwd     int
+	skippedPeer    int
+	skippedReply   int
+	unmatchedCount int
+	newestMsgID    int32
+	newestText     string
+	newestButtons  int
+	buttonLabels   []string
+}
+
+func summarizeHistory(rows []tg.Message, peerID int64, sent int32, previous *Message, secrets ...string) historySummary {
+	summary := historySummary{rowsTotal: len(rows)}
+	for _, row := range rows {
+		m, ok := row.(*tg.MessageObj)
+		if !ok {
+			continue
+		}
+		if m.Out {
+			summary.skippedOut++
+			continue
+		}
+		if m.ID <= sent {
+			summary.skippedID++
+			continue
+		}
+		if m.FwdFrom != nil {
+			summary.skippedFwd++
+			continue
+		}
+		if !isDMFromPeer(m, peerID) {
+			summary.skippedPeer++
+			continue
+		}
+		if reply, ok := m.ReplyTo.(*tg.MessageReplyHeaderObj); ok && reply.ReplyToMsgID != 0 && reply.ReplyToMsgID != sent &&
+			(previous == nil || reply.ReplyToMsgID != previous.ID) {
+			summary.skippedReply++
+			continue
+		}
+		summary.unmatchedCount++
+		if m.ID > summary.newestMsgID {
+			snap := snapshotMessage(m)
+			summary.newestMsgID = m.ID
+			summary.newestText = snap.Text
+			summary.newestButtons = len(snap.Buttons)
+			labels := make([]string, 0, min(len(snap.Buttons), 8))
+			for i, b := range snap.Buttons {
+				if i >= 8 {
+					break
+				}
+				labels = append(labels, logx.UpstreamExcerpt(b.Text, 32, secrets...))
+			}
+			summary.buttonLabels = labels
+		}
+	}
+	return summary
+}
+
+func (c *gogramConversation) logTimeout(ctx context.Context, summary historySummary) {
+	if c.logger == nil {
+		return
+	}
+	c.logger.WarnContext(ctx, "Aiying bot reply timed out",
+		"stage", "next_timeout",
+		"rows_total", summary.rowsTotal,
+		"skipped_out", summary.skippedOut,
+		"skipped_id", summary.skippedID,
+		"skipped_fwd", summary.skippedFwd,
+		"skipped_peer", summary.skippedPeer,
+		"skipped_reply", summary.skippedReply,
+		"unmatched_count", summary.unmatchedCount,
+		"newest_msg_id", summary.newestMsgID,
+		"newest_buttons", summary.newestButtons,
+		"button_labels", summary.buttonLabels,
+		"excerpt", logx.UpstreamExcerpt(summary.newestText, 160, c.secrets...),
+	)
+}
+
+func pollConversationReply(
+	ctx context.Context,
+	interval time.Duration,
+	peerID int64,
+	sent int32,
+	previous *Message,
+	fetch func(context.Context) ([]tg.Message, error),
+	mapCancel func(error) error,
+	onTimeout func(context.Context, historySummary),
+	secrets ...string,
+) (Message, error) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	var (
+		lastRows    []tg.Message
+		stableID    int32
+		stableText  string
+		stablePolls int
+	)
+	for {
+		rows, err := fetch(ctx)
+		if err != nil {
+			if onTimeout != nil && ctx.Err() != nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+				onTimeout(ctx, summarizeHistory(lastRows, peerID, sent, previous, secrets...))
+			}
+			return Message{}, err
+		}
+		lastRows = rows
+		if snapshot, ok := findReply(rows, peerID, sent, previous); ok {
+			return snapshot, nil
+		}
+		if previous == nil {
+			if candidate, ok := findUnmatchedReply(rows, peerID, sent, previous); ok {
+				if candidate.ID == stableID && candidate.Text == stableText {
+					stablePolls++
+				} else {
+					stableID = candidate.ID
+					stableText = candidate.Text
+					stablePolls = 1
+				}
+				if stablePolls >= stableUnmatchedPolls {
+					return candidate, nil
+				}
+			} else {
+				stableID = 0
+				stableText = ""
+				stablePolls = 0
+			}
+		}
+		select {
+		case <-ctx.Done():
+			if onTimeout != nil {
+				onTimeout(ctx, summarizeHistory(lastRows, peerID, sent, previous, secrets...))
+			}
+			if mapCancel != nil {
+				return Message{}, mapCancel(ctx.Err())
+			}
+			return Message{}, ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }
 
 func (c *gogramConversation) Next(ctx context.Context, sent int32, previous *Message) (Message, error) {
 	request, cancel := c.client.requestContext(ctx)
 	defer cancel()
-	ticker := time.NewTicker(800 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		value, err := c.client.MakeRequestCtx(request, &tg.MessagesGetHistoryParams{Peer: c.peer, MinID: sent, Limit: 12})
-		if err = c.client.requestError(err); err != nil {
-			return Message{}, err
+	return pollConversationReply(
+		request,
+		800*time.Millisecond,
+		c.peer.UserID,
+		sent,
+		previous,
+		func(callCtx context.Context) ([]tg.Message, error) {
+			value, rawErr := c.client.MakeRequestCtx(callCtx, &tg.MessagesGetHistoryParams{Peer: c.peer, MinID: sent, Limit: 12})
+			if err := c.client.requestError(rawErr); err != nil {
+				logGogramError(callCtx, c.logger, "next", rawErr, err)
+				if isTransportFailure(rawErr, err, false) {
+					c.client.tunnel.report(resources.Failed)
+				}
+				return nil, err
+			}
+			var rows []tg.Message
+			switch history := value.(type) {
+			case *tg.MessagesMessagesObj:
+				rows = history.Messages
+			case *tg.MessagesMessagesSlice:
+				rows = history.Messages
+			}
+			return rows, nil
+		},
+		func(err error) error {
+			return c.client.requestError(err)
+		},
+		c.logTimeout,
+		c.secrets...,
+	)
+}
+
+func isDMFromPeer(m *tg.MessageObj, peerID int64) bool {
+	peer, ok := m.PeerID.(*tg.PeerUser)
+	if !ok {
+		return false
+	}
+	if peer.UserID == peerID {
+		if m.FromID == nil {
+			return true
 		}
-		var rows []tg.Message
-		switch history := value.(type) {
-		case *tg.MessagesMessagesObj:
-			rows = history.Messages
-		case *tg.MessagesMessagesSlice:
-			rows = history.Messages
+		from, ok := m.FromID.(*tg.PeerUser)
+		return ok && from.UserID == peerID
+	}
+	from, ok := m.FromID.(*tg.PeerUser)
+	return ok && from.UserID == peerID
+}
+
+func findUnmatchedReply(rows []tg.Message, peerID int64, sent int32, previous *Message) (Message, bool) {
+	var newest *tg.MessageObj
+	for _, row := range rows {
+		m, ok := row.(*tg.MessageObj)
+		if !ok || m.Out || m.ID <= sent || m.FwdFrom != nil || !isDMFromPeer(m, peerID) {
+			continue
 		}
-		if snapshot, ok := findReply(rows, c.peer.UserID, sent, previous); ok {
-			return snapshot, nil
+		if reply, ok := m.ReplyTo.(*tg.MessageReplyHeaderObj); ok && reply.ReplyToMsgID != 0 && reply.ReplyToMsgID != sent &&
+			(previous == nil || reply.ReplyToMsgID != previous.ID) {
+			continue
 		}
-		select {
-		case <-request.Done():
-			return Message{}, c.client.requestError(request.Err())
-		case <-ticker.C:
+		if previous != nil && m.ID < previous.ID {
+			continue
+		}
+		if newest == nil || m.ID > newest.ID {
+			newest = m
 		}
 	}
+	if newest == nil {
+		return Message{}, false
+	}
+	snapshot := snapshotMessage(newest)
+	if previous != nil && newest.ID == previous.ID && snapshot.Text == previous.Text {
+		return Message{}, false
+	}
+	if loadingNotice.MatchString(snapshot.Text) {
+		return Message{}, false
+	}
+	return snapshot, true
 }
 
 func findReply(rows []tg.Message, peerID int64, sent int32, previous *Message) (Message, bool) {
@@ -406,11 +716,7 @@ func findReply(rows []tg.Message, peerID int64, sent int32, previous *Message) (
 		if m.Out || m.ID <= sent || m.FwdFrom != nil {
 			continue
 		}
-		peer, ok := m.PeerID.(*tg.PeerUser)
-		if !ok || peer.UserID != peerID {
-			continue
-		}
-		if from, ok := m.FromID.(*tg.PeerUser); ok && from.UserID != peerID {
+		if !isDMFromPeer(m, peerID) {
 			continue
 		}
 		if reply, ok := m.ReplyTo.(*tg.MessageReplyHeaderObj); ok && reply.ReplyToMsgID != 0 && reply.ReplyToMsgID != sent &&
@@ -428,7 +734,7 @@ func findReply(rows []tg.Message, peerID int64, sent int32, previous *Message) (
 		}
 		if pageNumber.MatchString(snapshot.Text) || shareLink.MatchString(snapshot.Text) || ed2kLink.MatchString(snapshot.Text) ||
 			noResults.MatchString(snapshot.Text) || quotaNoticeReason(strings.TrimSpace(snapshot.Text)) != "" ||
-			rateNotice.MatchString(strings.TrimSpace(snapshot.Text)) || len(snapshot.Entities) > 0 || slices.ContainsFunc(snapshot.Buttons, func(b Button) bool { return pageData.MatchString(b.Data) }) {
+			isRateNotice(strings.TrimSpace(snapshot.Text)) || len(snapshot.Entities) > 0 || slices.ContainsFunc(snapshot.Buttons, func(b Button) bool { return pageData.MatchString(b.Data) }) {
 			return snapshot, true
 		}
 	}
@@ -441,11 +747,15 @@ func (c *gogramConversation) Click(ctx context.Context, m Message, b Button) err
 	}
 	request, cancel := c.client.requestContext(ctx)
 	defer cancel()
-	_, err := c.client.MakeRequestCtx(request, &tg.MessagesGetBotCallbackAnswerParams{Peer: c.peer, MsgID: m.ID, Data: []byte(b.Data)})
-	if err != nil && strings.Contains(err.Error(), "BOT_RESPONSE_TIMEOUT") {
-		err = nil
+	_, rawErr := c.client.MakeRequestCtx(request, &tg.MessagesGetBotCallbackAnswerParams{Peer: c.peer, MsgID: m.ID, Data: []byte(b.Data)})
+	if rawErr != nil && strings.Contains(rawErr.Error(), "BOT_RESPONSE_TIMEOUT") {
+		rawErr = nil
 	}
-	return c.client.requestError(err)
+	if err := c.client.requestError(rawErr); err != nil {
+		logGogramError(request, c.logger, "click", rawErr, err)
+		return err
+	}
+	return nil
 }
 
 func snapshotMessage(m *tg.MessageObj) Message {
@@ -468,6 +778,10 @@ func snapshotMessage(m *tg.MessageObj) Message {
 					}
 				case *tg.KeyboardButtonURL:
 					out.Buttons = append(out.Buttons, Button{Text: b.Text})
+					rawURL := strings.TrimSpace(b.URL)
+					if shareLink.MatchString(rawURL) || ed2kLink.MatchString(rawURL) {
+						out.Entities = append(out.Entities, Entity{Label: strings.TrimSpace(b.Text), URL: rawURL})
+					}
 				}
 			}
 		}

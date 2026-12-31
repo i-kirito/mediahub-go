@@ -834,3 +834,350 @@ func TestStringSessionPreservesDC5WithZeroDataCenter(t *testing.T) {
 		t.Fatalf("DataCenter: 0 overrode DC5 session: addr=%q dc=%d", client.MTProto.Addr, client.GetDC())
 	}
 }
+
+func TestFindReplyAcceptsAlternateDMPeerAndRejectsForeignOrForwarded(t *testing.T) {
+	const (
+		botID   int64 = 999
+		selfID  int64 = 12345
+		otherID int64 = 777
+	)
+	const shareText = "Severance https://115.com/s/valid123"
+
+	// Case B: PeerID == selfID, FromID == botID -> accepted.
+	altDM := &tg.MessageObj{
+		ID:      101,
+		Message: shareText,
+		PeerID:  &tg.PeerUser{UserID: selfID},
+		FromID:  &tg.PeerUser{UserID: botID},
+	}
+	got, ok := findReply([]tg.Message{altDM}, botID, 100, nil)
+	if !ok || got.ID != 101 {
+		t.Fatalf("expected alternate DM form to match, got %+v ok=%v", got, ok)
+	}
+
+	// Case A: PeerID == botID, FromID == nil -> accepted.
+	nilFromDM := &tg.MessageObj{
+		ID:      102,
+		Message: shareText,
+		PeerID:  &tg.PeerUser{UserID: botID},
+	}
+	got, ok = findReply([]tg.Message{nilFromDM}, botID, 100, nil)
+	if !ok || got.ID != 102 {
+		t.Fatalf("expected DM with nil FromID to match, got %+v ok=%v", got, ok)
+	}
+
+	// Rejected cases: wrong FromID, outgoing, forwarded, non-PeerUser chat/channel.
+	rejected := []struct {
+		name string
+		msg  *tg.MessageObj
+	}{
+		{
+			name: "other user with self PeerID",
+			msg: &tg.MessageObj{
+				ID:      103,
+				Message: shareText,
+				PeerID:  &tg.PeerUser{UserID: selfID},
+				FromID:  &tg.PeerUser{UserID: otherID},
+			},
+		},
+		{
+			name: "other user with bot PeerID",
+			msg: &tg.MessageObj{
+				ID:      104,
+				Message: shareText,
+				PeerID:  &tg.PeerUser{UserID: botID},
+				FromID:  &tg.PeerUser{UserID: otherID},
+			},
+		},
+		{
+			name: "outgoing message",
+			msg: &tg.MessageObj{
+				ID:      105,
+				Out:     true,
+				Message: shareText,
+				PeerID:  &tg.PeerUser{UserID: botID},
+				FromID:  &tg.PeerUser{UserID: botID},
+			},
+		},
+		{
+			name: "forwarded message",
+			msg: &tg.MessageObj{
+				ID:      106,
+				Message: shareText,
+				PeerID:  &tg.PeerUser{UserID: selfID},
+				FromID:  &tg.PeerUser{UserID: botID},
+				FwdFrom: &tg.MessageFwdHeader{},
+			},
+		},
+		{
+			name: "channel peer rejected",
+			msg: &tg.MessageObj{
+				ID:      107,
+				Message: shareText,
+				PeerID:  &tg.PeerChannel{ChannelID: botID},
+				FromID:  &tg.PeerUser{UserID: botID},
+			},
+		},
+	}
+	for _, tc := range rejected {
+		t.Run(tc.name, func(t *testing.T) {
+			if msg, ok := findReply([]tg.Message{tc.msg}, botID, 100, nil); ok {
+				t.Fatalf("expected %s to be rejected, got %+v", tc.name, msg)
+			}
+		})
+	}
+}
+
+func TestSnapshotMessageExtractsShareLinksFromURLButtons(t *testing.T) {
+	msg := &tg.MessageObj{
+		ID:      201,
+		Message: "找到以下资源：",
+		PeerID:  &tg.PeerUser{UserID: 999},
+		FromID:  &tg.PeerUser{UserID: 999},
+		ReplyMarkup: &tg.ReplyInlineMarkup{
+			Rows: []*tg.KeyboardButtonRow{
+				{Buttons: []tg.KeyboardButton{
+					&tg.KeyboardButtonURL{Text: "  Severance S02E03 2160p  ", URL: "https://115.com/s/btn1?password=abcd"},
+					&tg.KeyboardButtonURL{Text: "Severance S02E03 1080p", URL: "https://115cdn.com/s/btn2?pwd=efgh"},
+				}},
+				{Buttons: []tg.KeyboardButton{
+					&tg.KeyboardButtonURL{Text: "Severance S02E03 720p", URL: "https://anxia.com/s/btn3"},
+					&tg.KeyboardButtonURL{Text: "加入频道", URL: "https://t.me/example"},
+				}},
+			},
+		},
+	}
+	snap := snapshotMessage(msg)
+	if len(snap.Buttons) != 4 {
+		t.Fatalf("expected 4 buttons, got %+v", snap.Buttons)
+	}
+	for i, b := range snap.Buttons {
+		if b.Data != "" {
+			t.Fatalf("URL button %d unexpectedly set Data=%q", i, b.Data)
+		}
+	}
+	if len(snap.Entities) != 3 {
+		t.Fatalf("expected 3 share entities (ignoring t.me), got %+v", snap.Entities)
+	}
+	if snap.Entities[0].Label != "Severance S02E03 2160p" || snap.Entities[0].URL != "https://115.com/s/btn1?password=abcd" {
+		t.Fatalf("unexpected entity[0]: %+v", snap.Entities[0])
+	}
+	if snap.Entities[1].URL != "https://115cdn.com/s/btn2?pwd=efgh" || snap.Entities[2].URL != "https://anxia.com/s/btn3" {
+		t.Fatalf("unexpected entities: %+v", snap.Entities)
+	}
+
+	// findReply recognizes URL-button share links and Parse extracts candidates.
+	got, ok := findReply([]tg.Message{msg}, 999, 200, nil)
+	if !ok || got.ID != 201 {
+		t.Fatalf("findReply did not match URL-button share links: %+v ok=%v", got, ok)
+	}
+	rows := Parse(got, resources.Query{Title: "Severance", Season: 2, MediaType: "tv", Episodes: []int{3}}, false)
+	if len(rows) != 3 || rows[0].Password != "abcd" || rows[1].Password != "efgh" {
+		t.Fatalf("Parse extracted unexpected candidates: %+v", rows)
+	}
+}
+
+func TestBroadenedNoResultsAndRateNotice(t *testing.T) {
+	for _, phrase := range []string{
+		"未找到相关内容",
+		"没有搜索到",
+		"暂未收录",
+		"搜索结果为空",
+		"未查询到该影片",
+		"暂无相关数据",
+		"无相关资源",
+		"未匹配到结果",
+	} {
+		t.Run("no_results/"+phrase, func(t *testing.T) {
+			e := NewEngine(func(context.Context, Config) (Conversation, error) {
+				return &fakeConversation{messages: []Message{{ID: 11, Text: phrase}}}, nil
+			})
+			if _, err := e.Search(context.Background(), testConfig(), resources.Query{Title: "Severance"}); !errors.Is(err, resources.NoMatch) {
+				t.Fatalf("phrase %q got err=%v, want NoMatch", phrase, err)
+			}
+		})
+	}
+
+	for _, notice := range []string{
+		"⏳ 提示：\n查询过于频繁，请 15 秒后再试",
+		"🔥 系统提示\n您的请求正在冷却中，请稍候",
+		"🚫 触发限流保护\n请勿频繁提交搜索请求",
+	} {
+		t.Run("rate_notice/"+notice, func(t *testing.T) {
+			var logs bytes.Buffer
+			cfg := testConfig()
+			cfg.AppHash = "super-secret-hash-123"
+			cfg.Session = "super-secret-session-456"
+			cfg.Proxy = "socks5://proxyuser:proxypass@127.0.0.1:7890"
+			cfg.Logger = logx.New(logx.Options{Writer: &logs})
+			e := NewEngine(func(context.Context, Config) (Conversation, error) {
+				return &fakeConversation{messages: []Message{{ID: 11, Text: notice + " " + cfg.AppHash}}}, nil
+			})
+			if _, err := e.Search(context.Background(), cfg, resources.Query{Title: "Severance"}); !errors.Is(err, resources.RateLimited) {
+				t.Fatalf("notice %q got err=%v, want RateLimited", notice, err)
+			}
+			for _, secret := range []string{cfg.AppHash, cfg.Session, cfg.Proxy, "proxypass"} {
+				if strings.Contains(logs.String(), secret) {
+					t.Fatalf("rate limit log leaked %q: %s", secret, logs.String())
+				}
+			}
+		})
+	}
+
+	// Share-link messages containing rate/noResults words must NOT trigger rateNotice or noResults.
+	withShare := "冷却中 Severance https://115.com/s/validshare 暂未收录"
+	if isRateNotice(withShare) {
+		t.Fatal("isRateNotice matched message containing shareLink")
+	}
+	e := NewEngine(func(context.Context, Config) (Conversation, error) {
+		return &fakeConversation{messages: []Message{{ID: 11, Text: withShare}}}, nil
+	})
+	rows, err := e.Search(context.Background(), testConfig(), resources.Query{Title: "Severance", MediaType: "movie"})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("share-link message misclassified: rows=%+v err=%v", rows, err)
+	}
+}
+
+func TestPollConversationReplyWaitsLoadingAndReturnsStableUnmatched(t *testing.T) {
+	const botID int64 = 999
+	const sentID int32 = 100
+	var polls int
+	loadingMsg := &tg.MessageObj{
+		ID:      101,
+		Message: "正在搜索，请稍候...",
+		PeerID:  &tg.PeerUser{UserID: botID},
+		FromID:  &tg.PeerUser{UserID: botID},
+	}
+	unmatchedMsg := &tg.MessageObj{
+		ID:      101,
+		Message: "请先绑定账号后再使用机器人",
+		PeerID:  &tg.PeerUser{UserID: botID},
+		FromID:  &tg.PeerUser{UserID: botID},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	got, err := pollConversationReply(
+		ctx,
+		2*time.Millisecond,
+		botID,
+		sentID,
+		nil,
+		func(context.Context) ([]tg.Message, error) {
+			polls++
+			if polls <= 2 {
+				return []tg.Message{loadingMsg}, nil
+			}
+			return []tg.Message{unmatchedMsg}, nil
+		},
+		nil,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("pollConversationReply returned error: %v", err)
+	}
+	if got.ID != 101 || got.Text != unmatchedMsg.Message {
+		t.Fatalf("unexpected reply: %+v", got)
+	}
+	// 2 loading polls + 5 consecutive stable unmatched polls = 7 polls total.
+	if polls != 2+stableUnmatchedPolls {
+		t.Fatalf("polls=%d, want %d", polls, 2+stableUnmatchedPolls)
+	}
+}
+
+func TestPollConversationReplyTimeoutLogsRedactedSummary(t *testing.T) {
+	const botID int64 = 999
+	const (
+		secretHash    = "secret-app-hash-xyz"
+		secretSession = "secret-session-xyz"
+		secretProxy   = "http://user:topsecret@127.0.0.1:7890"
+	)
+	var logs bytes.Buffer
+	conv := &gogramConversation{
+		logger:  logx.New(logx.Options{Writer: &logs}),
+		secrets: []string{secretHash, secretSession, secretProxy},
+	}
+	rows := []tg.Message{
+		&tg.MessageObj{ID: 100, Out: true, Message: "query", PeerID: &tg.PeerUser{UserID: botID}},
+		&tg.MessageObj{ID: 99, Message: "old", PeerID: &tg.PeerUser{UserID: botID}},
+		&tg.MessageObj{ID: 101, Message: "fwd", PeerID: &tg.PeerUser{UserID: botID}, FwdFrom: &tg.MessageFwdHeader{}},
+		&tg.MessageObj{ID: 102, Message: "other", PeerID: &tg.PeerUser{UserID: 555}, FromID: &tg.PeerUser{UserID: 555}},
+		&tg.MessageObj{ID: 103, Message: "wrong reply", PeerID: &tg.PeerUser{UserID: botID}, ReplyTo: &tg.MessageReplyHeaderObj{ReplyToMsgID: 50}},
+		&tg.MessageObj{
+			ID:      104,
+			Message: "正在搜索 " + secretHash + " https://private.example/leak?token=abc",
+			PeerID:  &tg.PeerUser{UserID: botID},
+			FromID:  &tg.PeerUser{UserID: botID},
+			ReplyMarkup: &tg.ReplyInlineMarkup{
+				Rows: []*tg.KeyboardButtonRow{{Buttons: []tg.KeyboardButton{
+					&tg.KeyboardButtonURL{Text: "按钮 " + secretProxy, URL: "https://t.me/example"},
+				}}},
+			},
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	_, err := pollConversationReply(
+		ctx,
+		5*time.Millisecond,
+		botID,
+		100,
+		nil,
+		func(context.Context) ([]tg.Message, error) { return rows, nil },
+		nil,
+		conv.logTimeout,
+		conv.secrets...,
+	)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded, got %v", err)
+	}
+	out := logs.String()
+	for _, want := range []string{`"rows_total":6`, `"skipped_out":1`, `"skipped_id":1`, `"skipped_fwd":1`, `"skipped_peer":1`, `"skipped_reply":1`, `"unmatched_count":1`, `"newest_buttons":1`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("timeout summary missing %s: %s", want, out)
+		}
+	}
+	for _, secret := range []string{secretHash, secretSession, secretProxy, "topsecret", "private.example"} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("timeout summary leaked %q: %s", secret, out)
+		}
+	}
+}
+
+func TestEngineLogsRedactedZeroCandidatesAndFloodWait(t *testing.T) {
+	const (
+		secretHash    = "secret-app-hash-999"
+		secretSession = "secret-session-999"
+		secretProxy   = "socks5://alice:bobsecret@127.0.0.1:7890"
+	)
+	var logs bytes.Buffer
+	cfg := testConfig()
+	cfg.AppHash = secretHash
+	cfg.Session = secretSession
+	cfg.Proxy = secretProxy
+	cfg.Logger = logx.New(logx.Options{Writer: &logs})
+
+	e := NewEngine(func(context.Context, Config) (Conversation, error) {
+		return &fakeConversation{messages: []Message{{
+			ID:      11,
+			Text:    "未能识别格式 " + secretHash + " " + secretSession + " https://secret.test/x",
+			Buttons: []Button{{Text: "帮助"}},
+		}}}, nil
+	})
+	rows, err := e.Search(context.Background(), cfg, resources.Query{Title: "Severance", TMDBID: 95396, MediaType: "tv"})
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("expected empty non-error result, got rows=%+v err=%v", rows, err)
+	}
+	out := logs.String()
+	for _, want := range []string{`"msg_id":11`, `"sent_id":10`, `"used_tmdb_id":true`, `"buttons_count":1`, `"excerpt"`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("page 1 zero-candidate log missing %s: %s", want, out)
+		}
+	}
+	for _, secret := range []string{secretHash, secretSession, secretProxy, "bobsecret", "secret.test"} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("zero-candidate log leaked %q: %s", secret, out)
+		}
+	}
+}

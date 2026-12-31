@@ -2,6 +2,7 @@ package aiying
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"mediahub-go/internal/domain/resources"
+	"mediahub-go/internal/platform/logx"
 )
 
 func TestTunnelHTTPAndCancellation(t *testing.T) {
@@ -236,5 +238,63 @@ func TestTunnelConnectLimitAndAuthKey404(t *testing.T) {
 	}
 	if !errors.Is(err, resources.Unauthorized) {
 		t.Fatalf("openClient on -404 got err=%v (want resources.Unauthorized)", err)
+	}
+}
+
+func TestTunnelWithLoggerEmitsRedactedErrKind(t *testing.T) {
+	const target = "192.0.2.123:443"
+	proxyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n")
+		// Immediately close upstream to trigger EOF on copyAbridged.
+	}))
+	defer proxyServer.Close()
+	upstream, err := url.Parse(proxyServer.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream.User = url.UserPassword("proxy-user-secret", "proxy-pass-secret")
+
+	var logs bytes.Buffer
+	tunnel, err := startTunnelWithLogger(context.Background(), upstream, logx.New(logx.Options{Writer: &logs}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tunnel.stop()
+
+	client, err := net.Dial("tcp", tunnel.url.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	_ = client.SetDeadline(time.Now().Add(2 * time.Second))
+	req := &http.Request{Method: http.MethodConnect, Header: make(http.Header)}
+	password, _ := tunnel.url.User.Password()
+	req.SetBasicAuth(tunnel.url.User.Username(), password)
+	if _, err = fmt.Fprintf(client, "CONNECT %s HTTP/1.1\r\nProxy-Authorization: %s\r\n\r\n", target, req.Header.Get("Authorization")); err != nil {
+		t.Fatal(err)
+	}
+	buf := bufio.NewReader(client)
+	resp, err := http.ReadResponse(buf, req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("connect response=%v err=%v", resp, err)
+	}
+	select {
+	case <-tunnel.failure.Done():
+	case <-time.After(time.Second):
+		t.Fatal("tunnel failure was not signaled on EOF")
+	}
+	out := logs.String()
+	if !strings.Contains(out, `"err_kind":"eof"`) {
+		t.Fatalf("expected err_kind=eof in tunnel log, got %s", out)
+	}
+	for _, secret := range []string{"proxy-user-secret", "proxy-pass-secret", upstream.Host} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("tunnel log leaked %q: %s", secret, out)
+		}
 	}
 }
