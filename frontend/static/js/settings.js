@@ -899,7 +899,6 @@ async function runHealthCheck(btn) {
             { id: 'playback', name: '播放活动引擎', keys: ['播放活动'] },
             { id: 'users', name: '用户数据中心', keys: ['用户元数据'] },
             { id: 'invites', name: '邀请码与权限', keys: ['邀请码'] },
-            { id: 'calendar', name: '追剧日历缓存', keys: ['追剧日历'] },
             { id: 'requests', name: '求片心愿系统', keys: ['求片'] },
             { id: 'ignores', name: '洗版隔离组件', keys: ['盘点忽略'] },
             { id: 'gaps', name: '缺集扫描组件', keys: ['缺集记录'] }

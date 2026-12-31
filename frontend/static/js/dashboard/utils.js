@@ -240,7 +240,6 @@ function lazyLoadWidget(widgetId, fetchFn) {
     setTimeout(run, 1200);
 }
 
-const DASHBOARD_POSTER_FALLBACK = '/static/img/logo-app-2.png';
 const SAFE_DASH_EMBY_ID_RE = /^[A-Za-z0-9_.-]{1,128}$/;
 const SAFE_DASH_TMDB_FILE_RE = /^\/[A-Za-z0-9_-]{4,80}\.(?:jpg|jpeg|png|webp)$/i;
 const SAFE_DASH_TMDB_ABS_RE = /^https?:\/\/image\.tmdb\.org(?::443)?\/t\/p\/[A-Za-z0-9_]{1,24}(\/[A-Za-z0-9_-]{4,80}\.(?:jpg|jpeg|png|webp))$/i;
@@ -391,60 +390,6 @@ function resolveDashboardPosterUrl(rawPath, size = 'w185') {
     return '';
 }
 
-function normalizeCalendarPosterSeriesId(item) {
-    if (!item || typeof item !== 'object') return '';
-    for (const candidate of [item.emby_series_id, item.series_id, item.emby_id, item.emby_item_id]) {
-        if (isSafeDashboardItemId(candidate)) return String(candidate).trim();
-    }
-    return '';
-}
-
-function resolveCalendarPosterSources(item, options = {}) {
-    const fallbackImg = (options && options.fallbackImg) || DASHBOARD_POSTER_FALLBACK;
-    const size = (options && options.size) || 'w185';
-    const obj = item && typeof item === 'object' ? item : { poster_path: item };
-
-    const seriesId = normalizeCalendarPosterSeriesId(obj);
-    const seriesProxyUrl = seriesId ? `/api/proxy/image/${encodeURIComponent(seriesId)}/primary` : '';
-    const explicitUrl = resolveDashboardPosterUrl(obj.poster_url, size);
-    const pathUrl = resolveDashboardPosterUrl(obj.poster_path, size);
-
-    const status = String(obj.status || '').trim().toLowerCase();
-    const isInLibrary = Boolean(obj.in_library) || status === 'ready' || status === 'in_library';
-
-    const ordered = isInLibrary
-        ? [seriesProxyUrl, explicitUrl, pathUrl]
-        : [pathUrl, explicitUrl, seriesProxyUrl];
-
-    const candidates = [];
-    for (const url of ordered) {
-        if (!url || url === fallbackImg || candidates.includes(url)) continue;
-        candidates.push(url);
-    }
-
-    if (candidates.length > 0) {
-        return { primary: candidates[0], fallback: candidates[1] || '', hasPoster: true };
-    }
-    return { primary: fallbackImg, fallback: '', hasPoster: false };
-}
-
-function handleDashboardCalendarPosterError(imgEl, fallbackImg = DASHBOARD_POSTER_FALLBACK) {
-    if (!imgEl) return;
-    const ds = imgEl.dataset || (imgEl.dataset = {});
-    const fallback = typeof ds.fallbackPoster === 'string' ? ds.fallbackPoster.trim() : '';
-    if (fallback && ds.fallbackTried !== '1') {
-        ds.fallbackTried = '1';
-        imgEl.src = fallback;
-        return;
-    }
-    imgEl.onerror = null;
-    imgEl.src = fallbackImg;
-    if (imgEl.style) {
-        imgEl.style.objectFit = 'contain';
-        imgEl.style.padding = '8px';
-    }
-}
-
 window.fetchJSON = fetchJSON;
 window.clearApiCache = clearApiCache;
 window.fetchAndRender = fetchAndRender;
@@ -454,5 +399,3 @@ window.fitGridContent = fitGridContent;
 window.lazyLoadWidget = lazyLoadWidget;
 window.getDashboardSignal = getDashboardSignal;
 window.resolveDashboardPosterUrl = resolveDashboardPosterUrl;
-window.resolveCalendarPosterSources = resolveCalendarPosterSources;
-window.handleDashboardCalendarPosterError = handleDashboardCalendarPosterError;

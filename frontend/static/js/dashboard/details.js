@@ -21,12 +21,6 @@
             icon: 'fa-cloud-arrow-down', accent: '#0ea5e9', rgb: '14, 165, 233', periods: [],
             links: [['/subscriptions', 'fa-rss', '订阅与 PT'], ['/settings#downloader-clients', 'fa-sliders', '下载器配置']]
         },
-        calendar: {
-            title: '追剧日历', subtitle: '一周更新、入库状态与缺失剧集', kicker: 'Series calendar',
-            icon: 'fa-calendar-days', accent: '#f43f5e', rgb: '244, 63, 94',
-            periods: [['-1', '上周'], ['0', '本周'], ['1', '下周']], defaultPeriod: '0',
-            links: [['/calendar', 'fa-calendar-week', '完整追剧日历'], ['/gaps', 'fa-puzzle-piece', '缺失管理']]
-        },
         operations: {
             title: '核心运营指标', subtitle: '播放、活跃观众与观看趋势', kicker: 'Operation insights',
             icon: 'fa-chart-line', accent: '#8b5cf6', rgb: '139, 92, 246',
@@ -62,29 +56,6 @@
         samples: [], previousFocus: null, bodyOverflow: ''
     };
     let chartUid = 0;
-    const dismissedCalendarNotices = new Set();
-
-    function calendarNoticeDismissed(key) {
-        if (dismissedCalendarNotices.has(key)) return true;
-        try {
-            const saved = JSON.parse(sessionStorage.getItem('ep.calendar.notices.v1') || '[]');
-            return Array.isArray(saved) && saved.includes(key);
-        } catch (_) { return false; }
-    }
-
-    function dismissCalendarDetailNotice(button) {
-        const notice = button.closest('[data-calendar-notice]');
-        if (!notice) return;
-        const key = notice.dataset.calendarNotice;
-        dismissedCalendarNotices.add(key);
-        if (dismissedCalendarNotices.size > 32) dismissedCalendarNotices.delete(dismissedCalendarNotices.values().next().value);
-        try {
-            const saved = JSON.parse(sessionStorage.getItem('ep.calendar.notices.v1') || '[]');
-            const keys = Array.isArray(saved) ? saved.filter(value => typeof value === 'string') : [];
-            sessionStorage.setItem('ep.calendar.notices.v1', JSON.stringify([...new Set([...keys, key])].slice(-32)));
-        } catch (_) { /* Hiding a notice must still work without storage. */ }
-        notice.remove();
-    }
 
     const $ = id => document.getElementById(id);
     const safe = value => escapeHtml(String(value == null ? '' : value));
@@ -372,30 +343,6 @@
             } catch (_) {}
         }
         return '';
-    }
-
-    function resolveDetailCalendarPoster(item) {
-        if (typeof window.resolveCalendarPosterSources === 'function') {
-            return window.resolveCalendarPosterSources(item, { size: 'w185', fallbackImg: '/static/img/logo-app-2.png' });
-        }
-        const obj = item && typeof item === 'object' ? item : {};
-        let sid = '';
-        for (const c of [obj.emby_series_id, obj.series_id, obj.emby_id, obj.emby_item_id]) {
-            if (isSafeDetailItemId(c)) { sid = String(c).trim(); break; }
-        }
-        const seriesUrl = sid ? `/api/proxy/image/${encodeURIComponent(sid)}/primary` : '';
-        const explicitUrl = resolveDetailPosterUrl(obj.poster_url, 'w185');
-        const pathUrl = resolveDetailPosterUrl(obj.poster_path, 'w185');
-        const st = String(obj.status || '').trim().toLowerCase();
-        const inLib = Boolean(obj.in_library) || st === 'ready' || st === 'in_library';
-        const ordered = inLib ? [seriesUrl, explicitUrl, pathUrl] : [pathUrl, explicitUrl, seriesUrl];
-        const list = [];
-        for (const u of ordered) {
-            if (u && u !== '/static/img/logo-app-2.png' && !list.includes(u)) list.push(u);
-        }
-        return list.length
-            ? { primary: list[0], fallback: list[1] || '', hasPoster: true }
-            : { primary: '/static/img/logo-app-2.png', fallback: '', hasPoster: false };
     }
 
     function renderDetailSubsPushItems(pushes) {
@@ -1844,54 +1791,6 @@
             <section class="detail-section" style="margin-top:14px"><div class="detail-section-head"><h3 class="detail-section-title">热门内容</h3><span class="detail-section-note">当前周期 Top ${top.length}</span></div><div class="detail-list">${top.length ? top.slice(0, 6).map((item, index) => listRow('fa-clapperboard', `${index + 1}. ${item.ItemName || '未知内容'}`, `${number(item.Count)} 次播放`, hours(item.Duration))).join('') : empty('fa-clapperboard','暂无排行数据','当前周期还没有足够记录')}</div></section>`;
     }
 
-    function calendarStatus(status) {
-        return {
-            ready: ['已入库', 'is-ready'], missing: ['缺失', 'is-missing'],
-            today: ['今日更新', 'is-today'], upcoming: ['待播', 'is-upcoming']
-        }[status] || ['待确认', 'is-upcoming'];
-    }
-
-    function calendarEpisode(item) {
-        const episode = typeof item.episode === 'string'
-            ? item.episode.split('-').map(value => `E${String(value).padStart(2, '0')}`).join('–')
-            : `E${String(item.episode || 0).padStart(2, '0')}`;
-        return `S${String(item.season || 0).padStart(2, '0')}${episode}`;
-    }
-
-    async function loadCalendar(period, force) {
-        const offset = Number.parseInt(period || '0', 10) || 0;
-        const response = await fetchJSON(`/api/calendar/weekly?offset=${offset}&refresh=${force ? 'true' : 'false'}`, {noCache: true});
-        if (response.error || response.status === 'error') return {html: empty('fa-calendar-xmark', '追剧日历暂不可用', response.error || response.message || '请求失败'), updating: false};
-        const days = Array.isArray(response.days) ? response.days : [];
-        const items = days.flatMap(day => Array.isArray(day.items) ? day.items : []);
-        const counts = items.reduce((result, item) => {
-            const key = ['ready', 'missing', 'today', 'upcoming'].includes(item.status) ? item.status : 'upcoming';
-            result[key] += 1;
-            return result;
-        }, {ready: 0, missing: 0, today: 0, upcoming: 0});
-        const dayCards = days.map(day => {
-            const date = day.date ? new Date(`${day.date}T00:00:00`) : null;
-            const dateLabel = date && !Number.isNaN(date.getTime()) ? `${date.getMonth() + 1}/${date.getDate()}` : day.date || '—';
-            const episodes = Array.isArray(day.items) ? day.items : [];
-            const content = episodes.length ? episodes.map(item => {
-                const status = calendarStatus(item.status);
-                const posterInfo = resolveDetailCalendarPoster(item);
-                const fallbackAttr = posterInfo.fallback ? ` data-fallback-poster="${safe(posterInfo.fallback)}"` : '';
-                const placeholderStyle = posterInfo.hasPoster ? '' : ' style="object-fit:contain;padding:8px"';
-                const note = item.ep_name || item.overview || item.series_overview || '暂无单集简介';
-                return `<article class="detail-calendar-item"><img src="${safe(posterInfo.primary)}"${fallbackAttr}${placeholderStyle} alt="" loading="lazy" onerror="window.handleDashboardCalendarPosterError ? window.handleDashboardCalendarPosterError(this) : (this.onerror=null,this.src='/static/img/logo-app-2.png',this.style.objectFit='contain',this.style.padding='8px')"><div class="detail-calendar-copy"><div><strong>${safe(item.series_name || '未知剧集')}</strong><span class="detail-calendar-status ${status[1]}">${status[0]}</span></div><b>${safe(calendarEpisode(item))}</b><p>${safe(note)}</p></div></article>`;
-            }).join('') : `<div class="detail-calendar-rest"><i class="fa-solid fa-mug-hot"></i><span>${response.updating ? '排期正在后台查询' : response.warning ? '排期未能完整查询' : '暂无已公布排期'}</span></div>`;
-            return `<section class="detail-calendar-day${day.is_today ? ' is-today' : ''}"><header><div><span>${safe(day.weekday_cn || '')}</span><strong>${safe(dateLabel)}</strong></div><small>${episodes.length ? `${episodes.length} 部更新` : '休息日'}</small></header><div class="detail-calendar-items">${content}</div></section>`;
-        }).join('');
-        const progress = response.refresh_total ? ` · ${response.refresh_completed || 0}/${response.refresh_total}` : '';
-        const notice = response.progress_message || (response.updating ? `${response.refresh_phase || '后台正在查询'}${progress}。暂时保留可用旧排期，可以离开页面。` : response.warning || (!items.length ? response.empty_reason : ''));
-        const noticeKey = `${response.notice_id || response.date_range || period}:${response.updating ? 'progress' : response.warning || response.empty_reason || 'info'}`;
-        return {updating: Boolean(response.updating), html: `<div class="detail-calendar-hero"><div><span>追剧周视图</span><strong>${safe(response.date_range || '本周')}</strong><small>自动核对 TMDB 播出计划与 Emby 实际入库状态</small></div><i class="fa-solid fa-calendar-check"></i></div>
-            <div class="detail-kpi-grid four detail-calendar-kpis">${kpi('fa-layer-group','本周更新',number(items.length),'合并同剧连续集')}${kpi('fa-circle-check','已入库',number(counts.ready),'已有本地文件')}${kpi('fa-triangle-exclamation','待补齐',number(counts.missing),'已播但尚未入库')}${kpi('fa-clock','待播出',number(counts.today + counts.upcoming),'今日及未来剧集')}</div>
-            ${notice && !calendarNoticeDismissed(noticeKey) ? `<div class="detail-calendar-rest" role="status" data-calendar-notice="${safe(noticeKey)}" style="display:flex;align-items:flex-start;gap:12px;text-align:left"><span style="flex:1">${safe(notice)}</span><button type="button" data-calendar-dismiss aria-label="关闭排期提示" title="仅关闭提示，不停止任务" class="w-7 h-7 shrink-0 rounded-lg hover:bg-gray-200/50 dark:hover:bg-white/10"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>` : ''}
-            <div class="detail-calendar-week">${dayCards || empty('fa-calendar-days','暂无已公布排期',response.empty_reason || '当前媒体库没有匹配到剧集')}</div>`};
-    }
-
     function pushSystemSample(data) {
         state.samples.push({label: new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',second:'2-digit'}), cpu:finite(data.cpu), memory:finite(data.memory), disk:finite(data.disk)});
         if (state.samples.length > 24) state.samples.shift();
@@ -1950,8 +1849,6 @@
 
     async function render(force, poll = false) {
         if (!state.kind) return;
-        clearTimeout(state.calendarTimer);
-        if (!poll) state.calendarPolls = 0;
         if (state.abortController) {
             try { state.abortController.abort(); } catch (_) {}
             state.abortController = null;
@@ -2016,25 +1913,14 @@
             }
 
             let html;
-            let calendarUpdating = false;
             if (state.kind === 'storage') html = await loadStorage(force);
             else if (state.kind === 'operations') html = await loadOperations(state.period, force);
-            else if (state.kind === 'calendar') {
-                const calendar = await loadCalendar(state.period, force);
-                html = calendar.html;
-                calendarUpdating = calendar.updating;
-            }
             else if (state.kind === 'subscriptions') html = await loadSubscriptions(force);
             else if (state.kind === 'system') html = await loadSystem(force);
             else if (state.kind === 'added') html = await loadAdded(force);
             else html = await loadNowPlaying(force);
             if (requestId !== state.requestId || !state.kind) return;
             body.innerHTML = html;
-            if (calendarUpdating && !document.hidden && ++state.calendarPolls <= 200) {
-                state.calendarTimer = setTimeout(() => {
-                    if (state.kind === 'calendar' && requestId === state.requestId) render(false, true);
-                }, 3000);
-            }
             dlSetText($('dashboard-detail-updated'), `更新于 ${new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})}`);
         } catch (error) {
             if ((error && error.name === 'AbortError') || requestId !== state.requestId) return;
@@ -2132,7 +2018,6 @@
         const modal = $('dashboard-detail-modal');
         if (!modal || !state.kind) return;
         clearInterval(state.timer); state.timer = null;
-        clearTimeout(state.calendarTimer);
         clearTimeout(state.closeTimer);
         if (state.abortController) {
             try { state.abortController.abort(); } catch (_) {}
@@ -2192,14 +2077,10 @@
             if (!button || state.period === button.dataset.detailPeriod) return;
             state.period = button.dataset.detailPeriod;
             renderPeriods(CONFIG[state.kind]);
-            // 日历切周只读取对应周缓存；只有标题栏刷新按钮才强制重扫
-            // TMDB 与 Emby。否则连续切周会并发启动多轮全库扫描并触发反代超时。
-            render(state.kind !== 'calendar');
+            render(true);
         });
         $('dashboard-detail-body')?.addEventListener('click', event => {
             const target = event.target;
-            const dismiss = target && typeof target.closest === 'function' ? target.closest('[data-calendar-dismiss]') : null;
-            if (dismiss) { dismissCalendarDetailNotice(dismiss); return; }
             const pushRefresh = target && typeof target.closest === 'function' ? target.closest('[data-detail-push-refresh]') : null;
             if (pushRefresh) {
                 refreshDetailSubscriptionsPushHistory().catch(() => {});

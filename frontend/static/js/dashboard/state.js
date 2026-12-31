@@ -19,7 +19,7 @@ const DashboardState = {
     defaultOrder: [
         'widget-attention', 'widget-subscriptions', 'widget-downloads', 'widget-sysmon', 'widget-added-stats', 'widget-storage',
         'widget-stats', 'widget-library', 'widget-latest', 'widget-recent-play',
-        'widget-trend', 'widget-top-users', 'widget-calendar', 'widget-quality',
+        'widget-trend', 'widget-top-users', 'widget-quality',
         'widget-clients', 'widget-connectivity', 'widget-tasks', 'widget-nowplaying'
     ],
 
@@ -29,7 +29,7 @@ const DashboardState = {
         'widget-sysmon': '服务器监控', 'widget-added-stats': '入库汇总',
         'widget-storage': '媒体库储量', 'widget-stats': '核心运营指标', 'widget-library': '我的媒体库',
         'widget-latest': '最近入库媒体', 'widget-recent-play': '全站最近播放', 'widget-trend': '趋势追踪',
-        'widget-top-users': '白金观影榜', 'widget-calendar': '今日追剧日历', 'widget-quality': '媒体库质量',
+        'widget-top-users': '白金观影榜', 'widget-quality': '媒体库质量',
         'widget-clients': '终端分布', 'widget-connectivity': '外部服务', 'widget-tasks': '后台任务',
         'widget-nowplaying': '正在热播'
     },
@@ -96,6 +96,33 @@ const DashboardState = {
         return changed;
     },
 
+    /** 清理已下线卡片的历史布局配置（只保留当前有效卡片） */
+    _pruneRemovedWidgets(state) {
+        if (!state || typeof state !== 'object') return false;
+        const validIds = new Set(this.defaultOrder);
+        let changed = false;
+
+        if (Array.isArray(state.order)) {
+            const nextOrder = state.order.filter(id => validIds.has(id));
+            if (nextOrder.length !== state.order.length) {
+                state.order = nextOrder;
+                changed = true;
+            }
+        }
+        ['sizes', 'visible', 'manualHeights'].forEach(field => {
+            const map = state[field];
+            if (!map || typeof map !== 'object') return;
+            Object.keys(map).forEach(id => {
+                if (!validIds.has(id)) {
+                    delete map[id];
+                    changed = true;
+                }
+            });
+        });
+
+        return changed;
+    },
+
     /** 从服务端 / localStorage 加载状态 */
     async load() {
         const device = _getDevice();
@@ -119,6 +146,7 @@ const DashboardState = {
         if (!saved.manualHeights || typeof saved.manualHeights !== 'object') saved.manualHeights = {};
 
         let needsPersist = this._migrateLegacyWeather(saved, defaultSizes);
+        if (this._pruneRemovedWidgets(saved)) needsPersist = true;
 
         const oldToNew = { '1x1': null, '2x1': null, '3x1': null, '4x1': null, '1x2': null, '2x2': null, '3x2': null, '4x2': null };
         this.defaultOrder.forEach(id => {
@@ -145,6 +173,9 @@ const DashboardState = {
                 if (!this._state.manualHeights || typeof this._state.manualHeights !== 'object') this._state.manualHeights = {};
                 this._serverLoaded = true;
                 if (this._migrateLegacyWeather(this._state, defaultSizes)) {
+                    needsPersist = true;
+                }
+                if (this._pruneRemovedWidgets(this._state)) {
                     needsPersist = true;
                 }
                 this.defaultOrder.forEach(id => {

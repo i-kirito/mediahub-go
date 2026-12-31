@@ -102,13 +102,16 @@ func TestSubAdminPagePermissionEnforcement(t *testing.T) {
 			t.Fatalf("legacy insight sub_admin GET %s = %d want 200", path, rec.Code)
 		}
 	}
-	for _, path := range []string{"/settings", "/system", "/users", "/users_manage", "/plugins", "/audit", "/bot", "/points", "/clients", "/calendar", "/downloads", "/dedupe", "/details", "/history"} {
+	for _, path := range []string{"/settings", "/system", "/users", "/users_manage", "/plugins", "/audit", "/bot", "/points", "/clients", "/downloads", "/dedupe", "/details", "/history"} {
 		if rec := doPageRequest(r, http.MethodGet, path, mediahub); rec.Code != http.StatusForbidden {
 			t.Fatalf("mediahub GET %s = %d want 403", path, rec.Code)
 		}
 	}
 	if rec := doPageRequest(r, http.MethodGet, "/operations", admin); rec.Code != http.StatusNotFound {
 		t.Fatalf("retired GET /operations = %d want 404", rec.Code)
+	}
+	if rec := doPageRequest(r, http.MethodGet, "/calendar", admin); rec.Code != http.StatusNotFound {
+		t.Fatalf("retired GET /calendar = %d want 404", rec.Code)
 	}
 	// A sub-admin with only requests_approve directly opens standalone /requests_admin (200),
 	// gets 302 -> /requests_admin from legacy /subscriptions?tab=requests bookmark, and is denied /subscriptions and /gaps.
@@ -179,6 +182,9 @@ func TestRealLayoutNavPermissionsForMediahub(t *testing.T) {
 	}
 	if strings.Contains(body, `href="/operations"`) {
 		t.Fatalf("retired /operations nav link must not appear in layout.html")
+	}
+	if strings.Contains(body, `href="/calendar"`) {
+		t.Fatalf("retired /calendar nav link must not appear in layout.html")
 	}
 	if !strings.Contains(linkClass("/settings"), "hidden") {
 		t.Fatalf("settings nav should be hidden for mediahub: %s", linkClass("/settings"))
