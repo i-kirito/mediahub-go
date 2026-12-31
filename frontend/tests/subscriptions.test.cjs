@@ -3500,11 +3500,11 @@ test('HHKan resourcehub migration regression: chip & card render, dedicated moda
     allow_whole_season: true,
   });
 
-  // Open modal for another provider (mikan): restores all original fields & hides #sc-rh-hhkan-fields
+  // Open modal for another provider (mikan): hides #sc-rh-hhkan-fields and #sc-rh-wrap-creds (mikan has no credentials), restores default labels
   sc.openRHProviderModal(mikanProv);
   assert.equal(elements['sc-rh-hhkan-fields'].classList.contains('hidden'), true);
-  for (const visibleWrap of ['sc-rh-wrap-mirrors', 'sc-rh-wrap-username', 'sc-rh-wrap-max-credit', 'sc-rh-wrap-cookie', 'sc-rh-wrap-password', 'sc-rh-wrap-api-creds']) {
-    assert.equal(elements[visibleWrap].classList.contains('hidden'), false, `${visibleWrap} must be restored for non-hhkan`);
+  for (const hiddenWrap of ['sc-rh-wrap-mirrors', 'sc-rh-wrap-username', 'sc-rh-wrap-max-credit', 'sc-rh-wrap-cookie', 'sc-rh-wrap-password', 'sc-rh-wrap-api-creds']) {
+    assert.equal(elements[hiddenWrap].classList.contains('hidden'), true, `${hiddenWrap} must be hidden for mikan`);
   }
   assert.equal(elements['sc-rh-f-base-url-label'].textContent, '站点主地址 (base_url)');
   assert.equal(elements['sc-rh-f-app-token-label'].textContent, 'App Token (x-app-user-token)');

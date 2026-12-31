@@ -71,7 +71,7 @@ func (p *gimyProvider) Ping(ctx context.Context, cfg ProviderConfig) (*PingResul
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	applyScopedCookie(req, cfg.Cookie, []*url.URL{base})
 	resp, err := client.Do(req)
 	if err != nil {
@@ -131,7 +131,7 @@ func (p *gimyProvider) Checkin(ctx context.Context, cfg ProviderConfig) (*Checki
 			if err != nil {
 				continue
 			}
-			req.Header.Set("User-Agent", defaultUserAgent)
+			req.Header.Set("User-Agent", effectiveUserAgent(cfg))
 			req.Header.Set("X-Requested-With", "XMLHttpRequest")
 			req.Header.Set("Referer", base.String())
 			applyScopedCookie(req, cfg.Cookie, []*url.URL{base})
@@ -202,7 +202,7 @@ func (p *gimyProvider) Search(ctx context.Context, cfg ProviderConfig, q SearchQ
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	req.Header.Set("Accept", "application/json")
 	applyScopedCookie(req, cfg.Cookie, []*url.URL{base})
 
@@ -247,7 +247,7 @@ func (p *gimyProvider) Search(ctx context.Context, cfg ProviderConfig, q SearchQ
 			if err != nil {
 				continue
 			}
-			hReq.Header.Set("User-Agent", defaultUserAgent)
+			hReq.Header.Set("User-Agent", effectiveUserAgent(cfg))
 			applyScopedCookie(hReq, cfg.Cookie, []*url.URL{base})
 			hResp, err := client.Do(hReq)
 			if err != nil {
@@ -320,7 +320,7 @@ func (p *gimyProvider) fetchDetail(ctx context.Context, client *http.Client, bas
 	if err != nil {
 		return nil
 	}
-	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	applyScopedCookie(req, cfg.Cookie, []*url.URL{base})
 	resp, err := client.Do(req)
 	if err != nil {
@@ -467,7 +467,7 @@ func (p *gimyProvider) Unlock(ctx context.Context, cfg ProviderConfig, req Unloc
 	if err != nil {
 		return nil, err
 	}
-	hReq.Header.Set("User-Agent", defaultUserAgent)
+	hReq.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	hReq.Header.Set("X-Requested-With", "XMLHttpRequest")
 	applyScopedCookie(hReq, cfg.Cookie, []*url.URL{base})
 

@@ -5,7 +5,7 @@
 
 {% block head %}
 <link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261223-full">
-<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v16-upload115-fbzsub1">
+<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v16-upload115-fbzsub1-rhua1">
 {% endblock %}
 
 {% block content %}
@@ -1718,6 +1718,18 @@
                     <input id="sc-rh-f-cookie" type="password" autocomplete="off" class="sc-input font-mono" placeholder="留空保持不变">
                     <div id="sc-rh-f-cookie-hint" class="text-[11px] sc-muted mt-1"></div>
                 </div>
+                <div id="sc-rh-wrap-user-agent">
+                    <div class="flex items-center justify-between gap-2 mb-1">
+                        <label class="text-[11px] font-bold sc-muted" for="sc-rh-f-user-agent">User-Agent（可选，建议与 Cookie 来源浏览器一致）</label>
+                    </div>
+                    <div class="sc-rh-ua-row">
+                        <input id="sc-rh-f-user-agent" type="text" autocomplete="off" class="sc-input font-mono sc-rh-ua-input" placeholder="留空使用默认 UA；配置 cf_clearance Cookie 时建议填入当前浏览器 UA">
+                        <button type="button" id="sc-rh-btn-fill-browser-ua" class="ra-act-btn ra-act-btn--slate sc-rh-ua-btn">
+                            <i class="fa-solid fa-wand-magic-sparkles"></i><span>使用当前浏览器 UA</span>
+                        </button>
+                    </div>
+                    <div class="text-[11px] sc-muted mt-1">在浏览器自行完成验证后，请保持 Cookie、User-Agent 与代理出口 IP 一致。</div>
+                </div>
                 <div id="sc-rh-wrap-password">
                     <div class="flex items-center justify-between gap-2 mb-1">
                         <label class="text-[11px] font-bold sc-muted" for="sc-rh-f-password">账号密码</label>
@@ -1744,7 +1756,7 @@
                         <div id="sc-rh-f-api-key-hint" class="text-[11px] sc-muted mt-1"></div>
                     </div>
                 </div>
-                <div>
+                <div id="sc-rh-wrap-app-token">
                     <div class="flex items-center justify-between gap-2 mb-1">
                         <label id="sc-rh-f-app-token-label" class="text-[11px] font-bold sc-muted" for="sc-rh-f-app-token">App Token (x-app-user-token)</label>
                         <label class="sc-rh-clear-row text-[11px] font-bold cursor-pointer"><input id="sc-rh-f-clear-app-token" type="checkbox"><span>清空 Token</span></label>
@@ -1784,7 +1796,7 @@
                     <i class="fa-solid fa-chevron-down sc-advanced-fold-chevron" aria-hidden="true"></i>
                 </summary>
                 <div class="sc-advanced-fold-body space-y-3">
-                    <div>
+                    <div id="sc-rh-wrap-proxy-url">
                         <label class="sc-field-label" for="sc-rh-f-proxy-url">专属代理 URL（可选，仅支持 http/https）</label>
                         <input id="sc-rh-f-proxy-url" type="url" class="sc-input font-mono" placeholder="留空使用全局代理">
                     </div>
@@ -1797,7 +1809,7 @@
                             <label class="sc-field-label" for="sc-rh-f-username">用户名</label>
                             <input id="sc-rh-f-username" type="text" class="sc-input" placeholder="可选">
                         </div>
-                        <div>
+                        <div id="sc-rh-wrap-priority">
                             <label class="sc-field-label" for="sc-rh-f-priority">优先级（越小越优先）</label>
                             <input id="sc-rh-f-priority" type="number" min="0" max="9999" class="sc-input" value="100">
                         </div>
@@ -1871,6 +1883,6 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v16-upload115-fbzsub1"></script>
+<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v16-upload115-fbzsub1-rhua1"></script>
 <script src="/static/js/pt-custom-rss.js?v={{ asset_version }}-crss-v1"></script>
 {% endblock %}

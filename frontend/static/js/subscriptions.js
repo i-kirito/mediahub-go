@@ -3671,6 +3671,7 @@
         if (autoSwitch) autoSwitch.addEventListener('change', () => saveAutoRunner(true));
         onClick('sc-btn-rh-refresh', loadRHProviders);
         onClick('sc-btn-rh-save-provider', saveRHProviderFromModal);
+        onClick('sc-rh-btn-fill-browser-ua', fillRHBrowserUserAgent);
 
         const contentForm = byId('sc-content-form');
         if (contentForm) {
@@ -7579,6 +7580,69 @@
         grid.innerHTML = enabledHTML + disabledHTML;
     }
 
+    const RH_PROVIDER_MODAL_PROFILES = {
+        dian115: {
+            creds: ['cookie', 'user_agent'],
+            advanced: ['proxy_url', 'mirrors', 'priority', 'max_credit'],
+        },
+        juying: {
+            creds: ['api_creds', 'cookie', 'app_token', 'password'],
+            advanced: ['proxy_url', 'username', 'priority'],
+        },
+        hhkan: {
+            creds: ['app_token'],
+            advanced: ['proxy_url', 'priority', 'hhkan_fields'],
+        },
+        mikan: {
+            creds: [],
+            advanced: ['proxy_url', 'priority'],
+        },
+        sidhub: {
+            creds: ['cookie', 'user_agent'],
+            advanced: ['proxy_url', 'mirrors', 'priority'],
+        },
+        gimy: {
+            creds: ['cookie', 'user_agent'],
+            advanced: ['proxy_url', 'priority', 'max_credit'],
+        },
+        guanying: {
+            creds: ['cookie', 'user_agent', 'password'],
+            advanced: ['proxy_url', 'mirrors', 'username', 'priority'],
+        },
+        framehdr: {
+            creds: ['cookie', 'user_agent', 'password'],
+            advanced: ['proxy_url', 'username', 'priority', 'max_credit'],
+        },
+        quanyibao: {
+            creds: ['cookie', 'user_agent', 'password'],
+            advanced: ['proxy_url', 'username', 'priority', 'max_credit'],
+        },
+        wn4k: {
+            creds: ['cookie', 'user_agent', 'password'],
+            advanced: ['proxy_url', 'username', 'priority'],
+        },
+    };
+    const RH_PROVIDER_MODAL_FALLBACK_PROFILE = {
+        creds: ['cookie', 'user_agent'],
+        advanced: ['proxy_url', 'priority'],
+    };
+
+    function getRHProviderModalProfile(key) {
+        const k = String(key || '').trim().toLowerCase();
+        return RH_PROVIDER_MODAL_PROFILES[k] || RH_PROVIDER_MODAL_FALLBACK_PROFILE;
+    }
+
+    function fillRHBrowserUserAgent() {
+        const ua = (global.navigator && typeof global.navigator.userAgent === 'string')
+            ? global.navigator.userAgent.trim()
+            : '';
+        const input = byId('sc-rh-f-user-agent');
+        if (input && ua) {
+            input.value = ua;
+        }
+        return ua;
+    }
+
     function openRHProviderModal(prov) {
         if (!prov) return;
         const setVal = (id, v) => { const el = byId(id); if (el) el.value = v == null ? '' : String(v); };
@@ -7591,6 +7655,8 @@
         const isLegacy = Boolean(prov.legacy)
             || (Boolean(sourceRec && sourceRec.legacy) && !state.rhProviders.some(p => p && p.provider_key === key));
         state.rhModalLegacy = isLegacy;
+        state.rhModalKey = key;
+        state.rhModalExtra = (prov.extra && typeof prov.extra === 'object') ? Object.assign({}, prov.extra) : {};
 
         const displayName = prov.display_name || prov.name || (sourceRec && sourceRec.name) || key;
         const errBanner = byId('sc-rh-modal-error-banner');
@@ -7619,15 +7685,19 @@
             return;
         }
 
+        const profile = getRHProviderModalProfile(key);
+        const hasCred = name => profile.creds.includes(name);
+        const hasAdv = name => profile.advanced.includes(name);
         const isHHKan = key.toLowerCase() === 'hhkan';
+        const extra = state.rhModalExtra;
 
         setText('sc-rh-modal-title', '配置资源站 · ' + displayName);
         setText('sc-rh-f-enabled-label', '启用该资源站（默认参与搜索与入库）');
         setHidden('sc-rh-legacy-fields', true);
         setHidden('sc-rh-wrap-legacy-credit', true);
         setHidden('sc-rh-wrap-base-url', false);
-        setHidden('sc-rh-wrap-creds', false);
-        setHidden('sc-rh-wrap-advanced', false);
+        setHidden('sc-rh-wrap-creds', profile.creds.length === 0);
+        setHidden('sc-rh-wrap-advanced', profile.advanced.length === 0);
 
         setVal('sc-rh-f-base-url', prov.base_url || '');
         setVal('sc-rh-f-mirrors', Array.isArray(prov.mirror_urls) ? prov.mirror_urls.join('\n') : '');
@@ -7635,23 +7705,26 @@
         setVal('sc-rh-f-username', prov.username || '');
         setVal('sc-rh-f-priority', prov.priority != null ? prov.priority : 100);
         setVal('sc-rh-f-max-credit', prov.max_credit != null ? prov.max_credit : 0);
+        setVal('sc-rh-f-user-agent', hasCred('user_agent') && typeof extra.user_agent === 'string' ? extra.user_agent : '');
 
-        setHidden('sc-rh-hhkan-fields', !isHHKan);
-        [
-            'sc-rh-wrap-mirrors',
-            'sc-rh-wrap-username',
-            'sc-rh-wrap-max-credit',
-            'sc-rh-wrap-cookie',
-            'sc-rh-wrap-password',
-            'sc-rh-wrap-api-creds',
-        ].forEach(id => setHidden(id, isHHKan));
+        setHidden('sc-rh-wrap-cookie', !hasCred('cookie'));
+        setHidden('sc-rh-wrap-user-agent', !hasCred('user_agent'));
+        setHidden('sc-rh-wrap-password', !hasCred('password'));
+        setHidden('sc-rh-wrap-api-creds', !hasCred('api_creds'));
+        setHidden('sc-rh-wrap-app-token', !hasCred('app_token'));
+
+        setHidden('sc-rh-wrap-proxy-url', !hasAdv('proxy_url'));
+        setHidden('sc-rh-wrap-mirrors', !hasAdv('mirrors'));
+        setHidden('sc-rh-wrap-username', !hasAdv('username'));
+        setHidden('sc-rh-wrap-priority', !hasAdv('priority'));
+        setHidden('sc-rh-wrap-max-credit', !hasAdv('max_credit'));
+        setHidden('sc-rh-hhkan-fields', !hasAdv('hhkan_fields'));
 
         const baseUrlInput = byId('sc-rh-f-base-url');
         if (isHHKan) {
             setText('sc-rh-f-base-url-label', '外部后端地址（可选，留空直连内置好好看协议）');
             if (baseUrlInput) baseUrlInput.placeholder = '留空直连内置好好看协议';
             setText('sc-rh-f-app-token-label', '外部后端访问令牌（可选，AES-GCM 加密存储）');
-            const extra = (prov.extra && typeof prov.extra === 'object') ? prov.extra : {};
             setVal('sc-rh-f-hhkan-limit', extra.default_limit != null ? extra.default_limit : 20);
             setVal('sc-rh-f-hhkan-probe-max', extra.probe_max != null ? extra.probe_max : 5);
             setVal('sc-rh-f-hhkan-timeout', extra.timeout_seconds != null ? extra.timeout_seconds : 30);
@@ -7703,36 +7776,77 @@
             }
             return;
         }
-        const isHHKan = key.toLowerCase() === 'hhkan';
+        const profile = getRHProviderModalProfile(key);
+        const hasCred = name => profile.creds.includes(name);
+        const hasAdv = name => profile.advanced.includes(name);
+
         const payload = {
             enabled: Boolean(byId('sc-rh-f-enabled') && byId('sc-rh-f-enabled').checked),
             base_url: (byId('sc-rh-f-base-url') && byId('sc-rh-f-base-url').value.trim()) || '',
-            mirror_urls: isHHKan ? [] : splitCSV(byId('sc-rh-f-mirrors') ? byId('sc-rh-f-mirrors').value : ''),
-            proxy_url: (byId('sc-rh-f-proxy-url') && byId('sc-rh-f-proxy-url').value.trim()) || '',
-            username: isHHKan ? '' : ((byId('sc-rh-f-username') && byId('sc-rh-f-username').value.trim()) || ''),
-            priority: Number((byId('sc-rh-f-priority') && byId('sc-rh-f-priority').value) || 100),
-            max_credit: isHHKan ? 0 : Number((byId('sc-rh-f-max-credit') && byId('sc-rh-f-max-credit').value) || 0),
-            cookie: isHHKan ? '' : ((byId('sc-rh-f-cookie') && byId('sc-rh-f-cookie').value.trim()) || ''),
-            clear_cookie: isHHKan ? false : Boolean(byId('sc-rh-f-clear-cookie') && byId('sc-rh-f-clear-cookie').checked),
-            password: isHHKan ? '' : ((byId('sc-rh-f-password') && byId('sc-rh-f-password').value.trim()) || ''),
-            clear_password: isHHKan ? false : Boolean(byId('sc-rh-f-clear-password') && byId('sc-rh-f-clear-password').checked),
-            api_id: isHHKan ? '' : ((byId('sc-rh-f-api-id') && byId('sc-rh-f-api-id').value.trim()) || ''),
-            clear_api_id: isHHKan ? false : Boolean(byId('sc-rh-f-clear-api-id') && byId('sc-rh-f-clear-api-id').checked),
-            api_key: isHHKan ? '' : ((byId('sc-rh-f-api-key') && byId('sc-rh-f-api-key').value.trim()) || ''),
-            clear_api_key: isHHKan ? false : Boolean(byId('sc-rh-f-clear-api-key') && byId('sc-rh-f-clear-api-key').checked),
-            app_token: (byId('sc-rh-f-app-token') && byId('sc-rh-f-app-token').value.trim()) || '',
-            clear_app_token: Boolean(byId('sc-rh-f-clear-app-token') && byId('sc-rh-f-clear-app-token').checked),
         };
-        if (isHHKan) {
-            payload.extra = {
+        if (hasAdv('proxy_url')) {
+            payload.proxy_url = (byId('sc-rh-f-proxy-url') && byId('sc-rh-f-proxy-url').value.trim()) || '';
+        }
+        if (hasAdv('mirrors')) {
+            payload.mirror_urls = splitCSV(byId('sc-rh-f-mirrors') ? byId('sc-rh-f-mirrors').value : '');
+        }
+        if (hasAdv('username')) {
+            payload.username = (byId('sc-rh-f-username') && byId('sc-rh-f-username').value.trim()) || '';
+        }
+        if (hasAdv('priority')) {
+            payload.priority = Number((byId('sc-rh-f-priority') && byId('sc-rh-f-priority').value) || 100);
+        }
+        if (hasAdv('max_credit')) {
+            payload.max_credit = Number((byId('sc-rh-f-max-credit') && byId('sc-rh-f-max-credit').value) || 0);
+        }
+        if (hasCred('cookie')) {
+            payload.cookie = (byId('sc-rh-f-cookie') && byId('sc-rh-f-cookie').value.trim()) || '';
+            payload.clear_cookie = Boolean(byId('sc-rh-f-clear-cookie') && byId('sc-rh-f-clear-cookie').checked);
+        }
+        if (hasCred('password')) {
+            payload.password = (byId('sc-rh-f-password') && byId('sc-rh-f-password').value.trim()) || '';
+            payload.clear_password = Boolean(byId('sc-rh-f-clear-password') && byId('sc-rh-f-clear-password').checked);
+        }
+        if (hasCred('api_creds')) {
+            payload.api_id = (byId('sc-rh-f-api-id') && byId('sc-rh-f-api-id').value.trim()) || '';
+            payload.clear_api_id = Boolean(byId('sc-rh-f-clear-api-id') && byId('sc-rh-f-clear-api-id').checked);
+            payload.api_key = (byId('sc-rh-f-api-key') && byId('sc-rh-f-api-key').value.trim()) || '';
+            payload.clear_api_key = Boolean(byId('sc-rh-f-clear-api-key') && byId('sc-rh-f-clear-api-key').checked);
+        }
+        if (hasCred('app_token')) {
+            payload.app_token = (byId('sc-rh-f-app-token') && byId('sc-rh-f-app-token').value.trim()) || '';
+            payload.clear_app_token = Boolean(byId('sc-rh-f-clear-app-token') && byId('sc-rh-f-clear-app-token').checked);
+        }
+
+        const existingProv = (state.rhProviders || []).find(p => p && p.provider_key === key) || null;
+        const baseExtra = (state.rhModalKey === key && state.rhModalExtra && typeof state.rhModalExtra === 'object')
+            ? Object.assign({}, state.rhModalExtra)
+            : ((existingProv && existingProv.extra && typeof existingProv.extra === 'object') ? Object.assign({}, existingProv.extra) : {});
+        let touchExtra = false;
+        if (hasAdv('hhkan_fields')) {
+            Object.assign(baseExtra, {
                 default_limit: clampInt(byId('sc-rh-f-hhkan-limit') ? byId('sc-rh-f-hhkan-limit').value : 20, 20, 1, 50),
                 probe_max: clampInt(byId('sc-rh-f-hhkan-probe-max') ? byId('sc-rh-f-hhkan-probe-max').value : 5, 5, 1, 50),
                 timeout_seconds: clampInt(byId('sc-rh-f-hhkan-timeout') ? byId('sc-rh-f-hhkan-timeout').value : 30, 30, 5, 120),
                 offline_target_cid: (byId('sc-rh-f-hhkan-cid') && byId('sc-rh-f-hhkan-cid').value.trim()) || '',
                 offline_dry_run: Boolean(byId('sc-rh-f-hhkan-dry-run') && byId('sc-rh-f-hhkan-dry-run').checked),
                 allow_whole_season: Boolean(byId('sc-rh-f-hhkan-whole-season') && byId('sc-rh-f-hhkan-whole-season').checked),
-            };
+            });
+            touchExtra = true;
         }
+        if (hasCred('user_agent')) {
+            const ua = (byId('sc-rh-f-user-agent') && byId('sc-rh-f-user-agent').value.trim()) || '';
+            if (ua) {
+                baseExtra.user_agent = ua;
+            } else {
+                delete baseExtra.user_agent;
+            }
+            touchExtra = true;
+        }
+        if (touchExtra) {
+            payload.extra = baseExtra;
+        }
+
         try {
             await apiFetch('/providers/' + encodeURIComponent(key), { method: 'PUT', body: payload });
             notify('success', '资源站配置已保存', key);
@@ -7972,6 +8086,8 @@
         renderRHProviders,
         openRHProviderModal,
         saveRHProviderFromModal,
+        getRHProviderModalProfile,
+        fillRHBrowserUserAgent,
         saveSourceSettings,
         pingRHProvider,
         checkinRHProvider,
