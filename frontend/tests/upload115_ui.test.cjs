@@ -765,9 +765,10 @@ test('Static assets audit: zero active backdrop-filter across dashboard/subscrip
   }
 
   const indexHtml = read('templates/index.html');
-  assert.match(indexHtml, /dashboard\.css\?v=\{\{\s*asset_version\s*\}\}-b2x3-p2-calposter-dlnoflicker-upload115-nouploadpt/);
-  assert.match(indexHtml, /widgets\.js\?v=\{\{\s*asset_version\s*\}\}-20261225-recentv7-20261229-extposter-calposter-dlnoflicker-upload115/);
-  assert.match(indexHtml, /details\.js\?v=\{\{\s*asset_version\s*\}\}-20261229-extposter-calposter-dlnoflicker-upload115-nouploadpt/);
+  assert.match(indexHtml, /dashboard\.css\?v=\{\{\s*asset_version\s*\}\}-b2x3-p2-calposter-dlnoflicker-upload115-nouploadpt-bento2/);
+  assert.match(indexHtml, /widgets\.js\?v=\{\{\s*asset_version\s*\}\}-20261225-recentv7-20261229-extposter-calposter-dlnoflicker-upload115-nouploadpt-bento2/);
+  assert.match(indexHtml, /details\.js\?v=\{\{\s*asset_version\s*\}\}-20261229-extposter-calposter-dlnoflicker-upload115-nouploadpt-bento2/);
+  assert.equal(indexHtml.includes('dl-chip-wrap-pushes'), false, 'index.html must not contain duplicate dl-chip-wrap-pushes chip');
 
   const subsHtml = read('templates/subscriptions.html');
   assert.match(subsHtml, /subscriptions\.css\?v=\{\{\s*asset_version\s*\}\}-bento-v16-upload115/);

@@ -217,16 +217,30 @@ function extractContainerBlock(cssText, queryHeader) {
   assert.fail(`unclosed container query block: ${queryHeader}`);
 }
 
-test('dashboard.css bento responsive rules prevent bar overflow and narrow-card slicing', () => {
+test('dashboard.css bento responsive rules prevent bar overflow, ghost orange dot, and narrow-card slicing', () => {
   const css = fs.readFileSync(
     path.join(__dirname, '../static/css/dashboard.css'),
     'utf8'
   );
+  const indexTpl = fs.readFileSync(
+    path.join(__dirname, '../templates/index.html'),
+    'utf8'
+  );
 
-  // 1. Inside @container dash-bento (max-height: 235px), neither .dash-dl-bar nor .dash-subs-kpis uses rigid height: 46px.
+  // 0. Ghost empty orange dot fix & paused-0 chip hiding & no duplicate pushes chip in index.html
+  assert.match(css, /\.dash-bento-pill\.hidden,\s*\.dash-bento-pill:empty\s*\{\s*display:\s*none\s*!important;\s*\}/);
+  assert.match(css, /#dl-chip-wrap-paused\.is-zero\s*\{\s*display:\s*none;\s*\}/);
+  assert.equal(indexTpl.includes('dl-chip-wrap-pushes'), false, 'index.html must not render duplicate dl-chip-wrap-pushes');
+
+  // 1. Inside @container dash-bento (max-height: 235px), neither .dash-dl-bar nor .dash-subs-kpis uses rigid height: 46px,
+  //    and 3rd .dash-dl-task-row is NOT hidden until max-height: 205px.
   const block235 = extractContainerBlock(css, '@container dash-bento (max-height: 235px)');
   assert.match(block235, /\.dash-subs-kpis[\s\S]*\.dash-dl-bar\s*\{[^}]*height:\s*auto\s*;[^}]*min-height:\s*46px\s*;/);
   assert.doesNotMatch(block235, /(?:^|[;\s{])height:\s*46px\b/);
+  assert.doesNotMatch(block235, /\.dash-dl-task-row:nth-child\(n\+3\)/, 'max-height: 235px must keep 3rd task row visible');
+
+  const block205 = extractContainerBlock(css, '@container dash-bento (max-height: 205px)');
+  assert.match(block205, /\.dash-bento-list\s*>\s*\.dash-dl-task-row:nth-child\(n\+3\)/);
 
   // 2. Narrow 1-col subscriptions cap .dash-subs-grid > :nth-child(n+3) in compact height.
   const narrowCompactMatch = css.match(
@@ -270,9 +284,9 @@ test('fetchSubscriptionsOverview renders TMDB via tmdb_poster and Douban/Bangumi
     pt_rss_enabled: true, pt_dry_run: false,
     subscriptions: [
       { id: 1, title: '夜店小子', media_type: 'movie', year: 2026, poster_path: doubanURL },
-      { id: 2, title: '罗摩衍那', media_type: 'tv', season: 1, year: 2026, poster_path: bgmURL },
+      { id: 2, title: '罗摩衍那', media_type: 'tv', season: 1, year: 2026, total_episodes: 24, downloaded_episodes: 12, poster_path: bgmURL },
       { id: 3, title: 'TMDB电影', media_type: 'movie', year: 2025, poster_path: '/tmdbPoster99.jpg' },
-      { id: 4, title: '异常HTTP', media_type: 'movie', year: 2025, poster_path: 'http://evil.example/bad.jpg' },
+      { id: 4, title: '异常HTTP', media_type: 'tv', season: 2, year: 2025, total_episodes: 10, downloaded_episodes: 0, poster_path: 'http://evil.example/bad.jpg' },
     ],
     pt_pushes: [],
   };
@@ -322,9 +336,114 @@ test('fetchSubscriptionsOverview renders TMDB via tmdb_poster and Douban/Bangumi
   assert.equal(html.includes('evil.example'), false, 'expected non-https external poster dropped');
   assert.equal((html.match(/<img\b/g) || []).length, 3, 'expected exactly 3 img tags rendered');
 
+  // Redundant 追更 badge removed; TV cards render clean metadata + episode pill & 2px progress hairline
+  assert.equal(html.includes('dash-sub-badge'), false, 'must not render redundant dash-sub-badge');
+  assert.equal(html.includes('>追更<'), false, 'must not render redundant 追更 badge text');
+  assert.ok(html.includes('<div class="dash-sub-meta">电影 · 2026</div>'), 'movie card keeps clean metadata');
+  assert.ok(html.includes('<div class="dash-sub-meta">剧集 S01 · 2026</div>'), 'TV card keeps clean metadata without episode overflow');
+  assert.ok(html.includes('<span class="dash-sub-ep-pill font-mono is-progress">12/24</span>'), 'TV card with progress renders is-progress ep pill');
+  assert.ok(html.includes('<span class="dash-sub-progress" aria-hidden="true"><i style="width:50%"></i></span>'), 'TV card with progress renders 2px progress hairline');
+  assert.ok(html.includes('<span class="dash-sub-ep-pill font-mono">0/10</span>'), 'TV card with 0 downloaded renders neutral ep pill');
+  assert.equal((html.match(/class="dash-sub-progress"/g) || []).length, 1, 'only TV cards with dlEps > 0 render progress hairline');
+
   // details.js must also route https:// to /api/proxy/external_poster
   assert.match(detailsCode, /\/api\/proxy\/external_poster\?url=/);
-  // index.html bumps cache version for widgets.js and details.js
-  assert.match(indexTpl, /widgets\.js\?v=\{\{\s*asset_version\s*\}\}-20261225-recentv7-20261229-extposter/);
-  assert.match(indexTpl, /details\.js\?v=\{\{\s*asset_version\s*\}\}-20261229-extposter/);
+  // index.html bumps cache version for dashboard.css, widgets.js, and details.js
+  assert.match(indexTpl, /dashboard\.css\?v=\{\{\s*asset_version\s*\}\}-b2x3-p2-calposter-dlnoflicker-upload115-nouploadpt-bento2/);
+  assert.match(indexTpl, /widgets\.js\?v=\{\{\s*asset_version\s*\}\}-20261225-recentv7-20261229-extposter-calposter-dlnoflicker-upload115-nouploadpt-bento2/);
+  assert.match(indexTpl, /details\.js\?v=\{\{\s*asset_version\s*\}\}-20261229-extposter-calposter-dlnoflicker-upload115-nouploadpt-bento2/);
+});
+
+test('applyDownloadsOverviewData skips pt_pushes fallback when tasks are empty and falls back to t115 or idle state', () => {
+  const makeNode = tag => {
+    const node = {
+      tagName: String(tag || 'div').toUpperCase(),
+      className: '',
+      textContent: '',
+      dataset: {},
+      style: {},
+      children: [],
+      attributes: new Map(),
+      classList: {
+        _set: new Set(),
+        contains(c) { return this._set.has(c); },
+        toggle(c, force) { if (force === undefined ? !this._set.has(c) : Boolean(force)) this._set.add(c); else this._set.delete(c); },
+      },
+      setAttribute(k, v) { this.attributes.set(k, String(v)); },
+      getAttribute(k) { return this.attributes.has(k) ? this.attributes.get(k) : null; },
+      appendChild(ch) { ch.parentNode = this; this.children.push(ch); return ch; },
+      insertBefore(ch, ref) {
+        const idx = this.children.indexOf(ch);
+        if (idx !== -1) this.children.splice(idx, 1);
+        ch.parentNode = this;
+        const rIdx = ref ? this.children.indexOf(ref) : -1;
+        if (rIdx === -1) this.children.push(ch);
+        else this.children.splice(rIdx, 0, ch);
+        return ch;
+      },
+      removeChild(ch) {
+        const idx = this.children.indexOf(ch);
+        if (idx !== -1) this.children.splice(idx, 1);
+        ch.parentNode = null;
+      },
+      remove() { if (this.parentNode) this.parentNode.removeChild(this); },
+    };
+    return node;
+  };
+  const byId = {
+    'dl-overview-list': makeNode('div'),
+    'dl-client-pill': makeNode('span'),
+    'dl-speed-down': makeNode('span'),
+    'dl-speed-up': makeNode('span'),
+    'dl-chip-wrap-downloading': makeNode('span'),
+    'dl-chip-downloading': makeNode('b'),
+    'dl-chip-wrap-seeding': makeNode('span'),
+    'dl-chip-seeding': makeNode('b'),
+    'dl-chip-wrap-paused': makeNode('span'),
+    'dl-chip-paused': makeNode('b'),
+  };
+  const testCtx = {
+    console, URL, URLSearchParams,
+    setTimeout: () => 0, clearTimeout: () => {},
+    requestAnimationFrame: fn => fn(),
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    location: { origin: 'https://hub.example.com', hostname: 'hub.example.com', pathname: '/', search: '' },
+    document: {
+      hidden: false,
+      getElementById: id => byId[id] || null,
+      createElement: tag => makeNode(tag),
+      createTextNode: text => ({ textContent: String(text) }),
+      body: makeNode('body'),
+    },
+    autoFitPosterGrid() {}, autoFitLibraryHeight() {}, showToast() {},
+    async fetch() { return { ok: true, status: 200, json: async () => ({ status: 'success', data: {} }) }; },
+  };
+  testCtx.window = testCtx;
+  vm.createContext(testCtx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/js/emby-links.js'), 'utf8'), testCtx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/js/dashboard/utils.js'), 'utf8'), testCtx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/js/dashboard/widgets.js'), 'utf8'), testCtx);
+
+  // When tasks is empty and only pt_pushes exists (no t115), render idle empty state, NOT pt_pushes
+  testCtx.DashboardDownloadsOverview.applyData({
+    configured_clients: 1, online_clients: 1, dl_speed: 0, up_speed: 0,
+    downloading: 0, seeding: 0, paused: 0,
+    tasks: [],
+    pt_pushes: [{ id: 99, title: 'Should.Not.Render.In.Downloads', site_name: 'MTeam', status: 'pushed' }],
+    transfers_115: { items: [] },
+  });
+  const listEl = byId['dl-overview-list'];
+  assert.equal(listEl.children.length, 1);
+  assert.equal(listEl.children[0].dataset.dlKey, 'empty:idle');
+
+  // When t115 items exist while tasks is empty, render t115 directly (ignoring pt_pushes)
+  testCtx.DashboardDownloadsOverview.applyData({
+    configured_clients: 1, online_clients: 1, dl_speed: 0, up_speed: 0,
+    downloading: 0, seeding: 0, paused: 0,
+    tasks: [],
+    pt_pushes: [{ id: 99, title: 'Should.Not.Render.In.Downloads', site_name: 'MTeam', status: 'pushed' }],
+    transfers_115: { items: [{ id: 7, title: '115.Transfer.Item', status: 'completed' }] },
+  });
+  assert.equal(listEl.children.length, 1);
+  assert.equal(listEl.children[0].dataset.dlKey, 't115:t115:7');
 });
