@@ -363,9 +363,10 @@ func (a *FBZHDHiveAdapter) Checkin(ctx context.Context, accountID string, mode s
 		}
 	}
 	return &plugins.HDHiveCheckinOutcome{
-		Success:      true,
-		PointsEarned: res.PointsEarned,
-		Message:      msg,
+		Success:          true,
+		AlreadyCheckedIn: res.AlreadyCheckedIn,
+		PointsEarned:     res.PointsEarned,
+		Message:          msg,
 	}, nil
 }
 

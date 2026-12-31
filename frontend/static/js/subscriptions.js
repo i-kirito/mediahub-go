@@ -5296,12 +5296,12 @@
                     const v = u.searchParams.get('v') || '';
                     if (v) {
                         const base = v.split('-bento-')[0];
-                        return (base ? (base + '-bento-v16') : 'bento-v16');
+                        return (base ? (base + '-bento-v16-checkinsync1') : 'bento-v16-checkinsync1');
                     }
                 }
             }
         } catch (_) {}
-        return 'bento-v16';
+        return 'bento-v16-checkinsync1';
     }
 
     function ensureSubscriptionsPluginPanelLoader() {

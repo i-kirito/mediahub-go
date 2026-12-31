@@ -12,6 +12,7 @@ import (
 const (
 	hdhiveAutoCheckinWindowMinutes = 30
 	hdhiveAutoCheckinTicker        = time.Minute
+	hdhiveFBZSyncInterval          = 15 * time.Minute
 )
 
 // hdhiveAutoState guards the daily auto-checkin run and its background loop.
@@ -43,12 +44,16 @@ func (s *Service) StartHDHiveAutoCheckin(ctx context.Context) {
 		defer s.hdhiveAutoWG.Done()
 		ticker := time.NewTicker(hdhiveAutoCheckinTicker)
 		defer ticker.Stop()
+		syncTicker := time.NewTicker(hdhiveFBZSyncInterval)
+		defer syncTicker.Stop()
 		for {
 			select {
 			case <-runCtx.Done():
 				return
 			case <-ticker.C:
 				s.maybeRunHDHiveAutoCheckin(runCtx)
+			case <-syncTicker.C:
+				s.syncFBZCheckinState(runCtx)
 			}
 		}
 	}()
@@ -70,6 +75,36 @@ func (s *Service) StopHDHiveAutoCheckin() {
 		cancel()
 		s.hdhiveAutoWG.Wait()
 	}
+}
+
+func (s *Service) syncFBZCheckinState(ctx context.Context) {
+	if s == nil || s.store == nil {
+		return
+	}
+	def, err := s.GetPlugin(ctx, "hdhive")
+	if err != nil || !def.Enabled {
+		return
+	}
+	if s.HDHiveSource(ctx) != "fbz" {
+		return
+	}
+	client := s.activeHDHiveClient(ctx)
+	slotMgr, ok := client.(HDHiveFBZSlotManager)
+	if !ok || client == nil || !client.Configured() {
+		return
+	}
+	slots, supported, err := slotMgr.ListFBZSlots(ctx)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.WarnRateLimited(ctx, "hdhive:fbz_checkin_sync", "定期同步 FBZ 影巢签到状态失败", "error", err.Error())
+		}
+		return
+	}
+	if !supported || len(slots) == 0 {
+		return
+	}
+	s.syncFBZSlotsCheckinHistory(ctx, slots)
+	s.syncPrimaryFBZSlotConfigToLocal(ctx, slots)
 }
 
 func (s *Service) maybeRunHDHiveAutoCheckin(ctx context.Context) {

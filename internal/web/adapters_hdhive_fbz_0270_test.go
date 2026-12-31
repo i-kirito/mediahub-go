@@ -271,3 +271,23 @@ func TestFBZHDHiveAdapter0270InboxFallbackAndErrorMapping(t *testing.T) {
 		t.Fatalf("expected plugins.ErrDependencyNotConfigured when unconfigured, got %v", err)
 	}
 }
+
+func TestFBZHDHiveAdapterCheckinAlreadyCheckedInPassThrough(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/resource-sources/community.source.hdhive/account/checkin" {
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"already_checked_in":true,"points_earned":0,"message":"今日已签到"}}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	adapter := NewFBZHDHiveAdapter(emby.NewClient(srv.URL, "secret-key", 0), nil)
+	out, err := adapter.Checkin(context.Background(), "slot-1", "gambler")
+	if err != nil {
+		t.Fatalf("Checkin: %v", err)
+	}
+	if !out.Success || !out.AlreadyCheckedIn || out.Message != "今日已签到" {
+		t.Fatalf("expected AlreadyCheckedIn=true pass-through, got %+v", out)
+	}
+}

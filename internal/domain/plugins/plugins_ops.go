@@ -181,10 +181,22 @@ func (s *Service) CheckinHDHive(ctx context.Context, req HDHiveCheckinRequest) (
 	if accountID == "" {
 		accountID = "primary"
 	}
-	mode := strings.TrimSpace(req.Mode)
-	if mode == "" {
-		mode = s.configString(ctx, "hdhive", "checkin_mode", "normal")
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "" && s.HDHiveSource(ctx) == "fbz" {
+		mode = s.resolveFBZDefaultCheckinMode(ctx, accountID)
 	}
+	if mode == "" {
+		mode = strings.ToLower(strings.TrimSpace(s.configString(ctx, "hdhive", "checkin_mode", "normal")))
+	}
+	if mode == "" {
+		mode = "normal"
+	}
+	triggerType := strings.TrimSpace(req.TriggerType)
+	if triggerType == "" {
+		triggerType = "manual"
+	}
+	now := s.nowFn()
+	checkinDate := beijingDateString(now)
 	dryRun := s.dryRun
 	if req.DryRun != nil {
 		dryRun = s.dryRun || *req.DryRun
@@ -194,7 +206,8 @@ func (s *Service) CheckinHDHive(ctx context.Context, req HDHiveCheckinRequest) (
 	if dryRun {
 		rec := HDHiveCheckinRecord{
 			AccountID:   accountID,
-			TriggerType: strings.TrimSpace(req.TriggerType),
+			CheckinDate: checkinDate,
+			TriggerType: triggerType,
 			Mode:        mode,
 			Status:      "dry_run",
 			DryRun:      true,
@@ -214,21 +227,29 @@ func (s *Service) CheckinHDHive(ctx context.Context, req HDHiveCheckinRequest) (
 	outcome, err := client.Checkin(ctx, accountID, mode)
 	if err != nil {
 		rec := HDHiveCheckinRecord{
-			AccountID: accountID,
-			Mode:      mode,
-			Status:    "failed",
-			DryRun:    false,
-			Message:   logx.RedactInlineSecrets(err.Error()),
+			AccountID:   accountID,
+			CheckinDate: checkinDate,
+			TriggerType: triggerType,
+			Mode:        mode,
+			Status:      "failed",
+			DryRun:      false,
+			Message:     logx.RedactInlineSecrets(err.Error()),
 		}
 		_, _ = s.store.addHDHiveCheckin(ctx, rec)
 		return HDHiveCheckinRecord{}, err
 	}
+	status := "success"
+	if outcome.AlreadyCheckedIn {
+		status = "already"
+	}
 	rec := HDHiveCheckinRecord{
 		AccountID:    accountID,
-		TriggerType:  strings.TrimSpace(req.TriggerType),
+		CheckinDate:  checkinDate,
+		TriggerType:  triggerType,
 		Mode:         mode,
 		PointsEarned: outcome.PointsEarned,
-		Status:       "success",
+		PointsDelta:  outcome.PointsEarned,
+		Status:       status,
 		DryRun:       false,
 		Message:      logx.RedactInlineSecrets(outcome.Message),
 	}

@@ -274,6 +274,7 @@ type Service struct {
 	hhkanProviderMu     sync.RWMutex
 	hhkanConfigProvider HHKanConfigProvider
 	configMu            sync.Mutex
+	fbzCheckinSyncMu    sync.Mutex
 	compat              *compatStore
 
 	hdhiveAutoMu      sync.Mutex
@@ -615,18 +616,20 @@ func (s *Service) SavePluginConfig(ctx context.Context, id string, incoming map[
 	}
 
 	s.configMu.Lock()
-	defer s.configMu.Unlock()
 
 	existingRow, err := s.store.getRawConfig(ctx, def.ID)
 	if err != nil {
+		s.configMu.Unlock()
 		return PluginConfigView{}, err
 	}
+	prevConfig := cloneMap(existingRow.Config)
 	effectiveIncoming := incoming
 	if def.ID == "hdhive" {
 		effectiveIncoming = sanitizeIncomingHDHiveConfig(incoming)
 	}
 	merged, err := mergeAndEncryptConfigMap(existingRow.Config, effectiveIncoming, s.cipher)
 	if err != nil {
+		s.configMu.Unlock()
 		return PluginConfigView{}, err
 	}
 	if def.ID == "hdhive" {
@@ -653,6 +656,7 @@ func (s *Service) SavePluginConfig(ctx context.Context, id string, incoming map[
 	}
 	saved, err := s.store.saveRawConfig(ctx, def.ID, merged, strings.TrimSpace(actor))
 	if err != nil {
+		s.configMu.Unlock()
 		return PluginConfigView{}, err
 	}
 	if def.ID == "cloud115" {
@@ -670,6 +674,11 @@ func (s *Service) SavePluginConfig(ctx context.Context, id string, incoming map[
 	}
 	if def.ID == "hdhive" {
 		s.clearHDHiveInsufficientPoints()
+	}
+	s.configMu.Unlock()
+
+	if def.ID == "hdhive" {
+		s.syncLocalHDHiveConfigToFBZPrimarySlot(ctx, prevConfig, effectiveIncoming, saved.Config)
 	}
 	s.store.appendLog(ctx, def.ID, "info", "configuration updated")
 	config := sanitizeConfigMap(saved.Config, s.cipher)

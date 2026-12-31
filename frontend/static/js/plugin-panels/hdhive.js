@@ -393,25 +393,139 @@
         return '<div class="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-4">' + rows + '</div>';
     }
 
+    function beijingDateString(date = new Date()) {
+        try {
+            const parts = new Intl.DateTimeFormat('en-CA', {
+                timeZone: 'Asia/Shanghai',
+                year: 'numeric',
+                month: '2-digit',
+                day: '2-digit'
+            }).formatToParts(date);
+            const y = parts.find(p => p.type === 'year')?.value;
+            const m = parts.find(p => p.type === 'month')?.value;
+            const d = parts.find(p => p.type === 'day')?.value;
+            if (y && m && d) return `${y}-${m}-${d}`;
+        } catch (_) {}
+        return date.toLocaleDateString('sv-SE');
+    }
+
+    function isCheckinToday(item, today = beijingDateString()) {
+        if (!item || !['success', 'already'].includes(item.status)) return false;
+        const dateText = String(item.checkin_date || '').trim();
+        if (dateText) return dateText.slice(0, 10) === today;
+        const created = String(item.created_at || '').trim();
+        if (!created) return false;
+        const parsed = new Date(created);
+        if (!Number.isNaN(parsed.getTime())) {
+            return beijingDateString(parsed) === today;
+        }
+        return created.slice(0, 10) === today;
+    }
+
+    function formatBeijingCheckinTime(item) {
+        const rawTime = String(item?.created_at || '').trim();
+        if (rawTime) {
+            const parsed = new Date(rawTime);
+            if (!Number.isNaN(parsed.getTime())) {
+                try {
+                    const parts = new Intl.DateTimeFormat('en-CA', {
+                        timeZone: 'Asia/Shanghai',
+                        year: 'numeric',
+                        month: '2-digit',
+                        day: '2-digit',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        hourCycle: 'h23'
+                    }).formatToParts(parsed);
+                    const get = type => parts.find(p => p.type === type)?.value || '';
+                    const y = get('year');
+                    const mo = get('month');
+                    const d = get('day');
+                    const h = get('hour');
+                    const mi = get('minute');
+                    if (y && mo && d && h && mi) {
+                        return `${y}-${mo}-${d} ${h}:${mi}`;
+                    }
+                } catch (_) {}
+            }
+        }
+        return String(item?.checkin_date || rawTime || '');
+    }
+
+    function checkinTriggerLabel(item) {
+        const trigger = String(item?.trigger_type || '').trim().toLowerCase();
+        if (trigger === 'fbz_sync') return 'FBZ 同步';
+        if (trigger === 'manual') return '手动';
+        if (trigger === 'auto') return '自动';
+        if (item?.source) return String(item.source);
+        return '自动';
+    }
+
+    function formatFBZSyncStrategy(slot) {
+        if (!slot) return null;
+        const mode = String(slot.autoCheckinMode || 'off').trim().toLowerCase();
+        const timeText = formatSlotTime(slot.checkinHour, slot.checkinMinute);
+        if (mode === 'gambler') return `赌狗模式 · ${timeText}（与 FBZ 同步）`;
+        if (mode === 'normal') return `普通签到 · ${timeText}（与 FBZ 同步）`;
+        return '已关闭（与 FBZ 同步）';
+    }
+
     function hdhiveTodayCheckin(account, successToday = 0) {
-        if (account.checked_in_today === true || (account.source === 'direct' && successToday)) return '已签到';
+        if (account.checked_in_today === true || successToday > 0) return '已签到';
         if (account.checked_in_today === false || account.source === 'fbz' || account.source === 'cms') return '尚未签到';
         return '暂无签到状态';
     }
 
     function renderSummary(data) {
-        const accounts = data.account_source === 'direct' ? [] : (data.accounts || []);
+        const isDirect = data.account_source === 'direct';
+        const accounts = isDirect ? [] : (data.accounts || []);
         const primary = accounts.find(item => item.is_primary) || accounts[0];
         const cms = data.cms_account || null;
+        const fbzSlots = (!isDirect && Array.isArray(data.fbz_slots)) ? data.fbz_slots : [];
+        const boundSlots = fbzSlots.filter(slot => slot && slot.bound);
+        const primarySlot = boundSlots.find(slot => slot.isPrimary)
+            || boundSlots[0]
+            || fbzSlots.find(slot => slot && slot.isPrimary)
+            || null;
         const pending = (data.unlock_jobs || []).filter(item => ['queued', 'waiting', 'running'].includes(item.status)).length;
-        const successToday = (data.checkins || []).filter(item => {
-            const today = new Date().toLocaleDateString('sv-SE');
-            return item.checkin_date === today && ['success', 'already'].includes(item.status);
-        }).length;
+        const today = beijingDateString();
+        const todayCheckins = (data.checkins || []).filter(item => isCheckinToday(item, today));
+        const successToday = todayCheckins.length;
+        const checkedAccountIds = new Set(todayCheckins.map(item => String(item.account_id || '').trim()).filter(Boolean));
+
+        const accountCount = fbzSlots.length > 0 ? boundSlots.length : (cms ? 1 : accounts.length);
+        let todayCheckinDisplay;
+        if (boundSlots.length > 1) {
+            const checkedCount = boundSlots.filter(slot => {
+                const slotId = String(slot.id || '').trim();
+                const slotDate = String(slot.lastCheckinDate || '').trim().slice(0, 10);
+                return slot.checkedInToday === true
+                    || (slotDate === today && Boolean(slot.lastCheckinSummary || slot.lastCheckinAt))
+                    || (slotId && checkedAccountIds.has(slotId))
+                    || (slot.isPrimary && (cms?.checked_in_today === true || checkedAccountIds.has('primary')));
+            }).length;
+            todayCheckinDisplay = `已签 ${checkedCount}/${boundSlots.length}`;
+        } else if (boundSlots.length === 1) {
+            const slot = boundSlots[0];
+            const slotId = String(slot.id || '').trim();
+            const slotDate = String(slot.lastCheckinDate || '').trim().slice(0, 10);
+            const checked = slot.checkedInToday === true
+                || (slotDate === today && Boolean(slot.lastCheckinSummary || slot.lastCheckinAt))
+                || cms?.checked_in_today === true
+                || (slotId && checkedAccountIds.has(slotId))
+                || checkedAccountIds.has('primary')
+                || successToday > 0;
+            todayCheckinDisplay = checked ? '已签到' : '尚未签到';
+        } else if (fbzSlots.length > 0) {
+            todayCheckinDisplay = cms ? hdhiveTodayCheckin(cms, successToday) : '尚未签到';
+        } else {
+            todayCheckinDisplay = cms ? hdhiveTodayCheckin(cms, successToday) : successToday;
+        }
+
         const cards = [
-            ['fa-users', 'text-blue-500', '账号', cms ? 1 : accounts.length],
-            ['fa-star', 'text-amber-500', '主账号', (cms || primary) ? 1 : 0],
-            ['fa-calendar-check', 'text-emerald-500', '今日签到', cms ? hdhiveTodayCheckin(cms, successToday) : successToday],
+            ['fa-users', 'text-blue-500', '账号', accountCount],
+            ['fa-star', 'text-amber-500', '主账号', (cms || primarySlot || primary) ? 1 : 0],
+            ['fa-calendar-check', 'text-emerald-500', '今日签到', todayCheckinDisplay],
             ['fa-list-check', 'text-purple-500', '等待任务', pending]
         ];
         document.getElementById('hdhive-summary-cards').innerHTML = cards.map(card => `
@@ -483,16 +597,31 @@
         const sourceLabel = hdhiveSourceLabel({ account_source: cms.source }, cms);
         const username = cms.username ? `@${esc(cms.username)}` : esc(sourceLabel);
         const vipText = hdhiveVIPText(cms);
-        const mode = data.settings?.checkin_mode === 'gambler' ? 'gambler' : 'normal';
+        const isFBZ = cms.source === 'fbz' || (!cms.source && (data.account_source || 'fbz') === 'fbz');
+        const fbzSlots = isFBZ && Array.isArray(data.fbz_slots) ? data.fbz_slots : [];
+        const primarySlot = fbzSlots.find(slot => slot && slot.bound && slot.isPrimary)
+            || fbzSlots.find(slot => slot && slot.isPrimary)
+            || fbzSlots.find(slot => slot && slot.bound)
+            || null;
+        const slotMode = primarySlot ? String(primarySlot.autoCheckinMode || '').trim().toLowerCase() : '';
+        const mode = (slotMode === 'gambler' || slotMode === 'normal')
+            ? slotMode
+            : (data.settings?.checkin_mode === 'gambler' ? 'gambler' : 'normal');
+        const checkinBtnLabel = mode === 'gambler' ? '立即赌狗签到' : '立即签到';
+        const checkinBtnIcon = mode === 'gambler' ? 'fa-dice' : 'fa-calendar-check';
         const canCheckin = cms.authorized && (cms.source === 'fbz' || cms.source === 'direct');
         const badges = [
             vipText ? '<span class="px-2 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-500/20 text-amber-600 text-[9px] font-black">' + vipText + '</span>' : '',
             cms.authorized ? '<span class="px-2 py-0.5 rounded-lg bg-emerald-100 dark:bg-emerald-500/20 text-emerald-600 text-[9px] font-black">已授权</span>'
                 : '<span class="px-2 py-0.5 rounded-lg bg-red-100 dark:bg-red-500/20 text-red-600 text-[9px] font-black">未授权或需重新授权</span>'
         ].join('');
+        const todayCheckinsCount = (data.checkins || []).filter(item => isCheckinToday(item)).length;
+        const effectiveCms = primarySlot?.checkedInToday === true ? { ...cms, checked_in_today: true } : cms;
+        const syncStrategy = formatFBZSyncStrategy(primarySlot);
         const detailRows = [
             ['分享次数', cms.share_num == null ? null : cms.share_num + ' 次'],
-            ['今日签到', hdhiveTodayCheckin(cms)],
+            ['今日签到', hdhiveTodayCheckin(effectiveCms, todayCheckinsCount)],
+            ['自动签到策略', syncStrategy],
             ['账号状态', cms.is_blocked === true ? '已封禁' : null],
             ['VIP 到期时间', cms.vip_expiration_date]
         ].filter(([, value]) => value != null).map(row => `<div class="flex items-center justify-between gap-3 rounded-xl bg-gray-50 dark:bg-black/20 px-3 py-2.5"><span class="text-[10px] font-bold text-gray-400">${row[0]}</span><span class="text-[11px] font-black text-gray-700 dark:text-gray-200">${esc(row[1])}</span></div>`).join('');
@@ -503,7 +632,7 @@
                     <div class="flex flex-wrap items-center gap-2"><h5 class="text-[14px] font-black text-gray-800 dark:text-gray-100 truncate">${esc(cmsAccountName(cms))}</h5><span class="px-2 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[9px] font-black">${esc(sourceLabel)} / RE0 账号</span>${badges}</div>
                     <p class="text-[10px] text-gray-400 mt-1 truncate">${username}</p>
                 </div>
-                ${canCheckin ? `<button data-hdhive-checkin-button="primary" onclick="hdhiveCheckinAccount('primary', '${mode}')" class="hdhive-secondary-btn"><i class="fa-solid fa-calendar-check mr-1"></i><span>立即签到</span></button>` : ''}
+                ${canCheckin ? `<button data-hdhive-checkin-button="primary" onclick="hdhiveCheckinAccount('primary', '${mode}')" class="hdhive-secondary-btn"><i class="fa-solid ${checkinBtnIcon} mr-1"></i><span>${checkinBtnLabel}</span></button>` : ''}
                 <button onclick="hdhiveRefreshAll()" class="px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold"><i class="fa-solid fa-rotate mr-1"></i>刷新账号信息</button>
             </div>
             ${hdhiveAccountMetrics(cms, true)}
@@ -759,11 +888,16 @@
             list.innerHTML = '<div class="py-12 text-center text-gray-400 text-[12px]">暂无签到记录</div>';
             return;
         }
-        list.innerHTML = items.map(item => `<div class="bg-white dark:bg-[#2C2C2E] rounded-xl border border-gray-100 dark:border-white/5 p-3 flex items-center gap-3">
+        list.innerHTML = items.map(item => {
+            const pointsDelta = Number(item.points_delta ?? item.points_earned ?? 0);
+            const timeText = formatBeijingCheckinTime(item);
+            const triggerText = checkinTriggerLabel(item);
+            return `<div class="bg-white dark:bg-[#2C2C2E] rounded-xl border border-gray-100 dark:border-white/5 p-3 flex items-center gap-3">
             <div class="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 text-emerald-500 flex items-center justify-center shrink-0"><i class="fa-solid ${item.mode === 'gambler' ? 'fa-dice' : 'fa-calendar-check'}"></i></div>
-            <div class="min-w-0 flex-1"><div class="text-[12px] font-bold text-gray-800 dark:text-gray-200 truncate">${esc(item.account_name || item.nickname || item.account_hint || `账号 ${item.account_id}`)}</div><div class="text-[10px] text-gray-400 mt-0.5 truncate">${esc(item.checkin_date || item.created_at || '')} · ${esc(item.trigger_type === 'manual' ? '手动' : item.trigger_type === 'auto' ? '自动' : item.source || '自动')} · ${esc(item.message || '等待执行')}</div></div>
-            <div class="text-right shrink-0">${statusBadge(item.status)}<div class="mt-1 text-[10px] font-bold ${item.points_delta >= 0 ? 'text-emerald-500' : 'text-red-500'}">${item.points_delta ? `${item.points_delta > 0 ? '+' : ''}${item.points_delta} 分` : ''}</div></div>
-        </div>`).join('');
+            <div class="min-w-0 flex-1"><div class="text-[12px] font-bold text-gray-800 dark:text-gray-200 truncate">${esc(item.account_name || item.nickname || item.account_hint || `账号 ${item.account_id}`)}</div><div class="text-[10px] text-gray-400 mt-0.5 truncate">${esc(timeText)} · ${esc(triggerText)} · ${esc(item.message || '等待执行')}</div></div>
+            <div class="text-right shrink-0">${statusBadge(item.status)}<div class="mt-1 text-[10px] font-bold ${pointsDelta >= 0 ? 'text-emerald-500' : 'text-red-500'}">${pointsDelta ? `${pointsDelta > 0 ? '+' : ''}${pointsDelta} 分` : ''}</div></div>
+        </div>`;
+        }).join('');
     }
 
     function renderJobs(items) {
@@ -1035,6 +1169,7 @@
     async function hdhiveCheckinAccount(accountId, mode) {
         const button = document.querySelector(`[data-hdhive-checkin-button="${accountId === 'primary' ? accountId : Number(accountId)}"]`);
         const label = button?.querySelector('span');
+        const originalLabel = label?.textContent || '立即签到';
         if (button) button.disabled = true;
         if (label) label.textContent = '签到中…';
         try {
@@ -1050,7 +1185,7 @@
         } catch (error) { toast('error', '签到失败', error.message); }
         finally {
             if (button?.isConnected) button.disabled = false;
-            if (label?.isConnected) label.textContent = '立即签到';
+            if (label?.isConnected) label.textContent = originalLabel;
         }
     }
 
@@ -1456,6 +1591,7 @@
                 renderFBZSlots(items, state.dashboard);
             }
             toast('success', '槽位已更新', `自动签到与错峰时间（${formatSlotTime(checkinHour, checkinMinute)}）已保存`);
+            await hdhiveLoadDashboard(false, true);
         } catch (error) {
             toast('error', '保存槽位失败', error.message);
         } finally {
