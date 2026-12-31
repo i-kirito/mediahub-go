@@ -54,7 +54,7 @@
         kind: null, period: null, source: null, requestId: 0, timer: null,
         closeTimer: null, abortController: null,
         downloadsFingerprint: null, downloadsMounted: false, downloadsRoot: null,
-        downloadsHistoryTab: 'upload115', downloadsUploadItems: null,
+        downloadsUploadItems: null,
         downloadsUploadSummary: null, downloadsUploadHistoryFp: null,
         downloadsLastData: null, downloadsRetryingIds: new Set(),
         samples: [], previousFocus: null, bodyOverflow: ''
@@ -516,17 +516,6 @@
         return dlDedupeKey(`cname:${String(c.type || '').trim().toLowerCase()}::${String(c.name || '').trim()}`, seen);
     }
 
-    function dlPushKey(hit, seen) {
-        if (window.DashboardDownloadsOverview && typeof window.DashboardDownloadsOverview.getPushKey === 'function') {
-            return window.DashboardDownloadsOverview.getPushKey(hit, seen);
-        }
-        const h = hit && typeof hit === 'object' ? hit : {};
-        if (h.id !== undefined && h.id !== null && String(h.id).trim() !== '') {
-            return dlDedupeKey(`pid:${String(h.id).trim()}`, seen);
-        }
-        return dlDedupeKey(`ptitle:${String(h.site_name || '').trim()}::${String(h.title || '').trim()}::${String(h.created_at || '').trim()}`, seen);
-    }
-
     function dlT115Key(item, seen) {
         if (window.DashboardDownloadsOverview && typeof window.DashboardDownloadsOverview.getTransfer115Key === 'function') {
             return window.DashboardDownloadsOverview.getTransfer115Key(item, seen);
@@ -722,19 +711,15 @@
     }
 
     function computeDetailDownloadsFingerprint(data) {
-        if (window.DashboardDownloadsOverview && typeof window.DashboardDownloadsOverview.computeDetailFingerprint === 'function') {
-            return window.DashboardDownloadsOverview.computeDetailFingerprint(data);
-        }
         const d = data && typeof data === 'object' ? data : {};
         const clients = Array.isArray(d.clients) ? d.clients : [];
         const tasks = Array.isArray(d.tasks) ? d.tasks : [];
-        const pushes = Array.isArray(d.pt_pushes) ? d.pt_pushes : [];
         const t115 = d.transfers_115 || {};
         const t115Items = Array.isArray(t115.items) ? t115.items : [];
         const u115 = d.upload_115 && typeof d.upload_115 === 'object' ? d.upload_115 : null;
         const u115Active = u115 && Array.isArray(u115.active_jobs) ? u115.active_jobs : [];
         const u115Recent = u115 && Array.isArray(u115.recent_jobs) ? u115.recent_jobs : [];
-        const cSeen = new Map(), tSeen = new Map(), pSeen = new Map(), xSeen = new Map();
+        const cSeen = new Map(), tSeen = new Map(), xSeen = new Map();
         const uActiveSeen = new Map(), uRecentSeen = new Map();
         const mapU = (it, seenMap) => [
             dlUpload115Key(it, seenMap), String(it.title || ''), String(it.media_type || ''),
@@ -757,7 +742,6 @@
             configured: finite(d.configured_clients),
             clients: clients.map(c => [dlClientKey(c, cSeen), String(c.name || ''), String(c.type || '').toLowerCase(), Boolean(c.enabled), Boolean(c.online), finite(c.task_count), finite(c.dl_speed), finite(c.up_speed), String(c.error || '')]),
             tasks: tasks.map(t => [dlTaskKey(t, tSeen), String(t.name || ''), Math.max(0, Math.min(100, Math.round(finite(t.progress) * 10) / 10)), finite(t.size), finite(t.dl_speed), finite(t.up_speed), String(t.state || '').toLowerCase(), String(t.client_name || ''), String(t.category || '')]),
-            pushes: pushes.map(h => [dlPushKey(h, pSeen), String(h.title || ''), String(h.site_name || ''), String(h.status || '').toLowerCase(), Boolean(h.dry_run), finite(h.size_bytes), String(h.created_at || '')]),
             t115: {
                 total: finite(t115.total),
                 recent24h: finite(t115.recent_24h),
@@ -1029,16 +1013,6 @@
         return row;
     }
 
-    function updateDetailPushRowNode(row, hit) {
-        const refs = row._dlRefs;
-        const [badgeText, badgeCls] = ptPushStatusMeta(hit.status, Boolean(hit.dry_run));
-        const sub = `${hit.site_name || 'PT 站点'}${finite(hit.size_bytes) > 0 ? ' · ' + formatBytesText(hit.size_bytes) : ''} · ${dateText(hit.created_at)}`;
-        dlSetText(refs.titleEl, hit.title || '未命名种子');
-        dlSetText(refs.subEl, sub);
-        dlSetClass(refs.pillEl, `detail-pill ${badgeCls}`);
-        dlSetText(refs.pillEl, badgeText);
-    }
-
     function updateDetailT115RowNode(row, item) {
         const refs = row._dlRefs;
         const st = String(item.status || 'pending');
@@ -1251,41 +1225,6 @@
         }
     }
 
-    function applyDownloadsHistoryTabUI(root) {
-        if (!root || !root._dlDetailRefs) return;
-        const refs = root._dlDetailRefs;
-        const activeTab = state.downloadsHistoryTab === 'pt' ? 'pt' : 'upload115';
-        const isUpload = activeTab === 'upload115';
-
-        dlSetClass(refs.tabUploadBtn, `detail-dl-seg-tab${isUpload ? ' is-active' : ''}`);
-        dlSetAttr(refs.tabUploadBtn, 'aria-selected', isUpload ? 'true' : 'false');
-        dlSetClass(refs.tabPtBtn, `detail-dl-seg-tab${!isUpload ? ' is-active' : ''}`);
-        dlSetAttr(refs.tabPtBtn, 'aria-selected', !isUpload ? 'true' : 'false');
-
-        if (refs.uploadHost.style) refs.uploadHost.style.display = isUpload ? '' : 'none';
-        if (refs.pushesHost.style) refs.pushesHost.style.display = isUpload ? 'none' : '';
-        refs.uploadHost.classList.toggle('hidden', !isUpload);
-        refs.pushesHost.classList.toggle('hidden', isUpload);
-
-        dlSetText(refs.historyNote, isUpload ? refs.uploadNoteText : refs.ptNoteText);
-    }
-
-    function setDownloadsHistoryTab(tab) {
-        const next = tab === 'pt' ? 'pt' : 'upload115';
-        if (state.downloadsHistoryTab === next) return;
-        const body = $('dashboard-detail-body');
-        const prevScrollTop = body ? (Number(body.scrollTop) || 0) : 0;
-        const prevScrollLeft = body ? (Number(body.scrollLeft) || 0) : 0;
-        state.downloadsHistoryTab = next;
-        if (state.downloadsRoot) {
-            applyDownloadsHistoryTabUI(state.downloadsRoot);
-        }
-        if (body) {
-            if (body.scrollTop !== prevScrollTop) body.scrollTop = prevScrollTop;
-            if (body.scrollLeft !== prevScrollLeft) body.scrollLeft = prevScrollLeft;
-        }
-    }
-
     function ensureDownloadsDetailRoot(body) {
         if (state.downloadsRoot && state.downloadsRoot.parentNode === body) {
             return state.downloadsRoot;
@@ -1349,37 +1288,13 @@
         const historySection = document.createElement('section');
         historySection.className = 'detail-section';
         const historyHead = document.createElement('div');
-        historyHead.className = 'detail-section-head detail-dl-history-head';
-
-        const segTabs = document.createElement('div');
-        segTabs.className = 'detail-dl-seg-tabs';
-        dlSetAttr(segTabs, 'role', 'tablist');
-        dlSetAttr(segTabs, 'aria-label', '近期记录切换');
-
-        const tabUploadBtn = document.createElement('button');
-        tabUploadBtn.type = 'button';
-        tabUploadBtn.className = 'detail-dl-seg-tab is-active';
-        dlSetAttr(tabUploadBtn, 'role', 'tab');
-        dlSetAttr(tabUploadBtn, 'aria-selected', 'true');
-        dlSetAttr(tabUploadBtn, 'data-dl-history-tab', 'upload115');
-        tabUploadBtn.textContent = '近期上传历史';
-        tabUploadBtn.addEventListener('click', () => setDownloadsHistoryTab('upload115'));
-
-        const tabPtBtn = document.createElement('button');
-        tabPtBtn.type = 'button';
-        tabPtBtn.className = 'detail-dl-seg-tab';
-        dlSetAttr(tabPtBtn, 'role', 'tab');
-        dlSetAttr(tabPtBtn, 'aria-selected', 'false');
-        dlSetAttr(tabPtBtn, 'data-dl-history-tab', 'pt');
-        tabPtBtn.textContent = '近期 PT 推种';
-        tabPtBtn.addEventListener('click', () => setDownloadsHistoryTab('pt'));
-
-        segTabs.appendChild(tabUploadBtn);
-        segTabs.appendChild(tabPtBtn);
-
+        historyHead.className = 'detail-section-head';
+        const historyTitle = document.createElement('h3');
+        historyTitle.className = 'detail-section-title';
+        historyTitle.textContent = '近期上传历史';
         const historyNote = document.createElement('span');
         historyNote.className = 'detail-section-note';
-        historyHead.appendChild(segTabs);
+        historyHead.appendChild(historyTitle);
         historyHead.appendChild(historyNote);
 
         const uploadHost = document.createElement('div');
@@ -1389,17 +1304,8 @@
         uploadList.className = 'detail-list';
         const uploadEmpty = createDetailEmptyNode('fa-cloud-arrow-up', '暂无近期 115 上传记录', '开启 115 本地直传后，待上传任务进度与结果会实时显示');
 
-        const pushesHost = document.createElement('div');
-        pushesHost.className = 'detail-dl-history-panel hidden';
-        if (pushesHost.style) pushesHost.style.display = 'none';
-        dlSetAttr(pushesHost, 'data-dl-history-panel', 'pt');
-        const pushesList = document.createElement('div');
-        pushesList.className = 'detail-list';
-        const pushesEmpty = createDetailEmptyNode('fa-paper-plane', '暂无近期 PT 推种记录', '执行 PT 自动或手动推种后会显示历史记录');
-
         historySection.appendChild(historyHead);
         historySection.appendChild(uploadHost);
-        historySection.appendChild(pushesHost);
 
         splitGrid.appendChild(tasksSection);
         splitGrid.appendChild(historySection);
@@ -1443,20 +1349,13 @@
             tasksList,
             tasksEmpty,
             tasksMode: '',
-            tabUploadBtn,
-            tabPtBtn,
             historyNote,
             uploadNoteText: '',
-            ptNoteText: '',
             uploadHost,
             uploadList,
             uploadEmpty,
             uploadMode: '',
             uploadFp: null,
-            pushesHost,
-            pushesList,
-            pushesEmpty,
-            pushesMode: '',
             t115Section,
             t115Note,
             t115List,
@@ -1527,7 +1426,7 @@
             refs.uploadMode = setHostMode(refs.uploadHost, refs.uploadEmpty, refs.uploadMode, 'empty');
         }
         refs.uploadFp = uFp;
-        applyDownloadsHistoryTabUI(state.downloadsRoot);
+        dlSetText(refs.historyNote, nextNote);
 
         if (body.scrollTop !== prevScrollTop) body.scrollTop = prevScrollTop;
         if (body.scrollLeft !== prevScrollLeft) body.scrollLeft = prevScrollLeft;
@@ -1553,7 +1452,6 @@
         const refs = root._dlDetailRefs;
         const clients = Array.isArray(data.clients) ? data.clients : [];
         const tasks = Array.isArray(data.tasks) ? data.tasks : [];
-        const pushes = Array.isArray(data.pt_pushes) ? data.pt_pushes : [];
         const t115 = data.transfers_115 || { total: 0, recent_24h: 0, items: [] };
         const t115Items = Array.isArray(t115.items) ? t115.items : [];
 
@@ -1564,7 +1462,13 @@
         dlSetText(refs.kpiTotal.valEl, number(data.total));
         dlSetText(refs.kpiTotal.noteEl, `暂停 ${number(data.paused)} · 已完成 ${number(data.completed)}`);
         dlSetText(refs.kpiClients.valEl, `${number(data.online_clients)} / ${number(data.configured_clients)}`);
-        dlSetText(refs.kpiClients.noteEl, `近期推种 ${number(pushes.length)} 条`);
+        const u115Summary = data.upload_115 && typeof data.upload_115 === 'object' ? data.upload_115 : null;
+        dlSetText(
+            refs.kpiClients.noteEl,
+            u115Summary
+                ? (u115Summary.enabled ? `115 直传近 24h ${number(u115Summary.recent_24h)} 条` : '115 本地直传未开启')
+                : `已配置 ${number(data.configured_clients)} 个下载器`
+        );
 
         if (clients.length > 0) {
             refs.clientsMode = setHostMode(refs.clientsHost, refs.clientsList, refs.clientsMode, 'list');
@@ -1582,28 +1486,12 @@
         } else {
             dlSetText(
                 refs.tasksEmpty._dlEmptyRefs.note,
-                clients.length ? '下载器当前空闲，有新任务后会实时显示' : '配置下载器或启用 PT 推种后将在这里汇总'
+                clients.length ? '下载器当前空闲，有新任务后会实时显示' : '配置下载器后将在这里汇总实时下载任务'
             );
             refs.tasksMode = setHostMode(refs.tasksHost, refs.tasksEmpty, refs.tasksMode, 'empty');
         }
 
-        refs.ptNoteText = `最新 ${pushes.length} 条`;
-        if (pushes.length > 0) {
-            refs.pushesMode = setHostMode(refs.pushesHost, refs.pushesList, refs.pushesMode, 'list');
-            const pSeen = new Map();
-            dlReconcile(
-                refs.pushesList,
-                pushes,
-                h => dlPushKey(h, pSeen),
-                () => createDetailListRowNode('fa-paper-plane'),
-                updateDetailPushRowNode
-            );
-        } else {
-            refs.pushesMode = setHostMode(refs.pushesHost, refs.pushesEmpty, refs.pushesMode, 'empty');
-        }
-
         patchDownloadsUploadSection(body, data.upload_115 || state.downloadsUploadSummary, state.downloadsUploadItems);
-        applyDownloadsHistoryTabUI(root);
 
         if (t115Items.length > 0) {
             dlSetText(refs.t115Note, `近 24h ${number(t115.recent_24h)} · 共 ${number(t115.total)} 条`);
@@ -1913,7 +1801,6 @@
         state.downloadsFingerprint = null;
         state.downloadsMounted = false;
         state.downloadsRoot = null;
-        state.downloadsHistoryTab = 'upload115';
         state.downloadsUploadItems = null;
         state.downloadsUploadSummary = null;
         state.downloadsUploadHistoryFp = null;
@@ -2044,8 +1931,6 @@
     window.openDashboardDetail = open;
     window.closeDashboardDetail = close;
     window.DashboardDetailDownloads = {
-        setHistoryTab: setDownloadsHistoryTab,
-        getHistoryTab: () => state.downloadsHistoryTab,
         retryUploadJob: retryDashboardUploadJob,
         redactUploadErrorText,
     };

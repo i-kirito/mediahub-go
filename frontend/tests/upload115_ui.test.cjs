@@ -179,6 +179,10 @@ function createRichMiniDOM() {
       const matches = el => {
         if (sel === 'i') return el.tagName === 'I';
         if (sel.startsWith('.')) return el.classList.contains(sel.slice(1));
+        const tagClassMatch = sel.match(/^([a-z0-9]+)\.([a-z0-9_-]+)$/i);
+        if (tagClassMatch) {
+          return el.tagName === tagClassMatch[1].toUpperCase() && el.classList.contains(tagClassMatch[2]);
+        }
         const attrMatch = sel.match(/^\[([a-z0-9_-]+)(?:="([^"]*)")?\]$/i);
         if (attrMatch) {
           const name = attrMatch[1];
@@ -213,7 +217,7 @@ function createRichMiniDOM() {
   return { MiniElement, MiniTextNode, byId, makeEl, stats, resetStats() { Object.keys(stats).forEach(k => { stats[k] = 0; }); } };
 }
 
-test('Dashboard downloads detail modal: defaults to upload history tab, updates in-place without flicker, preserves tab & scrollTop, retries failed job with CSRF', async () => {
+test('Dashboard downloads detail modal: renders upload history directly without PT pushes tab, updates in-place without flicker, preserves scrollTop, retries failed job with CSRF', async () => {
   const dom = createRichMiniDOM();
   const dlCard = dom.makeEl('div', 'widget-downloads-card', 'apple-card widget-item dashboard-detail-card');
   dlCard.dataset.dashboardDetail = 'downloads';
@@ -335,25 +339,32 @@ test('Dashboard downloads detail modal: defaults to upload history tab, updates 
   vm.runInContext(read('static/js/dashboard/widgets.js'), ctx);
   vm.runInContext(read('static/js/dashboard/details.js'), ctx);
 
-  // 1. Open modal -> defaults to 近期上传历史 tab, bottom links preserved
+  // 1. Open modal -> renders 近期上传历史 directly without PT pushes tab, bottom links preserved
   ctx.openDashboardDetail('downloads', dlCard);
   await new Promise(r => setImmediate(r));
   await new Promise(r => setImmediate(r));
 
-  assert.equal(ctx.DashboardDetailDownloads.getHistoryTab(), 'upload115');
+  assert.equal(ctx.DashboardDetailDownloads.getHistoryTab, undefined);
+  assert.equal(ctx.DashboardDetailDownloads.setHistoryTab, undefined);
+  assert.equal(typeof ctx.DashboardDetailDownloads.retryUploadJob, 'function');
+  assert.equal(typeof ctx.DashboardDetailDownloads.redactUploadErrorText, 'function');
   assert.match(detailFooter.innerHTML, /订阅与 PT/);
   assert.match(detailFooter.innerHTML, /下载器配置/);
 
   const root = detailBody.querySelector('[data-dl-detail-root="1"]');
   assert.ok(root);
-  const uploadTabBtn = root.querySelector('[data-dl-history-tab="upload115"]');
-  const ptTabBtn = root.querySelector('[data-dl-history-tab="pt"]');
+  assert.equal(root.querySelector('[data-dl-history-tab="pt"]'), null, 'PT pushes tab button must be removed');
+  assert.equal(root.querySelector('[data-dl-history-tab="upload115"]'), null, 'upload history seg tab button must be removed');
+  assert.equal(root.querySelector('[data-dl-history-panel="pt"]'), null, 'PT pushes panel must be removed');
+  assert.equal(root.querySelector('.detail-dl-seg-tabs'), null, 'seg tabs container must be removed');
+  assert.doesNotMatch(root.textContent, /近期 PT 推种/, 'modal must not mention removed PT pushes tab');
+
+  const sectionTitles = root.querySelectorAll('h3.detail-section-title').map(el => el.textContent);
+  assert.ok(sectionTitles.includes('近期上传历史'), 'must render standard h3.detail-section-title for 近期上传历史');
   const uploadPanel = root.querySelector('[data-dl-history-panel="upload115"]');
-  const ptPanel = root.querySelector('[data-dl-history-panel="pt"]');
-  assert.equal(uploadTabBtn.getAttribute('aria-selected'), 'true');
-  assert.equal(ptTabBtn.getAttribute('aria-selected'), 'false');
-  assert.equal(uploadPanel.classList.contains('hidden'), false);
-  assert.equal(ptPanel.classList.contains('hidden'), true);
+  assert.ok(uploadPanel, 'upload history panel must be mounted directly');
+  assert.match(root._dlDetailRefs.kpiClients.noteEl.textContent, /115 直传近 24h 4 条/);
+  assert.doesNotMatch(root._dlDetailRefs.kpiClients.noteEl.textContent, /近期推种/);
 
   const uploadRows = root.querySelectorAll('.detail-dl-upload-row');
   assert.equal(uploadRows.length, 4);
@@ -393,20 +404,6 @@ test('Dashboard downloads detail modal: defaults to upload history tab, updates 
   assert.ok(retryCall, 'retry click must POST retry endpoint');
   assert.equal(retryCall.method, 'POST');
   assert.equal(retryCall.headers['X-CSRF-Token'], 'csrf-dash-u115');
-
-  // 4. Switch to 近期 PT 推种 tab and verify tab state persists across next poll
-  ptTabBtn.dispatch('click');
-  assert.equal(ctx.DashboardDetailDownloads.getHistoryTab(), 'pt');
-  assert.equal(uploadPanel.classList.contains('hidden'), true);
-  assert.equal(ptPanel.classList.contains('hidden'), false);
-  assert.equal(detailBody.scrollTop, 260, 'switching tab must preserve scrollTop');
-
-  progressPct = 91.0;
-  dlPoll.fn();
-  await new Promise(r => setImmediate(r));
-  await new Promise(r => setImmediate(r));
-  assert.equal(ctx.DashboardDetailDownloads.getHistoryTab(), 'pt', 'background poll must not reset user-selected PT tab');
-  assert.equal(ptPanel.classList.contains('hidden'), false);
 });
 
 test('Subscriptions Push History: live upload bar, inline upload_job progress & retry, queue view switch, diff scroll preservation & tab pause', async () => {
@@ -768,9 +765,10 @@ test('Static assets audit: zero active backdrop-filter across dashboard/subscrip
   }
 
   const indexHtml = read('templates/index.html');
-  assert.match(indexHtml, /dashboard\.css\?v=\{\{\s*asset_version\s*\}\}-b2x3-p2-calposter-dlnoflicker-upload115/);
-  assert.match(indexHtml, /widgets\.js\?v=\{\{\s*asset_version\s*\}\}-20261225-recentv7-20261229-extposter-calposter-dlnoflicker-upload115/);
-  assert.match(indexHtml, /details\.js\?v=\{\{\s*asset_version\s*\}\}-20261229-extposter-calposter-dlnoflicker-upload115/);
+  assert.match(indexHtml, /dashboard\.css\?v=\{\{\s*asset_version\s*\}\}-b2x3-p2-calposter-dlnoflicker-upload115-nouploadpt-bento2/);
+  assert.match(indexHtml, /widgets\.js\?v=\{\{\s*asset_version\s*\}\}-20261225-recentv7-20261229-extposter-calposter-dlnoflicker-upload115-nouploadpt-bento2/);
+  assert.match(indexHtml, /details\.js\?v=\{\{\s*asset_version\s*\}\}-20261229-extposter-calposter-dlnoflicker-upload115-nouploadpt-bento2/);
+  assert.equal(indexHtml.includes('dl-chip-wrap-pushes'), false, 'index.html must not contain duplicate dl-chip-wrap-pushes chip');
 
   const subsHtml = read('templates/subscriptions.html');
   assert.match(subsHtml, /subscriptions\.css\?v=\{\{\s*asset_version\s*\}\}-bento-v16-upload115/);
@@ -1382,7 +1380,7 @@ test('Regression: subscriptions structFp prevents stale DOM on state/file transi
   void ptWrap; void qWrap;
 });
 
-test('Regression: dashboard PT tab historyNote updates immediately when upload_115 is unchanged and idle 10s poll skips /api/upload115/history', async () => {
+test('Regression: idle 10s poll and pt_pushes-only changes skip /api/upload115/history while upload_115 summary updates historyNote and fetches history', async () => {
   const dom = createRichMiniDOM();
   const dlCard = dom.makeEl('div', 'widget-downloads-card', 'apple-card widget-item dashboard-detail-card');
   dlCard.dataset.dashboardDetail = 'downloads';
@@ -1428,7 +1426,7 @@ test('Regression: dashboard PT tab historyNote updates immediately when upload_1
   let ptPushes = [
     { id: 1, title: 'Push.One.2160p', site_name: 'MTeam', status: 'pushed', dry_run: false, size_bytes: 2e9, created_at: '2026-12-30T10:00:00Z' },
   ];
-  const upload115Stable = {
+  let upload115State = {
     enabled: true, active_count: 0, queued_count: 0, speed_bps: 0, total: 1, recent_24h: 1, active_jobs: [],
     recent_jobs: [
       { id: 10, title: 'Done.Movie.2025', media_type: 'movie', status: 'completed', upload_mode: 'rapid', progress_percent: 100, total_bytes: 5e9, file_count: 1, completed_files: 1, duration_ms: 1200, created_at: '2026-12-30T09:00:00Z' },
@@ -1463,7 +1461,7 @@ test('Regression: dashboard PT tab historyNote updates immediately when upload_1
               tasks: [],
               pt_pushes: ptPushes,
               transfers_115: { total: 0, recent_24h: 0, items: [] },
-              upload_115: upload115Stable,
+              upload_115: upload115State,
               updated_at: '2026-12-30T11:15:00Z',
             },
           }),
@@ -1475,7 +1473,15 @@ test('Regression: dashboard PT tab historyNote updates immediately when upload_1
           ok: true, status: 200,
           json: async () => ({
             status: 'success',
-            data: { items: upload115Stable.recent_jobs, total: 1, active_summary: { active_count: 0, queued_count: 0, active_jobs: [] } },
+            data: {
+              items: upload115State.recent_jobs,
+              total: upload115State.total,
+              active_summary: {
+                active_count: upload115State.active_count,
+                queued_count: upload115State.queued_count,
+                active_jobs: upload115State.active_jobs,
+              },
+            },
           }),
         };
       }
@@ -1496,10 +1502,8 @@ test('Regression: dashboard PT tab historyNote updates immediately when upload_1
   assert.equal(historyFetchCount, 1, 'initial open should fetch /api/upload115/history once');
 
   const root = detailBody.querySelector('[data-dl-detail-root="1"]');
-  const ptTabBtn = root.querySelector('[data-dl-history-tab="pt"]');
   const historyNote = root._dlDetailRefs.historyNote;
-  ptTabBtn.dispatch('click');
-  assert.equal(historyNote.textContent, '最新 1 条');
+  assert.equal(historyNote.textContent, '共 1 条');
 
   // 1. Idle 10s poll with no changes must NOT re-fetch /api/upload115/history
   const dlPoll = intervals.find(i => !i.cleared && i.ms === 10000);
@@ -1508,7 +1512,7 @@ test('Regression: dashboard PT tab historyNote updates immediately when upload_1
   await new Promise(r => setImmediate(r));
   assert.equal(historyFetchCount, 1, 'idle 10s poll must not repeat /api/upload115/history request');
 
-  // 2. New PT push arrives while upload_115 stays unchanged -> historyNote updates immediately
+  // 2. New PT push arrives while upload_115 stays unchanged -> must NOT refresh modal or re-fetch /api/upload115/history
   ptPushes = [
     ...ptPushes,
     { id: 2, title: 'Push.Two.2160p', site_name: 'HDHome', status: 'pushed', dry_run: false, size_bytes: 3e9, created_at: '2026-12-30T10:05:00Z' },
@@ -1516,7 +1520,26 @@ test('Regression: dashboard PT tab historyNote updates immediately when upload_1
   dlPoll.fn();
   await new Promise(r => setImmediate(r));
   await new Promise(r => setImmediate(r));
-  assert.equal(historyNote.textContent, '最新 2 条', 'PT tab historyNote must update immediately even when upload_115 is unchanged');
+  assert.equal(historyFetchCount, 1, 'pt_pushes-only change must not re-fetch /api/upload115/history');
+  assert.equal(historyNote.textContent, '共 1 条');
+
+  // 3. upload_115 summary changes -> updates historyNote and fetches /api/upload115/history
+  const newActiveJob = {
+    id: 12, title: 'New.Show.S01E01.2160p', media_type: 'tv', status: 'uploading', upload_mode: 'multipart',
+    progress_percent: 25.0, uploaded_bytes: 1e9, total_bytes: 4e9, speed_bps: 15 * 1024 * 1024,
+    eta_seconds: 200, file_count: 1, completed_files: 0, created_at: '2026-12-30T11:16:00Z',
+  };
+  upload115State = {
+    enabled: true, active_count: 1, queued_count: 0, speed_bps: 15 * 1024 * 1024, total: 2, recent_24h: 2,
+    active_jobs: [newActiveJob],
+    recent_jobs: [newActiveJob, ...upload115State.recent_jobs],
+  };
+  dlPoll.fn();
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.equal(historyFetchCount, 2, 'upload_115 summary change must fetch /api/upload115/history');
+  assert.equal(historyNote.textContent, '上传中 1 · 共 2 条');
+  assert.match(root._dlDetailRefs.kpiClients.noteEl.textContent, /115 直传近 24h 2 条/);
 });
 
 test('Regression: all 3 secret redaction helpers redact Authorization: Bearer and standalone Bearer tokens', () => {

@@ -444,7 +444,16 @@ async function fetchSubscriptionsOverview() {
                     metaParts.push('电影');
                 }
                 if (yearNum > 0) metaParts.push(String(yearNum));
-                if (totalEps > 0) metaParts.push(`${dlEps}/${totalEps}`);
+
+                const epPillHtml = isTV && totalEps > 0
+                    ? `<span class="dash-sub-ep-pill font-mono${dlEps > 0 ? ' is-progress' : ''}">${dlEps}/${totalEps}</span>`
+                    : '';
+                const epPct = isTV && totalEps > 0 && dlEps > 0
+                    ? Math.max(4, Math.min(100, Math.round((dlEps / totalEps) * 100)))
+                    : 0;
+                const epProgressHtml = epPct > 0
+                    ? `<span class="dash-sub-progress" aria-hidden="true"><i style="width:${epPct}%"></i></span>`
+                    : '';
 
                 const rawPoster = (typeof item.poster_url === 'string' && item.poster_url.trim())
                     ? item.poster_url.trim()
@@ -469,7 +478,8 @@ async function fetchSubscriptionsOverview() {
                         <div class="dash-sub-title" title="${escapeHtml(titleText)}">${escapeHtml(titleText)}</div>
                         <div class="dash-sub-meta">${escapeHtml(metaParts.join(' · '))}</div>
                     </div>
-                    <span class="dash-sub-badge"><span>追更</span></span>
+                    ${epPillHtml}
+                    ${epProgressHtml}
                 </div>`;
             }).join('');
             listEl.innerHTML = `<div class="dash-subs-grid">${cardsHtml}</div>`;
@@ -655,15 +665,6 @@ function computeDownloadsCardFingerprint(d) {
             Number(t.dl_speed) || 0,
             Number(t.up_speed) || 0,
             String(t.state || '').toLowerCase(),
-        ]);
-    } else if (pushes.length > 0) {
-        mode = 'pushes';
-        rows = pushes.slice(0, 4).map(h => [
-            getDownloadPushKey(h, seen),
-            String(h.title || ''),
-            String(h.site_name || ''),
-            String(h.status || '').toLowerCase(),
-            Boolean(h.dry_run),
         ]);
     } else if (t115Items.length > 0) {
         mode = 't115';
@@ -943,40 +944,6 @@ function _updateDownloadCardTaskRow(row, t) {
     _dlSetStyleWidth(refs.fill, `${pct}%`);
 }
 
-function _createDownloadCardPushRow() {
-    const row = document.createElement('div');
-    row.className = 'dash-bento-row';
-
-    const dot = document.createElement('span');
-    dot.className = 'dash-bento-row-dot is-sky';
-
-    const title = document.createElement('span');
-    title.className = 'dash-bento-row-title';
-
-    const siteChip = document.createElement('span');
-    siteChip.className = 'dash-bento-chip is-neutral';
-
-    const statusChip = document.createElement('span');
-    statusChip.className = 'dash-bento-chip is-neutral';
-
-    row.appendChild(dot);
-    row.appendChild(title);
-    row.appendChild(siteChip);
-    row.appendChild(statusChip);
-
-    row._dlRefs = { title, siteChip, statusChip };
-    return row;
-}
-
-function _updateDownloadCardPushRow(row, hit) {
-    const refs = row._dlRefs;
-    const badge = formatDashPushBadge(hit.status, Boolean(hit.dry_run));
-    _dlSetText(refs.title, hit.title || '未命名推种');
-    _dlSetText(refs.siteChip, hit.site_name || 'PT');
-    _dlSetClass(refs.statusChip, `dash-bento-chip ${badge.cls}`);
-    _dlSetText(refs.statusChip, badge.label);
-}
-
 function _createDownloadCardT115Row() {
     const row = document.createElement('div');
     row.className = 'dash-bento-row';
@@ -1115,14 +1082,6 @@ function applyDownloadsOverviewData(d) {
             t => `task:${getDownloadTaskKey(t, seen)}`,
             _createDownloadCardTaskRow,
             _updateDownloadCardTaskRow
-        );
-    } else if (pushes.length > 0) {
-        reconcileKeyedChildren(
-            listEl,
-            pushes.slice(0, 4),
-            h => `push:${getDownloadPushKey(h, seen)}`,
-            _createDownloadCardPushRow,
-            _updateDownloadCardPushRow
         );
     } else if (t115Items.length > 0) {
         reconcileKeyedChildren(
