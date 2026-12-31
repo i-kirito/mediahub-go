@@ -41,7 +41,7 @@ func (s *Service) handleAdminResourceSearch(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "data": out.Items, "results": out.Items,
 		"hdhive": out.HDHiveRows, "matched_provider": out.MatchedProvider, "fallback_used": out.FallbackUsed,
 		"fallback_reason": out.FallbackReason, "attempted_providers": out.AttemptedProviders,
-		"provider_reasons": out.Reasons, "provider_counts": out.ProviderCounts,
+		"provider_labels": out.ProviderLabels, "provider_reasons": out.Reasons, "provider_counts": out.ProviderCounts,
 	})
 }
 

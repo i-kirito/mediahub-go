@@ -58,23 +58,36 @@ const (
 )
 
 type Result struct {
-	Items              []map[string]any `json:"results"`
-	MatchedProvider    string           `json:"matched_provider"`
-	FallbackUsed       bool             `json:"fallback_used"`
-	FallbackReason     Code             `json:"fallback_reason,omitempty"`
-	AttemptedProviders []string         `json:"attempted_providers"`
-	HDHiveRows         []map[string]any `json:"-"`
-	Reasons            map[string]Code  `json:"provider_reasons"`
-	ProviderCounts     map[string]int   `json:"provider_counts,omitempty"`
+	Items              []map[string]any  `json:"results"`
+	MatchedProvider    string            `json:"matched_provider"`
+	FallbackUsed       bool              `json:"fallback_used"`
+	FallbackReason     Code              `json:"fallback_reason,omitempty"`
+	AttemptedProviders []string          `json:"attempted_providers"`
+	ProviderLabels     map[string]string `json:"provider_labels,omitempty"`
+	HDHiveRows         []map[string]any  `json:"-"`
+	Reasons            map[string]Code   `json:"provider_reasons"`
+	ProviderCounts     map[string]int    `json:"provider_counts,omitempty"`
 }
 
 type MultiSourceRouter struct {
-	Order        func(context.Context) string
-	Aiying       Searcher
-	HDHive       Searcher
-	HHKan        Searcher
-	TG           Searcher
-	AcceptHDHive func(Query, map[string]any) bool
+	Order            func(context.Context) string
+	Aiying           Searcher
+	HDHive           Searcher
+	HHKan            Searcher
+	TG               Searcher
+	AcceptHDHive     func(Query, map[string]any) bool
+	DynamicSearchAll func(ctx context.Context, q Query) Result
+}
+
+// DefaultProviderLabels returns the canonical Chinese display labels for the
+// built-in 4 legacy providers when DynamicSearchAll is not attached.
+func DefaultProviderLabels() map[string]string {
+	return map[string]string{
+		HDHive:    "影巢",
+		Aiying:    "爱影",
+		HHKan:     "好好看",
+		TGMonitor: "TG",
+	}
 }
 
 func ValidOrder(order string) bool {
@@ -176,11 +189,26 @@ func (r MultiSourceRouter) searchOrdered(ctx context.Context, q Query, sources [
 
 // SearchAll concurrently queries all requested (or all four default) providers
 // and merges their results in deterministic provider order for manual selection.
+// When DynamicSearchAll is configured, it delegates directly to the dynamic
+// subscription-center source dispatcher.
 func (r MultiSourceRouter) SearchAll(ctx context.Context, q Query) Result {
+	if r.DynamicSearchAll != nil {
+		return r.DynamicSearchAll(ctx, q)
+	}
 	sources := normalizeProviders(q.Providers)
+	defaultLabels := DefaultProviderLabels()
+	labels := make(map[string]string, len(sources))
+	for _, s := range sources {
+		if l, ok := defaultLabels[s]; ok {
+			labels[s] = l
+		} else {
+			labels[s] = s
+		}
+	}
 	out := Result{
 		Items:              []map[string]any{},
 		AttemptedProviders: append([]string(nil), sources...),
+		ProviderLabels:     labels,
 		Reasons:            make(map[string]Code, len(sources)),
 		ProviderCounts:     make(map[string]int, len(sources)),
 	}
@@ -235,11 +263,18 @@ func (r MultiSourceRouter) SearchAll(ctx context.Context, q Query) Result {
 			}
 			tagged := make([]map[string]any, 0, len(rows))
 			for _, row := range rows {
-				item := make(map[string]any, len(row)+3)
+				item := make(map[string]any, len(row)+4)
 				for key, value := range row {
 					item[key] = value
 				}
 				item["provider"] = prov
+				if _, ok := item["provider_label"]; !ok {
+					if l, ok := defaultLabels[prov]; ok {
+						item["provider_label"] = l
+					} else {
+						item["provider_label"] = prov
+					}
+				}
 				item["matched_provider"] = prov
 				item["fallback_used"] = false
 				tagged = append(tagged, item)

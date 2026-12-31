@@ -96,6 +96,47 @@ func TestMultiSourceRouterSearchAllConcurrent(t *testing.T) {
 	if out.Reasons[Aiying] != Disabled {
 		t.Fatalf("expected aiying disabled reason, got %+v", out.Reasons)
 	}
+	wantLabels := DefaultProviderLabels()
+	if !reflect.DeepEqual(out.ProviderLabels, wantLabels) {
+		t.Fatalf("provider_labels=%+v want %+v", out.ProviderLabels, wantLabels)
+	}
+	if out.Items[0]["provider_label"] != "影巢" || out.Items[1]["provider_label"] != "好好看" || out.Items[2]["provider_label"] != "TG" {
+		t.Fatalf("expected provider_label on default SearchAll items: %+v", out.Items)
+	}
+}
+
+func TestMultiSourceRouterDynamicSearchAllDelegation(t *testing.T) {
+	called := false
+	r := MultiSourceRouter{
+		HDHive: func(context.Context, Query) ([]map[string]any, error) {
+			t.Fatal("legacy HDHive must not be called when DynamicSearchAll is set")
+			return nil, nil
+		},
+		DynamicSearchAll: func(_ context.Context, q Query) Result {
+			called = true
+			return Result{
+				Items:              []map[string]any{{"provider": "sidhub", "provider_label": "SidHub", "title": q.Title}},
+				MatchedProvider:    "sidhub",
+				AttemptedProviders: []string{"sidhub", "mikan"},
+				ProviderLabels:     map[string]string{"sidhub": "SidHub", "mikan": "蜜柑计划"},
+				ProviderCounts:     map[string]int{"sidhub": 1, "mikan": 0},
+				Reasons:            map[string]Code{"mikan": NoMatch},
+			}
+		},
+	}
+	out := r.SearchAll(context.Background(), Query{Title: "Frieren", Mode: "all"})
+	if !called {
+		t.Fatal("expected DynamicSearchAll to be called")
+	}
+	if !reflect.DeepEqual(out.AttemptedProviders, []string{"sidhub", "mikan"}) {
+		t.Fatalf("unexpected attempted=%v", out.AttemptedProviders)
+	}
+	if out.ProviderLabels["sidhub"] != "SidHub" || out.ProviderLabels["mikan"] != "蜜柑计划" {
+		t.Fatalf("unexpected provider_labels=%+v", out.ProviderLabels)
+	}
+	if out.MatchedProvider != "sidhub" || len(out.Items) != 1 {
+		t.Fatalf("unexpected result=%+v", out)
+	}
 }
 
 func TestHDHiveInsufficientPointsAndFreeCandidateClassification(t *testing.T) {

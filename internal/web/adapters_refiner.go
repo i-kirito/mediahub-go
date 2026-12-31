@@ -452,7 +452,7 @@ func NewRefinerNativeTransferer(
 				Message:      msg,
 			}, nil
 
-		default: // hdhive
+		case "hdhive", "":
 			rebuildSTRM := !req.SkipSTRMRebuild
 			hdMediaType := req.MediaType
 			if pluginsSvc.HDHiveSource(ctx) != "fbz" && req.ExactTargetCID && strings.TrimSpace(req.TargetCID) != "" {
@@ -488,6 +488,48 @@ func NewRefinerNativeTransferer(
 				StrmRebuilt:  strmRebuilt,
 				DryRun:       dry,
 				Message:      firstNonEmptyStr(msg, "影巢资源已解锁并转存至 115"),
+			}, nil
+
+		default: // All resourcehub site sources (sidhub, mikan, dian115, guanying, wn4k, framehdr, quanyibao, juying, gimy, ...)
+			if librarySvc == nil {
+				return library.RefinerTransferResult{}, fmt.Errorf("多源统一转存服务未就绪")
+			}
+			yearInt, _ := strconv.Atoi(strings.TrimSpace(req.Year))
+			out, err := librarySvc.TransferUnifiedManual(ctx, library.UnifiedManualTransferRequest{
+				Provider:        provider,
+				Slug:            slug,
+				Title:           req.Title,
+				MediaType:       req.MediaType,
+				TMDBID:          req.TMDBID,
+				Year:            yearInt,
+				ShareURL:        req.ShareURL,
+				Passcode:        req.Passcode,
+				Magnet:          req.Magnet,
+				MagnetID:        req.MagnetID,
+				PanType:         req.PanType,
+				Locked:          req.Locked,
+				UnlockPoints:    req.UnlockPoints,
+				UnlockMeta:      req.UnlockMeta,
+				DetailURL:       req.DetailURL,
+				TargetCID:       req.TargetCID,
+				ExactTargetCID:  req.ExactTargetCID,
+				SkipSTRMRebuild: req.SkipSTRMRebuild,
+				DryRun:          req.DryRun,
+				SourceTag:       "refiner",
+			})
+			if err != nil {
+				return library.RefinerTransferResult{}, err
+			}
+			msg, _ := out["message"].(string)
+			dry, _ := out["dry_run"].(bool)
+			cid, _ := out["target_cid"].(string)
+			provLabel, _ := out["provider_label"].(string)
+			return library.RefinerTransferResult{
+				Provider:  provider,
+				ShareURL:  req.ShareURL,
+				TargetCID: cid,
+				DryRun:    dry,
+				Message:   firstNonEmptyStr(msg, fmt.Sprintf("%s资源已提交 115 原生洗版", firstNonEmptyStr(provLabel, provider))),
 			}, nil
 		}
 	}

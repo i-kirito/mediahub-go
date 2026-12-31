@@ -71,7 +71,7 @@ document.addEventListener('alpine:init', () => {
             open: false, loading: false, saving: false, series: null,
             source: 'standard', selectedId: '', groups: [], preview: null
         },
-        resolver: { open: false, isLoading: false, isSubmitting: false, tmdbId: null, seriesId: '', seriesName: '', season: 0, episodes: [], targetDesc: '', targetType: 'single', genes: [], results: [], selectedItems: [], sourceEpObj: null, sourceEpsArray: [] },
+        resolver: { open: false, isLoading: false, isSubmitting: false, multiSourceMode: false, providerFilter: 'all', attemptedProviders: [], providerLabels: {}, providerCounts: {}, providerReasons: {}, tmdbId: null, seriesId: '', seriesName: '', season: 0, episodes: [], targetDesc: '', targetType: 'single', genes: [], results: [], selectedItems: [], sourceEpObj: null, sourceEpsArray: [] },
 
         // 影巢相关
         showSourceModal: false,
@@ -693,7 +693,7 @@ document.addEventListener('alpine:init', () => {
             const p = this.pendingSearch;
             if (!p.series) return;
 
-            this.resolver.open = true; this.resolver.isLoading = true; this.resolver.targetType = p.type;
+            this.resolver.open = true; this.resolver.isLoading = true; this.resolver.multiSourceMode = false; this.resolver.providerFilter = 'all'; this.resolver.attemptedProviders = []; this.resolver.providerLabels = {}; this.resolver.providerCounts = {}; this.resolver.providerReasons = {}; this.resolver.targetType = p.type;
             this.resolver.tmdbId = p.series.tmdb_id;
             this.resolver.seriesId = p.series.series_id; this.resolver.seriesName = p.series.series_name; this.resolver.season = p.season;
             this.resolver.episodes = p.episodes;
@@ -716,7 +716,104 @@ document.addEventListener('alpine:init', () => {
             this.resolver.isLoading = false;
         },
 
-        // 选择影巢后直接搜索并展示结果
+        _gapProviderStyleMeta(providerKey, customLabel = '') {
+            const key = String(providerKey || '').trim().toLowerCase();
+            const map = {
+                hdhive:     { label: '影巢',     badgeClass: 'ra-source-badge ra-source-badge--hdhive', activeClass: 'ra-act-btn--solid-emerald' },
+                aiying:     { label: '爱影',     badgeClass: 'ra-source-badge ra-source-badge--aiying', activeClass: 'ra-act-btn--solid-indigo' },
+                hhkan:      { label: '好好看',   badgeClass: 'ra-source-badge ra-source-badge--hhkan',  activeClass: 'ra-act-btn--solid-amber' },
+                tg_monitor: { label: 'TG',       badgeClass: 'ra-source-badge ra-source-badge--tg',     activeClass: 'ra-act-btn--solid-blue' },
+                sidhub:     { label: 'SidHub',   badgeClass: 'ra-source-badge ra-source-badge--hdhive', activeClass: 'ra-act-btn--solid-emerald' },
+                mikan:      { label: '蜜柑计划', badgeClass: 'ra-source-badge ra-source-badge--hhkan',  activeClass: 'ra-act-btn--solid-amber' },
+                dian115:    { label: '点115',    badgeClass: 'ra-source-badge ra-source-badge--tg',     activeClass: 'ra-act-btn--solid-blue' },
+                guanying:   { label: '观影',     badgeClass: 'ra-source-badge ra-source-badge--aiying', activeClass: 'ra-act-btn--solid-indigo' },
+                wn4k:       { label: '万能4K',   badgeClass: 'ra-source-badge ra-source-badge--hdhive', activeClass: 'ra-act-btn--solid-emerald' },
+                framehdr:   { label: 'FrameHDR', badgeClass: 'ra-source-badge ra-source-badge--aiying', activeClass: 'ra-act-btn--solid-indigo' },
+                quanyibao:  { label: '全易宝',   badgeClass: 'ra-source-badge ra-source-badge--hhkan',  activeClass: 'ra-act-btn--solid-amber' },
+                juying:     { label: '聚影',     badgeClass: 'ra-source-badge ra-source-badge--tg',     activeClass: 'ra-act-btn--solid-blue' },
+                gimy:       { label: '剧迷',     badgeClass: 'ra-source-badge ra-source-badge--aiying', activeClass: 'ra-act-btn--solid-indigo' },
+            };
+            const base = map[key] || {
+                label: key || '未知来源',
+                badgeClass: 'ra-source-badge bg-gray-100 dark:bg-white/10 text-gray-700 dark:text-gray-200',
+                activeClass: 'ra-act-btn--solid-indigo',
+            };
+            return { ...base, key, label: String(customLabel || '').trim() || base.label };
+        },
+
+        resolverProviderTabs() {
+            const reasonText = {
+                disabled: '未启用',
+                unauthorized: '未授权',
+                auth_required: '未授权',
+                blocked: '站点拦截',
+                region_blocked: '地区受限',
+                rate_limited: '限流',
+                quota_exhausted: '额度耗尽',
+                monthly_quota_exhausted: '月度额度耗尽',
+                points_exceeded: '超积分',
+                insufficient_points: '积分不足',
+                no_match: '无匹配',
+                timeout: '超时',
+                search_failed: '检索异常',
+                error: '检索异常',
+                skipped: '已跳过',
+            };
+            const counts = this.resolver.providerCounts || {};
+            const reasons = this.resolver.providerReasons || {};
+            const labels = this.resolver.providerLabels || {};
+            const attempted = Array.isArray(this.resolver.attemptedProviders) ? this.resolver.attemptedProviders : [];
+            const keys = [];
+            const seen = new Set();
+            const add = (k) => {
+                const key = String(k || '').trim().toLowerCase();
+                if (!key || seen.has(key)) return;
+                seen.add(key);
+                keys.push(key);
+            };
+            if (attempted.length > 0) {
+                attempted.forEach(add);
+            } else {
+                Object.keys(labels).forEach(add);
+                Object.keys(counts).forEach(add);
+                Object.keys(reasons).forEach(add);
+                (this.resolver.results || []).forEach(r => add(r?.provider));
+            }
+            return keys.map(key => {
+                const meta = this._gapProviderStyleMeta(key, labels[key]);
+                const count = typeof counts[key] === 'number'
+                    ? counts[key]
+                    : (this.resolver.results || []).filter(r => r.provider === key).length;
+                const shortReason = reasonText[reasons[key]] || '';
+                return {
+                    key,
+                    label: meta.label,
+                    activeClass: meta.activeClass,
+                    count,
+                    shortReason,
+                    hint: shortReason ? `${meta.label}：${shortReason}` : `${meta.label}：找到 ${count} 条资源`,
+                };
+            });
+        },
+
+        setResolverProviderFilter(providerKey) {
+            this.resolver.providerFilter = providerKey || 'all';
+            const visible = this.filteredResolverResults();
+            const current = this.resolver.selectedItems[0];
+            if (!visible.some(r => r.index === current)) {
+                this.resolver.selectedItems = visible.length > 0 ? [visible[0].index] : [];
+            }
+        },
+
+        filteredResolverResults() {
+            const list = Array.isArray(this.resolver.results) ? this.resolver.results : [];
+            if (!this.resolver.multiSourceMode) return list;
+            const f = this.resolver.providerFilter || 'all';
+            if (f === 'all') return list;
+            return list.filter(r => String(r?.provider || '').toLowerCase() === f);
+        },
+
+        // 并发检索订阅中心已开启的所有资源源
         async doHDHiveSearch() {
             this.showSourceModal = false;
             const p = this.pendingSearch;
@@ -724,79 +821,107 @@ document.addEventListener('alpine:init', () => {
 
             this.resolver.open = true;
             this.resolver.isLoading = true;
+            this.resolver.multiSourceMode = true;
+            this.resolver.providerFilter = 'all';
+            this.resolver.attemptedProviders = [];
+            this.resolver.providerLabels = {};
+            this.resolver.providerCounts = {};
+            this.resolver.providerReasons = {};
+            this.resolver.tmdbId = p.series.tmdb_id;
+            this.resolver.seriesId = p.series.series_id;
+            this.resolver.seriesName = p.series.series_name;
+            this.resolver.season = p.season;
+            this.resolver.episodes = p.episodes;
             this.resolver.results = [];
             this.resolver.selectedItems = [];
-            this.resolver.targetDesc = `${p.series.series_name} S${String(p.season).padStart(2,'0')} - 影巢115资源`;
+            this.resolver.targetDesc = `${p.series.series_name} S${String(p.season).padStart(2,'0')} - 订阅中心多源资源`;
 
             try {
                 const searchRes = await fetch('/api/gaps/search_hdhive', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({
+                        mode: 'all',
+                        source: 'all',
                         series_name: p.series.series_name,
                         tmdb_id: p.series.tmdb_id,
                         season: p.season,
                         episodes: p.episodes,
-                        type: 'tv'
+                        type: 'tv',
+                        limit: 40
                     })
                 });
                 const searchData = await searchRes.json();
 
                 if (searchData.status !== 'success') {
-                    this.showToast('error', '影巢搜索失败', searchData.message || '未知错误');
+                    this.showToast('error', '多源搜索失败', searchData.message || '未知错误');
                     this.resolver.isLoading = false;
-                    this.resolver.open = false;
                     return;
                 }
 
-                // 处理返回的115资源列表
-                const resources = searchData.data;
-                if (!resources || !Array.isArray(resources) || resources.length === 0) {
-                    this.showToast('warning', '未找到资源', '未找到115网盘资源');
+                this.resolver.attemptedProviders = Array.isArray(searchData.attempted_providers) ? searchData.attempted_providers : [];
+                this.resolver.providerLabels = (searchData.provider_labels && typeof searchData.provider_labels === 'object') ? searchData.provider_labels : {};
+                this.resolver.providerCounts = (searchData.provider_counts && typeof searchData.provider_counts === 'object') ? searchData.provider_counts : {};
+                this.resolver.providerReasons = (searchData.provider_reasons && typeof searchData.provider_reasons === 'object') ? searchData.provider_reasons : {};
+
+                const resources = Array.isArray(searchData.data) ? searchData.data : [];
+                if (resources.length === 0) {
                     this.resolver.isLoading = false;
-                    this.resolver.open = false;
                     return;
                 }
 
-                // 转换为resolver可用的格式（影巢资源专用）
-                this.resolver.results = resources.map((r, index) => ({
-                    index: index,
-                    ui_title: r.title || '未知资源',
-                    ui_size: r.share_size || '未知大小',  // 直接使用share_size字符串
-                    ui_site: '影巢115',
-                    ui_seeders: r.unlock_points || 0,
-                    match_score: r.is_unlocked ? 100 : (r.unlock_points === 0 || r.unlock_points === null ? 90 : 80),
-                    // 影巢专用描述字段
-                    hdhive_info: {
-                        resolution: r.video_resolution || [],
-                        source: r.source || [],
-                        subtitle_lang: r.subtitle_language || [],
-                        subtitle_type: r.subtitle_type || [],
-                        remark: r.remark || '',
-                        is_official: r.is_official,
-                        validate_status: r.validate_status,
-                        unlocked_count: r.unlocked_users_count || 0,
-                        // 新增：分享人信息
-                        uploader: r.user ? (r.user.username || r.user.name || r.user.nickname || '') : '',
-                        // 新增：解锁状态
-                        is_unlocked: r.is_unlocked,
-                        unlock_points: r.unlock_points
-                    },
-                    ui_labels: [
-                        r.is_official ? '官方' : '',
-                        r.validate_status === 'valid' ? '有效' : '',
-                        r.is_unlocked ? '✅已解锁' : (r.unlock_points === 0 || r.unlock_points === null ? '🆓免费' : `🔴${r.unlock_points}积分`),
-                        ...(r.video_resolution || []),
-                        ...(r.source || [])
-                    ].filter(Boolean),
-                    slug: r.slug,
-                    is_pack: false,
-                    extracted_tags: ['115'],
-                    // 标记为影巢资源，用于区分显示
-                    is_hdhive: true,
-                    // 保存原始数据用于提交
-                    _raw: r
-                }));
+                this.resolver.results = resources.map((r, index) => {
+                    const provider = String(r.provider || r.matched_provider || 'hdhive').trim().toLowerCase();
+                    const provMeta = this._gapProviderStyleMeta(provider, r.provider_label || this.resolver.providerLabels[provider]);
+                    const panType = String(r.pan_type || r.resource_kind || (r.magnet && !r.share_url ? 'magnet' : '115')).trim().toLowerCase();
+                    return {
+                        index: index,
+                        ui_title: r.title || '未知资源',
+                        ui_size: r.share_size || '未知大小',
+                        ui_site: provMeta.label,
+                        provider: provider,
+                        provider_label: provMeta.label,
+                        source_badge_class: provMeta.badgeClass,
+                        pan_type: panType,
+                        share_url: r.share_url || '',
+                        magnet: r.magnet || '',
+                        magnet_id: r.magnet_id || '',
+                        passcode: r.passcode || '',
+                        locked: Boolean(r.locked),
+                        unlock_points: Number(r.unlock_points || 0),
+                        unlock_meta: r.unlock_meta && typeof r.unlock_meta === 'object' ? r.unlock_meta : null,
+                        detail_url: r.detail_url || '',
+                        ui_seeders: r.unlock_points || 0,
+                        match_score: r.is_unlocked ? 100 : (r.unlock_points === 0 || r.unlock_points === null ? 90 : 80),
+                        hdhive_info: {
+                            resolution: r.video_resolution || [],
+                            source: r.source || [],
+                            subtitle_lang: r.subtitle_language || [],
+                            subtitle_type: r.subtitle_type || [],
+                            remark: r.remark || '',
+                            is_official: r.is_official,
+                            validate_status: r.validate_status,
+                            unlocked_count: r.unlocked_users_count || 0,
+                            uploader: r.user ? (r.user.username || r.user.name || r.user.nickname || '') : (r.channel ? '@' + String(r.channel).replace(/^@/, '') : ''),
+                            is_unlocked: r.is_unlocked,
+                            unlock_points: r.unlock_points
+                        },
+                        ui_labels: [
+                            r.is_official ? '官方' : '',
+                            (r.validate_status === 'valid' || r.check_115_status === 'valid') ? '有效' : '',
+                            provider === 'hdhive'
+                                ? (r.is_unlocked ? '已解锁' : (r.unlock_points === 0 || r.unlock_points === null ? '免费' : `${r.unlock_points}积分`))
+                                : (r.locked ? (Number(r.unlock_points || 0) > 0 ? `${r.unlock_points}积分` : '需解锁') : ''),
+                            ...(Array.isArray(r.video_resolution) ? r.video_resolution : []),
+                            ...(Array.isArray(r.source) ? r.source : [])
+                        ].filter(Boolean),
+                        slug: r.slug,
+                        is_pack: false,
+                        extracted_tags: [panType === 'magnet' ? '磁力' : (panType === 'ed2k' ? 'ED2K' : (panType === 'quark' ? '夸克' : '115'))],
+                        is_hdhive: provider === 'hdhive',
+                        _raw: r
+                    };
+                });
 
                 // 默认选中第一个
                 if (this.resolver.results.length > 0) {
@@ -873,34 +998,30 @@ document.addEventListener('alpine:init', () => {
             await this.checkStatus();
         },
 
-        // 显示来源选择弹窗或执行解锁
+        // 显示来源选择弹窗或执行解锁/转存
         showSourceSelect() {
             if(this.resolver.selectedItems.length === 0) return;
-            // 如果是影巢搜索，直接解锁
-            if(this.resolver.targetDesc && this.resolver.targetDesc.includes('影巢')) {
+            if(this.resolver.multiSourceMode || (this.resolver.targetDesc && this.resolver.targetDesc.includes('影巢'))) {
                 this.sendToHDHive();
             } else if (this.resolver.results && this.resolver.results.length > 0) {
-                // MP搜索结果已加载，直接提交下载
                 this.sendToMP();
             } else {
-                // 初始状态，弹出来源选择框
                 this.showSourceModal = true;
             }
         },
 
-        // 影巢搜索并转存
+        // 多源资源转存 / 解锁提交
         async sendToHDHive() {
             if(this.resolver.selectedItems.length === 0) return;
 
             const selectedResults = this.resolver.selectedItems.map(i => this.resolver.results[i]);
-            const selectedResource = selectedResults[0]; // 只处理第一个选中的
+            const selectedResource = selectedResults[0];
 
-            if (!selectedResource || !selectedResource.slug) {
+            if (!selectedResource || (!selectedResource.slug && !selectedResource.share_url && !selectedResource.magnet)) {
                 this.showToast('error', '资源信息不完整');
                 return;
             }
 
-            // 先尝试解锁，检查是否需要选择文件夹
             this.resolver.isSubmitting = true;
 
             try {
@@ -908,13 +1029,28 @@ document.addEventListener('alpine:init', () => {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({
-                        slug: selectedResource.slug
+                        source: selectedResource.provider || 'hdhive',
+                        slug: selectedResource.slug || '',
+                        share_url: selectedResource.share_url || '',
+                        magnet: selectedResource.magnet || '',
+                        magnet_id: selectedResource.magnet_id || '',
+                        passcode: selectedResource.passcode || '',
+                        locked: Boolean(selectedResource.locked),
+                        unlock_points: Number(selectedResource.unlock_points || 0),
+                        unlock_meta: selectedResource.unlock_meta || null,
+                        detail_url: selectedResource.detail_url || '',
+                        pan_type: selectedResource.pan_type || '',
+                        title: selectedResource.ui_title || this.resolver.seriesName || '',
+                        series_name: this.resolver.seriesName || '',
+                        tmdb_id: Number(this.resolver.tmdbId || 0),
+                        season: Number(this.resolver.season || 0),
+                        episodes: Array.isArray(this.resolver.episodes) ? this.resolver.episodes : [],
+                        media_type: 'tv'
                     })
                 });
                 const unlockData = await unlockRes.json();
 
                 if (unlockData.status === 'need_folder') {
-                    // 需要选择文件夹
                     this.resolver.isSubmitting = false;
                     this.showFolderSelect(unlockData.folders, selectedResource.slug);
                     return;
@@ -931,7 +1067,7 @@ document.addEventListener('alpine:init', () => {
                     );
                     this.closeResolver();
                 } else {
-                    this.showToast('error', '解锁失败', unlockData.message || '未知错误');
+                    this.showToast('error', '提交失败', unlockData.message || '未知错误');
                 }
             } catch(e) {
                 this.showToast('error', '操作失败', e.message);

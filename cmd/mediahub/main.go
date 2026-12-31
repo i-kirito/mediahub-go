@@ -1114,6 +1114,15 @@ func run() error {
 			AllowWholeSeason: rc.AllowWholeSeason,
 		}, nil
 	})
+	resourceRouter.DynamicSearchAll = web.NewDynamicMultiSourceSearchAll(
+		resourceRouter, resourceHubSvc, pluginsSvc, librarySvc, dbMgr.MediaHub.Reader,
+	)
+	librarySvc.AttachUnifiedManualTransfer(web.NewUnifiedManualTransferer(
+		resourceRouter, resourceHubSvc, pluginsSvc, librarySvc, dbMgr.MediaHub.Reader,
+	))
+	communitySvc.AttachUnifiedAutoDispatchFallback(web.NewUnifiedAutoDispatchFallback(
+		resourceRouter, resourceHubSvc, pluginsSvc, librarySvc, dbMgr.MediaHub.Reader,
+	))
 	unifiedPipeline := web.NewUnifiedResourcePipeline(
 		resourceRouter, resourceHubSvc, pluginsSvc, librarySvc, dbMgr.MediaHub.Reader,
 	)

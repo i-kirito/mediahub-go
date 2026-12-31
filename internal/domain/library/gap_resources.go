@@ -45,12 +45,53 @@ type ManualHDHiveTransferRequest struct {
 	DryRun    bool
 }
 
+// UnifiedManualTransferRequest carries full context for manual unlock/transfer/offline
+// across any enabled resourcehub site source from /requests_admin, /gaps, and /refine.
+type UnifiedManualTransferRequest struct {
+	Provider        string
+	Slug            string
+	Title           string
+	MediaType       string
+	TMDBID          int64
+	Year            int
+	Season          int
+	Episodes        []int
+	ShareURL        string
+	Passcode        string
+	Magnet          string
+	MagnetID        string
+	PanType         string
+	Locked          bool
+	UnlockPoints    int
+	UnlockMeta      map[string]any
+	DetailURL       string
+	TargetCID       string
+	ExactTargetCID  bool
+	SkipSTRMRebuild bool
+	DryRun          bool
+	SourceTag       string
+}
+
 func (s *Service) AttachManualHDHiveTransfer(fn func(ctx context.Context, slug, title, targetCID, mediaType string, dryRun bool) (map[string]any, error)) {
 	s.manualHDHiveTransfer = fn
 }
 
 func (s *Service) AttachManualHDHiveTransferV2(fn func(ctx context.Context, req ManualHDHiveTransferRequest) (map[string]any, error)) {
 	s.manualHDHiveTransferV2 = fn
+}
+
+// AttachUnifiedManualTransfer wires the shared subscription-center resourcehub transferer
+// used by /requests_admin, /gaps, and /refine for all enabled site sources.
+func (s *Service) AttachUnifiedManualTransfer(fn func(ctx context.Context, req UnifiedManualTransferRequest) (map[string]any, error)) {
+	s.unifiedManualTransfer = fn
+}
+
+// TransferUnifiedManual executes a manual transfer through the attached unified transferer.
+func (s *Service) TransferUnifiedManual(ctx context.Context, req UnifiedManualTransferRequest) (map[string]any, error) {
+	if s == nil || s.unifiedManualTransfer == nil {
+		return nil, errors.New("多源统一转存服务未就绪")
+	}
+	return s.unifiedManualTransfer(ctx, req)
 }
 
 func (s *Service) AttachTransferNotifier(fn func(ctx context.Context, message string) error) {

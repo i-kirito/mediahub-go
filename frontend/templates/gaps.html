@@ -1024,16 +1024,17 @@
             <div class="px-5 py-5 sm:px-6 sm:py-5 border-b border-gray-100 dark:border-white/5 flex justify-between items-center bg-gray-50/50 dark:bg-black/10 shrink-0">
                 <div>
                     <h3 class="text-[17px] font-black text-gray-900 dark:text-white flex items-center gap-2 tracking-tight">
-                        <i class="fa-solid fa-cloud text-emerald-500" x-show="resolver.targetDesc && resolver.targetDesc.includes('影巢')"></i>
-                        <i class="fa-solid fa-dna text-indigo-500" x-show="!resolver.targetDesc || !resolver.targetDesc.includes('影巢')"></i>
-                        <span x-text="resolver.targetDesc && resolver.targetDesc.includes('爱影') ? '爱影资源列表' : (resolver.targetDesc && resolver.targetDesc.includes('影巢') ? '影巢资源列表' : '基因配型中心')"></span>
+                        <i class="fa-solid fa-cloud text-emerald-500" x-show="resolver.multiSourceMode || (resolver.targetDesc && resolver.targetDesc.includes('影巢'))"></i>
+                        <i class="fa-solid fa-dna text-indigo-500" x-show="!resolver.multiSourceMode && (!resolver.targetDesc || !resolver.targetDesc.includes('影巢'))"></i>
+                        <span x-text="resolver.multiSourceMode ? '订阅中心多源资源' : (resolver.targetDesc && resolver.targetDesc.includes('爱影') ? '爱影资源列表' : (resolver.targetDesc && resolver.targetDesc.includes('影巢') ? '影巢资源列表' : '基因配型中心'))"></span>
                         <span x-show="movieBatch.active" x-cloak
                               class="shrink-0 px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300 text-[10px] font-black"
                               x-text="`${Math.min(movieBatch.index + 1, movieBatch.queue.length)}/${movieBatch.queue.length}`"></span>
                     </h3>
                     <p class="text-[11px] font-medium text-gray-500 dark:text-gray-400 mt-1">
-                        <span x-show="resolver.targetDesc && resolver.targetDesc.includes('影巢')">115/ED2K 资源，点击选择后解锁或离线转存</span>
-                        <span x-show="!resolver.targetDesc || !resolver.targetDesc.includes('影巢')">为 <span class="font-bold text-gray-700 dark:text-gray-200 bg-gray-100 dark:bg-[#2C2C2E] px-1.5 py-0.5 rounded shadow-inner" x-text="resolver.targetDesc"></span> 寻找最佳片源</span>
+                        <span x-show="resolver.multiSourceMode">并发检索订阅中心已开启的全部资源源，点击选择后转存或离线入库</span>
+                        <span x-show="!resolver.multiSourceMode && resolver.targetDesc && resolver.targetDesc.includes('影巢')">115/ED2K 资源，点击选择后解锁或离线转存</span>
+                        <span x-show="!resolver.multiSourceMode && (!resolver.targetDesc || !resolver.targetDesc.includes('影巢'))">为 <span class="font-bold text-gray-700 dark:text-gray-200 bg-gray-100 dark:bg-[#2C2C2E] px-1.5 py-0.5 rounded shadow-inner" x-text="resolver.targetDesc"></span> 寻找最佳片源</span>
                     </p>
                 </div>
                 <button @click="requestCloseResolver()" class="w-8 h-8 rounded-full bg-gray-100 dark:bg-[#2C2C2E] hover:text-rose-500 text-gray-500 transition-colors flex items-center justify-center shadow-sm">
@@ -1041,7 +1042,7 @@
                 </button>
             </div>
             <div class="p-5 sm:p-6 overflow-y-auto flex-1 mac-scrollbar bg-white dark:bg-transparent">
-                <div class="mb-6" x-show="!resolver.targetDesc || !resolver.targetDesc.includes('影巢')">
+                <div class="mb-6" x-show="!resolver.multiSourceMode && (!resolver.targetDesc || !resolver.targetDesc.includes('影巢'))">
                     <div class="text-[10px] font-bold text-gray-400 dark:text-gray-500 tracking-widest uppercase mb-3 flex items-center gap-2"><i class="fa-solid fa-microscope"></i><span x-text="resolver.mediaType === 'movie' ? '电影检索条件' : '提取的家族基因'"></span></div>
                     <div class="flex gap-2 flex-wrap" x-show="!resolver.isLoading">
                         <template x-for="(gene, geneIndex) in resolver.genes" :key="resolverGeneKey(gene, geneIndex)">
@@ -1050,25 +1051,44 @@
                     </div>
                     <div x-show="resolver.isLoading" class="h-8 w-40 bg-gray-100 dark:bg-[#2C2C2E] rounded-lg animate-pulse"></div>
                 </div>
+                <div x-show="resolver.multiSourceMode" x-cloak class="mb-4 flex flex-wrap items-center gap-1.5">
+                    <button type="button" @click="setResolverProviderFilter('all')"
+                            class="ra-act-btn ra-btn-xs"
+                            :class="resolver.providerFilter === 'all' ? 'ra-act-btn--solid-emerald' : 'ra-act-btn--slate'">
+                        <span>全部</span>
+                        <span class="font-mono font-black ml-0.5" x-text="resolver.results.length"></span>
+                    </button>
+                    <template x-for="tab in resolverProviderTabs()" :key="'gap-tab-' + tab.key">
+                        <button type="button" @click="setResolverProviderFilter(tab.key)"
+                                :title="tab.hint"
+                                class="ra-act-btn ra-btn-xs"
+                                :class="resolver.providerFilter === tab.key ? tab.activeClass : (tab.count > 0 ? 'ra-act-btn--slate' : 'ra-act-btn--slate opacity-60')">
+                            <span x-text="tab.label"></span>
+                            <span class="font-mono font-black ml-0.5" x-text="resolver.isLoading ? '…' : tab.count"></span>
+                            <span x-show="!resolver.isLoading && tab.count === 0 && tab.shortReason" class="text-[10px] opacity-75 ml-0.5" x-text="'· ' + tab.shortReason"></span>
+                        </button>
+                    </template>
+                </div>
                 <div>
                     <div class="text-[10px] font-bold text-gray-400 dark:text-gray-500 tracking-widest uppercase mb-3 flex items-center gap-2">
-                        <i class="fa-solid fa-cloud text-emerald-500" x-show="resolver.targetDesc && resolver.targetDesc.includes('影巢')"></i>
-                        <i class="fa-solid fa-satellite-dish" x-show="!resolver.targetDesc || !resolver.targetDesc.includes('影巢')"></i>
-                        <span x-text="resolver.targetDesc && resolver.targetDesc.includes('爱影') ? '爱影资源' : (resolver.targetDesc && resolver.targetDesc.includes('影巢') ? '影巢资源' : 'MoviePilot 匹配舱')"></span>
-                        <span x-show="resolver.cacheHit && (!resolver.targetDesc || !resolver.targetDesc.includes('影巢'))" x-cloak class="rounded-full bg-emerald-50 px-2 py-0.5 text-[9px] font-black tracking-normal text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-300">缓存命中</span>
+                        <i class="fa-solid fa-cloud text-emerald-500" x-show="resolver.multiSourceMode || (resolver.targetDesc && resolver.targetDesc.includes('影巢'))"></i>
+                        <i class="fa-solid fa-satellite-dish" x-show="!resolver.multiSourceMode && (!resolver.targetDesc || !resolver.targetDesc.includes('影巢'))"></i>
+                        <span x-text="resolver.multiSourceMode ? '多源匹配结果' : (resolver.targetDesc && resolver.targetDesc.includes('爱影') ? '爱影资源' : (resolver.targetDesc && resolver.targetDesc.includes('影巢') ? '影巢资源' : 'MoviePilot 匹配舱'))"></span>
+                        <span x-show="resolver.cacheHit && !resolver.multiSourceMode && (!resolver.targetDesc || !resolver.targetDesc.includes('影巢'))" x-cloak class="rounded-full bg-emerald-50 px-2 py-0.5 text-[9px] font-black tracking-normal text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-300">缓存命中</span>
                         <i x-show="resolver.isLoading" class="fa-solid fa-circle-notch fa-spin text-indigo-500 ml-1"></i>
                     </div>
                     <div x-show="resolver.isLoading" class="space-y-3"><div class="h-20 w-full bg-gray-50 dark:bg-[#2C2C2E]/50 rounded-[16px] animate-pulse border border-gray-100 dark:border-white/5"></div></div>
-                    <div x-show="!resolver.isLoading && resolver.results.length > 0" class="space-y-3">
+                    <div x-show="!resolver.isLoading && filteredResolverResults().length > 0" class="space-y-3">
 
-                        <template x-for="(res, index) in resolver.results" :key="index">
-                            <label class="flex items-start gap-3.5 p-4 rounded-[16px] border cursor-pointer transition-all hover:bg-gray-50 dark:hover:bg-[#2C2C2E]/40" :class="resolver.selectedItems.includes(index) ? 'border-indigo-500 bg-indigo-50/30 dark:bg-indigo-900/10 shadow-md ring-1 ring-indigo-500/20' : 'border-gray-200/80 dark:border-white/5 shadow-sm'">
-                                <input :type="isHDHiveResolver() || resolver.mediaType === 'movie' ? 'radio' : 'checkbox'" :name="isHDHiveResolver() ? 'hdhive-resolver-result' : (resolver.mediaType === 'movie' ? 'movie-resolver-result' : null)" :value="index" :checked="resolver.selectedItems.includes(index)" @change="toggleResolverSelection(index)" class="w-5 h-5 mt-0.5 text-indigo-600 focus:ring-indigo-500 border-gray-300 dark:border-gray-600 dark:bg-[#1C1C1E] cursor-pointer rounded">
+                        <template x-for="(res, visibleIdx) in filteredResolverResults()" :key="(res.index ?? visibleIdx) + '-' + (res.slug || visibleIdx)">
+                            <label class="flex items-start gap-3.5 p-4 rounded-[16px] border cursor-pointer transition-all hover:bg-gray-50 dark:hover:bg-[#2C2C2E]/40" :class="resolver.selectedItems.includes(res.index ?? visibleIdx) ? 'border-indigo-500 bg-indigo-50/30 dark:bg-indigo-900/10 shadow-md ring-1 ring-indigo-500/20' : 'border-gray-200/80 dark:border-white/5 shadow-sm'">
+                                <input :type="isHDHiveResolver() || resolver.mediaType === 'movie' ? 'radio' : 'checkbox'" :name="isHDHiveResolver() ? 'hdhive-resolver-result' : (resolver.mediaType === 'movie' ? 'movie-resolver-result' : null)" :value="res.index ?? visibleIdx" :checked="resolver.selectedItems.includes(res.index ?? visibleIdx)" @change="toggleResolverSelection(res.index ?? visibleIdx)" class="w-5 h-5 mt-0.5 text-indigo-600 focus:ring-indigo-500 border-gray-300 dark:border-gray-600 dark:bg-[#1C1C1E] cursor-pointer rounded">
                                 <div class="flex-1 min-w-0">
                                     <div class="mb-1 flex min-w-0 items-center gap-2">
+                                        <span x-show="resolver.multiSourceMode && (res.provider_label || res.ui_site)" x-cloak :class="res.source_badge_class || 'ra-source-badge ra-source-badge--hdhive'" x-text="res.provider_label || res.ui_site"></span>
                                         <div class="min-w-0 flex-1 truncate font-bold text-[13px] text-gray-900 dark:text-white sm:text-[14px]" x-text="resolverDisplayTitle(res)"></div>
                                         <button x-show="res.is_hdhive && hdhivePreviewSlug(res)" x-cloak type="button"
-                                                @click.stop="toggleHDHiveFilePreview(res, index)"
+                                                @click.stop="toggleHDHiveFilePreview(res, res.index ?? visibleIdx)"
                                                 class="shrink-0 inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-[10px] font-black text-emerald-700 transition-colors hover:bg-emerald-100 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300 dark:hover:bg-emerald-500/20">
                                             <i class="fa-solid" :class="res.preview_loading ? 'fa-circle-notch fa-spin' : (res.preview_open ? 'fa-chevron-up' : 'fa-folder-open')"></i>
                                             <span x-text="res.preview_loading ? '读取中' : (res.preview_open ? '收起' : '预览')"></span>
@@ -1199,7 +1219,7 @@
                                     </div>
 
                                     <div x-show="res.preview_open" x-cloak @click.stop
-                                         :data-hdhive-preview-index="index"
+                                         :data-hdhive-preview-index="res.index ?? visibleIdx"
                                          class="mt-3 overflow-hidden rounded-xl border border-sky-200/80 bg-sky-50/70 dark:border-sky-500/25 dark:bg-sky-500/10">
                                         <div class="flex items-center justify-between gap-3 border-b border-sky-200/70 px-3 py-2.5 dark:border-sky-500/20">
                                             <div class="min-w-0">
@@ -1234,7 +1254,7 @@
                                                        class="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-[10px] font-black text-sky-700 transition-colors hover:bg-sky-100 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-300">
                                                         <i class="fa-solid fa-arrow-up-right-from-square"></i>打开 Re0 文件预览
                                                     </a>
-                                                    <button type="button" x-show="!isEd2kResolverResult(res)" @click.stop="res.preview_loaded = false; toggleHDHiveFilePreview(res, index, true)"
+                                                    <button type="button" x-show="!isEd2kResolverResult(res)" @click.stop="res.preview_loaded = false; toggleHDHiveFilePreview(res, res.index ?? visibleIdx, true)"
                                                             class="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[10px] font-black text-amber-700 transition-colors hover:bg-amber-100 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300">
                                                         <i class="fa-solid fa-rotate-right"></i>重新读取文件
                                                     </button>
@@ -1269,9 +1289,19 @@
                         </template>
 
                     </div>
-                    <div x-show="!resolver.isLoading && resolver.results.length === 0" class="text-center py-12 apple-card !shadow-none !border-dashed">
-                        <i class="fa-solid fa-satellite text-5xl text-gray-200 dark:text-gray-700 mb-4 block"></i>
-                        <p class="text-[13px] font-bold text-gray-400 tracking-widest uppercase" x-text="resolver.mediaType === 'movie' ? '未捕获到符合该电影的资源星尘' : '未捕获到符合该集的资源星尘'"></p>
+                    <div x-show="!resolver.isLoading && filteredResolverResults().length === 0" class="text-center py-12 apple-card !shadow-none !border-dashed space-y-3">
+                        <i class="fa-solid fa-satellite text-5xl text-gray-200 dark:text-gray-700 mb-2 block"></i>
+                        <p class="text-[13px] font-bold text-gray-400 tracking-wide"
+                           x-text="resolver.multiSourceMode
+                               ? (resolver.providerFilter === 'all'
+                                   ? (resolverProviderTabs().length === 0 ? '订阅中心暂未开启任何资源源' : '已开启的订阅源均未检索到匹配资源')
+                                   : '当前来源下暂无匹配资源')
+                               : (resolver.mediaType === 'movie' ? '未捕获到符合该电影的资源星尘' : '未捕获到符合该集的资源星尘')"></p>
+                        <div x-show="resolver.multiSourceMode && resolver.providerFilter === 'all' && resolverProviderTabs().length > 0" class="flex flex-wrap items-center justify-center gap-2 text-[11px]">
+                            <template x-for="tab in resolverProviderTabs()" :key="'gap-empty-' + tab.key">
+                                <span class="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-white/5 text-gray-500 dark:text-gray-400" x-text="tab.label + '：' + (tab.shortReason || '无结果')"></span>
+                            </template>
+                        </div>
                         <button x-show="movieBatch.active" x-cloak @click="retryMovieBatchItem()" :disabled="movieBatch.busy || resolver.isSubmitting || movieBatch.retryRequiresConfirm"
                                 class="mt-4 px-4 py-2 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-600 hover:bg-indigo-500 hover:text-white dark:border-indigo-500/30 dark:bg-indigo-500/10 dark:text-indigo-300 text-[11px] font-bold transition-colors disabled:opacity-50">
                             <i class="fa-solid fa-rotate-right mr-1"></i>重新搜索
@@ -1351,9 +1381,11 @@
                         <i class="fa-solid fa-lock-open mr-1" x-show="resolver.targetDesc && resolver.targetDesc.includes('影巢')"></i>
                         <span x-text="resolver.results[resolver.selectedItems[0]]?.provider === 'aiying'
                             ? (selectedResolverIsEd2k() ? '提交 115 离线' : '转存到 115')
+                            : (resolver.multiSourceMode && resolver.results[resolver.selectedItems[0]]?.provider && resolver.results[resolver.selectedItems[0]]?.provider !== 'hdhive')
+                            ? (resolver.results[resolver.selectedItems[0]]?.locked ? '一键解锁并转存' : (['magnet', 'ed2k'].includes(resolver.results[resolver.selectedItems[0]]?.pan_type) ? '提交 115 离线' : '一键转存到 115'))
                             : isCurrentMovieBatch() && movieBatch.finishAfterCurrent
                             ? '解锁合集并结束系列'
-                            : (resolver.targetDesc && resolver.targetDesc.includes('影巢') ? (selectedResolverIsEd2k() ? 'ED2K 离线转存' : (selectedResolverIsQuark() ? '一键解锁并跨盘转存' : '一键解锁并转存')) : (resolver.selectedItems.length > 1 ? `批量提交 (${resolver.selectedItems.length})` : (resolver.mediaType === 'movie' ? '一键补片' : '一键补齐')))"></span>
+                            : ((resolver.multiSourceMode || (resolver.targetDesc && resolver.targetDesc.includes('影巢'))) ? (selectedResolverIsEd2k() ? 'ED2K 离线转存' : (selectedResolverIsQuark() ? '一键解锁并跨盘转存' : '一键解锁并转存')) : (resolver.selectedItems.length > 1 ? `批量提交 (${resolver.selectedItems.length})` : (resolver.mediaType === 'movie' ? '一键补片' : '一键补齐')))"></span>
                     </span>
                 </button>
             </div>
@@ -1374,8 +1406,8 @@
                     <span class="text-xs opacity-70">(种子/下载)</span>
                 </button>
                 <button @click="selectResolverSource('hdhive')" class="w-full py-4 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center justify-center gap-3 transition-colors">
-                    <i class="fa-solid fa-cloud-arrow-down"></i> 影巢
-                    <span class="text-xs opacity-70">(115 / 夸克)</span>
+                    <i class="fa-solid fa-cloud-arrow-down"></i> 订阅中心多源搜索
+                    <span class="text-xs opacity-70">(全部已开启资源源)</span>
                 </button>
                 <button @click="selectResolverSource('hhkan')" class="w-full py-4 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold flex items-center justify-center gap-3 transition-colors">
                     <i class="fa-solid fa-magnet"></i> 好好看
@@ -1625,7 +1657,7 @@ document.addEventListener('alpine:init', () => {
         ignoreSearchQuery: '', // 🔥 回收站搜索关键词
         
         configModal: { open: false, downloadClients: [], downloadClientsLoading: false, libraries: [], excludedLibraries: [], gap_data_source: "self_scan", resource_source_order: "hdhive_then_aiying", cache_interval_hours: '6' },
-        resolver: { open: false, isLoading: false, isSubmitting: false, tmdbId: null, seriesId: '', seriesName: '', season: 0, episodes: [], targets: [], targetDesc: '', targetType: 'single', mediaType: 'tv', genes: [], results: [], selectedItems: [], cacheHit: false, cacheAt: '', sourceEpObj: null, sourceEpsArray: [] },
+        resolver: { open: false, isLoading: false, isSubmitting: false, multiSourceMode: false, providerFilter: 'all', attemptedProviders: [], providerLabels: {}, providerCounts: {}, providerReasons: {}, tmdbId: null, seriesId: '', seriesName: '', season: 0, episodes: [], targets: [], targetDesc: '', targetType: 'single', mediaType: 'tv', genes: [], results: [], selectedItems: [], cacheHit: false, cacheAt: '', sourceEpObj: null, sourceEpsArray: [] },
         _resolverMPCache: {},
         movieBatch: { active: false, busy: false, franchiseId: '', franchiseName: '', franchise: null, source: '', queue: [], index: 0, succeeded: 0, skipped: 0, refreshNeeded: false, currentError: '', retryRequiresConfirm: false, bundleSuggested: false, bundleStrong: false, bundleHint: '', bundleCoverageCount: 0, previewOpened: false, finishAfterCurrent: false, bundleFinished: false },
 
@@ -2430,9 +2462,107 @@ document.addEventListener('alpine:init', () => {
 
         isHDHiveResolver() {
             return Boolean(
-                String(this.resolver.targetDesc || '').includes('影巢')
+                this.resolver.multiSourceMode
+                || String(this.resolver.targetDesc || '').includes('影巢')
                 || (Array.isArray(this.resolver.results) && this.resolver.results.some(item => item && item.is_hdhive))
             );
+        },
+
+        _gapProviderStyleMeta(providerKey, customLabel = '') {
+            const key = String(providerKey || '').trim().toLowerCase();
+            const map = {
+                hdhive:     { label: '影巢',     badgeClass: 'ra-source-badge ra-source-badge--hdhive', activeClass: 'ra-act-btn--solid-emerald' },
+                aiying:     { label: '爱影',     badgeClass: 'ra-source-badge ra-source-badge--aiying', activeClass: 'ra-act-btn--solid-indigo' },
+                hhkan:      { label: '好好看',   badgeClass: 'ra-source-badge ra-source-badge--hhkan',  activeClass: 'ra-act-btn--solid-amber' },
+                tg_monitor: { label: 'TG',       badgeClass: 'ra-source-badge ra-source-badge--tg',     activeClass: 'ra-act-btn--solid-blue' },
+                sidhub:     { label: 'SidHub',   badgeClass: 'ra-source-badge ra-source-badge--hdhive', activeClass: 'ra-act-btn--solid-emerald' },
+                mikan:      { label: '蜜柑计划', badgeClass: 'ra-source-badge ra-source-badge--hhkan',  activeClass: 'ra-act-btn--solid-amber' },
+                dian115:    { label: '点115',    badgeClass: 'ra-source-badge ra-source-badge--tg',     activeClass: 'ra-act-btn--solid-blue' },
+                guanying:   { label: '观影',     badgeClass: 'ra-source-badge ra-source-badge--aiying', activeClass: 'ra-act-btn--solid-indigo' },
+                wn4k:       { label: '万能4K',   badgeClass: 'ra-source-badge ra-source-badge--hdhive', activeClass: 'ra-act-btn--solid-emerald' },
+                framehdr:   { label: 'FrameHDR', badgeClass: 'ra-source-badge ra-source-badge--aiying', activeClass: 'ra-act-btn--solid-indigo' },
+                quanyibao:  { label: '全易宝',   badgeClass: 'ra-source-badge ra-source-badge--hhkan',  activeClass: 'ra-act-btn--solid-amber' },
+                juying:     { label: '聚影',     badgeClass: 'ra-source-badge ra-source-badge--tg',     activeClass: 'ra-act-btn--solid-blue' },
+                gimy:       { label: '剧迷',     badgeClass: 'ra-source-badge ra-source-badge--aiying', activeClass: 'ra-act-btn--solid-indigo' },
+            };
+            const base = map[key] || {
+                label: key || '未知来源',
+                badgeClass: 'ra-source-badge bg-gray-100 dark:bg-white/10 text-gray-700 dark:text-gray-200',
+                activeClass: 'ra-act-btn--solid-indigo',
+            };
+            return { ...base, key, label: String(customLabel || '').trim() || base.label };
+        },
+
+        resolverProviderTabs() {
+            const reasonText = {
+                disabled: '未启用',
+                unauthorized: '未授权',
+                auth_required: '未授权',
+                blocked: '站点拦截',
+                region_blocked: '地区受限',
+                rate_limited: '限流',
+                quota_exhausted: '额度耗尽',
+                monthly_quota_exhausted: '月度额度耗尽',
+                points_exceeded: '超积分',
+                insufficient_points: '积分不足',
+                no_match: '无匹配',
+                timeout: '超时',
+                search_failed: '检索异常',
+                error: '检索异常',
+                skipped: '已跳过',
+            };
+            const counts = this.resolver.providerCounts || {};
+            const reasons = this.resolver.providerReasons || {};
+            const labels = this.resolver.providerLabels || {};
+            const attempted = Array.isArray(this.resolver.attemptedProviders) ? this.resolver.attemptedProviders : [];
+            const keys = [];
+            const seen = new Set();
+            const add = (k) => {
+                const key = String(k || '').trim().toLowerCase();
+                if (!key || seen.has(key)) return;
+                seen.add(key);
+                keys.push(key);
+            };
+            if (attempted.length > 0) {
+                attempted.forEach(add);
+            } else {
+                Object.keys(labels).forEach(add);
+                Object.keys(counts).forEach(add);
+                Object.keys(reasons).forEach(add);
+                (this.resolver.results || []).forEach(r => add(r?.provider));
+            }
+            return keys.map(key => {
+                const meta = this._gapProviderStyleMeta(key, labels[key]);
+                const count = typeof counts[key] === 'number'
+                    ? counts[key]
+                    : (this.resolver.results || []).filter(r => r.provider === key).length;
+                const shortReason = reasonText[reasons[key]] || '';
+                return {
+                    key,
+                    label: meta.label,
+                    activeClass: meta.activeClass,
+                    count,
+                    shortReason,
+                    hint: shortReason ? `${meta.label}：${shortReason}` : `${meta.label}：找到 ${count} 条资源`,
+                };
+            });
+        },
+
+        setResolverProviderFilter(providerKey) {
+            this.resolver.providerFilter = providerKey || 'all';
+            const visible = this.filteredResolverResults();
+            const current = this.resolver.selectedItems[0];
+            if (!visible.some(r => r.index === current)) {
+                this.resolver.selectedItems = visible.length > 0 ? [visible[0].index] : [];
+            }
+        },
+
+        filteredResolverResults() {
+            const list = Array.isArray(this.resolver.results) ? this.resolver.results : [];
+            if (!this.resolver.multiSourceMode) return list;
+            const f = this.resolver.providerFilter || 'all';
+            if (f === 'all') return list;
+            return list.filter(r => String(r?.provider || '').toLowerCase() === f);
         },
 
         resolverDisplayTitle(result) {
@@ -2453,7 +2583,7 @@ document.addEventListener('alpine:init', () => {
 
         resolverDisplaySize(result) {
             const item = result || {};
-            if (item.is_hdhive) return item.ui_size || item.share_size || '未知大小';
+            if (item.is_hdhive || item.provider || this.resolver.multiSourceMode) return item.ui_size || item.share_size || '未知大小';
             return this.formatBytes(item.ui_size ?? item.size ?? 0);
         },
 
@@ -4667,7 +4797,7 @@ document.addEventListener('alpine:init', () => {
             const targetYear = mediaType === 'movie' ? movieTarget.year || '' : p.series.year || '';
             const targetLibrary = p.series.library_name || '';
 
-            this.resolver.open = true; this.resolver.isLoading = true; this.resolver.targetType = p.type; this.resolver.mediaType = mediaType;
+            this.resolver.open = true; this.resolver.isLoading = true; this.resolver.multiSourceMode = false; this.resolver.providerFilter = 'all'; this.resolver.attemptedProviders = []; this.resolver.providerLabels = {}; this.resolver.providerCounts = {}; this.resolver.providerReasons = {}; this.resolver.targetType = p.type; this.resolver.mediaType = mediaType;
             this.resolver.tmdbId = targetTmdbId;
             this.resolver.seriesId = targetId; this.resolver.seriesName = targetName; this.resolver.season = p.season;
             this.resolver.episodes = p.episodes;
@@ -4757,6 +4887,12 @@ document.addEventListener('alpine:init', () => {
 
             this.resolver.open = true;
             this.resolver.isLoading = true;
+            this.resolver.multiSourceMode = false;
+            this.resolver.providerFilter = 'all';
+            this.resolver.attemptedProviders = [];
+            this.resolver.providerLabels = {};
+            this.resolver.providerCounts = {};
+            this.resolver.providerReasons = {};
             this.resolver.targetType = p.type;
             this.resolver.mediaType = mediaType;
             this.resolver.tmdbId = targetTmdbId;
@@ -4853,6 +4989,12 @@ document.addEventListener('alpine:init', () => {
 
             this.resolver.open = true;
             this.resolver.isLoading = true;
+            this.resolver.multiSourceMode = true;
+            this.resolver.providerFilter = 'all';
+            this.resolver.attemptedProviders = [];
+            this.resolver.providerLabels = {};
+            this.resolver.providerCounts = {};
+            this.resolver.providerReasons = {};
             this.resolver.targetType = p.type;
             this.resolver.mediaType = mediaType;
             this.resolver.tmdbId = targetTmdbId;
@@ -4864,15 +5006,16 @@ document.addEventListener('alpine:init', () => {
             this.resolver.results = [];
             this.resolver.selectedItems = [];
             this.resolver.targetDesc = mediaType === 'movie'
-                ? `${targetName}${targetYear ? ` (${targetYear})` : ''} · 电影缺片 - 影巢资源`
-                : `${targetName} S${String(p.season).padStart(2,'0')}${p.type === 'season' ? ' 整季缺失' : ''} - 影巢资源`;
+                ? `${targetName}${targetYear ? ` (${targetYear})` : ''} · 电影缺片 - 订阅中心多源资源`
+                : `${targetName} S${String(p.season).padStart(2,'0')}${p.type === 'season' ? ' 整季缺失' : ''} - 订阅中心多源资源`;
 
             try {
                 const searchRes = await fetch('/api/gaps/search_hdhive', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({
-                        source: 'hdhive',
+                        mode: 'all',
+                        source: 'all',
                         series_name: targetName,
                         tmdb_id: targetTmdbId,
                         season: p.season,
@@ -4881,7 +5024,8 @@ document.addEventListener('alpine:init', () => {
                         series_id: targetId,
                         year: targetYear,
                         library_name: targetLibrary,
-                        type: mediaType
+                        type: mediaType,
+                        limit: 40
                     })
                 });
                 const searchData = await searchRes.json();
@@ -4891,34 +5035,48 @@ document.addEventListener('alpine:init', () => {
                     this.markMovieBatchError(message);
                     this.showToast('error', '资源搜索失败', message);
                     this.resolver.isLoading = false;
-                    if (!this.isCurrentMovieBatch()) this.resolver.open = false;
                     return;
                 }
 
-                // 处理返回的115资源列表
+                this.resolver.attemptedProviders = Array.isArray(searchData.attempted_providers) ? searchData.attempted_providers : [];
+                this.resolver.providerLabels = (searchData.provider_labels && typeof searchData.provider_labels === 'object') ? searchData.provider_labels : {};
+                this.resolver.providerCounts = (searchData.provider_counts && typeof searchData.provider_counts === 'object') ? searchData.provider_counts : {};
+                this.resolver.providerReasons = (searchData.provider_reasons && typeof searchData.provider_reasons === 'object') ? searchData.provider_reasons : {};
+
                 const resources = Array.isArray(searchData.data)
                     ? searchData.data
                     : (Array.isArray(searchData.data?.results) ? searchData.data.results : []);
                 if (resources.length === 0) {
-                    const message = searchData.message || '暂无匹配资源，可重新搜索或跳过此片';
+                    const message = this.resolverProviderTabs().length === 0
+                        ? '订阅中心暂未开启任何资源源'
+                        : '已开启的订阅源均未检索到匹配资源';
                     this.markMovieBatchError(message);
-                    this.showToast('warning', '未找到资源', message);
                     this.resolver.isLoading = false;
-                    if (!this.isCurrentMovieBatch()) this.resolver.open = false;
                     return;
                 }
 
-                // 转换为resolver可用的格式（影巢115/夸克资源专用）
                 this.resolver.results = resources.map((r, index) => {
-                    const isAiying = r.provider === 'aiying';
-                    const panType = isAiying ? r.resource_kind : this.resolverPanType(r);
-                    const panLabel = panType === 'quark' ? '夸克分享' : (panType === 'ed2k' ? 'ED2K' : '115直连');
+                    const provider = String(r.provider || r.matched_provider || 'hdhive').trim().toLowerCase();
+                    const provMeta = this._gapProviderStyleMeta(provider, r.provider_label || this.resolver.providerLabels[provider]);
+                    const isAiying = provider === 'aiying';
+                    const isHDHive = provider === 'hdhive';
+                    const isHHKan = provider === 'hhkan';
+                    let panType = isAiying ? (r.resource_kind || '115') : this.resolverPanType(r);
+                    if (!panType || panType === '115') {
+                        const rawPan = String(r.pan_type || r.resource_kind || '').trim().toLowerCase();
+                        if (rawPan === 'magnet' || (r.magnet && !r.share_url)) panType = 'magnet';
+                        else if (rawPan === 'ed2k') panType = 'ed2k';
+                        else if (rawPan === 'quark') panType = 'quark';
+                    }
+                    const panLabel = panType === 'quark' ? '夸克分享' : (panType === 'ed2k' ? 'ED2K' : (panType === 'magnet' ? '磁力离线' : '115网盘'));
                     return {
                         index: index,
                         ui_title: r.title || '未知资源',
                         ui_size: r.share_size || '未知大小',
-                        ui_site: isAiying ? (panType === 'ed2k' ? '爱影 ED2K' : '爱影 115') : (panType === 'quark' ? '影巢夸克' : (panType === 'ed2k' ? '影巢ED2K' : '影巢115')),
-                        provider: r.provider || 'hdhive',
+                        ui_site: provMeta.label,
+                        provider: provider,
+                        provider_label: provMeta.label,
+                        source_badge_class: provMeta.badgeClass,
                         ui_identity_mismatch: r.ui_identity_mismatch === true,
                         ui_identity_labels: Array.isArray(r.ui_identity_labels) ? r.ui_identity_labels : [],
                         ui_episode_match_ratio: Number(r.ui_episode_match_ratio || 0),
@@ -4932,6 +5090,14 @@ document.addEventListener('alpine:init', () => {
                         pan_type: panType,
                         resource_kind: panType,
                         is_ed2k: panType === 'ed2k',
+                        share_url: r.share_url || '',
+                        magnet: r.magnet || '',
+                        magnet_id: r.magnet_id || '',
+                        passcode: r.passcode || '',
+                        locked: Boolean(r.locked),
+                        unlock_points: Number(r.unlock_points || 0),
+                        unlock_meta: r.unlock_meta && typeof r.unlock_meta === 'object' ? r.unlock_meta : null,
+                        detail_url: r.detail_url || '',
                         hdhive_info: {
                             resolution: r.video_resolution || [],
                             source: r.source || [],
@@ -4941,24 +5107,27 @@ document.addEventListener('alpine:init', () => {
                             is_official: r.is_official,
                             validate_status: r.validate_status,
                             unlocked_count: r.unlocked_users_count || 0,
-                            uploader: r.user ? (r.user.username || r.user.name || r.user.nickname || '') : '',
+                            uploader: r.user ? (r.user.username || r.user.name || r.user.nickname || '') : (r.channel ? '@' + String(r.channel).replace(/^@/, '') : ''),
                             is_unlocked: r.is_unlocked,
                             unlock_points: r.unlock_points
                         },
                         ui_labels: [
                             panLabel,
-                            r.fallback_used ? "自动兜底" : "",
+                            r.fallback_used ? '自动兜底' : '',
                             r.is_official ? '官方' : '',
-                            r.validate_status === 'valid' ? '有效' : '',
-                            r.is_unlocked ? '✅已解锁' : (r.unlock_points === 0 || r.unlock_points === null ? '🆓免费' : `🔴${r.unlock_points}积分`),
-                            ...(r.video_resolution || []),
-                            ...(r.source || []),
+                            (r.validate_status === 'valid' || r.check_115_status === 'valid') ? '有效' : '',
+                            isHDHive
+                                ? (r.is_unlocked ? '已解锁' : (r.unlock_points === 0 || r.unlock_points === null ? '免费' : `${r.unlock_points}积分`))
+                                : (r.locked ? (Number(r.unlock_points || 0) > 0 ? `${r.unlock_points}积分` : '需解锁') : ''),
+                            ...(Array.isArray(r.video_resolution) ? r.video_resolution : []),
+                            ...(Array.isArray(r.source) ? r.source : []),
                             ...(Array.isArray(r.ui_identity_labels) ? r.ui_identity_labels : [])
                         ].filter(Boolean),
                         slug: r.slug,
                         is_pack: false,
                         extracted_tags: [panLabel],
-                        is_hdhive: true,
+                        is_hdhive: isHDHive,
+                        is_hhkan: isHHKan,
                         preview_open: false,
                         preview_loading: false,
                         preview_loaded: false,
@@ -4970,29 +5139,13 @@ document.addEventListener('alpine:init', () => {
                     };
                 });
 
-                if (searchData.matched_provider === 'aiying') {
-                    this.resolver.targetDesc = this.resolver.targetDesc.replace('影巢资源', '爱影资源');
-                }
-                if (searchData.fallback_used && searchData.matched_provider) {
-                    const provider = searchData.matched_provider === 'aiying' ? '爱影' : '影巢';
-                    this.showToast('info', '已自动兜底', '命中' + provider + '资源');
-                }
                 const defaultIndex = this.resolver.results.findIndex(r => !r.ui_identity_mismatch);
                 if (defaultIndex >= 0) {
                     this.resolver.selectedItems = [defaultIndex];
                     this.syncMovieBatchBundleChoice(defaultIndex);
                 }
-                const data = searchData.data && typeof searchData.data === 'object' && !Array.isArray(searchData.data)
-                    ? searchData.data
-                    : {};
-                const quarkIndex = this.resolver.results.findIndex(r => this.isQuarkResolverResult(r));
-                const has115 = this.resolver.results.some(r => this.resolverPanType(r) === '115');
-                if (data.quark_fallback === true || (!has115 && quarkIndex >= 0)) {
-                    this.showToast('warning', '未找到 115', '已切换到夸克资源，可直接在列表中预览或解锁', 4000);
-                }
-
             } catch(e) {
-                this.markMovieBatchError('影巢查询失败，可重新搜索或跳过此片');
+                this.markMovieBatchError('多源查询失败，可重新搜索或跳过此片');
                 this.showToast('error', '操作失败', e.message);
             }
             this.resolver.isLoading = false;
@@ -5098,18 +5251,20 @@ document.addEventListener('alpine:init', () => {
                 this.sendToAiying(selected);
                 return;
             }
-            if (this.resolver.targetDesc && this.resolver.targetDesc.includes('影巢') && this.hdhivePreviewUnlockBlocked()) {
-                this.showToast('warning', '请先预览文件', '必须确认预览中包含 MKV 或 MP4 文件后才能解锁或复制链接');
-                return;
-            }
-            // 好好看资源：直接提交 115 离线
-            if (this.resolver.results && this.resolver.results[this.resolver.selectedItems[0]] &&
-                this.resolver.results[this.resolver.selectedItems[0]].is_hhkan) {
+            if (selected?.is_hhkan || selected?.provider === 'hhkan') {
                 this.sendToHHKan();
                 return;
             }
-            // 如果是影巢搜索，直接解锁
-            if(this.resolver.targetDesc && this.resolver.targetDesc.includes('影巢')) {
+            if (this.resolver.multiSourceMode && selected?.provider && selected.provider !== 'hdhive') {
+                this.sendToUnifiedSource(selected);
+                return;
+            }
+            if ((this.resolver.multiSourceMode || (this.resolver.targetDesc && this.resolver.targetDesc.includes('影巢'))) && selected?.is_hdhive && this.hdhivePreviewUnlockBlocked()) {
+                this.showToast('warning', '请先预览文件', '必须确认预览中包含 MKV 或 MP4 文件后才能解锁或复制链接');
+                return;
+            }
+            // 如果是影巢/多源搜索，直接解锁转存
+            if(this.resolver.multiSourceMode || (this.resolver.targetDesc && this.resolver.targetDesc.includes('影巢'))) {
                 this.sendToHDHive();
             } else if (this.resolver.results && this.resolver.results.length > 0) {
                 // MP搜索结果已加载，直接提交下载
@@ -5117,6 +5272,57 @@ document.addEventListener('alpine:init', () => {
             } else {
                 // 初始状态，弹出来源选择框
                 this.showSourceModal = true;
+            }
+        },
+
+        async sendToUnifiedSource(resource) {
+            if (this.resolver.isSubmitting || !resource) return;
+            this.resolver.isSubmitting = true;
+            try {
+                const payload = {
+                    source: resource.provider,
+                    slug: resource.slug || '',
+                    title: resource.ui_title || this.resolver.seriesName || '',
+                    series_id: this.resolver.seriesId,
+                    series_name: this.resolver.seriesName,
+                    tmdb_id: Number(this.resolver.tmdbId || 0),
+                    media_type: this.resolver.mediaType || 'tv',
+                    season: Number(this.resolver.season || 0),
+                    episodes: Array.isArray(this.resolver.episodes) ? this.resolver.episodes : [],
+                    share_url: resource.share_url || '',
+                    magnet: resource.magnet || '',
+                    magnet_id: resource.magnet_id || '',
+                    passcode: resource.passcode || '',
+                    locked: Boolean(resource.locked),
+                    unlock_points: Number(resource.unlock_points || 0),
+                    unlock_meta: resource.unlock_meta || null,
+                    detail_url: resource.detail_url || '',
+                    pan_type: resource.pan_type || '',
+                    result: resource
+                };
+                const response = await fetch('/api/gaps/download_hdhive', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                const result = await response.json();
+                if (!response.ok || result.status !== 'success') {
+                    this.showToast('error', `${resource.provider_label || resource.provider} 提交未完成`, result.message || '请稍后重试');
+                    this.markMovieBatchError(result.message || '提交结果待核验', true);
+                    return;
+                }
+                this.showToast('success', result.dry_run ? '模拟执行' : `${resource.provider_label || resource.provider} 已提交转存`, result.message || '已提交 115，等待入库', 5000);
+                if (result.dry_run) return;
+                this.closeResolver();
+                await this.loadTransferMarks();
+                if (this.isCurrentMovieBatch()) await this.completeMovieBatchItem();
+                else await this.checkStatus();
+            } catch (e) {
+                const message = e?.message || '提交结果待核验，请先检查 115，避免重复提交';
+                this.markMovieBatchError(message, true);
+                this.showToast('error', '提交待核验', message);
+            } finally {
+                this.resolver.isSubmitting = false;
             }
         },
 
@@ -5171,7 +5377,16 @@ document.addEventListener('alpine:init', () => {
 
             try {
                 const payload = {
+                    source: selectedResource.provider || 'hdhive',
                     slug: selectedResource.slug,
+                    share_url: selectedResource.share_url || '',
+                    magnet: selectedResource.magnet || '',
+                    passcode: selectedResource.passcode || '',
+                    locked: Boolean(selectedResource.locked),
+                    unlock_points: Number(selectedResource.unlock_points || 0),
+                    unlock_meta: selectedResource.unlock_meta || null,
+                    detail_url: selectedResource.detail_url || '',
+                    pan_type: selectedResource.pan_type || '',
                     result: selectedResource,
                     series_id: this.resolver.seriesId,
                     series_name: this.resolver.seriesName,
@@ -5328,6 +5543,8 @@ document.addEventListener('alpine:init', () => {
                     body: JSON.stringify({
                         source: 'hhkan',
                         slug: selected.slug,
+                        magnet: selected.magnet || '',
+                        magnet_id: selected.magnet_id || '',
                         series_id: this.resolver.seriesId,
                         series_name: this.resolver.seriesName,
                         tmdb_id: this.resolver.tmdbId,

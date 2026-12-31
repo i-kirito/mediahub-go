@@ -614,11 +614,20 @@ func normalizeMultiSourceRefinerRow(row map[string]any, fallbackTMDB int, fallba
 		}
 	}
 	remark := strings.TrimSpace(firstNonEmpty(asString(row["remark"]), asString(row["channel"]), asString(row["source_group"])))
-	isUnlocked, _ := row["is_unlocked"].(bool)
-	if !isUnlocked {
+	isUnlocked, hasIsUnlocked := row["is_unlocked"].(bool)
+	if !hasIsUnlocked {
 		if u, ok := row["unlocked"].(bool); ok {
 			isUnlocked = u
+			hasIsUnlocked = true
 		}
+	}
+	locked, hasLocked := row["locked"].(bool)
+	if !hasLocked {
+		if hasIsUnlocked {
+			locked = !isUnlocked
+		}
+	} else if !hasIsUnlocked {
+		isUnlocked = !locked
 	}
 	unlockPoints := 0
 	switch v := row["unlock_points"].(type) {
@@ -637,6 +646,7 @@ func normalizeMultiSourceRefinerRow(row map[string]any, fallbackTMDB int, fallba
 	}
 	if provider == "hhkan" || provider == "tg_monitor" || provider == "aiying" {
 		isUnlocked = true
+		locked = false
 		unlockPoints = 0
 	}
 	tmdbStr := strings.TrimSpace(asString(row["tmdb_id"]))
@@ -647,28 +657,39 @@ func normalizeMultiSourceRefinerRow(row map[string]any, fallbackTMDB int, fallba
 	if mt == "" {
 		mt = fallbackMediaType
 	}
-	return map[string]any{
-		"provider":         provider,
-		"title":            title,
-		"share_size":       shareSize,
-		"size":             sizeBytes,
-		"resolution":       resStr,
-		"video_resolution": vidRes,
-		"source":           sourceTags,
-		"remark":           remark,
-		"is_unlocked":      isUnlocked,
-		"unlock_points":    unlockPoints,
-		"pan_type":         panType,
-		"slug":             slug,
-		"resource_url":     slug,
-		"share_url":        shareURL,
-		"passcode":         passcode,
-		"magnet":           magnet,
-		"magnet_id":        magnetID,
-		"page_url":         strings.TrimSpace(firstNonEmpty(asString(row["page_url"]), asString(row["media_url"]))),
-		"media_type":       mt,
-		"tmdb_id":          tmdbStr,
+	detailURL := strings.TrimSpace(asString(row["detail_url"]))
+	pageURL := strings.TrimSpace(firstNonEmpty(asString(row["page_url"]), asString(row["media_url"]), detailURL))
+	out := map[string]any{
+		"provider":          provider,
+		"provider_label":    strings.TrimSpace(asString(row["provider_label"])),
+		"title":             title,
+		"share_size":        shareSize,
+		"size":              sizeBytes,
+		"resolution":        resStr,
+		"video_resolution":  vidRes,
+		"source":            sourceTags,
+		"remark":            remark,
+		"locked":            locked,
+		"is_unlocked":       isUnlocked,
+		"unlock_points":     unlockPoints,
+		"pan_type":          panType,
+		"slug":              slug,
+		"resource_url":      slug,
+		"share_url":         shareURL,
+		"passcode":          passcode,
+		"magnet":            magnet,
+		"magnet_id":         magnetID,
+		"detail_url":        detailURL,
+		"page_url":          pageURL,
+		"check_115_status":  strings.TrimSpace(asString(row["check_115_status"])),
+		"check_115_message": strings.TrimSpace(asString(row["check_115_message"])),
+		"media_type":        mt,
+		"tmdb_id":           tmdbStr,
 	}
+	if um, ok := row["unlock_meta"].(map[string]any); ok && um != nil {
+		out["unlock_meta"] = um
+	}
+	return out
 }
 
 func (s *Service) handleRefinerSearchAll(w http.ResponseWriter, r *http.Request) {
@@ -684,7 +705,7 @@ func (s *Service) handleRefinerSearchAll(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// Prefer the shared 4-source MultiSourceRouter (影巢 + 爱影 + 好好看 + TG 频道).
+	// Prefer the shared MultiSourceRouter (dynamically backed by all enabled subscription-center sources).
 	if s.resourceRouter != nil {
 		res := s.resourceRouter.SearchAll(r.Context(), resources.Query{
 			AllowPack: true,
@@ -704,18 +725,21 @@ func (s *Service) handleRefinerSearchAll(w http.ResponseWriter, r *http.Request)
 			reasons[k] = string(v)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"status":           "success",
-			"source":           "all",
-			"tmdb_id":          tmdbID,
-			"media_type":       mediaType,
-			"season":           season,
-			"year":             year,
-			"provider_counts":  res.ProviderCounts,
-			"provider_reasons": reasons,
-			"errors":           reasons,
-			"data":             items,
-			"items":            items,
-			"results":          items,
+			"status":              "success",
+			"source":              "all",
+			"tmdb_id":             tmdbID,
+			"media_type":          mediaType,
+			"season":              season,
+			"year":                year,
+			"matched_provider":    res.MatchedProvider,
+			"attempted_providers": res.AttemptedProviders,
+			"provider_labels":     res.ProviderLabels,
+			"provider_counts":     res.ProviderCounts,
+			"provider_reasons":    reasons,
+			"errors":              reasons,
+			"data":                items,
+			"items":               items,
+			"results":             items,
 		})
 		return
 	}
@@ -759,13 +783,35 @@ func (s *Service) handleRefinerSearchHDHive(w http.ResponseWriter, r *http.Reque
 	})
 }
 
+func isSupportedRefinerSource(source string) bool {
+	switch source {
+	case "all", "hdhive", "aiying", "hhkan", "tg_monitor", "tg",
+		"sidhub", "mikan", "dian115", "guanying", "wn4k", "framehdr", "quanyibao", "juying", "gimy",
+		"moviepilot", "mp", "115", "quark":
+		return true
+	default:
+		return false
+	}
+}
+
+func isRouterBackedRefinerSource(source string) bool {
+	switch source {
+	case "hdhive", "aiying", "hhkan", "tg_monitor",
+		"sidhub", "mikan", "dian115", "guanying", "wn4k", "framehdr", "quanyibao", "juying", "gimy":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Service) handleRefinerSearchSource(w http.ResponseWriter, r *http.Request) {
 	source := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "source")))
-	switch source {
-	case "all", "hdhive", "aiying", "hhkan", "tg_monitor", "moviepilot", "mp", "115", "quark":
-	default:
+	if !isSupportedRefinerSource(source) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "不支持的搜索来源"})
 		return
+	}
+	if source == "tg" {
+		source = "tg_monitor"
 	}
 	if source == "all" {
 		s.handleRefinerSearchAll(w, r)
@@ -781,7 +827,7 @@ func (s *Service) handleRefinerSearchSource(w http.ResponseWriter, r *http.Reque
 		})
 		return
 	}
-	if s.resourceRouter != nil && (source == "aiying" || source == "hhkan" || source == "tg_monitor" || source == "hdhive") {
+	if s.resourceRouter != nil && isRouterBackedRefinerSource(source) {
 		keyword, tmdbID, mediaType, title, _, season := s.resolveRefinerQueryContext(r)
 		res := s.resourceRouter.SearchAll(r.Context(), resources.Query{
 			AllowPack: true,
@@ -802,13 +848,16 @@ func (s *Service) handleRefinerSearchSource(w http.ResponseWriter, r *http.Reque
 			reasons[k] = string(v)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"status":           "success",
-			"source":           source,
-			"data":             items,
-			"results":          items,
-			"provider_counts":  res.ProviderCounts,
-			"provider_reasons": reasons,
-			"errors":           reasons,
+			"status":              "success",
+			"source":              source,
+			"data":                items,
+			"results":             items,
+			"matched_provider":    res.MatchedProvider,
+			"attempted_providers": res.AttemptedProviders,
+			"provider_labels":     res.ProviderLabels,
+			"provider_counts":     res.ProviderCounts,
+			"provider_reasons":    reasons,
+			"errors":              reasons,
 		})
 		return
 	}
@@ -976,12 +1025,30 @@ func (s *Service) handleRefinerDownloadNative(w http.ResponseWriter, r *http.Req
 		Passcode:   strings.TrimSpace(firstNonEmpty(asString(body["passcode"]), q.Get("passcode"))),
 		Magnet:     strings.TrimSpace(firstNonEmpty(asString(body["magnet"]), q.Get("magnet"))),
 		MagnetID:   strings.TrimSpace(firstNonEmpty(asString(body["magnet_id"]), q.Get("magnet_id"))),
+		DetailURL:  strings.TrimSpace(firstNonEmpty(asString(body["detail_url"]), q.Get("detail_url"))),
 		TargetCID:  strings.TrimSpace(firstNonEmpty(asString(body["target_cid"]), q.Get("target_cid"))),
 		PanType:    strings.ToLower(strings.TrimSpace(firstNonEmpty(asString(body["pan_type"]), q.Get("pan_type")))),
 		DryRun:     s.dryRun,
 	}
 	if dr, ok := body["dry_run"].(bool); ok && dr {
 		req.DryRun = true
+	}
+	if exact, ok := body["exact_target_cid"].(bool); ok && exact {
+		req.ExactTargetCID = true
+	} else if strings.EqualFold(strings.TrimSpace(q.Get("exact_target_cid")), "true") {
+		req.ExactTargetCID = true
+	}
+	if locked, ok := body["locked"].(bool); ok {
+		req.Locked = locked
+	}
+	switch v := body["unlock_points"].(type) {
+	case float64:
+		req.UnlockPoints = int(v)
+	case int:
+		req.UnlockPoints = v
+	}
+	if um, ok := body["unlock_meta"].(map[string]any); ok && um != nil {
+		req.UnlockMeta = um
 	}
 	if n := parseTMDBIDFromText(firstNonEmpty(asString(body["tmdb_id"]), q.Get("tmdb_id"))); n > 0 {
 		req.TMDBID = int64(n)
@@ -1018,7 +1085,7 @@ func (s *Service) handleRefinerDownloadNative(w http.ResponseWriter, r *http.Req
 			req.TargetCID = strings.TrimSpace(cfg.Target115CID)
 		}
 	}
-	if req.ResourceID == "" && req.ShareURL == "" && req.Magnet == "" && req.MagnetID == "" {
+	if req.ResourceID == "" && req.ShareURL == "" && req.Magnet == "" && req.MagnetID == "" && req.DetailURL == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "缺少资源标识或转存链接"})
 		return
 	}

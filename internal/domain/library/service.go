@@ -206,6 +206,7 @@ type Service struct {
 	aiyingTransfers        AiyingTransfers
 	manualHDHiveTransfer   func(ctx context.Context, slug, title, targetCID, mediaType string, dryRun bool) (map[string]any, error)
 	manualHDHiveTransferV2 func(ctx context.Context, req ManualHDHiveTransferRequest) (map[string]any, error)
+	unifiedManualTransfer  func(ctx context.Context, req UnifiedManualTransferRequest) (map[string]any, error)
 	hhkanMagnetByID        func(ctx context.Context, magnetID string) (string, error)
 	manualShareTransfer    func(ctx context.Context, shareURL, passcode, targetCID, mediaType, title string, dryRun bool) (map[string]any, error)
 	transferNotifier       func(ctx context.Context, message string) error

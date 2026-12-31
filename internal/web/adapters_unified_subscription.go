@@ -27,6 +27,462 @@ import (
 	"mediahub-go/internal/gateway/tmdb"
 )
 
+// UnifiedManualTransferRequest aliases library.UnifiedManualTransferRequest so
+// manual transfers from /requests_admin, /gaps, and /refine share one contract.
+type UnifiedManualTransferRequest = library.UnifiedManualTransferRequest
+
+func dynamicSourceTimeout(key string) time.Duration {
+	switch key {
+	case resources.HDHive:
+		return 45 * time.Second
+	case resources.HHKan:
+		return 35 * time.Second
+	case resources.TGMonitor:
+		return 10 * time.Second
+	default:
+		return 25 * time.Second
+	}
+}
+
+func legacySearcherForRouter(r *resources.MultiSourceRouter, key string) resources.Searcher {
+	if r == nil {
+		return nil
+	}
+	switch key {
+	case resources.HDHive:
+		return r.HDHive
+	case resources.Aiying:
+		return r.Aiying
+	case resources.HHKan:
+		return r.HHKan
+	case resources.TGMonitor:
+		return r.TG
+	default:
+		return nil
+	}
+}
+
+// NewDynamicMultiSourceSearchAll builds the subscription-center-backed concurrent
+// SearchAll dispatcher for MultiSourceRouter. When q.Providers is empty, strictly
+// enabled sources from resourcehub.ListSources(ctx) are queried in priority order
+// so disabled sources never appear as noise.
+func NewDynamicMultiSourceSearchAll(
+	router *resources.MultiSourceRouter,
+	hub *resourcehub.Service,
+	pluginsSvc *plugins.Service,
+	librarySvc *library.Service,
+	db *sql.DB,
+) func(context.Context, resources.Query) resources.Result {
+	p := unifiedSubscriptionAdapter{router: router, hub: hub, plugins: pluginsSvc, library: librarySvc, db: db}
+	return func(ctx context.Context, q resources.Query) resources.Result {
+		if hub == nil {
+			if router == nil {
+				return resources.Result{
+					Items:              []map[string]any{},
+					AttemptedProviders: []string{},
+					ProviderLabels:     map[string]string{},
+					ProviderCounts:     map[string]int{},
+					Reasons:            map[string]resources.Code{},
+				}
+			}
+			fallback := *router
+			fallback.DynamicSearchAll = nil
+			return fallback.SearchAll(ctx, q)
+		}
+
+		sources, err := hub.ListSources(ctx)
+		if err != nil {
+			return resources.Result{
+				Items:              []map[string]any{},
+				AttemptedProviders: []string{"sources"},
+				ProviderLabels:     map[string]string{"sources": "资源源总控"},
+				ProviderCounts:     map[string]int{"sources": 0},
+				Reasons:            map[string]resources.Code{"sources": resources.Failed},
+			}
+		}
+
+		type sourcePlan struct {
+			key      string
+			label    string
+			src      resourcehub.SourceSettings
+			enabled  bool
+			found    bool
+			items    []map[string]any
+			hdRows   []map[string]any
+			reason   resources.Code
+		}
+
+		byKey := make(map[string]resourcehub.SourceSettings, len(sources))
+		for _, s := range sources {
+			byKey[s.Key] = s
+		}
+
+		var plans []*sourcePlan
+		if len(q.Providers) == 0 {
+			for _, src := range sources {
+				if !src.Enabled {
+					continue
+				}
+				plans = append(plans, &sourcePlan{
+					key:     src.Key,
+					label:   firstNonEmptyStr(src.Name, src.Key),
+					src:     src,
+					enabled: true,
+					found:   true,
+				})
+			}
+		} else {
+			seen := make(map[string]struct{}, len(q.Providers))
+			for _, raw := range q.Providers {
+				key := strings.ToLower(strings.TrimSpace(raw))
+				if key == "" {
+					continue
+				}
+				if key == "tg" {
+					key = resources.TGMonitor
+				}
+				if _, dup := seen[key]; dup {
+					continue
+				}
+				seen[key] = struct{}{}
+				if src, ok := byKey[key]; ok {
+					plans = append(plans, &sourcePlan{
+						key:     src.Key,
+						label:   firstNonEmptyStr(src.Name, src.Key),
+						src:     src,
+						enabled: src.Enabled,
+						found:   true,
+					})
+				} else {
+					plans = append(plans, &sourcePlan{
+						key:     key,
+						label:   key,
+						enabled: false,
+						found:   false,
+					})
+				}
+			}
+		}
+
+		out := resources.Result{
+			Items:              []map[string]any{},
+			AttemptedProviders: make([]string, 0, len(plans)),
+			ProviderLabels:     make(map[string]string, len(plans)),
+			ProviderCounts:     make(map[string]int, len(plans)),
+			Reasons:            make(map[string]resources.Code, len(plans)),
+		}
+		if len(plans) == 0 {
+			return out
+		}
+
+		sem := make(chan struct{}, 6)
+		var wg sync.WaitGroup
+		for _, plan := range plans {
+			if !plan.found || !plan.enabled {
+				plan.reason = resources.Disabled
+				continue
+			}
+			wg.Add(1)
+			go func(pl *sourcePlan) {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-ctx.Done():
+					pl.reason = resources.Timeout
+					return
+				}
+
+				timeout := dynamicSourceTimeout(pl.key)
+				pCtx, cancel := context.WithTimeout(ctx, timeout)
+				defer cancel()
+
+				pq := q
+				if pl.key == resources.HDHive && pq.MaxUnlockPoints == nil && (pq.Automatic || pl.src.MaxCredit > 0) {
+					mc := pl.src.MaxCredit
+					pq.MaxUnlockPoints = &mc
+				}
+
+				if !pl.src.Legacy {
+					rows, reason := p.searchSite(pCtx, pl.src, pq)
+					if len(rows) > 0 {
+						pl.items = rows
+					}
+					if reason != "" {
+						pl.reason = reason
+					}
+					return
+				}
+
+				fn := legacySearcherForRouter(router, pl.key)
+				if fn == nil {
+					pl.reason = resources.Disabled
+					return
+				}
+				rows, sErr := fn(pCtx, pq)
+				if sErr != nil {
+					pl.reason = resources.Reason(sErr)
+					return
+				}
+				if pl.key == resources.HDHive {
+					pl.hdRows = rows
+					if router != nil && router.AcceptHDHive != nil {
+						filtered := make([]map[string]any, 0, len(rows))
+						for _, row := range rows {
+							if router.AcceptHDHive(pq, row) {
+								filtered = append(filtered, row)
+							}
+						}
+						rows = filtered
+					}
+				}
+				if pq.Limit > 0 && len(rows) > pq.Limit {
+					rows = rows[:pq.Limit]
+				}
+				if len(rows) == 0 {
+					pl.reason = resources.NoMatch
+					return
+				}
+				tagged := make([]map[string]any, 0, len(rows))
+				for _, row := range rows {
+					item := make(map[string]any, len(row)+4)
+					for k, v := range row {
+						item[k] = v
+					}
+					item["provider"] = pl.key
+					item["provider_label"] = pl.label
+					item["matched_provider"] = pl.key
+					item["fallback_used"] = false
+					tagged = append(tagged, item)
+				}
+				pl.items = tagged
+			}(plan)
+		}
+		wg.Wait()
+
+		for _, pl := range plans {
+			out.AttemptedProviders = append(out.AttemptedProviders, pl.key)
+			out.ProviderLabels[pl.key] = pl.label
+			out.ProviderCounts[pl.key] = len(pl.items)
+			if pl.key == resources.HDHive && len(pl.hdRows) > 0 {
+				out.HDHiveRows = pl.hdRows
+			}
+			if pl.reason != "" {
+				out.Reasons[pl.key] = pl.reason
+			}
+			if len(pl.items) > 0 {
+				if out.MatchedProvider == "" {
+					out.MatchedProvider = pl.key
+				}
+				out.Items = append(out.Items, pl.items...)
+			}
+		}
+		return out
+	}
+}
+
+// NewUnifiedManualTransferer builds the shared manual transfer entry point for
+// all resourcehub site sources across /requests_admin, /gaps, and /refine.
+func NewUnifiedManualTransferer(
+	router *resources.MultiSourceRouter,
+	hub *resourcehub.Service,
+	pluginsSvc *plugins.Service,
+	librarySvc *library.Service,
+	db *sql.DB,
+) func(context.Context, UnifiedManualTransferRequest) (map[string]any, error) {
+	p := unifiedSubscriptionAdapter{router: router, hub: hub, plugins: pluginsSvc, library: librarySvc, db: db}
+	return p.TransferUnifiedManual
+}
+
+// TransferUnifiedManual executes a compliant manual unlock/115 transfer/offline
+// submission for any enabled resourcehub source, reusing unifiedSubscriptionAdapter.transfer
+// safeguards (max_credit, SSRF protection, secret redaction, exact_target_cid, dry_run, idempotency).
+func (p unifiedSubscriptionAdapter) TransferUnifiedManual(ctx context.Context, req UnifiedManualTransferRequest) (map[string]any, error) {
+	provider := strings.ToLower(strings.TrimSpace(req.Provider))
+	if provider == "" {
+		return nil, fmt.Errorf("%w: 缺少资源源标识", resources.ErrTransferNotStarted)
+	}
+	if p.hub == nil || p.plugins == nil || p.library == nil {
+		return nil, errors.New("多源统一转存依赖未初始化")
+	}
+	src, err := p.enabledSource(ctx, provider)
+	if err != nil {
+		return nil, err
+	}
+	providerLabel := firstNonEmptyStr(src.Name, provider)
+	slug := strings.TrimSpace(req.Slug)
+	if slug == "" {
+		slug = provider + ":" + firstNonEmptyStr(req.ShareURL, req.Magnet, req.DetailURL, req.Title)
+	}
+	title := firstNonEmptyStr(req.Title, slug)
+	mediaType := strings.ToLower(strings.TrimSpace(req.MediaType))
+	if mediaType == "" {
+		if req.Season > 0 {
+			mediaType = "tv"
+		} else {
+			mediaType = "movie"
+		}
+	}
+	cand := subscription.SearchCandidate{
+		Provider:     provider,
+		Slug:         slug,
+		Title:        title,
+		ShareURL:     strings.TrimSpace(req.ShareURL),
+		Passcode:     strings.TrimSpace(req.Passcode),
+		Magnet:       strings.TrimSpace(req.Magnet),
+		MagnetID:     strings.TrimSpace(req.MagnetID),
+		PanType:      strings.TrimSpace(req.PanType),
+		Locked:       req.Locked,
+		IsUnlocked:   !req.Locked,
+		UnlockPoints: req.UnlockPoints,
+		UnlockMeta:   req.UnlockMeta,
+		Episodes:     req.Episodes,
+		ProviderData: map[string]any{
+			"detail_url": strings.TrimSpace(req.DetailURL),
+		},
+	}
+	sub := subscription.ContentSubscription{
+		TMDBID:    req.TMDBID,
+		Title:     title,
+		Year:      req.Year,
+		MediaType: mediaType,
+		Season:    req.Season,
+		SourceTag: firstNonEmptyStr(req.SourceTag, "manual"),
+	}
+	targetCID := strings.TrimSpace(req.TargetCID)
+	if req.ExactTargetCID && targetCID != "" {
+		sub.SaveDirOverride = targetCID
+	}
+	rebuildSTRM := !req.SkipSTRMRebuild && strings.EqualFold(req.SourceTag, "refiner")
+	outcome, err := p.transferWithOptions(ctx, subscription.TransferRequest{
+		Subscription: sub,
+		Candidate:    cand,
+		DryRun:       req.DryRun,
+		Automatic:    false,
+	}, targetCID, req.ExactTargetCID, rebuildSTRM)
+	if err != nil {
+		return nil, err
+	}
+	statusText := "transferred"
+	if outcome.DryRun {
+		statusText = "dry_run"
+	}
+	msg := firstNonEmptyStr(outcome.Message, fmt.Sprintf("%s资源已提交 115，等待媒体库入库", providerLabel))
+	return map[string]any{
+		"status":         "success",
+		"provider":       provider,
+		"provider_label": providerLabel,
+		"transferred":    outcome.Success && !outcome.DryRun,
+		"dry_run":        outcome.DryRun,
+		"target_cid":     outcome.TargetCID,
+		"target_path":    outcome.TargetPath,
+		"message":        msg,
+		"data": map[string]any{
+			"status":      statusText,
+			"provider":    provider,
+			"target_cid":  outcome.TargetCID,
+			"target_path": outcome.TargetPath,
+			"details":     outcome.Details,
+		},
+	}, nil
+}
+
+// NewUnifiedAutoDispatchFallback builds an optional fallback handler for
+// community.AutoDispatchDeps.SearchAndTransferUnified so request auto-dispatch
+// can also search enabled resourcehub site sources when legacy sources miss.
+func NewUnifiedAutoDispatchFallback(
+	router *resources.MultiSourceRouter,
+	hub *resourcehub.Service,
+	pluginsSvc *plugins.Service,
+	librarySvc *library.Service,
+	db *sql.DB,
+) func(ctx context.Context, tmdbID int64, mediaType, title, year string, season int, blocked []string, dryRun bool) (*community.AutoDispatchCloudHit, error) {
+	p := unifiedSubscriptionAdapter{router: router, hub: hub, plugins: pluginsSvc, library: librarySvc, db: db}
+	return func(ctx context.Context, tmdbID int64, mediaType, title, year string, season int, blocked []string, dryRun bool) (*community.AutoDispatchCloudHit, error) {
+		if hub == nil || strings.TrimSpace(title) == "" {
+			return nil, nil
+		}
+		sources, err := hub.ListSources(ctx)
+		if err != nil {
+			return nil, err
+		}
+		yearInt, _ := strconv.Atoi(strings.TrimSpace(year))
+		q := resources.Query{
+			Automatic: true,
+			AllowPack: true,
+			Title:     strings.TrimSpace(title),
+			MediaType: strings.ToLower(strings.TrimSpace(mediaType)),
+			TMDBID:    int(tmdbID),
+			Year:      yearInt,
+			Season:    season,
+			Limit:     10,
+		}
+		for _, src := range sources {
+			if !src.Enabled || src.Legacy || src.Key == resources.HHKan {
+				continue
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			sCtx, cancel := context.WithTimeout(ctx, dynamicSourceTimeout(src.Key))
+			rows, _ := p.searchSite(sCtx, src, q)
+			cancel()
+			for _, row := range rows {
+				rowTitle := strVal(row["title"])
+				rowRemark := strVal(row["remark"])
+				if containsBlockedKeyword(rowTitle+" "+rowRemark, blocked) {
+					continue
+				}
+				if q.MediaType == "tv" && season > 0 {
+					cov := resources.ParseEpisodeCoverage(rowTitle+" "+rowRemark, season)
+					if cov.HasOtherSeasonOnly {
+						continue
+					}
+				}
+				if strVal(row["check_115_status"]) == "invalid" {
+					continue
+				}
+				cand := subscription.CandidateFromResource(row)
+				sub := subscription.ContentSubscription{
+					TMDBID:    tmdbID,
+					Title:     strings.TrimSpace(title),
+					Year:      yearInt,
+					MediaType: firstNonEmptyStr(q.MediaType, "movie"),
+					Season:    season,
+					SourceTag: "request",
+				}
+				out, tErr := p.transfer(ctx, subscription.TransferRequest{
+					Subscription: sub,
+					Candidate:    cand,
+					DryRun:       dryRun,
+					Automatic:    true,
+				})
+				if tErr != nil {
+					if errors.Is(tErr, resources.ErrTransferNotStarted) {
+						continue
+					}
+					return nil, tErr
+				}
+				if out == nil || !out.Success {
+					continue
+				}
+				cat := plugins.Cloud115CategoryLeaf(sub.MediaType)
+				label := firstNonEmptyStr(src.Name, src.Key)
+				return &community.AutoDispatchCloudHit{
+					Provider:  src.Key,
+					Slug:      cand.Slug,
+					Title:     firstNonEmptyStr(cand.Title, title),
+					TargetCID: out.TargetCID,
+					Category:  cat,
+					Score:     80,
+					Detail:    fmt.Sprintf("%s资源已提交 115%s，等待媒体入库", label, categoryParen(cat)),
+				}, nil
+			}
+		}
+		return nil, nil
+	}
+}
+
 func NewUnifiedResourcePipeline(router *resources.MultiSourceRouter, hub *resourcehub.Service, pluginsSvc *plugins.Service, librarySvc *library.Service, db *sql.DB) subscription.UnifiedResourcePipeline {
 	p := unifiedSubscriptionAdapter{router: router, hub: hub, plugins: pluginsSvc, library: librarySvc, db: db}
 	return subscription.UnifiedResourcePipeline{Search: p.search, Transfer: p.transfer}
@@ -548,13 +1004,44 @@ func (p unifiedSubscriptionAdapter) searchSite(ctx context.Context, src resource
 		case "magnet", "ed2k":
 			offline = firstNonEmptyStr(offline, c.URL)
 		}
+		panType := strings.TrimSpace(c.LinkType)
+		if panType == "" {
+			switch {
+			case share != "":
+				panType = "115"
+			case strings.HasPrefix(strings.ToLower(offline), "ed2k:"):
+				panType = "ed2k"
+			case offline != "":
+				panType = "magnet"
+			default:
+				panType = "115"
+			}
+		}
+		remark := firstNonEmptyStr(c.Filename, c.Subgroup, strings.Join(c.Tags, " · "))
+		providerLabel := firstNonEmptyStr(src.Name, src.Key)
 		row := map[string]any{
-			"provider": src.Key, "slug": src.Key + ":" + c.ID, "title": c.Title, "remark": c.Filename,
-			"year": c.Year,
-			"share_url": share, "magnet": offline, "passcode": c.Passcode, "pan_type": c.LinkType,
-			"size_gb": c.SizeGB, "share_size": c.SizeText, "locked": c.Locked, "is_unlocked": !c.Locked,
-			"unlock_meta": c.UnlockMeta, "unlock_points": c.CreditCost, "detail_url": c.DetailURL,
-			"check_115_status": c.Check115Status, "check_115_message": c.Check115Message,
+			"provider":          src.Key,
+			"provider_label":    providerLabel,
+			"matched_provider":  src.Key,
+			"fallback_used":     false,
+			"slug":              src.Key + ":" + c.ID,
+			"title":             c.Title,
+			"remark":            remark,
+			"year":              c.Year,
+			"share_url":         share,
+			"magnet":            offline,
+			"passcode":          c.Passcode,
+			"pan_type":          panType,
+			"size_gb":           c.SizeGB,
+			"share_size":        c.SizeText,
+			"locked":            c.Locked,
+			"is_unlocked":       !c.Locked,
+			"unlock_meta":       c.UnlockMeta,
+			"unlock_points":     c.CreditCost,
+			"detail_url":        c.DetailURL,
+			"video_resolution":  extractResolutionTags(c.Title + " " + remark),
+			"check_115_status":  c.Check115Status,
+			"check_115_message": c.Check115Message,
 		}
 		if tid := extractPositiveTMDBID(c.UnlockMeta["tmdb_id"]); tid > 0 {
 			row["tmdb_id"] = tid
@@ -577,6 +1064,10 @@ func (p unifiedSubscriptionAdapter) searchSite(ctx context.Context, src resource
 }
 
 func (p unifiedSubscriptionAdapter) transfer(ctx context.Context, req subscription.TransferRequest) (*subscription.TransferOutcome, error) {
+	return p.transferWithOptions(ctx, req, "", false, false)
+}
+
+func (p unifiedSubscriptionAdapter) transferWithOptions(ctx context.Context, req subscription.TransferRequest, targetCIDOverride string, exactTargetCID bool, rebuildSTRM bool) (*subscription.TransferOutcome, error) {
 	ctx = cloud115.WithTransferSource(ctx, "subscription_center")
 	if req.Subscription.SourceTag == "request" {
 		ctx = cloud115.WithTransferSource(ctx, "subscription_request")
@@ -651,16 +1142,16 @@ func (p unifiedSubscriptionAdapter) transfer(ctx context.Context, req subscripti
 		needsUnlock := c.Locked && c.Provider != resources.HDHive
 		if needsUnlock {
 			var preErr error
-			shareBase, preErr = p.validateTargetBaseStruct(ctx, sub, false)
+			shareBase, preErr = p.validateTargetBaseStructWithOverride(ctx, sub, false, targetCIDOverride, exactTargetCID)
 			if preErr != nil {
 				return false, true, fmt.Errorf("%w: %v", resources.ErrTransferNotStarted, preErr)
 			}
-			offlineBase, preErr = p.validateTargetBaseStruct(ctx, sub, true)
+			offlineBase, preErr = p.validateTargetBaseStructWithOverride(ctx, sub, true, targetCIDOverride, exactTargetCID)
 			if preErr != nil {
 				return false, true, fmt.Errorf("%w: %v", resources.ErrTransferNotStarted, preErr)
 			}
 		} else {
-			base, preErr := p.validateTargetBaseStruct(ctx, sub, offline != "")
+			base, preErr := p.validateTargetBaseStructWithOverride(ctx, sub, offline != "", targetCIDOverride, exactTargetCID)
 			if preErr != nil {
 				return false, true, fmt.Errorf("%w: %v", resources.ErrTransferNotStarted, preErr)
 			}
@@ -718,7 +1209,7 @@ func (p unifiedSubscriptionAdapter) transfer(ctx context.Context, req subscripti
 				return false, false, err
 			}
 		}
-		result, err = p.send(ctx, req, src, share, offline, passcode, resolveTarget)
+		result, err = p.sendWithOptions(ctx, req, src, share, offline, passcode, resolveTarget, rebuildSTRM)
 		if err != nil {
 			unsent := plugins.IsDefinitePreSubmitTransferError(err)
 			if unsent {
@@ -950,6 +1441,17 @@ type validatedTargetBase struct {
 }
 
 func (p unifiedSubscriptionAdapter) validateTargetBaseStruct(ctx context.Context, sub subscription.ContentSubscription, offline bool) (validatedTargetBase, error) {
+	return p.validateTargetBaseStructWithOverride(ctx, sub, offline, "", false)
+}
+
+func (p unifiedSubscriptionAdapter) validateTargetBaseStructWithOverride(ctx context.Context, sub subscription.ContentSubscription, offline bool, targetCIDOverride string, exactTargetCID bool) (validatedTargetBase, error) {
+	if override := strings.TrimSpace(targetCIDOverride); override != "" && !exactTargetCID && strings.TrimSpace(sub.SaveDirOverride) == "" {
+		cid, set, err := parseStrictPositiveCID(override)
+		if err != nil || !set {
+			return validatedTargetBase{}, errors.New("配置的 115 转存目录 CID 无效")
+		}
+		return validatedTargetBase{cid: cid, path: "115 CID " + cid, fromGapCID: false}, nil
+	}
 	cid, path, fromGapCID, err := p.validateTargetBase(ctx, sub, offline)
 	if err != nil {
 		return validatedTargetBase{}, err
@@ -1018,6 +1520,10 @@ func (p unifiedSubscriptionAdapter) unlock(ctx context.Context, c subscription.S
 }
 
 func (p unifiedSubscriptionAdapter) send(ctx context.Context, req subscription.TransferRequest, src resourcehub.SourceSettings, share, offline, passcode string, resolveTarget func(context.Context) (string, error)) (map[string]any, error) {
+	return p.sendWithOptions(ctx, req, src, share, offline, passcode, resolveTarget, false)
+}
+
+func (p unifiedSubscriptionAdapter) sendWithOptions(ctx context.Context, req subscription.TransferRequest, src resourcehub.SourceSettings, share, offline, passcode string, resolveTarget func(context.Context) (string, error), rebuildSTRM bool) (map[string]any, error) {
 	c, sub := req.Candidate, req.Subscription
 	strictGap := req.Automatic && sub.SourceTag == "gap_autofill" && sub.MediaType == "tv"
 	if offline != "" {
@@ -1041,7 +1547,7 @@ func (p unifiedSubscriptionAdapter) send(ctx context.Context, req subscription.T
 			}
 			return NewTGShareTransferer(p.plugins)(ctx, share, passcode, cid, sub.MediaType, sub.Title, req.DryRun)
 		}
-		rebuild := false
+		rebuild := rebuildSTRM
 		shareReq := plugins.Cloud115TransferRequest{ShareURL: share, Passcode: passcode, MediaType: sub.MediaType,
 			RebuildSTRM: &rebuild, ResolveTarget: resolveTarget, RequireTargetEpisodes: strictGap}
 		if req.Automatic && sub.MediaType == "tv" {
