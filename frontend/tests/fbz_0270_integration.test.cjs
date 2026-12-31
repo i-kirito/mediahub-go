@@ -85,6 +85,9 @@ function loadHDHivePanelRuntime(fetchHandler) {
   const calls = [];
   const openedPopups = [];
   const slotCards = new Map();
+  let nextIntervalId = 100;
+  const clearedIntervals = [];
+  const activeIntervals = new Map();
 
   const ctx = {
     console,
@@ -101,8 +104,15 @@ function loadHDHivePanelRuntime(fetchHandler) {
     CSS: { escape: s => String(s) },
     setTimeout: () => 1,
     clearTimeout: () => {},
-    setInterval: () => 1,
-    clearInterval: () => {},
+    setInterval(fn) {
+      const id = ++nextIntervalId;
+      activeIntervals.set(id, fn);
+      return id;
+    },
+    clearInterval(id) {
+      clearedIntervals.push(id);
+      activeIntervals.delete(id);
+    },
     requestAnimationFrame: fn => fn(),
     cancelAnimationFrame: () => {},
     Element: function Element() {},
@@ -110,7 +120,7 @@ function loadHDHivePanelRuntime(fetchHandler) {
     showConfirm: async () => true,
     showToast: () => {},
     open(url) {
-      const popup = { location: { href: url }, closed: false, close() { this.closed = true; } };
+      const popup = { opener: ctx, location: { href: url }, closed: false, close() { this.closed = true; } };
       openedPopups.push(popup);
       return popup;
     },
@@ -141,7 +151,7 @@ function loadHDHivePanelRuntime(fetchHandler) {
   ctx.window = ctx;
   vm.createContext(ctx);
   vm.runInContext(js, ctx);
-  return { ctx, elements, calls, openedPopups, slotCards, ensureEl };
+  return { ctx, elements, calls, openedPopups, slotCards, ensureEl, clearedIntervals, activeIntervals };
 }
 
 test('FBZ v0.2.70 CSS & template audit: zero active backdrop-filter, balanced CSS classes, cache tags bumped', () => {
@@ -417,4 +427,101 @@ test('Module C: ED2K badge & 0-point file preview in hdhive.js and requests-admi
   assert.match(reqHtml, /0 积分预览文件/);
   assert.match(reqJs, /\/api\/plugins\/hdhive\/preview-files/);
   assert.match(reqJs, /rawPan\.startsWith\('ed2k:'\)/);
+  assert.match(reqJs, /if\s*\(\s*existing\s*&&\s*existing\.status\s*===\s*'loading'\s*\)\s*return;/);
+});
+
+test('PR #119 hardening: popup opener null, auth timer cleanup, routing error hides body, dir picker error preserves trail', async () => {
+  let failDirParent = '';
+  let failRouting = false;
+  const { ctx, elements, calls, openedPopups, activeIntervals } = loadHDHivePanelRuntime((url, options) => {
+    const method = (options.method || 'GET').toUpperCase();
+    if (url.startsWith('/api/plugins/hdhive/dashboard')) {
+      return {
+        status: 'success',
+        data: {
+          account_source: 'fbz',
+          fbz_slots_supported: true,
+          fbz_slots: [{ id: 'slot-1', label: '主号', bound: false }],
+          accounts: [],
+          checkins: [],
+          unlock_jobs: [],
+          settings: { account_source: 'fbz', dry_run: false },
+        },
+      };
+    }
+    if (url === '/api/plugins/hdhive/fbz-slots/slot-1/auth/start' && method === 'POST') {
+      return { status: 'success', sessionId: 'sess-sec-1', authorizeUrl: 'https://re0.me/oauth?slot=1' };
+    }
+    if (url === '/api/plugins/hdhive/fbz-slots/slot-1/auth/poll' && method === 'POST') {
+      return { status: 'success', completed: true, bound: true, message: '绑定成功' };
+    }
+    if (url === '/api/plugins/hdhive/fbz-slots/slot-1' && method === 'DELETE') {
+      return { status: 'success', items: [] };
+    }
+    if (url === '/api/plugins/hdhive/storage-routing') {
+      if (failRouting) {
+        return { ok: false, status: 404, body: { status: 'error', message: 'not supported' } };
+      }
+      return {
+        status: 'success',
+        config: {
+          defaultDeliveryAction: 'save_inbox',
+          channels: {
+            '115': { accountRefKind: 'v1', accountId: 'acc-115', accountProvider: 'cloud115', accountName: '主115' },
+          },
+        },
+      };
+    }
+    if (url === '/api/plugins/hdhive/accounts') {
+      return {
+        status: 'success',
+        items: [{ refKind: 'v1', id: 'acc-115', panType: '115', provider: 'cloud115', name: '主115', supportsTransfer: true }],
+      };
+    }
+    if (url.startsWith('/api/plugins/hdhive/account-dirs')) {
+      const parsed = new URL(url, 'http://localhost');
+      const pid = parsed.searchParams.get('parent_id') || '';
+      if (failDirParent && pid === failDirParent) {
+        return { ok: false, status: 500, body: { status: 'error', message: 'dir load failed' } };
+      }
+      if (!pid) return { status: 'success', items: [{ id: 'dir-ok', name: '收件箱' }] };
+      return { status: 'success', items: [{ id: 'dir-sub', name: '子目录' }] };
+    }
+    return { status: 'success' };
+  });
+
+  // 1. popup.opener is nulled and manual poll completion clears active interval
+  await ctx.hdhiveStartFBZSlotAuth('slot-1');
+  assert.equal(openedPopups[0].opener, null, 'popup.opener must be set to null before redirect');
+  assert.equal(activeIntervals.size, 1, 'auth polling interval should be active');
+  await ctx.hdhivePollFBZSlotAuth('slot-1', 'sess-sec-1');
+  assert.equal(activeIntervals.size, 0, 'manual poll completion must clear polling interval');
+
+  // 2. Deleting a slot also clears active auth polling interval
+  await ctx.hdhiveStartFBZSlotAuth('slot-1');
+  assert.equal(activeIntervals.size, 1);
+  await ctx.hdhiveDeleteFBZSlot('slot-1');
+  assert.equal(activeIntervals.size, 0, 'slot deletion must clear polling interval');
+
+  // 3. hdhiveLoadStorageRouting error hides #hdhive-routing-body
+  elements.get('hdhive-routing-body').classList.remove('hidden');
+  failRouting = true;
+  await ctx.hdhiveLoadStorageRouting(false);
+  assert.equal(elements.get('hdhive-routing-body').classList.contains('hidden'), true, 'routing error must hide #hdhive-routing-body');
+  assert.equal(elements.get('hdhive-routing-status').classList.contains('hidden'), false);
+
+  // 4. Dir picker failed navigation does not pollute breadcrumbs / currentId
+  failRouting = false;
+  await ctx.hdhiveLoadStorageRouting(false);
+  await ctx.hdhiveOpenDirPicker('115', 'movie');
+  await ctx.hdhiveEnterDirPicker('dir-ok', '收件箱');
+  failDirParent = 'dir-bad';
+  await ctx.hdhiveEnterDirPicker('dir-bad', '失败目录');
+  assert.doesNotMatch(elements.get('hdhive-dir-picker-breadcrumbs').innerHTML, /失败目录/);
+  ctx.hdhiveConfirmDirPicker();
+  await ctx.hdhiveSaveStorageRouting();
+  const putCall = calls.filter(c => c.url === '/api/plugins/hdhive/storage-routing' && c.method === 'PUT').pop();
+  assert.ok(putCall);
+  assert.equal(putCall.body.channels['115'].movieDirId, 'dir-ok');
+  assert.equal(putCall.body.channels['115'].movieDirName, '/收件箱');
 });

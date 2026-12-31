@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -182,5 +183,91 @@ func TestFBZHDHiveAdapter0270InboxRoutingCacheAndED2K(t *testing.T) {
 	preview, err := adapter.PreviewFiles(ctx, "ed2k-movie", true, []string{"S01E01"})
 	if err != nil || len(preview.Files) != 1 || preview.MatchedMissingCount != 1 || lastPreviewBody["slug"] != "ed2k-movie" {
 		t.Fatalf("PreviewFiles: res=%+v req=%+v err=%v", preview, lastPreviewBody, err)
+	}
+}
+
+func TestFBZHDHiveAdapter0270InboxFallbackAndErrorMapping(t *testing.T) {
+	var lastFulfill map[string]any
+	accountsJSON := `{"items":[
+		{"refKind":"v1","id":"acc-unready","panType":"115","provider":"cloud115","name":"失效115","status":"expired","supportsTransfer":true},
+		{"refKind":"v1","id":"acc-share-only","panType":"115","provider":"cloud115","name":"仅分享115","status":"ready","supportsTransfer":false,"supportsDirectShare":true},
+		{"refKind":"v1","id":"acc-ready-backup","panType":"115","provider":"cloud115","name":"可用备用115","status":"ready","supportsTransfer":true}
+	]}`
+	channelAccID := "acc-unready"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/resource-sources/storage-routing":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"config": map[string]any{
+					"defaultDeliveryAction": "save_inbox",
+					"channels": map[string]any{
+						"115": map[string]any{
+							"accountRefKind":  "v1",
+							"accountId":       channelAccID,
+							"accountProvider": "cloud115",
+							"accountName":     "Configured",
+							"movieDirId":      "inbox-m",
+							"movieDirName":    "/Inbox/Movies",
+						},
+					},
+				},
+				"monitorHints": []any{},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/resource-sources/accounts":
+			_, _ = io.WriteString(w, accountsJSON)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/resource-sources/libraries":
+			_, _ = io.WriteString(w, `{"items":[{"id":"lib-m","internalId":1,"libraryType":"movies","name":"电影"}]}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/resource-sources/community.source.hdhive/fulfill":
+			lastFulfill = nil
+			_ = json.NewDecoder(r.Body).Decode(&lastFulfill)
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"summary":"ok","jobId":"j-fb"}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	ctx := context.Background()
+	adapter := NewFBZHDHiveAdapter(emby.NewClient(srv.URL, "secret-key", 0), nil)
+
+	// 1. Inbox account status != "ready" falls back to direct_library using ready backup account.
+	if _, err := adapter.FulfillHDHive(ctx, plugins.HDHiveFBZFulfillRequest{
+		Slug: "slug-unready", Title: "Movie A", MediaType: "movie", TMDBID: 101, PanType: "115",
+	}); err != nil {
+		t.Fatalf("FulfillHDHive unready fallback: %v", err)
+	}
+	if lastFulfill["landingMode"] != nil && lastFulfill["landingMode"] != "" {
+		t.Fatalf("expected direct_library fallback (empty landingMode), got %+v", lastFulfill)
+	}
+	if lastFulfill["targetLibraryId"] != "lib-m" || lastFulfill["accountId"] != "acc-ready-backup" {
+		t.Fatalf("expected direct_library with acc-ready-backup, got %+v", lastFulfill)
+	}
+
+	// 2. Inbox account that is share-only (selectFBZDeliveryMode -> share_full) falls back to direct_library.
+	channelAccID = "acc-share-only"
+	adapter.invalidateStorageRouting()
+	if _, err := adapter.FulfillHDHive(ctx, plugins.HDHiveFBZFulfillRequest{
+		Slug: "slug-share-only", Title: "Movie B", MediaType: "movie", TMDBID: 102, PanType: "115",
+	}); err != nil {
+		t.Fatalf("FulfillHDHive share-only fallback: %v", err)
+	}
+	if lastFulfill["landingMode"] != nil && lastFulfill["landingMode"] != "" {
+		t.Fatalf("expected share-only inbox account to fall back to direct_library, got %+v", lastFulfill)
+	}
+	if lastFulfill["targetLibraryId"] != "lib-m" {
+		t.Fatalf("expected targetLibraryId=lib-m on share-only fallback, got %+v", lastFulfill)
+	}
+
+	// 3. Error mapping: 404 -> plugins.ErrNotFound, ErrInvalidArgument -> plugins.ErrInvalidArgument, ErrNotConfigured -> plugins.ErrDependencyNotConfigured.
+	if _, err := adapter.PreviewFiles(ctx, "slug-404", false, nil); !errors.Is(err, plugins.ErrNotFound) {
+		t.Fatalf("expected plugins.ErrNotFound for 404, got %v", err)
+	}
+	if _, err := adapter.ListFBZAccountDirs(ctx, "..", "acc-1", ""); !errors.Is(err, plugins.ErrInvalidArgument) {
+		t.Fatalf("expected plugins.ErrInvalidArgument for invalid refKind, got %v", err)
+	}
+	unconfigured := NewFBZHDHiveAdapter(emby.NewClient("", "", 0), nil)
+	if _, err := unconfigured.GetFBZStorageRouting(ctx); !errors.Is(err, plugins.ErrDependencyNotConfigured) {
+		t.Fatalf("expected plugins.ErrDependencyNotConfigured when unconfigured, got %v", err)
 	}
 }

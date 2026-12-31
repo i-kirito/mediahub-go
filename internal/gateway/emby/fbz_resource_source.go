@@ -1195,7 +1195,7 @@ func (c *HTTPClient) FBZResourceSourceAuthStart(ctx context.Context, pluginID, s
 		AuthorizeURL: fbzFirstString(src, "authorizeUrl", "authorize_url", "authUrl", "url"),
 		ExpiresAt:    fbzFirstString(src, "expiresAt", "expires_at"),
 		Status:       fbzFirstString(src, "status"),
-		Data:         src,
+		Data:         nil,
 	}
 	if out.AuthorizeURL == "" {
 		return nil, errors.New("FBZ 资源源未返回有效授权地址")
@@ -1244,7 +1244,7 @@ func (c *HTTPClient) FBZResourceSourceAuthPoll(ctx context.Context, pluginID, se
 	out := &FBZResourceSourceAuthPollResult{
 		Status:  fbzFirstString(src, "status", "state"),
 		Message: c.redactFBZResourceSourceText(fbzFirstString(src, "message", "msg", "summary")),
-		Data:    src,
+		Data:    nil,
 	}
 	if v, ok := src["completed"].(bool); ok {
 		out.Completed = v
@@ -1282,6 +1282,40 @@ func (c *HTTPClient) FBZResourceSourceAuthRevoke(ctx context.Context, pluginID, 
 	return c.checkFBZEnvelopeOK(raw)
 }
 
+func (c *HTTPClient) redactFBZAny(v any) any {
+	switch val := v.(type) {
+	case string:
+		return c.redactFBZResourceSourceText(val)
+	case []any:
+		for i := range val {
+			val[i] = c.redactFBZAny(val[i])
+		}
+		return val
+	case map[string]any:
+		for k, item := range val {
+			val[k] = c.redactFBZAny(item)
+		}
+		return val
+	default:
+		return v
+	}
+}
+
+func (c *HTTPClient) redactFBZStorageRoutingResponse(res *FBZStorageRoutingResponse) {
+	if res == nil {
+		return
+	}
+	for k, ch := range res.Config.Channels {
+		ch.AccountName = c.redactFBZResourceSourceText(ch.AccountName)
+		ch.MovieDirName = c.redactFBZResourceSourceText(ch.MovieDirName)
+		ch.TVDirName = c.redactFBZResourceSourceText(ch.TVDirName)
+		res.Config.Channels[k] = ch
+	}
+	for i := range res.MonitorHints {
+		res.MonitorHints[i] = c.redactFBZAny(res.MonitorHints[i])
+	}
+}
+
 // FBZResourceSourceGetStorageRouting retrieves FBZ v0.2.70+ default storage routing (inbox mode) config.
 func (c *HTTPClient) FBZResourceSourceGetStorageRouting(ctx context.Context) (*FBZStorageRoutingResponse, error) {
 	raw, err := c.fbzResourceSourceCall(ctx, http.MethodGet, fbzResourceSourceBasePath+"/storage-routing", nil, fbzResourceSourceDefaultTimeout)
@@ -1298,6 +1332,7 @@ func (c *HTTPClient) FBZResourceSourceGetStorageRouting(ctx context.Context) (*F
 	if res.MonitorHints == nil {
 		res.MonitorHints = []any{}
 	}
+	c.redactFBZStorageRoutingResponse(&res)
 	return &res, nil
 }
 
@@ -1320,6 +1355,7 @@ func (c *HTTPClient) FBZResourceSourceUpdateStorageRouting(ctx context.Context, 
 	if res.MonitorHints == nil {
 		res.MonitorHints = []any{}
 	}
+	c.redactFBZStorageRoutingResponse(&res)
 	return &res, nil
 }
 
@@ -1327,7 +1363,7 @@ func (c *HTTPClient) FBZResourceSourceUpdateStorageRouting(ctx context.Context, 
 func (c *HTTPClient) FBZResourceSourceListAccountDirs(ctx context.Context, refKind, accountID, parentID string) ([]FBZCloudDirEntry, error) {
 	refKind = strings.TrimSpace(refKind)
 	accountID = strings.TrimSpace(accountID)
-	if !fbzResourceRefKindRe.MatchString(refKind) {
+	if refKind == "." || refKind == ".." || strings.Contains(refKind, "..") || !fbzResourceRefKindRe.MatchString(refKind) {
 		return nil, fmt.Errorf("%w: 存储账号类型（refKind）格式无效", ErrInvalidArgument)
 	}
 	if !ValidFBZResourceSlotID(accountID) {
@@ -1608,7 +1644,12 @@ func (c *HTTPClient) FBZResourceSourceFulfill(ctx context.Context, pluginID stri
 		return nil, fmt.Errorf("%w: tmdbId must be a positive integer", ErrInvalidArgument)
 	}
 	isInbox := strings.EqualFold(strings.TrimSpace(req.LandingMode), "inbox")
-	if !isInbox && strings.TrimSpace(req.TargetLibraryID) == "" {
+	if isInbox {
+		if strings.TrimSpace(req.TargetDirID) == "" {
+			return nil, fmt.Errorf("%w: targetDirId is required in inbox mode", ErrInvalidArgument)
+		}
+		req.TargetLibraryID = ""
+	} else if strings.TrimSpace(req.TargetLibraryID) == "" {
 		return nil, fmt.Errorf("%w: targetLibraryId is required", ErrInvalidArgument)
 	}
 	path := fbzResourceSourceBasePath + "/" + url.PathEscape(pid) + "/fulfill"

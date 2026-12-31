@@ -249,7 +249,10 @@ func (s *Service) handleHDHiveCheckinAllFBZSlots(w http.ResponseWriter, r *http.
 	var req struct {
 		DryRun *bool `json:"dry_run,omitempty"`
 	}
-	_ = decodeOptionalJSON(r, &req)
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
 	dryRun := s.dryRun
 	if req.DryRun != nil {
 		dryRun = s.dryRun || *req.DryRun

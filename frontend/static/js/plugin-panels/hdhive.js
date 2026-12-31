@@ -8,11 +8,13 @@
         refreshPolls: 0,
         slotAuthTimers: {},
         slotAuthSessions: {},
+        slotAuthInFlight: {},
         storageRouting: null,
         storageAccounts: [],
         routingLoaded: false,
         dirPicker: {
             open: false,
+            reqSeq: 0,
             channelKey: '',
             mediaField: 'movie',
             refKind: '',
@@ -851,15 +853,28 @@
         hdhiveLoadDashboard(!state.dashboard);
     }
 
+    function clearSlotAuthPolling(slotId, clearSession = true) {
+        if (!slotId) return;
+        if (state.slotAuthTimers[slotId] != null) {
+            clearInterval(state.slotAuthTimers[slotId]);
+        }
+        delete state.slotAuthTimers[slotId];
+        delete state.slotAuthInFlight[slotId];
+        if (clearSession) {
+            delete state.slotAuthSessions[slotId];
+        }
+    }
+
     function closeHDHivePanel() {
         const modal = document.getElementById('hdhive-panel-modal');
         const content = document.getElementById('hdhive-panel-content');
         if (!modal || !content) return;
         clearTimeout(state.pollTimer);
         Object.keys(state.slotAuthTimers).forEach(key => {
-            clearInterval(state.slotAuthTimers[key]);
-            delete state.slotAuthTimers[key];
+            clearSlotAuthPolling(key, false);
         });
+        state.slotAuthInFlight = {};
+        state.routingLoaded = false;
         hdhiveCloseDirPicker();
         closeAllCustomSelects();
         modal.classList.add('opacity-0');
@@ -1398,6 +1413,7 @@
         if (!confirmed) return;
         try {
             const body = await request(`/api/plugins/hdhive/fbz-slots/${encodeURIComponent(slotId)}`, { method: 'DELETE' });
+            clearSlotAuthPolling(slotId, true);
             const items = Array.isArray(body.items) ? body.items : null;
             if (items && state.dashboard) {
                 state.dashboard.fbz_slots = items;
@@ -1452,24 +1468,32 @@
                 if (popup) popup.close();
                 throw new Error('授权地址协议不安全或无效，仅允许 http/https');
             }
-            if (popup) popup.location.href = authorizeUrl;
-            else window.location.href = authorizeUrl;
+            if (popup) {
+                try { popup.opener = null; } catch (_) {}
+                popup.location.href = authorizeUrl;
+            } else {
+                window.location.href = authorizeUrl;
+            }
             if (sessionId) {
                 state.slotAuthSessions[slotId] = sessionId;
                 if (state.dashboard) renderFBZSlots(state.dashboard.fbz_slots || [], state.dashboard);
-                clearInterval(state.slotAuthTimers[slotId]);
+                clearSlotAuthPolling(slotId, false);
                 let attempts = 0;
                 state.slotAuthTimers[slotId] = setInterval(async () => {
+                    if (state.slotAuthInFlight[slotId]) return;
                     attempts += 1;
                     if (attempts > 45) {
-                        clearInterval(state.slotAuthTimers[slotId]);
-                        delete state.slotAuthTimers[slotId];
+                        clearSlotAuthPolling(slotId, false);
                         return;
                     }
-                    const done = await hdhivePollFBZSlotAuth(slotId, sessionId, true);
-                    if (done) {
-                        clearInterval(state.slotAuthTimers[slotId]);
-                        delete state.slotAuthTimers[slotId];
+                    state.slotAuthInFlight[slotId] = true;
+                    try {
+                        const done = await hdhivePollFBZSlotAuth(slotId, sessionId, true);
+                        if (done) {
+                            clearSlotAuthPolling(slotId, true);
+                        }
+                    } finally {
+                        delete state.slotAuthInFlight[slotId];
                     }
                 }, 2500);
             }
@@ -1490,7 +1514,7 @@
             });
             const completed = Boolean(body.completed || body.bound || body.connected || body.data?.completed || body.data?.bound);
             if (completed) {
-                delete state.slotAuthSessions[slotId];
+                clearSlotAuthPolling(slotId, true);
                 toast('success', '槽位授权成功', body.message || '账号已完成绑定');
                 await hdhiveLoadDashboard(false, true);
                 return true;
@@ -1515,7 +1539,7 @@
                 headers: { 'Content-Type': 'application/json' },
                 body: '{}'
             });
-            delete state.slotAuthSessions[slotId];
+            clearSlotAuthPolling(slotId, true);
             toast('success', '槽位已解绑', body.message || '已解除 OAuth 绑定');
             await hdhiveLoadDashboard(false, true);
         } catch (error) {
@@ -1562,11 +1586,15 @@
                 return def.panMatches.some(m => pan.includes(m)) || !pan;
             });
             const listToUse = eligible.length ? eligible : accounts;
-            const optionsHtml = ['<option value="">未选择账号</option>'].concat(listToUse.map(acc => {
+            const optionItems = ['<option value="">未选择账号</option>'].concat(listToUse.map(acc => {
                 const val = `${acc.refKind || ''}|${acc.id || ''}`;
                 const label = `${acc.name || acc.id} (${acc.provider || acc.panType || acc.refKind || 'storage'})`;
                 return `<option value="${esc(val)}" ${val === selectedKey ? 'selected' : ''}>${esc(label)}</option>`;
-            })).join('');
+            }));
+            if (selectedKey && !listToUse.some(acc => `${acc.refKind || ''}|${acc.id || ''}` === selectedKey)) {
+                optionItems.push(`<option value="${esc(selectedKey)}" selected>${esc(ch.accountName || ch.accountId)} (${esc(ch.accountProvider || ch.accountRefKind || '已配置')})</option>`);
+            }
+            const optionsHtml = optionItems.join('');
             const movieLabel = ch.movieDirName || ch.movieDirId || '未选择目录';
             const tvLabel = ch.tvDirName || ch.tvDirId || '未选择目录';
             const hasAcc = Boolean(ch.accountId && ch.accountRefKind);
@@ -1619,6 +1647,7 @@
             renderStorageRouting();
         } catch (error) {
             state.routingLoaded = true;
+            if (bodyEl) bodyEl.classList.add('hidden');
             if (statusEl) {
                 statusEl.textContent = `当前 FBZ 暂不支持默认存储路由接口（${error.message}）`;
                 statusEl.classList.remove('hidden');
@@ -1690,8 +1719,10 @@
             toast('warning', '请先选择网盘账号', '选定账号后才可浏览云盘目录');
             return;
         }
+        const nextSeq = state.dirPicker.reqSeq || 0;
         state.dirPicker = {
             open: true,
+            reqSeq: nextSeq,
             channelKey,
             mediaField: mediaField === 'tv' ? 'tv' : 'movie',
             refKind: ch.accountRefKind,
@@ -1708,7 +1739,7 @@
             subtitle.textContent = `${ch.accountName || ch.accountId} · ${mediaField === 'tv' ? '剧集收件箱目录' : '电影收件箱目录'}`;
         }
         if (modal) modal.classList.remove('hidden');
-        await hdhiveLoadDirPickerLevel('');
+        await hdhiveLoadDirPickerLevel('', [{ id: '', name: '根目录' }]);
     }
 
     function renderDirPicker() {
@@ -1740,8 +1771,9 @@
         }
     }
 
-    async function hdhiveLoadDirPickerLevel(parentId) {
+    async function hdhiveLoadDirPickerLevel(parentId, nextTrail = null) {
         const dp = state.dirPicker;
+        const seq = ++dp.reqSeq;
         const listEl = document.getElementById('hdhive-dir-picker-list');
         if (listEl) {
             listEl.innerHTML = '<div class="py-10 text-center text-[11px] text-gray-400"><i class="fa-solid fa-spinner fa-spin mr-1"></i>正在加载云盘目录…</div>';
@@ -1753,29 +1785,33 @@
             });
             if (parentId) qs.set('parent_id', parentId);
             const body = await request(`/api/plugins/hdhive/account-dirs?${qs.toString()}`, { cache: 'no-store' });
+            if (state.dirPicker !== dp || !dp.open || dp.reqSeq !== seq) return;
+            if (Array.isArray(nextTrail) && nextTrail.length) {
+                dp.breadcrumbs = nextTrail;
+                const last = nextTrail[nextTrail.length - 1];
+                dp.currentId = last.id;
+                dp.currentName = last.name;
+            }
             dp.items = Array.isArray(body.items) ? body.items : (Array.isArray(body.dirs) ? body.dirs : []);
             renderDirPicker();
         } catch (error) {
+            if (state.dirPicker !== dp || !dp.open || dp.reqSeq !== seq) return;
             if (listEl) listEl.innerHTML = `<div class="py-8 text-center text-[11px] text-red-500 font-bold">${esc(error.message)}</div>`;
         }
     }
 
     async function hdhiveEnterDirPicker(dirId, dirName) {
         const dp = state.dirPicker;
-        dp.currentId = dirId;
-        dp.currentName = dirName || dirId;
-        dp.breadcrumbs.push({ id: dirId, name: dp.currentName });
-        await hdhiveLoadDirPickerLevel(dirId);
+        const nextTrail = dp.breadcrumbs.concat([{ id: dirId, name: dirName || dirId }]);
+        await hdhiveLoadDirPickerLevel(dirId, nextTrail);
     }
 
     async function hdhiveJumpDirCrumb(index) {
         const dp = state.dirPicker;
         if (index < 0 || index >= dp.breadcrumbs.length) return;
-        dp.breadcrumbs = dp.breadcrumbs.slice(0, index + 1);
-        const target = dp.breadcrumbs[dp.breadcrumbs.length - 1];
-        dp.currentId = target.id;
-        dp.currentName = target.name;
-        await hdhiveLoadDirPickerLevel(target.id);
+        const nextTrail = dp.breadcrumbs.slice(0, index + 1);
+        const target = nextTrail[nextTrail.length - 1];
+        await hdhiveLoadDirPickerLevel(target.id, nextTrail);
     }
 
     function hdhiveConfirmDirPicker() {
@@ -1799,6 +1835,7 @@
 
     function hdhiveCloseDirPicker() {
         state.dirPicker.open = false;
+        state.dirPicker.reqSeq = (state.dirPicker.reqSeq || 0) + 1;
         document.getElementById('hdhive-dir-picker-modal')?.classList.add('hidden');
     }
 

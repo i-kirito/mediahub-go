@@ -140,7 +140,7 @@ func (c *HTTPClient) FBZIgnoreMissingSeason(ctx context.Context, seriesID string
 		return errors.New("请配置 EMBY_HOST 和 EMBY_API_KEY 后使用 FBZ 原生缺集")
 	}
 	sid := strings.TrimSpace(seriesID)
-	if sid == "" || seasonNumber < 0 {
+	if sid == "" || sid == "." || sid == ".." || strings.Contains(sid, "/") || strings.Contains(sid, "\\") || strings.Contains(sid, "..") || seasonNumber < 0 {
 		return ErrInvalidArgument
 	}
 	root := c.fbzNoRedirect(strings.TrimSuffix(c.baseURL, "/emby"))

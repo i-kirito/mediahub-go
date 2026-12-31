@@ -2609,6 +2609,7 @@ document.addEventListener('keydown', event => {
                 if (!resource || !resource.slug) return;
                 const key = this.hdhiveResourceKey(resource);
                 const existing = this.hdhiveFilePreviews[key];
+                if (existing && existing.status === 'loading') return;
                 if (existing && !refresh && existing.status === 'ready') {
                     this.hdhiveFilePreviews[key] = { ...existing, open: !existing.open };
                     return;

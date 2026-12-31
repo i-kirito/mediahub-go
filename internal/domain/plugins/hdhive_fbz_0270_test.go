@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -208,6 +209,13 @@ func TestHDHiveFBZ0270RoutesDashboardAndAutoCheckinSkip(t *testing.T) {
 	}
 	if rec := doJSONReq(t, r, http.MethodPost, "/api/plugins/hdhive/fbz-slots/checkin-all", map[string]any{}); rec.Code != http.StatusOK || client.checkinAllHits.Load() != 1 {
 		t.Fatalf("POST checkin-all: %d %s", rec.Code, rec.Body.String())
+	}
+	badReq := httptest.NewRequest(http.MethodPost, "/api/plugins/hdhive/fbz-slots/checkin-all", strings.NewReader("{bad-json"))
+	badReq.Header.Set("Content-Type", "application/json")
+	badRec := httptest.NewRecorder()
+	r.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest || !strings.Contains(badRec.Body.String(), "invalid_json") {
+		t.Fatalf("expected 400 invalid_json for malformed checkin-all body, got %d %s", badRec.Code, badRec.Body.String())
 	}
 	if rec := doJSONReq(t, r, http.MethodPost, "/api/plugins/hdhive/fbz-slots/slot-1/auth/start", map[string]any{}); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"sess-0270"`) {
 		t.Fatalf("POST auth/start: %d %s", rec.Code, rec.Body.String())

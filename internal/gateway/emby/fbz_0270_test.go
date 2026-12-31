@@ -3,6 +3,7 @@ package emby
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -196,5 +197,106 @@ func TestFBZ0270SlotsStorageRoutingPreviewAndIgnoreSeason(t *testing.T) {
 	}
 	if gotIgnoreSeasonBody["seasonNumber"] != float64(2) {
 		t.Fatalf("expected seasonNumber=2, got %+v", gotIgnoreSeasonBody)
+	}
+}
+
+func TestFBZ0270SecurityRedactionAndInboxValidation(t *testing.T) {
+	const token = "fbz-0270-super-secret-token"
+	var gotFulfill map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Emby-Token") != token {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/resource-sources/community.source.hdhive/auth/start":
+			_, _ = io.WriteString(w, `{"data":{"sessionId":"sess-sec","authorizeUrl":"https://re0.me/oauth","status":"pending","access_token":"oauth-secret-start"}}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/resource-sources/community.source.hdhive/auth/poll":
+			_, _ = io.WriteString(w, `{"data":{"status":"authorized","completed":true,"bound":true,"message":"ok `+token+`","refresh_token":"oauth-secret-poll"}}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/resource-sources/storage-routing":
+			_, _ = io.WriteString(w, `{"config":{"defaultDeliveryAction":"save_inbox","channels":{"115":{"accountRefKind":"v1","accountId":"acc-1","accountName":"主号 `+token+`","movieDirId":"m1","movieDirName":"/Movies/`+token+`","tvDirId":"t1","tvDirName":"/TV/`+token+`"}}},"monitorHints":["hint `+token+`",{"nested":"val `+token+`","arr":["item `+token+`"]}]}`)
+		case r.Method == http.MethodPut && r.URL.Path == "/api/resource-sources/storage-routing":
+			_, _ = io.WriteString(w, `{"config":{"defaultDeliveryAction":"save_inbox","channels":{"115":{"accountRefKind":"v1","accountId":"acc-1","accountName":"PUT `+token+`","movieDirName":"/PUTM/`+token+`","tvDirName":"/PUTT/`+token+`"}}},"monitorHints":[{"msg":"put `+token+`"}]}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/resource-sources/community.source.hdhive/fulfill":
+			gotFulfill = nil
+			_ = json.NewDecoder(r.Body).Decode(&gotFulfill)
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"summary":"done","jobId":"j-1"}}`)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := NewClientWithOptions(Options{BaseURL: srv.URL + "/emby", APIKey: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	// Reject traversal refKind & seriesID
+	if _, err := c.FBZResourceSourceListAccountDirs(ctx, "..", "acc-1", ""); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument for refKind=.., got %v", err)
+	}
+	if _, err := c.FBZResourceSourceListAccountDirs(ctx, "a..b", "acc-1", ""); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument for refKind=a..b, got %v", err)
+	}
+	for _, badSID := range []string{"..", ".", "a/b", `a\b`, "ser..1"} {
+		if err := c.FBZIgnoreMissingSeason(ctx, badSID, 1); !errors.Is(err, ErrInvalidArgument) {
+			t.Fatalf("expected ErrInvalidArgument for seriesID=%q, got %v", badSID, err)
+		}
+	}
+
+	// AuthStart / AuthPoll must not expose raw upstream src map in Data
+	startRes, err := c.FBZResourceSourceAuthStart(ctx, DefaultFBZHDHivePluginID, "slot-1")
+	if err != nil || startRes.Data != nil {
+		t.Fatalf("expected AuthStart Data == nil, got res=%+v err=%v", startRes, err)
+	}
+	pollRes, err := c.FBZResourceSourceAuthPoll(ctx, DefaultFBZHDHivePluginID, "sess-sec", "slot-1")
+	if err != nil || pollRes.Data != nil || strings.Contains(pollRes.Message, token) {
+		t.Fatalf("expected AuthPoll Data == nil and redacted message, got res=%+v err=%v", pollRes, err)
+	}
+
+	// Storage routing GET & PUT redaction across channels and nested monitorHints
+	gotRouting, err := c.FBZResourceSourceGetStorageRouting(ctx)
+	if err != nil {
+		t.Fatalf("GetStorageRouting: %v", err)
+	}
+	rawGet, _ := json.Marshal(gotRouting)
+	if strings.Contains(string(rawGet), token) {
+		t.Fatalf("GetStorageRouting leaked token: %s", string(rawGet))
+	}
+	putRouting, err := c.FBZResourceSourceUpdateStorageRouting(ctx, FBZStorageRoutingConfig{DefaultDeliveryAction: "save_inbox"})
+	if err != nil {
+		t.Fatalf("UpdateStorageRouting: %v", err)
+	}
+	rawPut, _ := json.Marshal(putRouting)
+	if strings.Contains(string(rawPut), token) {
+		t.Fatalf("UpdateStorageRouting leaked token: %s", string(rawPut))
+	}
+
+	// Fulfill inbox mode requires TargetDirID and strips TargetLibraryID
+	if _, err := c.FBZResourceSourceFulfill(ctx, DefaultFBZHDHivePluginID, FBZResourceSourceFulfillRequest{
+		MediaType:       "movie",
+		TMDBID:          100,
+		Slug:            "slug-inbox-missing-dir",
+		LandingMode:     "inbox",
+		TargetLibraryID: "lib-m",
+	}); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument when inbox TargetDirID missing, got %v", err)
+	}
+	if _, err := c.FBZResourceSourceFulfill(ctx, DefaultFBZHDHivePluginID, FBZResourceSourceFulfillRequest{
+		MediaType:       "movie",
+		TMDBID:          100,
+		Slug:            "slug-inbox-strip-lib",
+		LandingMode:     "inbox",
+		TargetDirID:     "dir-1",
+		TargetLibraryID: "lib-should-be-cleared",
+	}); err != nil {
+		t.Fatalf("Fulfill inbox with TargetDirID failed: %v", err)
+	}
+	if _, hasLib := gotFulfill["targetLibraryId"]; hasLib {
+		t.Fatalf("expected targetLibraryId cleared in inbox mode, got %+v", gotFulfill)
 	}
 }

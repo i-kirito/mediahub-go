@@ -406,18 +406,34 @@ func mapFBZSlotsToPlugin(items []emby.FBZResourceSourceSlot) []plugins.HDHiveFBZ
 	return out
 }
 
+func mapFBZAdapterError(err error) error {
+	if err == nil {
+		return nil
+	}
+	switch {
+	case errors.Is(err, emby.ErrNotConfigured):
+		return fmt.Errorf("%w: %v", plugins.ErrDependencyNotConfigured, err)
+	case errors.Is(err, emby.ErrInvalidArgument):
+		return fmt.Errorf("%w: %v", plugins.ErrInvalidArgument, err)
+	case emby.IsFBZResourceSourceNotFound(err):
+		return fmt.Errorf("%w: %v", plugins.ErrNotFound, err)
+	default:
+		return err
+	}
+}
+
 // ListFBZSlots lists multi-account HDHive slots from FBZ v0.2.70+.
 // When an older FBZ server returns 404/405/501, it returns (empty, false, nil) for smooth degradation.
 func (a *FBZHDHiveAdapter) ListFBZSlots(ctx context.Context) ([]plugins.HDHiveFBZSlot, bool, error) {
 	if !a.Configured() {
-		return nil, false, emby.ErrNotConfigured
+		return nil, false, mapFBZAdapterError(emby.ErrNotConfigured)
 	}
 	items, err := a.fbz.FBZResourceSourceListSlots(ctx, a.pluginID)
 	if err != nil {
 		if emby.IsFBZResourceSourceNotFound(err) {
 			return []plugins.HDHiveFBZSlot{}, false, nil
 		}
-		return nil, false, err
+		return nil, false, mapFBZAdapterError(err)
 	}
 	return mapFBZSlotsToPlugin(items), true, nil
 }
@@ -425,7 +441,7 @@ func (a *FBZHDHiveAdapter) ListFBZSlots(ctx context.Context) ([]plugins.HDHiveFB
 // CreateFBZSlot creates a new HDHive account slot on FBZ.
 func (a *FBZHDHiveAdapter) CreateFBZSlot(ctx context.Context, req plugins.HDHiveFBZCreateSlotRequest) (*plugins.HDHiveFBZSlot, []plugins.HDHiveFBZSlot, error) {
 	if !a.Configured() {
-		return nil, nil, emby.ErrNotConfigured
+		return nil, nil, mapFBZAdapterError(emby.ErrNotConfigured)
 	}
 	res, err := a.fbz.FBZResourceSourceCreateSlot(ctx, a.pluginID, emby.FBZResourceSourceCreateSlotRequest{
 		Label:           req.Label,
@@ -434,7 +450,7 @@ func (a *FBZHDHiveAdapter) CreateFBZSlot(ctx context.Context, req plugins.HDHive
 	})
 	a.invalidateSnapshot()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, mapFBZAdapterError(err)
 	}
 	var item *plugins.HDHiveFBZSlot
 	if res.Item != nil {
@@ -447,7 +463,7 @@ func (a *FBZHDHiveAdapter) CreateFBZSlot(ctx context.Context, req plugins.HDHive
 // UpdateFBZSlot updates an existing HDHive slot on FBZ.
 func (a *FBZHDHiveAdapter) UpdateFBZSlot(ctx context.Context, slotID string, req plugins.HDHiveFBZUpdateSlotRequest) ([]plugins.HDHiveFBZSlot, error) {
 	if !a.Configured() {
-		return nil, emby.ErrNotConfigured
+		return nil, mapFBZAdapterError(emby.ErrNotConfigured)
 	}
 	items, err := a.fbz.FBZResourceSourceUpdateSlot(ctx, a.pluginID, slotID, emby.FBZResourceSourceUpdateSlotRequest{
 		Label:           req.Label,
@@ -460,7 +476,7 @@ func (a *FBZHDHiveAdapter) UpdateFBZSlot(ctx context.Context, slotID string, req
 	})
 	a.invalidateSnapshot()
 	if err != nil {
-		return nil, err
+		return nil, mapFBZAdapterError(err)
 	}
 	return mapFBZSlotsToPlugin(items), nil
 }
@@ -468,12 +484,12 @@ func (a *FBZHDHiveAdapter) UpdateFBZSlot(ctx context.Context, slotID string, req
 // DeleteFBZSlot deletes an HDHive slot on FBZ.
 func (a *FBZHDHiveAdapter) DeleteFBZSlot(ctx context.Context, slotID string) ([]plugins.HDHiveFBZSlot, error) {
 	if !a.Configured() {
-		return nil, emby.ErrNotConfigured
+		return nil, mapFBZAdapterError(emby.ErrNotConfigured)
 	}
 	items, err := a.fbz.FBZResourceSourceDeleteSlot(ctx, a.pluginID, slotID)
 	a.invalidateSnapshot()
 	if err != nil {
-		return nil, err
+		return nil, mapFBZAdapterError(err)
 	}
 	return mapFBZSlotsToPlugin(items), nil
 }
@@ -481,12 +497,12 @@ func (a *FBZHDHiveAdapter) DeleteFBZSlot(ctx context.Context, slotID string) ([]
 // CheckinAllFBZSlots triggers check-in across all bound FBZ slots.
 func (a *FBZHDHiveAdapter) CheckinAllFBZSlots(ctx context.Context) (*plugins.HDHiveFBZCheckinAllOutcome, error) {
 	if !a.Configured() {
-		return nil, emby.ErrNotConfigured
+		return nil, mapFBZAdapterError(emby.ErrNotConfigured)
 	}
 	res, err := a.fbz.FBZResourceSourceCheckinAllSlots(ctx, a.pluginID)
 	a.invalidateSnapshot()
 	if err != nil {
-		return nil, err
+		return nil, mapFBZAdapterError(err)
 	}
 	return &plugins.HDHiveFBZCheckinAllOutcome{
 		CheckedCount: res.CheckedCount,
@@ -498,11 +514,11 @@ func (a *FBZHDHiveAdapter) CheckinAllFBZSlots(ctx context.Context) (*plugins.HDH
 // StartFBZSlotAuth starts OAuth binding for a specific FBZ HDHive slot.
 func (a *FBZHDHiveAdapter) StartFBZSlotAuth(ctx context.Context, slotID string) (*plugins.HDHiveFBZAuthStartOutcome, error) {
 	if !a.Configured() {
-		return nil, emby.ErrNotConfigured
+		return nil, mapFBZAdapterError(emby.ErrNotConfigured)
 	}
 	res, err := a.fbz.FBZResourceSourceAuthStart(ctx, a.pluginID, slotID)
 	if err != nil {
-		return nil, err
+		return nil, mapFBZAdapterError(err)
 	}
 	return &plugins.HDHiveFBZAuthStartOutcome{
 		SessionID:    res.SessionID,
@@ -516,11 +532,11 @@ func (a *FBZHDHiveAdapter) StartFBZSlotAuth(ctx context.Context, slotID string) 
 // PollFBZSlotAuth polls OAuth completion for a specific FBZ HDHive slot.
 func (a *FBZHDHiveAdapter) PollFBZSlotAuth(ctx context.Context, slotID, sessionID string) (*plugins.HDHiveFBZAuthPollOutcome, error) {
 	if !a.Configured() {
-		return nil, emby.ErrNotConfigured
+		return nil, mapFBZAdapterError(emby.ErrNotConfigured)
 	}
 	res, err := a.fbz.FBZResourceSourceAuthPoll(ctx, a.pluginID, sessionID, slotID)
 	if err != nil {
-		return nil, err
+		return nil, mapFBZAdapterError(err)
 	}
 	if res.Completed || res.Bound || res.Connected {
 		a.invalidateSnapshot()
@@ -538,11 +554,11 @@ func (a *FBZHDHiveAdapter) PollFBZSlotAuth(ctx context.Context, slotID, sessionI
 // RevokeFBZSlotAuth revokes OAuth authorization for a specific FBZ HDHive slot.
 func (a *FBZHDHiveAdapter) RevokeFBZSlotAuth(ctx context.Context, slotID string) error {
 	if !a.Configured() {
-		return emby.ErrNotConfigured
+		return mapFBZAdapterError(emby.ErrNotConfigured)
 	}
 	err := a.fbz.FBZResourceSourceAuthRevoke(ctx, a.pluginID, slotID)
 	a.invalidateSnapshot()
-	return err
+	return mapFBZAdapterError(err)
 }
 
 func (a *FBZHDHiveAdapter) invalidateStorageRouting() {
@@ -639,7 +655,7 @@ func mapEmbyStorageRoutingToPlugin(res *emby.FBZStorageRoutingResponse) *plugins
 func (a *FBZHDHiveAdapter) GetFBZStorageRouting(ctx context.Context) (*plugins.HDHiveFBZStorageRouting, error) {
 	res, err := a.getCachedStorageRouting(ctx)
 	if err != nil {
-		return nil, err
+		return nil, mapFBZAdapterError(err)
 	}
 	return mapEmbyStorageRoutingToPlugin(res), nil
 }
@@ -647,7 +663,7 @@ func (a *FBZHDHiveAdapter) GetFBZStorageRouting(ctx context.Context) (*plugins.H
 // UpdateFBZStorageRouting updates FBZ storage routing and invalidates the 30s cache.
 func (a *FBZHDHiveAdapter) UpdateFBZStorageRouting(ctx context.Context, cfg plugins.HDHiveFBZStorageRoutingConfig) (*plugins.HDHiveFBZStorageRouting, error) {
 	if !a.Configured() {
-		return nil, emby.ErrNotConfigured
+		return nil, mapFBZAdapterError(emby.ErrNotConfigured)
 	}
 	channels := make(map[string]emby.FBZStorageRoutingChannel, len(cfg.Channels))
 	for k, ch := range cfg.Channels {
@@ -672,11 +688,12 @@ func (a *FBZHDHiveAdapter) UpdateFBZStorageRouting(ctx context.Context, cfg plug
 		Channels:                  channels,
 	}
 	res, err := a.fbz.FBZResourceSourceUpdateStorageRouting(ctx, embyCfg)
-	a.invalidateStorageRouting()
 	if err != nil {
-		return nil, err
+		a.invalidateStorageRouting()
+		return nil, mapFBZAdapterError(err)
 	}
 	a.mu.Lock()
+	a.routingRev++
 	a.routing = cloneFBZStorageRoutingResponse(res)
 	a.routingExpiry = a.now().Add(fbzHDHiveRoutingTTL)
 	a.mu.Unlock()
@@ -686,11 +703,11 @@ func (a *FBZHDHiveAdapter) UpdateFBZStorageRouting(ctx context.Context, cfg plug
 // ListFBZAccounts returns sanitized FBZ storage accounts for routing/UI selection.
 func (a *FBZHDHiveAdapter) ListFBZAccounts(ctx context.Context) ([]plugins.HDHiveFBZStorageAccount, error) {
 	if !a.Configured() {
-		return nil, emby.ErrNotConfigured
+		return nil, mapFBZAdapterError(emby.ErrNotConfigured)
 	}
 	items, err := a.fbz.FBZResourceSourceAccounts(ctx)
 	if err != nil {
-		return nil, err
+		return nil, mapFBZAdapterError(err)
 	}
 	out := make([]plugins.HDHiveFBZStorageAccount, 0, len(items))
 	for _, it := range items {
@@ -714,11 +731,11 @@ func (a *FBZHDHiveAdapter) ListFBZAccounts(ctx context.Context) ([]plugins.HDHiv
 // ListFBZAccountDirs lists subdirectories of a cloud drive account via FBZ.
 func (a *FBZHDHiveAdapter) ListFBZAccountDirs(ctx context.Context, refKind, accountID, parentID string) ([]plugins.HDHiveFBZCloudDir, error) {
 	if !a.Configured() {
-		return nil, emby.ErrNotConfigured
+		return nil, mapFBZAdapterError(emby.ErrNotConfigured)
 	}
 	items, err := a.fbz.FBZResourceSourceListAccountDirs(ctx, refKind, accountID, parentID)
 	if err != nil {
-		return nil, err
+		return nil, mapFBZAdapterError(err)
 	}
 	out := make([]plugins.HDHiveFBZCloudDir, 0, len(items))
 	for _, it := range items {
@@ -736,11 +753,11 @@ func (a *FBZHDHiveAdapter) ListFBZAccountDirs(ctx context.Context, refKind, acco
 // PreviewFiles previews files inside an HDHive resource at 0 points cost via FBZ v0.2.70+.
 func (a *FBZHDHiveAdapter) PreviewFiles(ctx context.Context, slug string, refresh bool, missingEpisodes []string) (*plugins.HDHivePreviewFilesOutcome, error) {
 	if !a.Configured() {
-		return nil, emby.ErrNotConfigured
+		return nil, mapFBZAdapterError(emby.ErrNotConfigured)
 	}
 	res, err := a.fbz.FBZResourceSourcePreviewFiles(ctx, a.pluginID, slug, refresh, missingEpisodes)
 	if err != nil {
-		return nil, err
+		return nil, mapFBZAdapterError(err)
 	}
 	files := make([]plugins.HDHivePreviewFile, 0, len(res.Files))
 	for _, f := range res.Files {
@@ -1250,69 +1267,79 @@ func (a *FBZHDHiveAdapter) FulfillHDHive(ctx context.Context, req plugins.HDHive
 			}
 			chAccID := strings.TrimSpace(string(ch.AccountID))
 			if chAccID != "" && dirID != "" {
-				account := emby.FBZResourceSourceAccount{
-					RefKind:          strings.TrimSpace(ch.AccountRefKind),
-					ID:               emby.FBZID(chAccID),
-					Provider:         strings.TrimSpace(ch.AccountProvider),
-					Name:             strings.TrimSpace(ch.AccountName),
-					PanType:          panType,
-					Status:           "ready",
-					SupportsTransfer: true,
-				}
+				var account emby.FBZResourceSourceAccount
+				inboxAccountOK := false
 				if accs, _, aErr := a.getAccountsAndLibraries(ctx); aErr == nil {
-					if matched, found := findFBZAccountByID(accs, ch.AccountRefKind, chAccID); found {
+					if matched, found := findFBZAccountByID(accs, ch.AccountRefKind, chAccID); found &&
+						strings.EqualFold(strings.TrimSpace(matched.Status), "ready") {
 						account = matched
+						inboxAccountOK = true
+					}
+				} else if strings.TrimSpace(ch.AccountRefKind) != "" && strings.TrimSpace(ch.AccountProvider) != "" {
+					account = emby.FBZResourceSourceAccount{
+						RefKind:          strings.TrimSpace(ch.AccountRefKind),
+						ID:               emby.FBZID(chAccID),
+						Provider:         strings.TrimSpace(ch.AccountProvider),
+						Name:             strings.TrimSpace(ch.AccountName),
+						PanType:          panType,
+						Status:           "ready",
+						SupportsTransfer: true,
+					}
+					inboxAccountOK = true
+				}
+				if inboxAccountOK {
+					deliveryMode := selectFBZDeliveryMode(account, panType, mediaType, selectedEpisodes)
+					if deliveryMode == "transfer_full" || deliveryMode == "transfer_missing" || deliveryMode == "offline_ed2k" {
+						fulfillReq := emby.FBZResourceSourceFulfillRequest{
+							MediaType:       mediaType,
+							TMDBID:          tmdbID,
+							Title:           title,
+							Slug:            slug,
+							ResourceTitle:   strings.TrimSpace(req.ResourceTitle),
+							PanType:         panType,
+							ExpectedPoints:  expectedPoints,
+							DeliveryMode:    deliveryMode,
+							LandingMode:     "inbox",
+							AccountRefKind:  account.RefKind,
+							AccountID:       string(account.ID),
+							AccountProvider: account.Provider,
+							TargetDirID:     dirID,
+						}
+						if deliveryMode == "transfer_missing" || deliveryMode == "share_missing" {
+							fulfillReq.SelectedEpisodes = selectedEpisodes
+						}
+						if sub := strings.TrimSpace(req.SubfolderName); sub != "" {
+							fulfillReq.SubfolderName = sub
+						}
+						res, err := a.fbz.FBZResourceSourceFulfill(ctx, a.pluginID, fulfillReq)
+						if err != nil {
+							if emby.IsFBZInsufficientPointsError(err) {
+								return nil, fmt.Errorf("%w: %s", resources.ErrHDHiveInsufficientPoints, err.Error())
+							}
+							return nil, err
+						}
+						a.invalidateSnapshot()
+						summary := strings.TrimSpace(res.Summary)
+						if summary == "" {
+							targetLabel := dirName
+							if targetLabel == "" {
+								targetLabel = "收件箱"
+							}
+							summary = fmt.Sprintf("已通过 FBZ 收件箱模式（%s）提交至「%s」", deliveryMode, targetLabel)
+						}
+						return &plugins.HDHiveFBZFulfillOutcome{
+							Success:      true,
+							Summary:      summary,
+							JobID:        string(res.JobID),
+							DeliveryMode: res.DeliveryMode,
+							AccountID:    string(account.ID),
+							AccountName:  account.Name,
+							LibraryName:  dirName,
+							PointsCost:   res.PointsCost,
+							AlreadyOwned: res.AlreadyOwned,
+						}, nil
 					}
 				}
-				deliveryMode := selectFBZDeliveryMode(account, panType, mediaType, selectedEpisodes)
-				fulfillReq := emby.FBZResourceSourceFulfillRequest{
-					MediaType:       mediaType,
-					TMDBID:          tmdbID,
-					Title:           title,
-					Slug:            slug,
-					ResourceTitle:   strings.TrimSpace(req.ResourceTitle),
-					PanType:         panType,
-					ExpectedPoints:  expectedPoints,
-					DeliveryMode:    deliveryMode,
-					LandingMode:     "inbox",
-					AccountRefKind:  account.RefKind,
-					AccountID:       string(account.ID),
-					AccountProvider: account.Provider,
-					TargetDirID:     dirID,
-				}
-				if deliveryMode == "transfer_missing" || deliveryMode == "share_missing" {
-					fulfillReq.SelectedEpisodes = selectedEpisodes
-				}
-				if sub := strings.TrimSpace(req.SubfolderName); sub != "" {
-					fulfillReq.SubfolderName = sub
-				}
-				res, err := a.fbz.FBZResourceSourceFulfill(ctx, a.pluginID, fulfillReq)
-				if err != nil {
-					if emby.IsFBZInsufficientPointsError(err) {
-						return nil, fmt.Errorf("%w: %s", resources.ErrHDHiveInsufficientPoints, err.Error())
-					}
-					return nil, err
-				}
-				a.invalidateSnapshot()
-				summary := strings.TrimSpace(res.Summary)
-				if summary == "" {
-					targetLabel := dirName
-					if targetLabel == "" {
-						targetLabel = "收件箱"
-					}
-					summary = fmt.Sprintf("已通过 FBZ 收件箱模式（%s）提交至「%s」", deliveryMode, targetLabel)
-				}
-				return &plugins.HDHiveFBZFulfillOutcome{
-					Success:      true,
-					Summary:      summary,
-					JobID:        string(res.JobID),
-					DeliveryMode: res.DeliveryMode,
-					AccountID:    string(account.ID),
-					AccountName:  account.Name,
-					LibraryName:  dirName,
-					PointsCost:   res.PointsCost,
-					AlreadyOwned: res.AlreadyOwned,
-				}, nil
 			}
 		}
 	}
