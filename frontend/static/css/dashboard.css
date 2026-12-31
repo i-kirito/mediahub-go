@@ -2198,61 +2198,7 @@ html.dark .detail-dl-progress { background: rgba(255, 255, 255, 0.1); }
 .detail-dl-progress > i.is-amber { background: linear-gradient(90deg, #f59e0b, #fbbf24); }
 .detail-dl-progress > i.is-rose { background: linear-gradient(90deg, #e11d48, #fb7185); }
 
-/* 下载概览弹窗：近期上传历史 / 近期 PT 推种 双胶囊标签与行内进度 */
-.detail-dl-history-head {
-    flex-wrap: wrap;
-    gap: 8px 10px;
-}
-.detail-dl-seg-tabs {
-    display: inline-flex;
-    align-items: center;
-    padding: 3px;
-    border-radius: 9999px;
-    background: rgba(15, 23, 42, 0.055);
-    border: 1px solid rgba(15, 23, 42, 0.05);
-    gap: 2px;
-    max-width: 100%;
-}
-html.dark .detail-dl-seg-tabs {
-    background: rgba(255, 255, 255, 0.06);
-    border-color: rgba(255, 255, 255, 0.08);
-}
-.detail-dl-seg-tab {
-    appearance: none;
-    border: none;
-    background: transparent;
-    color: #64748b;
-    font-size: 11px;
-    font-weight: 800;
-    line-height: 1;
-    padding: 6px 11px;
-    border-radius: 9999px;
-    cursor: pointer;
-    white-space: nowrap;
-    transition: background-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
-}
-.detail-dl-seg-tab:hover {
-    color: #0f172a;
-}
-html.dark .detail-dl-seg-tab {
-    color: #94a3b8;
-}
-html.dark .detail-dl-seg-tab:hover {
-    color: #f8fafc;
-}
-.detail-dl-seg-tab.is-active {
-    background: #ffffff;
-    color: #0f172a;
-    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1);
-}
-html.dark .detail-dl-seg-tab.is-active {
-    background: rgba(14, 165, 233, 0.22);
-    color: #e0f2fe;
-    box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.3);
-}
-.detail-dl-history-panel.hidden {
-    display: none;
-}
+/* 下载概览弹窗：近期上传历史与行内进度 */
 .detail-dl-upload-row {
     align-items: center;
 }
