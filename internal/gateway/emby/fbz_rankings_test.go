@@ -287,3 +287,100 @@ func TestFBZRankingsRejectsMismatchedUpstreamChartKey(t *testing.T) {
 		t.Fatalf("expected error to mention requested and returned chart keys, got: %v", err)
 	}
 }
+
+func TestFBZ0270SimplifiedDomesticChartNames(t *testing.T) {
+	chartsFixture := []map[string]any{
+		{
+			"chartKey":     "lighthouse_tv_play",
+			"name":         "国内剧集播放榜",
+			"sourcePlugin": "lighthouse",
+			"description":  "FBZ v0.2.70 精简国内剧集播放榜",
+			"kind":         "series",
+			"itemCount":    30,
+			"syncedAt":     "2026-12-31T00:00:00Z",
+		},
+		{
+			"chartKey":     "lighthouse_tv_tencent",
+			"name":         "国内腾讯热度榜",
+			"sourcePlugin": "lighthouse",
+			"description":  "FBZ v0.2.70 精简国内腾讯热度榜",
+			"kind":         "series",
+			"itemCount":    25,
+			"syncedAt":     "2026-12-31T00:00:00Z",
+		},
+		{
+			"chartKey":     "lighthouse_movie_now",
+			"name":         "国内院线票房榜",
+			"sourcePlugin": "lighthouse",
+			"description":  "FBZ v0.2.70 精简国内院线票房榜",
+			"kind":         "movie",
+			"itemCount":    20,
+			"syncedAt":     "2026-12-31T00:00:00Z",
+		},
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == fbzRankingsPath:
+			chart := r.URL.Query().Get("chart")
+			if chart == "" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"tab":             "external",
+					"availableCharts": chartsFixture,
+					"items":           []any{},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tab":             "external",
+				"chartKey":        chart,
+				"chartName":       "国内剧集播放榜",
+				"availableCharts": chartsFixture,
+				"items": []map[string]any{
+					{
+						"rank":       1,
+						"chartRank":  1,
+						"itemType":   "series",
+						"detailType": "tv",
+						"title":      "国内热剧示例",
+						"year":       "2026",
+						"rating":     "8.4",
+						"tmdbId":     "246810",
+					},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(srv.URL+"/emby", "secret-0270", 5*time.Second)
+	ctx := context.Background()
+
+	charts, err := client.ListExternalRankingCharts(ctx)
+	if err != nil {
+		t.Fatalf("ListExternalRankingCharts: %v", err)
+	}
+	wantNames := map[string]string{
+		"lighthouse_tv_play":    "国内剧集播放榜",
+		"lighthouse_tv_tencent": "国内腾讯热度榜",
+		"lighthouse_movie_now":  "国内院线票房榜",
+	}
+	if len(charts) != len(wantNames) {
+		t.Fatalf("expected %d charts, got %d", len(wantNames), len(charts))
+	}
+	for _, ch := range charts {
+		if want := wantNames[ch.ChartKey]; ch.Name != want {
+			t.Fatalf("chart %s name=%q, want %q", ch.ChartKey, ch.Name, want)
+		}
+	}
+
+	resp, err := client.FetchExternalRankings(ctx, "lighthouse_tv_play", 20)
+	if err != nil {
+		t.Fatalf("FetchExternalRankings(lighthouse_tv_play): %v", err)
+	}
+	if resp.ChartKey != "lighthouse_tv_play" || resp.ChartName != "国内剧集播放榜" || len(resp.Items) != 1 || resp.Items[0].ParsedTMDBID() != 246810 {
+		t.Fatalf("unexpected lighthouse_tv_play response: %+v", resp)
+	}
+}

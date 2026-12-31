@@ -127,6 +127,27 @@ func (s *Service) AutoCheckinHDHive(ctx context.Context) ([]HDHiveCheckinRecord,
 	}
 	var accounts []compatHDHiveAccount
 	source := s.HDHiveSource(ctx)
+	if source == "fbz" {
+		if slotMgr, ok := s.activeHDHiveClient(ctx).(HDHiveFBZSlotManager); ok {
+			if slots, supported, sErr := slotMgr.ListFBZSlots(ctx); sErr == nil && supported {
+				managedCount := 0
+				for _, slot := range slots {
+					modeVal := strings.ToLower(strings.TrimSpace(slot.AutoCheckinMode))
+					if slot.Bound && modeVal != "" && modeVal != "off" {
+						managedCount++
+					}
+				}
+				if managedCount > 0 {
+					msg := fmt.Sprintf("FBZ 侧已启用 %d 个绑定槽位的错峰自动签到，已跳过 MediaHub 本地重复签到", managedCount)
+					if s.logger != nil {
+						s.logger.Info(msg, "fbz_auto_checkin_slots", managedCount)
+					}
+					s.store.appendLog(ctx, "hdhive", "info", msg)
+					return []HDHiveCheckinRecord{}, nil
+				}
+			}
+		}
+	}
 	managedCheckins := false
 	if source == "symedia" {
 		_, _, username, password, _ := s.HDHiveSymediaSettings(ctx)

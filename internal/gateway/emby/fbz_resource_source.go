@@ -18,10 +18,12 @@ const (
 	// DefaultFBZHDHivePluginID is the default FBZ native HDHive resource source plugin ID.
 	DefaultFBZHDHivePluginID = "community.source.hdhive"
 
-	fbzResourceSourceBasePath       = "/api/resource-sources"
-	fbzResourceSourceDefaultTimeout = 20 * time.Second
-	fbzResourceSourceFulfillTimeout = 185 * time.Second
-	fbzResourceSourceMaxBodyBytes   = 4 << 20
+	fbzResourceSourceBasePath          = "/api/resource-sources"
+	fbzResourceSourceDefaultTimeout    = 20 * time.Second
+	fbzResourceSourcePreviewTimeout    = 35 * time.Second
+	fbzResourceSourceCheckinAllTimeout = 60 * time.Second
+	fbzResourceSourceFulfillTimeout    = 185 * time.Second
+	fbzResourceSourceMaxBodyBytes      = 4 << 20
 )
 
 var (
@@ -30,12 +32,41 @@ var (
 	ErrFBZInsufficientPoints = errors.New("FBZ 影巢资源源积分不足")
 
 	fbzResourceSourcePluginIDRe = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,64}$`)
+	fbzResourceSlotIDRe         = regexp.MustCompile(`^[a-zA-Z0-9._:-]{1,128}$`)
+	fbzResourceRefKindRe        = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,64}$`)
 	fbzHTTP402Re                = regexp.MustCompile(`(?i)\b(?:http|status)\s*402\b`)
 )
 
 // ValidFBZResourceSourcePluginID validates an FBZ resource source plugin ID.
 func ValidFBZResourceSourcePluginID(pluginID string) bool {
 	return fbzResourceSourcePluginIDRe.MatchString(pluginID)
+}
+
+// ValidFBZResourceSlotID validates an FBZ HDHive multi-account slot ID.
+func ValidFBZResourceSlotID(slotID string) bool {
+	s := strings.TrimSpace(slotID)
+	return s != "" && s != "." && s != ".." && !strings.Contains(s, "..") && fbzResourceSlotIDRe.MatchString(s)
+}
+
+// IsFBZResourceSourceNotFound reports whether err represents an HTTP 404/405/501
+// from an older FBZ server that does not expose a v0.2.70 resource-source endpoint.
+func IsFBZResourceSourceNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	var rsErr *FBZResourceSourceError
+	if errors.As(err, &rsErr) {
+		return rsErr.StatusCode == http.StatusNotFound ||
+			rsErr.StatusCode == http.StatusMethodNotAllowed ||
+			rsErr.StatusCode == http.StatusNotImplemented
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.StatusCode == http.StatusNotFound ||
+			apiErr.StatusCode == http.StatusMethodNotAllowed ||
+			apiErr.StatusCode == http.StatusNotImplemented
+	}
+	return false
 }
 
 func resolveFBZResourceSourcePluginID(pluginID string) (string, error) {
@@ -262,12 +293,203 @@ func (r *FBZResourceSourceSearchResult) UnmarshalJSON(data []byte) error {
 
 // FBZResourceSourceUnlockResult mirrors POST /api/resource-sources/{pluginID}/unlock.
 type FBZResourceSourceUnlockResult struct {
-	URL          string `json:"url"`
-	AccessCode   string `json:"accessCode,omitempty"`
-	FullURL      string `json:"fullUrl,omitempty"`
-	AlreadyOwned bool   `json:"alreadyOwned,omitempty"`
-	PointsCost   int    `json:"pointsCost,omitempty"`
-	Message      string `json:"message,omitempty"`
+	URL          string   `json:"url"`
+	URLs         []string `json:"urls,omitempty"`
+	AccessCode   string   `json:"accessCode,omitempty"`
+	FullURL      string   `json:"fullUrl,omitempty"`
+	AlreadyOwned bool     `json:"alreadyOwned,omitempty"`
+	PointsCost   int      `json:"pointsCost,omitempty"`
+	Message      string   `json:"message,omitempty"`
+}
+
+// FBZResourceSourceSlot mirrors one multi-account slot item in FBZ v0.2.70+.
+type FBZResourceSourceSlot struct {
+	ID                 FBZID  `json:"id"`
+	PluginID           string `json:"pluginId"`
+	SlotKey            string `json:"slotKey"`
+	Label              string `json:"label"`
+	IsPrimary          bool   `json:"isPrimary"`
+	Priority           int    `json:"priority"`
+	AutoCheckinMode    string `json:"autoCheckinMode"`
+	CheckinHour        int    `json:"checkinHour"`
+	CheckinMinute      int    `json:"checkinMinute"`
+	NotifyCheckin      bool   `json:"notifyCheckin"`
+	Bound              bool   `json:"bound"`
+	LastNickname       string `json:"lastNickname"`
+	LastUsername       string `json:"lastUsername"`
+	LastPoints         *int   `json:"lastPoints"`
+	IsVIP              bool   `json:"isVip"`
+	CheckedInToday     bool   `json:"checkedInToday"`
+	LastCheckinDate    string `json:"lastCheckinDate"`
+	LastCheckinSummary string `json:"lastCheckinSummary"`
+	LastCheckinAt      string `json:"lastCheckinAt"`
+}
+
+// FBZResourceSourceCreateSlotRequest is the request body for POST /api/resource-sources/{pluginID}/slots.
+type FBZResourceSourceCreateSlotRequest struct {
+	Label           string `json:"label"`
+	AutoCheckinMode string `json:"autoCheckinMode,omitempty"`
+	NotifyCheckin   *bool  `json:"notifyCheckin,omitempty"`
+}
+
+// FBZResourceSourceUpdateSlotRequest is the partial patch body for PATCH /api/resource-sources/{pluginID}/slots/{slotID}.
+type FBZResourceSourceUpdateSlotRequest struct {
+	Label           *string `json:"label,omitempty"`
+	IsPrimary       *bool   `json:"isPrimary,omitempty"`
+	Priority        *int    `json:"priority,omitempty"`
+	AutoCheckinMode *string `json:"autoCheckinMode,omitempty"`
+	CheckinHour     *int    `json:"checkinHour,omitempty"`
+	CheckinMinute   *int    `json:"checkinMinute,omitempty"`
+	NotifyCheckin   *bool   `json:"notifyCheckin,omitempty"`
+}
+
+// FBZResourceSourceSlotCreateResult mirrors POST /api/resource-sources/{pluginID}/slots.
+type FBZResourceSourceSlotCreateResult struct {
+	Item  *FBZResourceSourceSlot  `json:"item,omitempty"`
+	Items []FBZResourceSourceSlot `json:"items"`
+}
+
+// FBZResourceSourceCheckinAllResult mirrors POST /api/resource-sources/{pluginID}/slots/checkin-all.
+type FBZResourceSourceCheckinAllResult struct {
+	CheckedCount int                     `json:"checkedCount"`
+	Summary      string                  `json:"summary"`
+	Items        []FBZResourceSourceSlot `json:"items"`
+}
+
+// FBZResourceSourceAuthStartResult mirrors POST /api/resource-sources/{pluginID}/auth/start.
+type FBZResourceSourceAuthStartResult struct {
+	SessionID    string         `json:"sessionId"`
+	AuthorizeURL string         `json:"authorizeUrl"`
+	ExpiresAt    string         `json:"expiresAt,omitempty"`
+	Status       string         `json:"status,omitempty"`
+	Data         map[string]any `json:"data,omitempty"`
+}
+
+// FBZResourceSourceAuthPollResult mirrors POST /api/resource-sources/{pluginID}/auth/poll.
+type FBZResourceSourceAuthPollResult struct {
+	Status    string         `json:"status"`
+	Completed bool           `json:"completed"`
+	Bound     bool           `json:"bound"`
+	Connected bool           `json:"connected"`
+	Message   string         `json:"message,omitempty"`
+	Data      map[string]any `json:"data,omitempty"`
+}
+
+// FBZStorageRoutingChannel describes one channel entry inside FBZ storage-routing config.
+type FBZStorageRoutingChannel struct {
+	AccountRefKind  string `json:"accountRefKind,omitempty"`
+	AccountID       FBZID  `json:"accountId,omitempty"`
+	AccountProvider string `json:"accountProvider,omitempty"`
+	AccountName     string `json:"accountName,omitempty"`
+	MovieDirID      string `json:"movieDirId,omitempty"`
+	MovieDirName    string `json:"movieDirName,omitempty"`
+	TVDirID         string `json:"tvDirId,omitempty"`
+	TVDirName       string `json:"tvDirName,omitempty"`
+	CreateSubfolder bool   `json:"createSubfolder"`
+}
+
+// FBZStorageRoutingConfig mirrors config inside GET/PUT /api/resource-sources/storage-routing.
+type FBZStorageRoutingConfig struct {
+	DefaultDeliveryAction     string                              `json:"defaultDeliveryAction"`
+	DefaultMovieLibraryID     string                              `json:"defaultMovieLibraryId,omitempty"`
+	DefaultTVLibraryID        string                              `json:"defaultTvLibraryId,omitempty"`
+	AutoWakeOrganizer         bool                                `json:"autoWakeOrganizer"`
+	PreferSeriesDirForMissing bool                                `json:"preferSeriesDirForMissing"`
+	Channels                  map[string]FBZStorageRoutingChannel `json:"channels,omitempty"`
+}
+
+// FBZStorageRoutingResponse mirrors GET/PUT /api/resource-sources/storage-routing.
+type FBZStorageRoutingResponse struct {
+	Config       FBZStorageRoutingConfig `json:"config"`
+	MonitorHints []any                   `json:"monitorHints"`
+}
+
+// FBZCloudDirEntry mirrors an item from GET /api/resource-sources/accounts/{refKind}/{accountId}/dirs.
+type FBZCloudDirEntry struct {
+	ID       FBZID  `json:"id"`
+	Name     string `json:"name"`
+	Path     string `json:"path,omitempty"`
+	ParentID FBZID  `json:"parentId,omitempty"`
+	IsDir    *bool  `json:"isDir,omitempty"`
+}
+
+// FBZDefaultTargetDirQuery specifies query params for GET /api/resource-sources/default-target-dir.
+type FBZDefaultTargetDirQuery struct {
+	AccountRefKind string
+	AccountID      string
+	LibraryID      string
+	SeriesID       string
+	Season         string
+	SubfolderName  string
+}
+
+// FBZResourceSourcePreviewFile mirrors one file inside POST /api/resource-sources/{pluginID}/preview-files.
+type FBZResourceSourcePreviewFile struct {
+	FileID   FBZID    `json:"fileId"`
+	Name     string   `json:"name"`
+	Path     string   `json:"path,omitempty"`
+	Size     int64    `json:"size"`
+	SizeText string   `json:"sizeText,omitempty"`
+	SHA1     string   `json:"sha1,omitempty"`
+	Episodes []string `json:"episodes,omitempty"`
+}
+
+// UnmarshalJSON tolerates string or numeric file size and string/numeric episode entries.
+func (f *FBZResourceSourcePreviewFile) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	var out FBZResourceSourcePreviewFile
+	if v, ok := raw["fileId"]; ok {
+		_ = json.Unmarshal(v, &out.FileID)
+	} else if v, ok := raw["file_id"]; ok {
+		_ = json.Unmarshal(v, &out.FileID)
+	}
+	out.Name = decodeFBZFlexString(raw["name"])
+	if out.Name == "" {
+		out.Name = decodeFBZFlexString(raw["fileName"])
+	}
+	out.Path = decodeFBZFlexString(raw["path"])
+	if v, ok := raw["size"]; ok {
+		if n, err := decodeFBZFlexInt64(v); err == nil {
+			out.Size = n
+		}
+	}
+	out.SizeText = decodeFBZFlexString(raw["sizeText"])
+	if out.SizeText == "" {
+		out.SizeText = decodeFBZFlexString(raw["size_text"])
+	}
+	out.SHA1 = decodeFBZFlexString(raw["sha1"])
+	if v, ok := raw["episodes"]; ok {
+		trimmed := strings.TrimSpace(string(v))
+		if trimmed != "" && trimmed != "null" {
+			var list []json.RawMessage
+			if json.Unmarshal(v, &list) == nil {
+				eps := make([]string, 0, len(list))
+				for _, item := range list {
+					if s := decodeFBZFlexString(item); s != "" {
+						eps = append(eps, s)
+					} else if n, err := decodeFBZFlexInt64(item); err == nil && n > 0 {
+						eps = append(eps, fmt.Sprintf("%d", n))
+					}
+				}
+				out.Episodes = eps
+			}
+		}
+	}
+	*f = out
+	return nil
+}
+
+// FBZResourceSourcePreviewFilesResult mirrors POST /api/resource-sources/{pluginID}/preview-files.
+type FBZResourceSourcePreviewFilesResult struct {
+	Files               []FBZResourceSourcePreviewFile `json:"files"`
+	MatchedMissingCount int                            `json:"matchedMissingCount"`
+	TotalFiles          int                            `json:"totalFiles,omitempty"`
+	PanType             string                         `json:"panType,omitempty"`
+	Message             string                         `json:"message,omitempty"`
+	Data                map[string]any                 `json:"data,omitempty"`
 }
 
 func decodeFBZFlexString(raw json.RawMessage) string {
@@ -353,10 +575,11 @@ type FBZResourceSourceFulfillRequest struct {
 	PanType          string   `json:"panType"`
 	ExpectedPoints   *int     `json:"expectedPoints,omitempty"`
 	DeliveryMode     string   `json:"deliveryMode"`
+	LandingMode      string   `json:"landingMode,omitempty"`
 	AccountRefKind   string   `json:"accountRefKind"`
 	AccountID        string   `json:"accountId"`
 	AccountProvider  string   `json:"accountProvider"`
-	TargetLibraryID  string   `json:"targetLibraryId"`
+	TargetLibraryID  string   `json:"targetLibraryId,omitempty"`
 	TargetDirID      string   `json:"targetDirId,omitempty"`
 	SubfolderName    string   `json:"subfolderName,omitempty"`
 	SelectedEpisodes []string `json:"selectedEpisodes,omitempty"`
@@ -384,6 +607,10 @@ func (c *HTTPClient) redactFBZResourceSourceText(value string) string {
 }
 
 func (c *HTTPClient) fbzResourceSourceCall(ctx context.Context, method, path string, body any, maxTimeout time.Duration) ([]byte, error) {
+	return c.fbzResourceSourceCallQuery(ctx, method, path, nil, body, maxTimeout)
+}
+
+func (c *HTTPClient) fbzResourceSourceCallQuery(ctx context.Context, method, path string, query url.Values, body any, maxTimeout time.Duration) ([]byte, error) {
 	if !c.Configured() {
 		return nil, ErrNotConfigured
 	}
@@ -400,7 +627,7 @@ func (c *HTTPClient) fbzResourceSourceCall(ctx context.Context, method, path str
 	// Let the bounded context deadline govern request duration (essential for 185s fulfill).
 	root.httpClient.Timeout = 0
 
-	raw, err := root.doRawLimited(ctx, method, path, nil, body, true, fbzResourceSourceMaxBodyBytes)
+	raw, err := root.doRawLimited(ctx, method, path, query, body, true, fbzResourceSourceMaxBodyBytes)
 	if err == nil {
 		return raw, nil
 	}
@@ -659,12 +886,24 @@ func (c *HTTPClient) FBZResourceSourceLibraries(ctx context.Context) ([]FBZResou
 
 // FBZResourceSourceAuthStatus queries the OAuth/binding status of an FBZ resource source plugin.
 func (c *HTTPClient) FBZResourceSourceAuthStatus(ctx context.Context, pluginID string) (*FBZResourceSourceAuthStatus, error) {
+	return c.FBZResourceSourceAuthStatusForSlot(ctx, pluginID, "")
+}
+
+// FBZResourceSourceAuthStatusForSlot queries the OAuth/binding status for an optional slotId.
+func (c *HTTPClient) FBZResourceSourceAuthStatusForSlot(ctx context.Context, pluginID, slotID string) (*FBZResourceSourceAuthStatus, error) {
 	pid, err := resolveFBZResourceSourcePluginID(pluginID)
 	if err != nil {
 		return nil, err
 	}
+	slotID = strings.TrimSpace(slotID)
+	if slotID != "" && !ValidFBZResourceSlotID(slotID) {
+		return nil, fmt.Errorf("%w: FBZ 资源源槽位 ID 格式无效", ErrInvalidArgument)
+	}
 	path := fbzResourceSourceBasePath + "/" + url.PathEscape(pid) + "/auth/status"
-	raw, err := c.fbzResourceSourceCall(ctx, http.MethodPost, path, struct{}{}, fbzResourceSourceDefaultTimeout)
+	reqBody := struct {
+		SlotID string `json:"slotId,omitempty"`
+	}{SlotID: slotID}
+	raw, err := c.fbzResourceSourceCall(ctx, http.MethodPost, path, reqBody, fbzResourceSourceDefaultTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -686,12 +925,24 @@ func (c *HTTPClient) FBZResourceSourceAuthStatus(ctx context.Context, pluginID s
 
 // FBZResourceSourceAccountMe retrieves the bound HDHive account profile from FBZ.
 func (c *HTTPClient) FBZResourceSourceAccountMe(ctx context.Context, pluginID string) (*FBZResourceSourceAccountMe, error) {
+	return c.FBZResourceSourceAccountMeForSlot(ctx, pluginID, "")
+}
+
+// FBZResourceSourceAccountMeForSlot retrieves the bound HDHive account profile for an optional slotId.
+func (c *HTTPClient) FBZResourceSourceAccountMeForSlot(ctx context.Context, pluginID, slotID string) (*FBZResourceSourceAccountMe, error) {
 	pid, err := resolveFBZResourceSourcePluginID(pluginID)
 	if err != nil {
 		return nil, err
 	}
+	slotID = strings.TrimSpace(slotID)
+	if slotID != "" && !ValidFBZResourceSlotID(slotID) {
+		return nil, fmt.Errorf("%w: FBZ 资源源槽位 ID 格式无效", ErrInvalidArgument)
+	}
 	path := fbzResourceSourceBasePath + "/" + url.PathEscape(pid) + "/account/me"
-	raw, err := c.fbzResourceSourceCall(ctx, http.MethodPost, path, struct{}{}, fbzResourceSourceDefaultTimeout)
+	reqBody := struct {
+		SlotID string `json:"slotId,omitempty"`
+	}{SlotID: slotID}
+	raw, err := c.fbzResourceSourceCall(ctx, http.MethodPost, path, reqBody, fbzResourceSourceDefaultTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -718,14 +969,24 @@ func (c *HTTPClient) FBZResourceSourceAccountMe(ctx context.Context, pluginID st
 
 // FBZResourceSourceCheckin executes daily check-in through the FBZ resource source plugin.
 func (c *HTTPClient) FBZResourceSourceCheckin(ctx context.Context, pluginID string, isGambler bool) (*FBZResourceSourceCheckinResult, error) {
+	return c.FBZResourceSourceCheckinForSlot(ctx, pluginID, isGambler, "")
+}
+
+// FBZResourceSourceCheckinForSlot executes daily check-in for an optional slotId.
+func (c *HTTPClient) FBZResourceSourceCheckinForSlot(ctx context.Context, pluginID string, isGambler bool, slotID string) (*FBZResourceSourceCheckinResult, error) {
 	pid, err := resolveFBZResourceSourcePluginID(pluginID)
 	if err != nil {
 		return nil, err
 	}
+	slotID = strings.TrimSpace(slotID)
+	if slotID != "" && !ValidFBZResourceSlotID(slotID) {
+		return nil, fmt.Errorf("%w: FBZ 资源源槽位 ID 格式无效", ErrInvalidArgument)
+	}
 	path := fbzResourceSourceBasePath + "/" + url.PathEscape(pid) + "/account/checkin"
 	reqBody := struct {
-		IsGambler bool `json:"isGambler"`
-	}{IsGambler: isGambler}
+		IsGambler bool   `json:"isGambler"`
+		SlotID    string `json:"slotId,omitempty"`
+	}{IsGambler: isGambler, SlotID: slotID}
 	raw, err := c.fbzResourceSourceCall(ctx, http.MethodPost, path, reqBody, fbzResourceSourceDefaultTimeout)
 	if err != nil {
 		return nil, err
@@ -754,6 +1015,437 @@ func (c *HTTPClient) FBZResourceSourceCheckin(ctx context.Context, pluginID stri
 		}
 	}
 	return res, nil
+}
+
+func (c *HTTPClient) redactFBZSlot(slot *FBZResourceSourceSlot) {
+	if slot == nil {
+		return
+	}
+	slot.Label = c.redactFBZResourceSourceText(slot.Label)
+	slot.LastNickname = c.redactFBZResourceSourceText(slot.LastNickname)
+	slot.LastUsername = c.redactFBZResourceSourceText(slot.LastUsername)
+	slot.LastCheckinSummary = c.redactFBZResourceSourceText(slot.LastCheckinSummary)
+}
+
+func (c *HTTPClient) redactFBZSlots(items []FBZResourceSourceSlot) []FBZResourceSourceSlot {
+	if items == nil {
+		return []FBZResourceSourceSlot{}
+	}
+	for i := range items {
+		c.redactFBZSlot(&items[i])
+	}
+	return items
+}
+
+// FBZResourceSourceListSlots lists multi-account slots for an FBZ resource source plugin.
+func (c *HTTPClient) FBZResourceSourceListSlots(ctx context.Context, pluginID string) ([]FBZResourceSourceSlot, error) {
+	pid, err := resolveFBZResourceSourcePluginID(pluginID)
+	if err != nil {
+		return nil, err
+	}
+	path := fbzResourceSourceBasePath + "/" + url.PathEscape(pid) + "/slots"
+	raw, err := c.fbzResourceSourceCall(ctx, http.MethodGet, path, nil, fbzResourceSourceDefaultTimeout)
+	if err != nil {
+		return nil, err
+	}
+	var env struct {
+		Items []FBZResourceSourceSlot `json:"items"`
+	}
+	if json.Unmarshal(raw, &env) != nil || env.Items == nil {
+		return nil, errors.New("FBZ 资源源账号槽位列表格式无效")
+	}
+	return c.redactFBZSlots(env.Items), nil
+}
+
+// FBZResourceSourceCreateSlot creates a new multi-account slot in FBZ.
+func (c *HTTPClient) FBZResourceSourceCreateSlot(ctx context.Context, pluginID string, req FBZResourceSourceCreateSlotRequest) (*FBZResourceSourceSlotCreateResult, error) {
+	pid, err := resolveFBZResourceSourcePluginID(pluginID)
+	if err != nil {
+		return nil, err
+	}
+	req.Label = strings.TrimSpace(req.Label)
+	if req.Label == "" {
+		return nil, fmt.Errorf("%w: 槽位名称不能为空", ErrInvalidArgument)
+	}
+	path := fbzResourceSourceBasePath + "/" + url.PathEscape(pid) + "/slots"
+	raw, err := c.fbzResourceSourceCall(ctx, http.MethodPost, path, req, fbzResourceSourceDefaultTimeout)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.checkFBZEnvelopeOK(raw); err != nil {
+		return nil, err
+	}
+	var env FBZResourceSourceSlotCreateResult
+	if json.Unmarshal(raw, &env) != nil || (env.Item == nil && env.Items == nil) {
+		return nil, errors.New("FBZ 资源源创建槽位响应格式无效")
+	}
+	c.redactFBZSlot(env.Item)
+	env.Items = c.redactFBZSlots(env.Items)
+	return &env, nil
+}
+
+// FBZResourceSourceUpdateSlot patches settings of an existing FBZ multi-account slot.
+func (c *HTTPClient) FBZResourceSourceUpdateSlot(ctx context.Context, pluginID, slotID string, req FBZResourceSourceUpdateSlotRequest) ([]FBZResourceSourceSlot, error) {
+	pid, err := resolveFBZResourceSourcePluginID(pluginID)
+	if err != nil {
+		return nil, err
+	}
+	slotID = strings.TrimSpace(slotID)
+	if !ValidFBZResourceSlotID(slotID) {
+		return nil, fmt.Errorf("%w: FBZ 资源源槽位 ID 格式无效", ErrInvalidArgument)
+	}
+	path := fbzResourceSourceBasePath + "/" + url.PathEscape(pid) + "/slots/" + url.PathEscape(slotID)
+	raw, err := c.fbzResourceSourceCall(ctx, http.MethodPatch, path, req, fbzResourceSourceDefaultTimeout)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.checkFBZEnvelopeOK(raw); err != nil {
+		return nil, err
+	}
+	var env struct {
+		Items []FBZResourceSourceSlot `json:"items"`
+	}
+	if json.Unmarshal(raw, &env) != nil || env.Items == nil {
+		return nil, errors.New("FBZ 资源源更新槽位响应格式无效")
+	}
+	return c.redactFBZSlots(env.Items), nil
+}
+
+// FBZResourceSourceDeleteSlot deletes an existing FBZ multi-account slot.
+func (c *HTTPClient) FBZResourceSourceDeleteSlot(ctx context.Context, pluginID, slotID string) ([]FBZResourceSourceSlot, error) {
+	pid, err := resolveFBZResourceSourcePluginID(pluginID)
+	if err != nil {
+		return nil, err
+	}
+	slotID = strings.TrimSpace(slotID)
+	if !ValidFBZResourceSlotID(slotID) {
+		return nil, fmt.Errorf("%w: FBZ 资源源槽位 ID 格式无效", ErrInvalidArgument)
+	}
+	path := fbzResourceSourceBasePath + "/" + url.PathEscape(pid) + "/slots/" + url.PathEscape(slotID)
+	raw, err := c.fbzResourceSourceCall(ctx, http.MethodDelete, path, nil, fbzResourceSourceDefaultTimeout)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.checkFBZEnvelopeOK(raw); err != nil {
+		return nil, err
+	}
+	var env struct {
+		Items []FBZResourceSourceSlot `json:"items"`
+	}
+	if json.Unmarshal(raw, &env) != nil || env.Items == nil {
+		return nil, errors.New("FBZ 资源源删除槽位响应格式无效")
+	}
+	return c.redactFBZSlots(env.Items), nil
+}
+
+// FBZResourceSourceCheckinAllSlots triggers check-in across all bound FBZ slots (60s timeout).
+func (c *HTTPClient) FBZResourceSourceCheckinAllSlots(ctx context.Context, pluginID string) (*FBZResourceSourceCheckinAllResult, error) {
+	pid, err := resolveFBZResourceSourcePluginID(pluginID)
+	if err != nil {
+		return nil, err
+	}
+	path := fbzResourceSourceBasePath + "/" + url.PathEscape(pid) + "/slots/checkin-all"
+	raw, err := c.fbzResourceSourceCall(ctx, http.MethodPost, path, struct{}{}, fbzResourceSourceCheckinAllTimeout)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.checkFBZEnvelopeOK(raw); err != nil {
+		return nil, err
+	}
+	var env FBZResourceSourceCheckinAllResult
+	if json.Unmarshal(raw, &env) != nil {
+		return nil, errors.New("FBZ 资源源全槽位签到响应格式无效")
+	}
+	env.Summary = c.redactFBZResourceSourceText(env.Summary)
+	env.Items = c.redactFBZSlots(env.Items)
+	return &env, nil
+}
+
+// FBZResourceSourceAuthStart initiates OAuth authorization for an optional slotId.
+func (c *HTTPClient) FBZResourceSourceAuthStart(ctx context.Context, pluginID, slotID string) (*FBZResourceSourceAuthStartResult, error) {
+	pid, err := resolveFBZResourceSourcePluginID(pluginID)
+	if err != nil {
+		return nil, err
+	}
+	slotID = strings.TrimSpace(slotID)
+	if slotID != "" && !ValidFBZResourceSlotID(slotID) {
+		return nil, fmt.Errorf("%w: FBZ 资源源槽位 ID 格式无效", ErrInvalidArgument)
+	}
+	path := fbzResourceSourceBasePath + "/" + url.PathEscape(pid) + "/auth/start"
+	reqBody := struct {
+		SlotID string `json:"slotId,omitempty"`
+	}{SlotID: slotID}
+	raw, err := c.fbzResourceSourceCall(ctx, http.MethodPost, path, reqBody, fbzResourceSourceDefaultTimeout)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.checkFBZEnvelopeOK(raw); err != nil {
+		return nil, err
+	}
+	var env map[string]any
+	if json.Unmarshal(raw, &env) != nil || env == nil {
+		return nil, errors.New("FBZ 资源源授权初始化响应格式无效")
+	}
+	src := env
+	if d, ok := env["data"].(map[string]any); ok && d != nil {
+		src = d
+	}
+	out := &FBZResourceSourceAuthStartResult{
+		SessionID:    fbzFirstString(src, "sessionId", "session_id"),
+		AuthorizeURL: fbzFirstString(src, "authorizeUrl", "authorize_url", "authUrl", "url"),
+		ExpiresAt:    fbzFirstString(src, "expiresAt", "expires_at"),
+		Status:       fbzFirstString(src, "status"),
+		Data:         src,
+	}
+	if out.AuthorizeURL == "" {
+		return nil, errors.New("FBZ 资源源未返回有效授权地址")
+	}
+	parsed, pErr := url.Parse(out.AuthorizeURL)
+	if pErr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return nil, errors.New("FBZ 资源源返回了非法授权地址协议")
+	}
+	return out, nil
+}
+
+// FBZResourceSourceAuthPoll polls OAuth completion for a sessionId and optional slotId.
+func (c *HTTPClient) FBZResourceSourceAuthPoll(ctx context.Context, pluginID, sessionID, slotID string) (*FBZResourceSourceAuthPollResult, error) {
+	pid, err := resolveFBZResourceSourcePluginID(pluginID)
+	if err != nil {
+		return nil, err
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return nil, fmt.Errorf("%w: sessionId 不能为空", ErrInvalidArgument)
+	}
+	slotID = strings.TrimSpace(slotID)
+	if slotID != "" && !ValidFBZResourceSlotID(slotID) {
+		return nil, fmt.Errorf("%w: FBZ 资源源槽位 ID 格式无效", ErrInvalidArgument)
+	}
+	path := fbzResourceSourceBasePath + "/" + url.PathEscape(pid) + "/auth/poll"
+	reqBody := struct {
+		SessionID string `json:"sessionId"`
+		SlotID    string `json:"slotId,omitempty"`
+	}{SessionID: sessionID, SlotID: slotID}
+	raw, err := c.fbzResourceSourceCall(ctx, http.MethodPost, path, reqBody, fbzResourceSourceDefaultTimeout)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.checkFBZEnvelopeOK(raw); err != nil {
+		return nil, err
+	}
+	var env map[string]any
+	if json.Unmarshal(raw, &env) != nil || env == nil {
+		return nil, errors.New("FBZ 资源源授权轮询响应格式无效")
+	}
+	src := env
+	if d, ok := env["data"].(map[string]any); ok && d != nil {
+		src = d
+	}
+	out := &FBZResourceSourceAuthPollResult{
+		Status:  fbzFirstString(src, "status", "state"),
+		Message: c.redactFBZResourceSourceText(fbzFirstString(src, "message", "msg", "summary")),
+		Data:    src,
+	}
+	if v, ok := src["completed"].(bool); ok {
+		out.Completed = v
+	}
+	if v, ok := src["bound"].(bool); ok {
+		out.Bound = v
+	}
+	if v, ok := src["connected"].(bool); ok {
+		out.Connected = v
+	}
+	if !out.Completed && (out.Bound || out.Connected || strings.EqualFold(out.Status, "authorized") || strings.EqualFold(out.Status, "bound") || strings.EqualFold(out.Status, "completed") || strings.EqualFold(out.Status, "success")) {
+		out.Completed = true
+	}
+	return out, nil
+}
+
+// FBZResourceSourceAuthRevoke revokes OAuth binding for an optional slotId.
+func (c *HTTPClient) FBZResourceSourceAuthRevoke(ctx context.Context, pluginID, slotID string) error {
+	pid, err := resolveFBZResourceSourcePluginID(pluginID)
+	if err != nil {
+		return err
+	}
+	slotID = strings.TrimSpace(slotID)
+	if slotID != "" && !ValidFBZResourceSlotID(slotID) {
+		return fmt.Errorf("%w: FBZ 资源源槽位 ID 格式无效", ErrInvalidArgument)
+	}
+	path := fbzResourceSourceBasePath + "/" + url.PathEscape(pid) + "/auth/revoke"
+	reqBody := struct {
+		SlotID string `json:"slotId,omitempty"`
+	}{SlotID: slotID}
+	raw, err := c.fbzResourceSourceCall(ctx, http.MethodPost, path, reqBody, fbzResourceSourceDefaultTimeout)
+	if err != nil {
+		return err
+	}
+	return c.checkFBZEnvelopeOK(raw)
+}
+
+// FBZResourceSourceGetStorageRouting retrieves FBZ v0.2.70+ default storage routing (inbox mode) config.
+func (c *HTTPClient) FBZResourceSourceGetStorageRouting(ctx context.Context) (*FBZStorageRoutingResponse, error) {
+	raw, err := c.fbzResourceSourceCall(ctx, http.MethodGet, fbzResourceSourceBasePath+"/storage-routing", nil, fbzResourceSourceDefaultTimeout)
+	if err != nil {
+		return nil, err
+	}
+	var res FBZStorageRoutingResponse
+	if json.Unmarshal(raw, &res) != nil {
+		return nil, errors.New("FBZ 存储路由配置格式无效")
+	}
+	if res.Config.Channels == nil {
+		res.Config.Channels = map[string]FBZStorageRoutingChannel{}
+	}
+	if res.MonitorHints == nil {
+		res.MonitorHints = []any{}
+	}
+	return &res, nil
+}
+
+// FBZResourceSourceUpdateStorageRouting updates FBZ v0.2.70+ default storage routing config.
+func (c *HTTPClient) FBZResourceSourceUpdateStorageRouting(ctx context.Context, cfg FBZStorageRoutingConfig) (*FBZStorageRoutingResponse, error) {
+	raw, err := c.fbzResourceSourceCall(ctx, http.MethodPut, fbzResourceSourceBasePath+"/storage-routing", cfg, fbzResourceSourceDefaultTimeout)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.checkFBZEnvelopeOK(raw); err != nil {
+		return nil, err
+	}
+	var res FBZStorageRoutingResponse
+	if json.Unmarshal(raw, &res) != nil {
+		return nil, errors.New("FBZ 存储路由更新响应格式无效")
+	}
+	if res.Config.Channels == nil {
+		res.Config.Channels = map[string]FBZStorageRoutingChannel{}
+	}
+	if res.MonitorHints == nil {
+		res.MonitorHints = []any{}
+	}
+	return &res, nil
+}
+
+// FBZResourceSourceListAccountDirs browses cloud directories for a given FBZ storage account.
+func (c *HTTPClient) FBZResourceSourceListAccountDirs(ctx context.Context, refKind, accountID, parentID string) ([]FBZCloudDirEntry, error) {
+	refKind = strings.TrimSpace(refKind)
+	accountID = strings.TrimSpace(accountID)
+	if !fbzResourceRefKindRe.MatchString(refKind) {
+		return nil, fmt.Errorf("%w: 存储账号类型（refKind）格式无效", ErrInvalidArgument)
+	}
+	if !ValidFBZResourceSlotID(accountID) {
+		return nil, fmt.Errorf("%w: 存储账号 ID 格式无效", ErrInvalidArgument)
+	}
+	path := fbzResourceSourceBasePath + "/accounts/" + url.PathEscape(refKind) + "/" + url.PathEscape(accountID) + "/dirs"
+	var query url.Values
+	if p := strings.TrimSpace(parentID); p != "" {
+		query = url.Values{"parentId": {p}}
+	}
+	raw, err := c.fbzResourceSourceCallQuery(ctx, http.MethodGet, path, query, nil, fbzResourceSourceDefaultTimeout)
+	if err != nil {
+		return nil, err
+	}
+	var env struct {
+		Items []FBZCloudDirEntry `json:"items"`
+	}
+	if json.Unmarshal(raw, &env) != nil || env.Items == nil {
+		return nil, errors.New("FBZ 云盘目录列表格式无效")
+	}
+	for i := range env.Items {
+		env.Items[i].Name = c.redactFBZResourceSourceText(env.Items[i].Name)
+		env.Items[i].Path = c.redactFBZResourceSourceText(env.Items[i].Path)
+	}
+	return env.Items, nil
+}
+
+// FBZResourceSourceDefaultTargetDir resolves FBZ's recommended default target directory.
+func (c *HTTPClient) FBZResourceSourceDefaultTargetDir(ctx context.Context, q FBZDefaultTargetDirQuery) (map[string]any, error) {
+	query := url.Values{}
+	if v := strings.TrimSpace(q.AccountRefKind); v != "" {
+		query.Set("accountRefKind", v)
+	}
+	if v := strings.TrimSpace(q.AccountID); v != "" {
+		query.Set("accountId", v)
+	}
+	if v := strings.TrimSpace(q.LibraryID); v != "" {
+		query.Set("libraryId", v)
+	}
+	if v := strings.TrimSpace(q.SeriesID); v != "" {
+		query.Set("seriesId", v)
+	}
+	if v := strings.TrimSpace(q.Season); v != "" {
+		query.Set("season", v)
+	}
+	if v := strings.TrimSpace(q.SubfolderName); v != "" {
+		query.Set("subfolderName", v)
+	}
+	raw, err := c.fbzResourceSourceCallQuery(ctx, http.MethodGet, fbzResourceSourceBasePath+"/default-target-dir", query, nil, fbzResourceSourceDefaultTimeout)
+	if err != nil {
+		return nil, err
+	}
+	var env struct {
+		Data map[string]any `json:"data"`
+	}
+	if json.Unmarshal(raw, &env) != nil || env.Data == nil {
+		return nil, errors.New("FBZ 默认目标目录响应格式无效")
+	}
+	return env.Data, nil
+}
+
+// FBZResourceSourcePreviewFiles previews files in an HDHive resource at 0 points cost (timeout 35s).
+func (c *HTTPClient) FBZResourceSourcePreviewFiles(ctx context.Context, pluginID, slug string, refresh bool, missingEpisodes []string) (*FBZResourceSourcePreviewFilesResult, error) {
+	pid, err := resolveFBZResourceSourcePluginID(pluginID)
+	if err != nil {
+		return nil, err
+	}
+	slug = strings.TrimSpace(slug)
+	if slug == "" {
+		return nil, fmt.Errorf("%w: slug is required", ErrInvalidArgument)
+	}
+	path := fbzResourceSourceBasePath + "/" + url.PathEscape(pid) + "/preview-files"
+	reqBody := struct {
+		Slug            string   `json:"slug"`
+		Refresh         bool     `json:"refresh,omitempty"`
+		MissingEpisodes []string `json:"missingEpisodes,omitempty"`
+	}{
+		Slug:            slug,
+		Refresh:         refresh,
+		MissingEpisodes: missingEpisodes,
+	}
+	raw, err := c.fbzResourceSourceCall(ctx, http.MethodPost, path, reqBody, fbzResourceSourcePreviewTimeout)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.checkFBZEnvelopeOK(raw); err != nil {
+		return nil, err
+	}
+	var env struct {
+		Data json.RawMessage `json:"data"`
+	}
+	if json.Unmarshal(raw, &env) != nil {
+		return nil, errors.New("FBZ 资源源预览文件响应格式无效")
+	}
+	payload := raw
+	if trimmed := strings.TrimSpace(string(env.Data)); trimmed != "" && trimmed != "null" && trimmed[0] == '{' {
+		payload = env.Data
+	}
+	var out FBZResourceSourcePreviewFilesResult
+	if err := json.Unmarshal(payload, &out); err != nil {
+		return nil, errors.New("FBZ 资源源预览文件解码失败")
+	}
+	if out.Files == nil {
+		out.Files = []FBZResourceSourcePreviewFile{}
+	}
+	for i := range out.Files {
+		out.Files[i].Name = c.redactFBZResourceSourceText(out.Files[i].Name)
+		out.Files[i].Path = c.redactFBZResourceSourceText(out.Files[i].Path)
+	}
+	out.Message = c.redactFBZResourceSourceText(out.Message)
+	var dataMap map[string]any
+	if json.Unmarshal(payload, &dataMap) == nil {
+		out.Data = dataMap
+	}
+	if out.TotalFiles == 0 {
+		out.TotalFiles = len(out.Files)
+	}
+	return &out, nil
 }
 
 // FBZResourceSourceSearch queries HDHive resources for a TMDB ID via FBZ.
@@ -865,6 +1557,24 @@ func (c *HTTPClient) FBZResourceSourceUnlock(ctx context.Context, pluginID, slug
 		PointsCost: fbzFirstInt(src, "pointsCost", "points_cost", "pointsSpent", "points_spent", "actualUnlockPoints", "actual_unlock_points"),
 		Message:    c.redactFBZResourceSourceText(fbzFirstString(src, "message", "msg", "summary")),
 	}
+	for _, key := range []string{"urls", "links", "ed2kLinks", "ed2k_links"} {
+		if rawList, ok := src[key].([]any); ok && len(rawList) > 0 {
+			links := make([]string, 0, len(rawList))
+			for _, entry := range rawList {
+				if s, ok := entry.(string); ok && strings.TrimSpace(s) != "" {
+					links = append(links, strings.TrimSpace(s))
+				}
+			}
+			if len(links) > 0 {
+				out.URLs = links
+				break
+			}
+		}
+	}
+	if out.URL == "" && out.FullURL == "" && len(out.URLs) > 0 {
+		out.URL = out.URLs[0]
+		out.FullURL = out.URLs[0]
+	}
 	if out.Message == "" {
 		out.Message = c.redactFBZResourceSourceText(fbzFirstString(env, "message", "msg", "summary"))
 	}
@@ -897,7 +1607,8 @@ func (c *HTTPClient) FBZResourceSourceFulfill(ctx context.Context, pluginID stri
 	if req.TMDBID <= 0 {
 		return nil, fmt.Errorf("%w: tmdbId must be a positive integer", ErrInvalidArgument)
 	}
-	if strings.TrimSpace(req.TargetLibraryID) == "" {
+	isInbox := strings.EqualFold(strings.TrimSpace(req.LandingMode), "inbox")
+	if !isInbox && strings.TrimSpace(req.TargetLibraryID) == "" {
 		return nil, fmt.Errorf("%w: targetLibraryId is required", ErrInvalidArgument)
 	}
 	path := fbzResourceSourceBasePath + "/" + url.PathEscape(pid) + "/fulfill"

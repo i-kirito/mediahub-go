@@ -15,7 +15,7 @@ test('TG panel renders server mode, sorts mixed timestamps and safely retries a 
   const paths = [];
   const ctx = {
     confirm: () => true,
-    document: { getElementById: id => elements[id] },
+    document: { getElementById: id => elements[id], addEventListener() {} },
     PluginPanelLoader: { register() {} },
     async fetch(url) {
       paths.push(url);
@@ -46,6 +46,6 @@ test('TG panel renders server mode, sorts mixed timestamps and safely retries a 
 
   const loader = fromJS('plugin-center.js');
   const template = fs.readFileSync(path.join(__dirname, '../templates/plugins.html'), 'utf8');
-  assert.match(loader, /PLUGIN_ASSET_VERSION[^\n]+tg-v3/);
-  assert.match(template, /plugin-center\.js\?v=[^\n]+tg-v3/);
+  assert.match(loader, /PLUGIN_ASSET_VERSION[^\n]+fbz0270/);
+  assert.match(template, /plugin-center\.js\?v=[^\n]+fbz0270/);
 });

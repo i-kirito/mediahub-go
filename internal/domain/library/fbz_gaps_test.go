@@ -969,3 +969,73 @@ func TestGapIgnoreBatchAndDeleteAvoidCrossTableDeletionAndDoubleCount(t *testing
 		t.Fatalf("expected record 999 deleted by writerOnlySvc, count=%d", countRecord(999))
 	}
 }
+
+func TestFBZIgnoreSeasonForwardingAndSmooth404Downgrade(t *testing.T) {
+	var ignoreCalls atomic.Int32
+	var gotSeason atomic.Int32
+	var return404 atomic.Bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/admin/missing-episodes/series/S-77/ignore-season":
+			ignoreCalls.Add(1)
+			if return404.Load() {
+				http.NotFound(w, r)
+				return
+			}
+			var body struct {
+				SeasonNumber int `json:"seasonNumber"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			gotSeason.Store(int32(body.SeasonNumber))
+			w.WriteHeader(http.StatusOK)
+			fmt.Fprint(w, `{"ok":true}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	mgr := openTestDB(t)
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithFBZMissingClient(emby.NewClient(srv.URL+"/emby", "fixture-key", 0)),
+	)
+	ctx := context.Background()
+	if err := svc.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	router := svc.Routes()
+
+	doIgnore := func(payload string) (int, map[string]any) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/gaps/ignore", strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out
+	}
+
+	// 1. Whole-season ignore (episode_number == 0) forwards to FBZ ignore-season.
+	code, body := doIgnore(`{"series_id":"S-77","series_name":"DemoShow","season_number":2,"episode_number":0}`)
+	if code != http.StatusOK || body["status"] != "success" || body["fbz_synced"] != true {
+		t.Fatalf("expected fbz_synced=true, got code=%d body=%+v", code, body)
+	}
+	if ignoreCalls.Load() != 1 || gotSeason.Load() != 2 {
+		t.Fatalf("expected 1 FBZ ignore-season call for season 2, got calls=%d season=%d", ignoreCalls.Load(), gotSeason.Load())
+	}
+
+	// 2. Single-episode ignore (episode_number > 0) does NOT call ignore-season.
+	code, body = doIgnore(`{"series_id":"S-77","series_name":"DemoShow","season_number":2,"episode_number":4}`)
+	if code != http.StatusOK || ignoreCalls.Load() != 1 {
+		t.Fatalf("single episode ignore should not call ignore-season: code=%d calls=%d", code, ignoreCalls.Load())
+	}
+
+	// 3. Older FBZ returning 404 smoothly downgrades to local-only ignore without failing.
+	return404.Store(true)
+	code, body = doIgnore(`{"series_id":"S-77","series_name":"DemoShow","season_number":3,"episode_number":0}`)
+	if code != http.StatusOK || body["status"] != "success" || body["fbz_synced"] != false || ignoreCalls.Load() != 2 {
+		t.Fatalf("expected smooth 404 downgrade, got code=%d body=%+v calls=%d", code, body, ignoreCalls.Load())
+	}
+}

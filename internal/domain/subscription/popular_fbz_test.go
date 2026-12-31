@@ -701,3 +701,115 @@ func TestPopularSchedulerReloadLastRunResetPolicy(t *testing.T) {
 		t.Fatalf("re-enabling scheduler must reset lastRunAt and mark lastEnabled=true, got reset=%v lastRunAt=%v lastEnabled=%v", reset, lastRunAt, lastEnabled)
 	}
 }
+
+func TestFBZ0270SimplifiedDomesticChartSubscriptionSync(t *testing.T) {
+	charts := []map[string]any{
+		{
+			"chartKey":     "lighthouse_tv_play",
+			"name":         "国内剧集播放榜",
+			"sourcePlugin": "lighthouse",
+			"description":  "灯塔剧集播放热度",
+			"kind":         "series",
+			"itemCount":    20,
+			"syncedAt":     "2026-12-31T00:00:00Z",
+		},
+		{
+			"chartKey":     "lighthouse_tv_tencent",
+			"name":         "国内腾讯热度榜",
+			"sourcePlugin": "lighthouse",
+			"description":  "腾讯视频热度",
+			"kind":         "series",
+			"itemCount":    20,
+			"syncedAt":     "2026-12-31T00:00:00Z",
+		},
+		{
+			"chartKey":     "lighthouse_movie_now",
+			"name":         "国内院线票房榜",
+			"sourcePlugin": "lighthouse",
+			"description":  "国内院线实时票房",
+			"kind":         "movie",
+			"itemCount":    15,
+			"syncedAt":     "2026-12-31T00:00:00Z",
+		},
+	}
+
+	fbzSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/rankings":
+			chart := r.URL.Query().Get("chart")
+			if chart == "" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"tab":             "external",
+					"availableCharts": charts,
+					"items":           []any{},
+				})
+				return
+			}
+			var items []map[string]any
+			switch chart {
+			case "lighthouse_tv_play":
+				items = []map[string]any{
+					{"rank": 1, "itemType": "series", "detailType": "tv", "title": "精简榜测试剧集", "year": 2026, "rating": 8.5, "tmdbId": "310001"},
+				}
+			case "lighthouse_movie_now":
+				items = []map[string]any{
+					{"rank": 1, "itemType": "movie", "detailType": "movie", "title": "精简榜测试院线片", "year": 2026, "rating": 8.1, "tmdbId": "310002"},
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tab":             "external",
+				"chartKey":        chart,
+				"availableCharts": charts,
+				"items":           items,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/rankings/sync":
+			_ = json.NewEncoder(w).Encode(map[string]any{"chartsUpdated": 3, "entriesWritten": 55})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer fbzSrv.Close()
+
+	fbzClient := &embyBackedFBZRankingsClient{client: emby.NewClient(fbzSrv.URL+"/emby", "secret-0270", 5*time.Second)}
+	svc, _, _ := newTestService(t, WithFBZRankingsClient(fbzClient))
+	ctx := context.Background()
+
+	catalog, err := svc.ListPopularCharts(ctx, true)
+	if err != nil {
+		t.Fatalf("ListPopularCharts: %v", err)
+	}
+	byKey := map[string]string{}
+	for _, ch := range catalog.Charts {
+		byKey[ch.ChartKey] = ch.Name
+	}
+	for key, wantName := range map[string]string{
+		"lighthouse_tv_play":    "国内剧集播放榜",
+		"lighthouse_tv_tencent": "国内腾讯热度榜",
+		"lighthouse_movie_now":  "国内院线票房榜",
+	} {
+		gotName, ok := byKey[key]
+		if !ok || gotName != wantName {
+			t.Fatalf("catalog chart %s: got %q (ok=%v), want name %q", key, gotName, ok, wantName)
+		}
+	}
+
+	// Enable both simplified charts and run popular subscription collection.
+	if _, err := svc.UpdatePopularConfig(ctx, PopularConfig{
+		Enabled:      true,
+		MaxAddPerRun: 10,
+		Sources: PopularSourcesConfig{
+			"lighthouse_tv_play":   {Enabled: true, MaxItems: 5},
+			"lighthouse_movie_now": {Enabled: true, MaxItems: 5},
+		},
+	}); err != nil {
+		t.Fatalf("UpdatePopularConfig: %v", err)
+	}
+	dryRunFalse := false
+	runRes, err := svc.RunPopularOnce(ctx, PopularRunRequest{DryRun: &dryRunFalse})
+	if err != nil {
+		t.Fatalf("RunPopularOnce: %v", err)
+	}
+	if runRes.AddedCount != 2 {
+		t.Fatalf("expected 2 subscriptions added from FBZ v0.2.70 simplified charts, got %+v", runRes)
+	}
+}

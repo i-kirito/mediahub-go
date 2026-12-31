@@ -19,7 +19,7 @@ func TestFBZOrganizerEndpoints(t *testing.T) {
 		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == fbzOrganizerMappingsPath:
-			_, _ = io.WriteString(w, `{"items":[{"id":"intake-1","name":"`+token+`","sourceMode":"cloud115","sourcePath":"/share","targetPath":"/library","enabled":true}]}`)
+			_, _ = io.WriteString(w, `{"items":[{"id":"intake-1","name":"`+token+`","sourceMode":"cloud115","sourcePath":"/share","targetPath":"/library","enabled":true,"dedupeIdenticalSha1":true}]}`)
 		case r.Method == http.MethodPost && r.URL.Path == fbzOrganizerMappingsPath+"/intake-1/scan":
 			scans.Add(1)
 			body, err := io.ReadAll(r.Body)
@@ -40,7 +40,7 @@ func TestFBZOrganizerEndpoints(t *testing.T) {
 	ctx := context.Background()
 	mappings, err := c.ListFBZOrganizerMappings(ctx)
 	if err != nil || len(mappings) != 1 || mappings[0].ID != "intake-1" ||
-		!mappings[0].Enabled || mappings[0].SourceMode != "cloud115" ||
+		!mappings[0].Enabled || !mappings[0].DedupeIdenticalSha1 || mappings[0].SourceMode != "cloud115" ||
 		mappings[0].SourcePath != "/share" || mappings[0].TargetPath != "/library" || strings.Contains(mappings[0].Name, token) {
 		t.Fatalf("unexpected mapping response: %+v, %v", mappings, err)
 	}

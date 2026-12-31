@@ -217,7 +217,7 @@ test('Conflict-free boundaries: plugins.html script tag and plugin-center.js Pan
   const html = fs.readFileSync(PLUGINS_HTML_PATH, 'utf8');
   const js = fs.readFileSync(PLUGIN_CENTER_JS_PATH, 'utf8');
 
-  assert.match(html, /<script src="\/static\/js\/plugin-center\.js\?v=\{\{\s*asset_version\s*\}\}-cover-studio-v\d+"><\/script>/);
+  assert.match(html, /<script src="\/static\/js\/plugin-center\.js\?v=\{\{\s*asset_version\s*\}\}-cover-studio-v\d+(?:-[a-z0-9-]+)?"><\/script>/);
   assert.match(js, /window\.PluginPanelLoader\s*=\s*PluginPanelLoader;/);
   assert.match(js, /function refreshPluginLogs\(pluginId\)/);
   assert.match(js, /function clearPluginLogs\(pluginId\)/);

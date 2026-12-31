@@ -5,9 +5,80 @@
         dashboard: null,
         activeTab: 'overview',
         pollTimer: null,
-        refreshPolls: 0
+        refreshPolls: 0,
+        slotAuthTimers: {},
+        slotAuthSessions: {},
+        storageRouting: null,
+        storageAccounts: [],
+        routingLoaded: false,
+        dirPicker: {
+            open: false,
+            channelKey: '',
+            mediaField: 'movie',
+            refKind: '',
+            accountId: '',
+            accountName: '',
+            breadcrumbs: [{ id: '', name: '根目录' }],
+            currentId: '',
+            currentName: '根目录',
+            items: []
+        }
     };
     let noticeTimer = null;
+
+    const ROUTING_CHANNEL_DEFS = [
+        { key: '115', label: '115 网盘', panMatches: ['115', 'cloud115'] },
+        { key: 'guangYa', label: '光鸭云盘', panMatches: ['guangya'] },
+        { key: '123', label: '123 云盘', panMatches: ['123', '123pan'] },
+        { key: 'offline', label: '离线下载（ED2K / 磁力）', panMatches: ['115', 'cloud115', 'offline', 'ed2k', 'magnet'], requireOffline: true }
+    ];
+
+    function isSafeHttpUrl(rawUrl) {
+        const text = String(rawUrl || '').trim();
+        if (!text) return false;
+        try {
+            const parsed = new URL(text);
+            return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function formatPreviewBytes(bytes) {
+        const num = Number(bytes || 0);
+        if (!Number.isFinite(num) || num <= 0) return '';
+        const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+        let val = num;
+        let idx = 0;
+        while (val >= 1024 && idx < units.length - 1) {
+            val /= 1024;
+            idx += 1;
+        }
+        return `${val >= 100 || idx === 0 ? Math.round(val) : val.toFixed(2)} ${units[idx]}`;
+    }
+
+    function normalizePanBadge(rawPan, customLabel = '') {
+        const pan = String(rawPan || '').trim().toLowerCase();
+        if (pan === 'ed2k' || pan.startsWith('ed2k:') || pan.includes('电驴')) {
+            return { type: 'ed2k', label: customLabel || 'ED2K', cls: 'is-ed2k', isOffline: true };
+        }
+        if (pan === 'magnet' || pan.startsWith('magnet:') || pan.includes('磁力')) {
+            return { type: 'magnet', label: customLabel || '磁力', cls: 'is-ed2k', isOffline: true };
+        }
+        if (pan === 'quark' || pan.includes('夸克')) {
+            return { type: 'quark', label: customLabel || '夸克', cls: 'is-quark', isOffline: false };
+        }
+        if (pan === '123' || pan === '123pan' || pan.includes('123')) {
+            return { type: '123', label: customLabel || '123云盘', cls: 'is-other', isOffline: false };
+        }
+        if (pan === 'guangya' || pan.includes('光鸭')) {
+            return { type: 'guangya', label: customLabel || '光鸭', cls: 'is-other', isOffline: false };
+        }
+        if (!pan || pan === '115' || pan === 'cloud115' || pan.includes('115')) {
+            return { type: '115', label: customLabel || '115', cls: 'is-115', isOffline: false };
+        }
+        return { type: pan, label: customLabel || pan, cls: 'is-other', isOffline: false };
+    }
 
     const esc = value => String(value ?? '').replace(/[&<>'"]/g, char => ({
         '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;'
@@ -133,6 +204,11 @@
 
     document.addEventListener('keydown', event => {
         if (event.key !== 'Escape') return;
+        const dirModal = document.getElementById('hdhive-dir-picker-modal');
+        if (dirModal && !dirModal.classList.contains('hidden')) {
+            hdhiveCloseDirPicker();
+            return;
+        }
         const openSelect = document.querySelector('#hdhive-panel-modal .hdhive-select.open');
         if (openSelect) {
             closeAllCustomSelects();
@@ -448,24 +524,105 @@
         </article>`;
     }
 
+    function formatSlotTime(hour, minute) {
+        const h = Math.max(0, Math.min(23, Number.isFinite(Number(hour)) ? Number(hour) : 0));
+        const m = Math.max(0, Math.min(59, Number.isFinite(Number(minute)) ? Number(minute) : 0));
+        return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+    }
+
+    function renderFBZSlots(slots, data = {}) {
+        const section = document.getElementById('hdhive-fbz-slots-section');
+        const list = document.getElementById('hdhive-fbz-slot-list');
+        if (!section || !list) return;
+        const isFBZ = (data.account_source || 'fbz') === 'fbz';
+        const supported = isFBZ && (Boolean(data.fbz_slots_supported) || (Array.isArray(slots) && slots.length > 0));
+        section.classList.toggle('hidden', !supported);
+        if (!supported) {
+            list.innerHTML = '';
+            return;
+        }
+        if (!Array.isArray(slots) || !slots.length) {
+            list.innerHTML = '<div class="lg:col-span-2 py-8 text-center text-[11px] text-gray-400 bg-white dark:bg-[#2C2C2E] rounded-2xl border border-dashed border-gray-200 dark:border-white/10">暂无 FBZ 账号槽位，请在上方输入名称创建新槽位。</div>';
+            return;
+        }
+        list.innerHTML = slots.map(slot => {
+            const slotId = String(slot.id || '');
+            const displayName = slot.label || slot.lastNickname || slot.lastUsername || `槽位 ${slotId}`;
+            const accountIdentity = [slot.lastNickname, slot.lastUsername ? `@${slot.lastUsername}` : ''].filter(Boolean).join(' · ') || (slot.bound ? '已绑定账号' : '未绑定 OAuth');
+            const pointsText = slot.lastPoints == null ? '-' : `${slot.lastPoints} 分`;
+            const autoMode = ['off', 'normal', 'gambler'].includes(slot.autoCheckinMode) ? slot.autoCheckinMode : 'off';
+            const timeVal = formatSlotTime(slot.checkinHour, slot.checkinMinute);
+            const activeSession = state.slotAuthSessions[slotId] || '';
+            return `<article class="hdhive-slot-card ${slot.isPrimary ? 'is-primary' : ''}" data-fbz-slot-id="${esc(slotId)}">
+                <div class="flex items-start justify-between gap-2">
+                    <div class="min-w-0 flex-1">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                            <h5 class="text-[13px] font-black text-gray-800 dark:text-gray-100 truncate">${esc(displayName)}</h5>
+                            ${slot.isPrimary ? '<span class="hdhive-slot-badge is-primary"><i class="fa-solid fa-star"></i>主号</span>' : ''}
+                            ${slot.isVip ? '<span class="hdhive-slot-badge is-vip"><i class="fa-solid fa-crown"></i>VIP</span>' : ''}
+                            <span class="hdhive-slot-badge ${slot.bound ? 'is-bound' : 'is-unbound'}">${slot.bound ? '已绑定' : '未绑定'}</span>
+                            ${slot.checkedInToday ? '<span class="hdhive-slot-badge is-checked">今日已签</span>' : ''}
+                        </div>
+                        <p class="text-[10px] text-gray-400 mt-1 truncate">${esc(accountIdentity)} · 积分 ${esc(pointsText)} · 优先级 ${esc(slot.priority ?? 0)}</p>
+                        ${slot.lastCheckinSummary ? `<p class="text-[10px] text-emerald-600 dark:text-emerald-400 mt-1 truncate" title="${esc(slot.lastCheckinSummary)}"><i class="fa-regular fa-circle-check mr-1"></i>${esc(slot.lastCheckinSummary)}</p>` : ''}
+                    </div>
+                </div>
+                <div class="hdhive-slot-grid">
+                    <label class="hdhive-field">
+                        <span class="hdhive-field-label">自动签到模式</span>
+                        <select data-slot-field="autoCheckinMode" class="hdhive-input">
+                            <option value="off" ${autoMode === 'off' ? 'selected' : ''}>关闭</option>
+                            <option value="normal" ${autoMode === 'normal' ? 'selected' : ''}>普通签到</option>
+                            <option value="gambler" ${autoMode === 'gambler' ? 'selected' : ''}>赌狗模式</option>
+                        </select>
+                    </label>
+                    <label class="hdhive-field">
+                        <span class="hdhive-field-label">错峰时间 (HH:MM)</span>
+                        <input data-slot-field="checkinTime" type="time" value="${esc(timeVal)}" class="hdhive-input">
+                    </label>
+                    <label class="hdhive-field">
+                        <span class="hdhive-field-label">优先级</span>
+                        <input data-slot-field="priority" type="number" min="0" max="999" value="${esc(slot.priority ?? 0)}" class="hdhive-input">
+                    </label>
+                    <label class="hdhive-toggle-row self-end">
+                        <span><strong>推送通知</strong></span>
+                        <input data-slot-field="notifyCheckin" type="checkbox" ${slot.notifyCheckin ? 'checked' : ''} class="ep-checkbox">
+                    </label>
+                </div>
+                <div class="hdhive-slot-actions">
+                    <button type="button" data-slot-id="${esc(slotId)}" onclick="hdhiveStartFBZSlotAuth(this.dataset.slotId)" class="hdhive-mini-btn is-blue"><i class="fa-solid fa-key"></i>${slot.bound ? '重新授权' : 'OAuth 授权'}</button>
+                    ${activeSession ? `<button type="button" data-slot-id="${esc(slotId)}" data-session-id="${esc(activeSession)}" onclick="hdhivePollFBZSlotAuth(this.dataset.slotId, this.dataset.sessionId)" class="hdhive-mini-btn is-blue"><i class="fa-solid fa-rotate"></i>轮询授权</button>` : ''}
+                    ${slot.bound ? `<button type="button" data-slot-id="${esc(slotId)}" onclick="hdhiveRevokeFBZSlotAuth(this.dataset.slotId)" class="hdhive-mini-btn is-slate"><i class="fa-solid fa-link-slash"></i>解绑</button>` : ''}
+                    ${slot.bound ? `<button type="button" data-slot-id="${esc(slotId)}" onclick="hdhiveCheckinFBZSlot(this.dataset.slotId, 'normal', this)" class="hdhive-mini-btn is-emerald"><i class="fa-solid fa-calendar-check"></i>普通签到</button>` : ''}
+                    ${slot.bound ? `<button type="button" data-slot-id="${esc(slotId)}" onclick="hdhiveCheckinFBZSlot(this.dataset.slotId, 'gambler', this)" class="hdhive-mini-btn is-amber"><i class="fa-solid fa-dice"></i>赌狗签到</button>` : ''}
+                    ${slot.isPrimary ? '' : `<button type="button" data-slot-id="${esc(slotId)}" onclick="hdhiveSetPrimaryFBZSlot(this.dataset.slotId)" class="hdhive-mini-btn is-amber"><i class="fa-solid fa-star"></i>设为主号</button>`}
+                    <button type="button" data-slot-id="${esc(slotId)}" onclick="hdhiveSaveFBZSlotConfig(this.dataset.slotId, this)" class="hdhive-mini-btn is-emerald"><i class="fa-solid fa-check"></i>保存配置</button>
+                    <button type="button" data-slot-id="${esc(slotId)}" onclick="hdhiveDeleteFBZSlot(this.dataset.slotId)" class="hdhive-mini-btn is-red ml-auto"><i class="fa-solid fa-trash"></i>删除</button>
+                </div>
+            </article>`;
+        }).join('');
+    }
+
     function renderAccounts(accounts, data = {}) {
         const list = document.getElementById('hdhive-account-list');
         const cms = data.cms_account || null;
         const cmsError = data.cms_account_error || '';
+        const fbzSlots = Array.isArray(data.fbz_slots) ? data.fbz_slots : [];
         const addBtn = document.getElementById('hdhive-add-account-btn');
         const subtitle = document.getElementById('hdhive-account-subtitle');
         const direct = data.account_source === 'direct';
+        renderFBZSlots(fbzSlots, data);
         if (direct) accounts = [];
         if (addBtn) {
-            addBtn.style.display = (cms && !direct) ? 'none' : '';
+            addBtn.style.display = ((cms || data.fbz_slots_supported || fbzSlots.length > 0) && !direct) ? 'none' : '';
             addBtn.innerHTML = direct
                 ? '<i class="fa-solid fa-key mr-1.5"></i>OAuth 授权 / 重新授权'
                 : '<i class="fa-solid fa-user-plus mr-1.5"></i>添加账号';
         }
-        if (subtitle) subtitle.textContent = direct ? '原生 RE0 凭据在“解锁设置”中配置，支持标准 OAuth 2.0 一键授权与自动续期。' : cms
+        if (subtitle) subtitle.textContent = direct ? '原生 RE0 凭据在“解锁设置”中配置，支持标准 OAuth 2.0 一键授权与自动续期。' : (cms || data.fbz_slots_supported)
             ? (data.account_source === 'symedia'
                 ? '影巢（RE0）账号由 Symedia 统一授权与托管，此处直接复用，无需重复绑定。'
-                : '影巢（RE0）账号由 FBZ 插件统一授权与托管，此处直接复用，无需重复绑定。')
+                : '影巢（RE0）账号由 FBZ 插件统一授权与托管，支持多槽位错峰自动签到。')
             : '主账号用于搜索、解锁和转存，其他账号可以独立签到。';
         let html = '';
         if (cms) {
@@ -636,6 +793,9 @@
         renderCheckins(state.dashboard.checkins || []);
         renderJobs(state.dashboard.unlock_jobs || []);
         hdhiveSwitchTab(state.activeTab);
+        if ((state.dashboard.account_source || 'fbz') === 'fbz' && !state.routingLoaded) {
+            hdhiveLoadStorageRouting(false);
+        }
 
         const hasPendingJobs = (state.dashboard.unlock_jobs || []).some(item => ['queued', 'waiting', 'running'].includes(item.status));
         const needsRefreshPoll = (state.dashboard.refreshing || []).length > 0
@@ -696,6 +856,11 @@
         const content = document.getElementById('hdhive-panel-content');
         if (!modal || !content) return;
         clearTimeout(state.pollTimer);
+        Object.keys(state.slotAuthTimers).forEach(key => {
+            clearInterval(state.slotAuthTimers[key]);
+            delete state.slotAuthTimers[key];
+        });
+        hdhiveCloseDirPicker();
         closeAllCustomSelects();
         modal.classList.add('opacity-0');
         content.classList.add('scale-95');
@@ -837,6 +1002,9 @@
         document.querySelectorAll('[data-hdhive-symedia-field]').forEach(field => field.classList.toggle('hidden', !isSymedia));
         const sourceField = document.getElementById('hdhive-account-source')?.closest('.hdhive-field');
         if (sourceField) sourceField.style.gridColumn = source === 'fbz' ? '1 / -1' : '';
+        if (source === 'fbz' && !state.routingLoaded) {
+            hdhiveLoadStorageRouting(false);
+        }
         updateSettingsChips();
     }
 
@@ -971,7 +1139,7 @@
                 resultsEl.innerHTML = `<div class="py-10 text-center text-[12px] text-gray-400">${esc(body.message || '未找到可用影巢资源')}</div>`;
                 return;
             }
-            resultsEl.innerHTML = items.slice(0, 20).map(item => {
+            resultsEl.innerHTML = items.slice(0, 20).map((item, idx) => {
                 const raw = item.raw || {};
                 const title = item.title || raw.title || item.slug || '未命名资源';
                 const quality = item.quality || raw.video_resolution || '';
@@ -983,14 +1151,29 @@
                 const mediaTypeVal = item.media_type || raw.media_type || '';
                 const tmdbIdVal = item.tmdb_id || raw.tmdb_id || '';
                 const panTypeVal = raw.pan_type || raw.website || '';
-                return `<div class="bg-white dark:bg-[#2C2C2E] rounded-xl border border-gray-100 dark:border-white/5 p-3 flex items-center justify-between gap-3">
-                    <div class="min-w-0 flex-1">
-                        <div class="text-[12px] font-bold text-gray-800 dark:text-gray-100 break-all">${esc(title)}</div>
-                        <div class="text-[10px] text-gray-400 mt-0.5 truncate">${esc(meta)}</div>
+                const panBadge = normalizePanBadge(panTypeVal, raw.pan_label || raw.panLabel || '');
+                const actionLabel = panBadge.isOffline ? '解锁离线' : '解锁转存';
+                const actionIcon = panBadge.isOffline ? 'fa-magnet' : 'fa-cloud-arrow-down';
+                const previewId = `hdhive-preview-${idx}`;
+                return `<div class="bg-white dark:bg-[#2C2C2E] rounded-xl border border-gray-100 dark:border-white/5 p-3">
+                    <div class="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
+                        <div class="min-w-0 flex-1">
+                            <div class="flex items-center gap-1.5 min-w-0">
+                                <span class="hdhive-pan-badge ${esc(panBadge.cls)}">${esc(panBadge.label)}</span>
+                                <div class="text-[12px] font-bold text-gray-800 dark:text-gray-100 break-all">${esc(title)}</div>
+                            </div>
+                            <div class="text-[10px] text-gray-400 mt-0.5 truncate">${esc(meta)}</div>
+                        </div>
+                        <div class="flex items-center gap-1.5 shrink-0">
+                            <button type="button" data-slug="${esc(item.slug || '')}" data-preview-target="${esc(previewId)}" onclick="hdhivePreviewFiles(this)" class="hdhive-mini-btn is-blue">
+                                <i class="fa-regular fa-folder-open"></i>0 积分预览文件
+                            </button>
+                            <button type="button" data-slug="${esc(item.slug || '')}" data-title="${esc(title)}" data-media-type="${esc(mediaTypeVal)}" data-tmdb-id="${esc(tmdbIdVal)}" data-pan-type="${esc(panBadge.type || panTypeVal)}" data-points="${pointsKnown ? esc(pts) : ''}" onclick="hdhiveTransferPreview(this)" class="hdhive-secondary-btn hdhive-transfer-btn shrink-0">
+                                <i class="fa-solid ${actionIcon}"></i>${actionLabel}
+                            </button>
+                        </div>
                     </div>
-                    <button type="button" data-slug="${esc(item.slug || '')}" data-title="${esc(title)}" data-media-type="${esc(mediaTypeVal)}" data-tmdb-id="${esc(tmdbIdVal)}" data-pan-type="${esc(panTypeVal)}" data-points="${pointsKnown ? esc(pts) : ''}" onclick="hdhiveTransferPreview(this)" class="hdhive-secondary-btn hdhive-transfer-btn shrink-0">
-                        <i class="fa-solid fa-cloud-arrow-down"></i>解锁转存
-                    </button>
+                    <div id="${esc(previewId)}" class="hdhive-preview-box hidden"></div>
                 </div>`;
             }).join('');
         } catch (error) {
@@ -1037,12 +1220,600 @@
         }
     }
 
+    async function hdhivePreviewFiles(btn) {
+        const slug = (btn?.dataset?.slug || '').trim();
+        const targetId = btn?.dataset?.previewTarget || '';
+        const box = targetId ? document.getElementById(targetId) : null;
+        if (!slug || !box) return;
+        const orig = btn.innerHTML;
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>加载中';
+        box.classList.remove('hidden');
+        box.innerHTML = '<div class="text-[11px] text-gray-400"><i class="fa-solid fa-spinner fa-spin mr-1"></i>正在 0 积分预览文件列表…</div>';
+        try {
+            const body = await request('/api/plugins/hdhive/preview-files', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ slug, refresh: false })
+            });
+            const files = Array.isArray(body.files) ? body.files : (Array.isArray(body.data?.files) ? body.data.files : []);
+            const matched = Number(body.matchedMissingCount ?? body.data?.matchedMissingCount ?? 0);
+            if (!files.length) {
+                box.innerHTML = `<div class="text-[11px] text-gray-400">${esc(body.message || '暂未解析到文件列表（0 积分）')}</div>`;
+                return;
+            }
+            const head = `<div class="flex items-center justify-between gap-2 mb-2 text-[10px] font-bold text-gray-500 dark:text-gray-400">
+                <span><i class="fa-solid fa-list-ul mr-1 text-emerald-500"></i>共 ${files.length} 个文件（0 积分预览）${matched > 0 ? ` · 命中缺集 ${matched} 个` : ''}</span>
+                <button type="button" onclick="this.closest('.hdhive-preview-box')?.classList.add('hidden')" class="text-gray-400 hover:text-gray-600">收起</button>
+            </div>`;
+            const rows = files.slice(0, 50).map(file => {
+                const sizeText = file.sizeText || formatPreviewBytes(file.size);
+                const eps = Array.isArray(file.episodes) && file.episodes.length
+                    ? file.episodes.map(ep => `<span class="hdhive-pan-badge is-115">${esc(ep)}</span>`).join('')
+                    : '';
+                return `<div class="hdhive-preview-file">
+                    <div class="min-w-0 flex-1">
+                        <div class="text-[11px] font-bold text-gray-700 dark:text-gray-200 break-all">${esc(file.name || file.path || '未命名文件')}</div>
+                        ${file.path && file.path !== file.name ? `<div class="text-[9px] text-gray-400 truncate">${esc(file.path)}</div>` : ''}
+                    </div>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                        ${eps}
+                        ${sizeText ? `<span class="text-[10px] font-mono text-gray-400">${esc(sizeText)}</span>` : ''}
+                    </div>
+                </div>`;
+            }).join('');
+            box.innerHTML = head + rows;
+        } catch (error) {
+            box.innerHTML = `<div class="text-[11px] text-red-500 font-bold">${esc(error.message)}</div>`;
+        } finally {
+            btn.disabled = false;
+            btn.innerHTML = orig;
+        }
+    }
+
+    async function hdhiveCreateFBZSlot() {
+        const labelInput = document.getElementById('hdhive-fbz-slot-label');
+        const modeSelect = document.getElementById('hdhive-fbz-slot-mode');
+        const notifyInput = document.getElementById('hdhive-fbz-slot-notify');
+        const btn = document.getElementById('hdhive-fbz-slot-create-btn');
+        const label = (labelInput?.value || '').trim();
+        if (!label) {
+            toast('warning', '请输入槽位名称', '请先填写新账号槽位的名称');
+            return;
+        }
+        if (btn) btn.disabled = true;
+        try {
+            const body = await request('/api/plugins/hdhive/fbz-slots', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    label,
+                    autoCheckinMode: modeSelect?.value || 'normal',
+                    notifyCheckin: notifyInput ? !!notifyInput.checked : true
+                })
+            });
+            if (labelInput) labelInput.value = '';
+            const items = Array.isArray(body.items) ? body.items : (Array.isArray(body.slots) ? body.slots : null);
+            if (items && state.dashboard) {
+                state.dashboard.fbz_slots = items;
+                state.dashboard.fbz_slots_supported = true;
+                renderFBZSlots(items, state.dashboard);
+            } else {
+                await hdhiveLoadDashboard(false, true);
+            }
+            toast('success', '槽位已创建', `已新增 FBZ 槽位「${label}」`);
+        } catch (error) {
+            toast('error', '创建槽位失败', error.message);
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    async function hdhiveCheckinAllFBZSlots() {
+        const btn = document.getElementById('hdhive-fbz-checkin-all-btn');
+        const orig = btn ? btn.innerHTML : '';
+        if (btn) {
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>全槽位签到中…';
+        }
+        try {
+            const body = await request('/api/plugins/hdhive/fbz-slots/checkin-all', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: '{}'
+            });
+            const items = Array.isArray(body.items) ? body.items : null;
+            if (items && items.length && state.dashboard) {
+                state.dashboard.fbz_slots = items;
+                renderFBZSlots(items, state.dashboard);
+            }
+            toast('success', '全槽位签到完成', body.summary || body.message || `已签到 ${body.checkedCount || 0} 个槽位`);
+            await hdhiveLoadDashboard(false, true);
+        } catch (error) {
+            toast('error', '全槽位签到失败', error.message);
+        } finally {
+            if (btn) {
+                btn.disabled = false;
+                btn.innerHTML = orig;
+            }
+        }
+    }
+
+    async function hdhiveSaveFBZSlotConfig(slotId, btn = null) {
+        if (!slotId) return;
+        const card = document.querySelector(`[data-fbz-slot-id="${CSS?.escape ? CSS.escape(slotId) : slotId.replace(/"/g, '\\"')}"]`);
+        if (!card) return;
+        const autoCheckinMode = card.querySelector('[data-slot-field="autoCheckinMode"]')?.value || 'off';
+        const timeText = card.querySelector('[data-slot-field="checkinTime"]')?.value || '00:10';
+        const [hRaw, mRaw] = timeText.split(':');
+        const checkinHour = Math.max(0, Math.min(23, Number(hRaw || 0)));
+        const checkinMinute = Math.max(0, Math.min(59, Number(mRaw || 0)));
+        const priority = Number(card.querySelector('[data-slot-field="priority"]')?.value || 0);
+        const notifyCheckin = !!card.querySelector('[data-slot-field="notifyCheckin"]')?.checked;
+        if (btn) btn.disabled = true;
+        try {
+            const body = await request(`/api/plugins/hdhive/fbz-slots/${encodeURIComponent(slotId)}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ autoCheckinMode, checkinHour, checkinMinute, priority, notifyCheckin })
+            });
+            const items = Array.isArray(body.items) ? body.items : null;
+            if (items && state.dashboard) {
+                state.dashboard.fbz_slots = items;
+                renderFBZSlots(items, state.dashboard);
+            }
+            toast('success', '槽位已更新', `自动签到与错峰时间（${formatSlotTime(checkinHour, checkinMinute)}）已保存`);
+        } catch (error) {
+            toast('error', '保存槽位失败', error.message);
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    async function hdhiveSetPrimaryFBZSlot(slotId) {
+        if (!slotId) return;
+        try {
+            const body = await request(`/api/plugins/hdhive/fbz-slots/${encodeURIComponent(slotId)}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ isPrimary: true })
+            });
+            const items = Array.isArray(body.items) ? body.items : null;
+            if (items && state.dashboard) {
+                state.dashboard.fbz_slots = items;
+                renderFBZSlots(items, state.dashboard);
+            }
+            toast('success', '主号已切换', '已将该槽位设为 FBZ 主账号');
+            await hdhiveLoadDashboard(false, true);
+        } catch (error) {
+            toast('error', '设置主号失败', error.message);
+        }
+    }
+
+    async function hdhiveDeleteFBZSlot(slotId) {
+        if (!slotId) return;
+        const confirmed = typeof window.showConfirm === 'function'
+            ? await window.showConfirm({ type: 'warning', title: '删除 FBZ 账号槽位', message: '删除后该槽位的授权与错峰签到配置将被移除，确定继续吗？', confirmText: '删除' })
+            : true;
+        if (!confirmed) return;
+        try {
+            const body = await request(`/api/plugins/hdhive/fbz-slots/${encodeURIComponent(slotId)}`, { method: 'DELETE' });
+            const items = Array.isArray(body.items) ? body.items : null;
+            if (items && state.dashboard) {
+                state.dashboard.fbz_slots = items;
+                renderFBZSlots(items, state.dashboard);
+            }
+            toast('success', '槽位已删除', body.message || 'FBZ 账号槽位已移除');
+        } catch (error) {
+            toast('error', '删除槽位失败', error.message);
+        }
+    }
+
+    async function hdhiveCheckinFBZSlot(slotId, mode = 'normal', btn = null) {
+        if (!slotId) return;
+        const orig = btn ? btn.innerHTML : '';
+        if (btn) {
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>签到中';
+        }
+        try {
+            const body = await request(`/api/plugins/hdhive/fbz-slots/${encodeURIComponent(slotId)}/checkin`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ mode, is_gambler: mode === 'gambler' })
+            });
+            toast('success', mode === 'gambler' ? '赌狗签到完成' : '普通签到完成', body.message || '签到请求已完成');
+            await hdhiveLoadDashboard(false, true);
+        } catch (error) {
+            toast('error', '槽位签到失败', error.message);
+        } finally {
+            if (btn) {
+                btn.disabled = false;
+                btn.innerHTML = orig;
+            }
+        }
+    }
+
+    async function hdhiveStartFBZSlotAuth(slotId) {
+        if (!slotId) return;
+        let popup = null;
+        if (typeof window.open === 'function') {
+            popup = window.open('about:blank', '_blank', 'width=620,height=760');
+        }
+        try {
+            const body = await request(`/api/plugins/hdhive/fbz-slots/${encodeURIComponent(slotId)}/auth/start`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: '{}'
+            });
+            const authorizeUrl = body.authorizeUrl || body.data?.authorizeUrl || '';
+            const sessionId = body.sessionId || body.data?.sessionId || '';
+            if (!isSafeHttpUrl(authorizeUrl)) {
+                if (popup) popup.close();
+                throw new Error('授权地址协议不安全或无效，仅允许 http/https');
+            }
+            if (popup) popup.location.href = authorizeUrl;
+            else window.location.href = authorizeUrl;
+            if (sessionId) {
+                state.slotAuthSessions[slotId] = sessionId;
+                if (state.dashboard) renderFBZSlots(state.dashboard.fbz_slots || [], state.dashboard);
+                clearInterval(state.slotAuthTimers[slotId]);
+                let attempts = 0;
+                state.slotAuthTimers[slotId] = setInterval(async () => {
+                    attempts += 1;
+                    if (attempts > 45) {
+                        clearInterval(state.slotAuthTimers[slotId]);
+                        delete state.slotAuthTimers[slotId];
+                        return;
+                    }
+                    const done = await hdhivePollFBZSlotAuth(slotId, sessionId, true);
+                    if (done) {
+                        clearInterval(state.slotAuthTimers[slotId]);
+                        delete state.slotAuthTimers[slotId];
+                    }
+                }, 2500);
+            }
+            toast('success', '已打开授权页', '请在弹出窗口中完成影巢 OAuth 授权，页面将自动轮询状态');
+        } catch (error) {
+            if (popup) popup.close();
+            toast('error', '发起授权失败', error.message);
+        }
+    }
+
+    async function hdhivePollFBZSlotAuth(slotId, sessionId, quiet = false) {
+        if (!slotId || !sessionId) return false;
+        try {
+            const body = await request(`/api/plugins/hdhive/fbz-slots/${encodeURIComponent(slotId)}/auth/poll`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sessionId })
+            });
+            const completed = Boolean(body.completed || body.bound || body.connected || body.data?.completed || body.data?.bound);
+            if (completed) {
+                delete state.slotAuthSessions[slotId];
+                toast('success', '槽位授权成功', body.message || '账号已完成绑定');
+                await hdhiveLoadDashboard(false, true);
+                return true;
+            }
+            if (!quiet) toast('warning', '等待授权完成', body.message || '尚未检测到授权完成，请在授权页确认后再试');
+            return false;
+        } catch (error) {
+            if (!quiet) toast('error', '轮询授权失败', error.message);
+            return false;
+        }
+    }
+
+    async function hdhiveRevokeFBZSlotAuth(slotId) {
+        if (!slotId) return;
+        const confirmed = typeof window.showConfirm === 'function'
+            ? await window.showConfirm({ type: 'warning', title: '解绑槽位授权', message: '确定解除该 FBZ 槽位的影巢 OAuth 绑定吗？', confirmText: '解绑' })
+            : true;
+        if (!confirmed) return;
+        try {
+            const body = await request(`/api/plugins/hdhive/fbz-slots/${encodeURIComponent(slotId)}/auth/revoke`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: '{}'
+            });
+            delete state.slotAuthSessions[slotId];
+            toast('success', '槽位已解绑', body.message || '已解除 OAuth 绑定');
+            await hdhiveLoadDashboard(false, true);
+        } catch (error) {
+            toast('error', '解绑失败', error.message);
+        }
+    }
+
+    function ensureStorageRoutingConfig() {
+        if (!state.storageRouting || typeof state.storageRouting !== 'object') {
+            state.storageRouting = {
+                defaultDeliveryAction: 'save_inbox',
+                autoWakeOrganizer: true,
+                preferSeriesDirForMissing: true,
+                channels: {}
+            };
+        }
+        if (!state.storageRouting.channels || typeof state.storageRouting.channels !== 'object') {
+            state.storageRouting.channels = {};
+        }
+        return state.storageRouting;
+    }
+
+    function renderStorageRouting() {
+        const cfg = ensureStorageRoutingConfig();
+        const actionEl = document.getElementById('hdhive-routing-action');
+        if (actionEl) actionEl.value = cfg.defaultDeliveryAction || 'save_inbox';
+        const wakeEl = document.getElementById('hdhive-routing-auto-wake');
+        if (wakeEl) wakeEl.checked = !!cfg.autoWakeOrganizer;
+        const preferEl = document.getElementById('hdhive-routing-prefer-series');
+        if (preferEl) preferEl.checked = !!cfg.preferSeriesDirForMissing;
+
+        const container = document.getElementById('hdhive-routing-channels');
+        if (!container) return;
+        const accounts = Array.isArray(state.storageAccounts) ? state.storageAccounts : [];
+
+        container.innerHTML = ROUTING_CHANNEL_DEFS.map(def => {
+            const ch = cfg.channels[def.key] || {};
+            const selectedKey = ch.accountId ? `${ch.accountRefKind || ''}|${ch.accountId}` : '';
+            const eligible = accounts.filter(acc => {
+                const pan = String(acc.panType || acc.provider || '').toLowerCase();
+                if (def.requireOffline) {
+                    return acc.supportsEd2kOffline || pan.includes('115') || acc.supportsTransfer;
+                }
+                return def.panMatches.some(m => pan.includes(m)) || !pan;
+            });
+            const listToUse = eligible.length ? eligible : accounts;
+            const optionsHtml = ['<option value="">未选择账号</option>'].concat(listToUse.map(acc => {
+                const val = `${acc.refKind || ''}|${acc.id || ''}`;
+                const label = `${acc.name || acc.id} (${acc.provider || acc.panType || acc.refKind || 'storage'})`;
+                return `<option value="${esc(val)}" ${val === selectedKey ? 'selected' : ''}>${esc(label)}</option>`;
+            })).join('');
+            const movieLabel = ch.movieDirName || ch.movieDirId || '未选择目录';
+            const tvLabel = ch.tvDirName || ch.tvDirId || '未选择目录';
+            const hasAcc = Boolean(ch.accountId && ch.accountRefKind);
+            return `<div class="hdhive-routing-channel" data-routing-channel="${esc(def.key)}">
+                <div class="flex items-center justify-between gap-2">
+                    <strong class="text-[12px] font-black text-gray-800 dark:text-gray-100">${esc(def.label)}</strong>
+                    <label class="inline-flex items-center gap-1.5 text-[10px] font-bold text-gray-500 dark:text-gray-400 cursor-pointer">
+                        <input type="checkbox" ${ch.createSubfolder ? 'checked' : ''} data-channel="${esc(def.key)}" onchange="hdhiveToggleRoutingSubfolder(this.dataset.channel, this.checked)" class="ep-checkbox">
+                        <span>自动建子目录</span>
+                    </label>
+                </div>
+                <label class="hdhive-field">
+                    <span class="hdhive-field-label">网盘账号</span>
+                    <select data-channel="${esc(def.key)}" onchange="hdhiveSelectRoutingAccount(this.dataset.channel, this.value)" class="hdhive-input">${optionsHtml}</select>
+                </label>
+                <div class="space-y-1.5">
+                    <div class="hdhive-field-label">电影收件箱目录</div>
+                    <div class="hdhive-dir-row">
+                        <div class="hdhive-dir-pill" title="${esc(movieLabel)}">${esc(movieLabel)}</div>
+                        <button type="button" data-channel="${esc(def.key)}" ${hasAcc ? '' : 'disabled'} onclick="hdhiveOpenDirPicker(this.dataset.channel, 'movie')" class="hdhive-mini-btn is-emerald shrink-0"><i class="fa-regular fa-folder-open"></i>浏览</button>
+                    </div>
+                </div>
+                <div class="space-y-1.5">
+                    <div class="hdhive-field-label">剧集收件箱目录</div>
+                    <div class="hdhive-dir-row">
+                        <div class="hdhive-dir-pill" title="${esc(tvLabel)}">${esc(tvLabel)}</div>
+                        <button type="button" data-channel="${esc(def.key)}" ${hasAcc ? '' : 'disabled'} onclick="hdhiveOpenDirPicker(this.dataset.channel, 'tv')" class="hdhive-mini-btn is-emerald shrink-0"><i class="fa-regular fa-folder-open"></i>浏览</button>
+                    </div>
+                </div>
+            </div>`;
+        }).join('');
+    }
+
+    async function hdhiveLoadStorageRouting(showToastOnError = false) {
+        const statusEl = document.getElementById('hdhive-routing-status');
+        const bodyEl = document.getElementById('hdhive-routing-body');
+        try {
+            const [routingRes, accountsRes] = await Promise.all([
+                request('/api/plugins/hdhive/storage-routing', { cache: 'no-store' }),
+                request('/api/plugins/hdhive/accounts', { cache: 'no-store' }).catch(() => ({ items: [] }))
+            ]);
+            state.storageRouting = routingRes.config || routingRes.data?.config || { defaultDeliveryAction: 'save_inbox', channels: {} };
+            state.storageAccounts = Array.isArray(accountsRes.items) ? accountsRes.items : (Array.isArray(accountsRes.accounts) ? accountsRes.accounts : []);
+            state.routingLoaded = true;
+            if (statusEl) {
+                statusEl.classList.add('hidden');
+                statusEl.textContent = '';
+            }
+            if (bodyEl) bodyEl.classList.remove('hidden');
+            renderStorageRouting();
+        } catch (error) {
+            state.routingLoaded = true;
+            if (statusEl) {
+                statusEl.textContent = `当前 FBZ 暂不支持默认存储路由接口（${error.message}）`;
+                statusEl.classList.remove('hidden');
+            }
+            if (showToastOnError) toast('warning', '读取存储路由失败', error.message);
+        }
+    }
+
+    function hdhiveSelectRoutingAccount(channelKey, compositeVal) {
+        const cfg = ensureStorageRoutingConfig();
+        const ch = { ...(cfg.channels[channelKey] || {}) };
+        if (!compositeVal) {
+            ch.accountRefKind = '';
+            ch.accountId = '';
+            ch.accountProvider = '';
+            ch.accountName = '';
+            ch.movieDirId = '';
+            ch.movieDirName = '';
+            ch.tvDirId = '';
+            ch.tvDirName = '';
+        } else {
+            const [refKind, accId] = compositeVal.split('|');
+            const found = (state.storageAccounts || []).find(a => String(a.refKind || '') === refKind && String(a.id || '') === accId);
+            ch.accountRefKind = refKind;
+            ch.accountId = accId;
+            ch.accountProvider = found?.provider || ch.accountProvider || '';
+            ch.accountName = found?.name || accId;
+            ch.movieDirId = '';
+            ch.movieDirName = '';
+            ch.tvDirId = '';
+            ch.tvDirName = '';
+        }
+        cfg.channels[channelKey] = ch;
+        renderStorageRouting();
+    }
+
+    function hdhiveToggleRoutingSubfolder(channelKey, checked) {
+        const cfg = ensureStorageRoutingConfig();
+        cfg.channels[channelKey] = { ...(cfg.channels[channelKey] || {}), createSubfolder: !!checked };
+    }
+
+    async function hdhiveSaveStorageRouting() {
+        const btn = document.getElementById('hdhive-routing-save-btn');
+        const cfg = ensureStorageRoutingConfig();
+        cfg.defaultDeliveryAction = document.getElementById('hdhive-routing-action')?.value || 'save_inbox';
+        cfg.autoWakeOrganizer = !!document.getElementById('hdhive-routing-auto-wake')?.checked;
+        cfg.preferSeriesDirForMissing = !!document.getElementById('hdhive-routing-prefer-series')?.checked;
+        if (btn) btn.disabled = true;
+        try {
+            const body = await request('/api/plugins/hdhive/storage-routing', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(cfg)
+            });
+            state.storageRouting = body.config || body.data?.config || cfg;
+            renderStorageRouting();
+            toast('success', '存储路由已保存', 'FBZ 默认投递与收件箱目录已更新');
+        } catch (error) {
+            toast('error', '保存存储路由失败', error.message);
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    async function hdhiveOpenDirPicker(channelKey, mediaField) {
+        const cfg = ensureStorageRoutingConfig();
+        const ch = cfg.channels[channelKey] || {};
+        if (!ch.accountRefKind || !ch.accountId) {
+            toast('warning', '请先选择网盘账号', '选定账号后才可浏览云盘目录');
+            return;
+        }
+        state.dirPicker = {
+            open: true,
+            channelKey,
+            mediaField: mediaField === 'tv' ? 'tv' : 'movie',
+            refKind: ch.accountRefKind,
+            accountId: ch.accountId,
+            accountName: ch.accountName || ch.accountId,
+            breadcrumbs: [{ id: '', name: '根目录' }],
+            currentId: '',
+            currentName: '根目录',
+            items: []
+        };
+        const modal = document.getElementById('hdhive-dir-picker-modal');
+        const subtitle = document.getElementById('hdhive-dir-picker-subtitle');
+        if (subtitle) {
+            subtitle.textContent = `${ch.accountName || ch.accountId} · ${mediaField === 'tv' ? '剧集收件箱目录' : '电影收件箱目录'}`;
+        }
+        if (modal) modal.classList.remove('hidden');
+        await hdhiveLoadDirPickerLevel('');
+    }
+
+    function renderDirPicker() {
+        const dp = state.dirPicker;
+        const crumbsEl = document.getElementById('hdhive-dir-picker-breadcrumbs');
+        const listEl = document.getElementById('hdhive-dir-picker-list');
+        const selEl = document.getElementById('hdhive-dir-picker-selected');
+        if (crumbsEl) {
+            crumbsEl.innerHTML = dp.breadcrumbs.map((crumb, idx) => `
+                ${idx > 0 ? '<span class="text-gray-400">/</span>' : ''}
+                <button type="button" data-crumb-idx="${idx}" onclick="hdhiveJumpDirCrumb(Number(this.dataset.crumbIdx))" class="hdhive-dir-crumb">${esc(crumb.name)}</button>
+            `).join('');
+        }
+        if (selEl) {
+            selEl.textContent = `当前：${dp.breadcrumbs.map(c => c.name).join(' / ')}`;
+        }
+        if (listEl) {
+            if (!dp.items.length) {
+                listEl.innerHTML = '<div class="py-10 text-center text-[11px] text-gray-400">该目录下暂无子文件夹，可直接选定当前目录。</div>';
+            } else {
+                listEl.innerHTML = dp.items.map(dir => `
+                    <button type="button" data-dir-id="${esc(dir.id)}" data-dir-name="${esc(dir.name)}" onclick="hdhiveEnterDirPicker(this.dataset.dirId, this.dataset.dirName)" class="hdhive-dir-item">
+                        <i class="fa-solid fa-folder text-amber-500"></i>
+                        <span class="truncate flex-1">${esc(dir.name || dir.id)}</span>
+                        <i class="fa-solid fa-chevron-right text-[10px] text-gray-400"></i>
+                    </button>
+                `).join('');
+            }
+        }
+    }
+
+    async function hdhiveLoadDirPickerLevel(parentId) {
+        const dp = state.dirPicker;
+        const listEl = document.getElementById('hdhive-dir-picker-list');
+        if (listEl) {
+            listEl.innerHTML = '<div class="py-10 text-center text-[11px] text-gray-400"><i class="fa-solid fa-spinner fa-spin mr-1"></i>正在加载云盘目录…</div>';
+        }
+        try {
+            const qs = new URLSearchParams({
+                ref_kind: dp.refKind,
+                account_id: dp.accountId
+            });
+            if (parentId) qs.set('parent_id', parentId);
+            const body = await request(`/api/plugins/hdhive/account-dirs?${qs.toString()}`, { cache: 'no-store' });
+            dp.items = Array.isArray(body.items) ? body.items : (Array.isArray(body.dirs) ? body.dirs : []);
+            renderDirPicker();
+        } catch (error) {
+            if (listEl) listEl.innerHTML = `<div class="py-8 text-center text-[11px] text-red-500 font-bold">${esc(error.message)}</div>`;
+        }
+    }
+
+    async function hdhiveEnterDirPicker(dirId, dirName) {
+        const dp = state.dirPicker;
+        dp.currentId = dirId;
+        dp.currentName = dirName || dirId;
+        dp.breadcrumbs.push({ id: dirId, name: dp.currentName });
+        await hdhiveLoadDirPickerLevel(dirId);
+    }
+
+    async function hdhiveJumpDirCrumb(index) {
+        const dp = state.dirPicker;
+        if (index < 0 || index >= dp.breadcrumbs.length) return;
+        dp.breadcrumbs = dp.breadcrumbs.slice(0, index + 1);
+        const target = dp.breadcrumbs[dp.breadcrumbs.length - 1];
+        dp.currentId = target.id;
+        dp.currentName = target.name;
+        await hdhiveLoadDirPickerLevel(target.id);
+    }
+
+    function hdhiveConfirmDirPicker() {
+        const dp = state.dirPicker;
+        const cfg = ensureStorageRoutingConfig();
+        const ch = { ...(cfg.channels[dp.channelKey] || {}) };
+        const fullLabel = dp.breadcrumbs.length > 1
+            ? '/' + dp.breadcrumbs.slice(1).map(c => c.name).join('/')
+            : '根目录';
+        if (dp.mediaField === 'tv') {
+            ch.tvDirId = dp.currentId || '0';
+            ch.tvDirName = fullLabel;
+        } else {
+            ch.movieDirId = dp.currentId || '0';
+            ch.movieDirName = fullLabel;
+        }
+        cfg.channels[dp.channelKey] = ch;
+        hdhiveCloseDirPicker();
+        renderStorageRouting();
+    }
+
+    function hdhiveCloseDirPicker() {
+        state.dirPicker.open = false;
+        document.getElementById('hdhive-dir-picker-modal')?.classList.add('hidden');
+    }
+
     Object.assign(window, {
         openHDHivePanel, closeHDHivePanel, hdhiveSwitchTab, hdhiveAuthorize,
         hdhiveSetPrimary, hdhiveSaveAccountOptions, hdhiveCheckinAccount,
         hdhiveDeleteAccount, hdhiveUseOfficialRate, hdhiveSaveSettings,
         hdhiveRefreshAll, hdhiveLoadDashboard, hdhiveHideNotice, hdhiveToggleSymediaFields,
-        hdhiveRunAutoCheckin, hdhiveTestConnection, hdhiveSearchPreview, hdhiveTransferPreview
+        hdhiveRunAutoCheckin, hdhiveTestConnection, hdhiveSearchPreview, hdhiveTransferPreview,
+        hdhivePreviewFiles, hdhiveCreateFBZSlot, hdhiveCheckinAllFBZSlots,
+        hdhiveSaveFBZSlotConfig, hdhiveSetPrimaryFBZSlot, hdhiveDeleteFBZSlot,
+        hdhiveCheckinFBZSlot, hdhiveStartFBZSlotAuth, hdhivePollFBZSlotAuth,
+        hdhiveRevokeFBZSlotAuth, hdhiveLoadStorageRouting, hdhiveSelectRoutingAccount,
+        hdhiveToggleRoutingSubfolder, hdhiveSaveStorageRouting, hdhiveOpenDirPicker,
+        hdhiveEnterDirPicker, hdhiveJumpDirCrumb, hdhiveConfirmDirPicker, hdhiveCloseDirPicker
     });
 })();
 

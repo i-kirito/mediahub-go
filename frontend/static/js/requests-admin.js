@@ -763,6 +763,7 @@ document.addEventListener('keydown', event => {
             hdhiveLinkAttempts: {},
             hdhiveLinkJobs: {},
             hdhiveResourceStates: {},
+            hdhiveFilePreviews: {},
             hdhivePollTimer: null,
             hdhivePollSeq: 0,
             hdhiveSearchAbort: null,
@@ -2361,8 +2362,8 @@ document.addEventListener('keydown', event => {
                         const rawPan = String(r.pan_type || r.panType || rawWebsite || r.drive_type || r.cloud_type || '').trim().toLowerCase();
                         const customPanLabel = String(r.pan_label || r.panLabel || '').trim();
                         const isQuark = rawPan === 'quark' || rawPan.includes('夸克') || rawPan.includes('quark');
-                        const isEd2k = rawPan === 'ed2k' || r.resource_kind === 'ed2k';
-                        const isMagnetPan = rawPan === 'magnet' || r.resource_kind === 'magnet';
+                        const isEd2k = rawPan === 'ed2k' || rawPan.startsWith('ed2k:') || rawPan.includes('电驴') || r.resource_kind === 'ed2k';
+                        const isMagnetPan = rawPan === 'magnet' || rawPan.startsWith('magnet:') || r.resource_kind === 'magnet';
                         const is123 = rawPan === '123' || rawPan === '123pan' || rawPan.includes('123');
                         const isGuangYa = rawPan === 'guangya' || rawPan.includes('光鸭');
                         const isHHKan = provider === 'hhkan';
@@ -2585,6 +2586,67 @@ document.addEventListener('keydown', event => {
 
             hdhiveResourceState(resource) {
                 return this.hdhiveResourceStates[this.hdhiveResourceKey(resource)] || null;
+            },
+
+            hdhiveFilePreview(resource) {
+                return this.hdhiveFilePreviews[this.hdhiveResourceKey(resource)] || null;
+            },
+
+            formatHDHiveFileSize(bytes) {
+                const n = Number(bytes || 0);
+                if (!Number.isFinite(n) || n <= 0) return '';
+                const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+                let v = n;
+                let i = 0;
+                while (v >= 1024 && i < units.length - 1) {
+                    v /= 1024;
+                    i += 1;
+                }
+                return `${v >= 100 || i === 0 ? Math.round(v) : v.toFixed(2)} ${units[i]}`;
+            },
+
+            async previewHDHiveFiles(resource, refresh = false) {
+                if (!resource || !resource.slug) return;
+                const key = this.hdhiveResourceKey(resource);
+                const existing = this.hdhiveFilePreviews[key];
+                if (existing && !refresh && existing.status === 'ready') {
+                    this.hdhiveFilePreviews[key] = { ...existing, open: !existing.open };
+                    return;
+                }
+                this.hdhiveFilePreviews[key] = { status: 'loading', open: true, files: [], matchedMissingCount: 0, message: '' };
+                try {
+                    const epNums = this._parseEpisodeList(this.hdhiveModal.targetItem?.episodes);
+                    const season = Number(this.hdhiveModal.targetSeason || 0);
+                    const missingEpisodes = season > 0 && epNums.length > 0
+                        ? epNums.map(ep => `S${String(season).padStart(2, '0')}E${String(ep).padStart(2, '0')}`)
+                        : [];
+                    const response = await fetch('/api/plugins/hdhive/preview-files', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                        body: JSON.stringify({ slug: resource.slug, refresh: !!refresh, missing_episodes: missingEpisodes })
+                    });
+                    const body = await response.json().catch(() => ({}));
+                    if (!response.ok || body.status === 'error' || body.success === false) {
+                        throw new Error(body.message || `HTTP ${response.status}`);
+                    }
+                    const files = Array.isArray(body.files) ? body.files : (Array.isArray(body.data?.files) ? body.data.files : []);
+                    const matched = Number(body.matchedMissingCount ?? body.data?.matchedMissingCount ?? 0);
+                    this.hdhiveFilePreviews[key] = {
+                        status: 'ready',
+                        open: true,
+                        files,
+                        matchedMissingCount: matched,
+                        message: body.message || ''
+                    };
+                } catch (error) {
+                    this.hdhiveFilePreviews[key] = {
+                        status: 'error',
+                        open: true,
+                        files: [],
+                        matchedMissingCount: 0,
+                        message: error?.message || '预览文件列表失败'
+                    };
+                }
             },
 
             hdhiveResourceLocked(resource) {
