@@ -19,7 +19,31 @@ type LibraryChecker interface {
 	IsInLibrary(ctx context.Context, mediaType string, tmdbID int64, season int) (exists bool, itemTitle string, err error)
 }
 
-// Service owns Subscription Center domain logic (contents, rules, charts, MP import).
+// TMDBMetadataMatch holds TMDB enrichment metadata for subscription items.
+type TMDBMetadataMatch struct {
+	TMDBID         int64
+	MediaType      string
+	Title          string
+	OriginalTitle  string
+	Year           int
+	PosterPath     string
+	Overview       string
+	LatestSeason   int
+	SeasonEpisodes map[int]int
+}
+
+// TMDBResolver optionally enriches subscription items lacking tmdb_id by title & year.
+type TMDBResolver interface {
+	ResolveByTitle(ctx context.Context, title, mediaType string, year int) (*TMDBMetadataMatch, error)
+}
+
+// TMDBDetailResolver is an optional extension of TMDBResolver that fetches exact
+// metadata (including TV latest season and episode counts) directly by TMDB ID.
+type TMDBDetailResolver interface {
+	ResolveByTMDBID(ctx context.Context, mediaType string, tmdbID int64) (*TMDBMetadataMatch, error)
+}
+
+// Service owns Subscription Center domain logic (contents, rules, MP import, FBZ sync).
 type Service struct {
 	store              *Store
 	libraryChecker     LibraryChecker
@@ -29,33 +53,20 @@ type Service struct {
 	resourceSearcher   ResourceSearchFunc
 	resourceTransferer ResourceTransferFunc
 	unifiedPipeline    *UnifiedResourcePipeline
-	fbzRankings        FBZRankingsClient
 	fbzSubscriptions   FBZSubscriptionsClient
-	chartProviders     []ChartProvider
 	logger             *logx.Logger
 	nowFn              func() time.Time
 
-	popularRunning       atomic.Bool
-	popularCfgMu         sync.Mutex
-	fbzSyncMu            sync.Mutex
-	fbzReconcileMu       sync.Mutex
-	fbzBgSyncing         atomic.Bool
-	fbzDelMu             sync.Mutex
-	fbzRecentDeletes     map[string]time.Time
-	fbzChartsCacheMu     sync.Mutex
-	fbzChartsCache       []FBZRankingChart
-	fbzChartsCacheAt     time.Time
-	fbzChartsCacheLoaded bool
-	fbzChartsCacheTTL    time.Duration
-	schedMu              sync.Mutex
-	schedCancel          context.CancelFunc
-	schedDone            chan struct{}
-	schedReloadCh        chan struct{}
-	schedReloadCount     atomic.Int64
+	fbzSyncMu        sync.Mutex
+	fbzReconcileMu   sync.Mutex
+	fbzBgSyncing     atomic.Bool
+	fbzDelMu         sync.Mutex
+	fbzRecentDeletes map[string]time.Time
 
 	searchCacheMu sync.Mutex
 	searchCache   map[int64]searchCacheEntry
 
+	autoMu            sync.Mutex
 	autoHandlers      AutoRunnerHandlers
 	autoRunning       atomic.Bool
 	washRunning       atomic.Bool
@@ -102,29 +113,9 @@ func WithResourceTransferer(fn ResourceTransferFunc) Option {
 	return func(s *Service) { s.resourceTransferer = fn }
 }
 
-func WithChartProviders(providers ...ChartProvider) Option {
-	return func(s *Service) {
-		s.chartProviders = append([]ChartProvider(nil), providers...)
-	}
-}
-
-func WithFBZRankingsClient(client FBZRankingsClient) Option {
-	return func(s *Service) {
-		s.fbzRankings = client
-	}
-}
-
 func WithFBZSubscriptionsClient(client FBZSubscriptionsClient) Option {
 	return func(s *Service) {
 		s.fbzSubscriptions = client
-	}
-}
-
-func WithFBZChartsCacheTTL(ttl time.Duration) Option {
-	return func(s *Service) {
-		if ttl > 0 {
-			s.fbzChartsCacheTTL = ttl
-		}
 	}
 }
 
@@ -146,12 +137,10 @@ func WithNowFunc(fn func() time.Time) Option {
 // NewService constructs a Subscription Center Service.
 func NewService(opts ...Option) *Service {
 	svc := &Service{
-		nowFn:             func() time.Time { return time.Now().UTC() },
-		fbzChartsCacheTTL: defaultFBZChartsCacheTTL,
-		schedReloadCh:     make(chan struct{}, 1),
-		libraryWake:       make(chan struct{}, 1),
-		requestWake:       make(chan struct{}, 1),
-		autoManualWake:    make(chan struct{}, 1),
+		nowFn:          func() time.Time { return time.Now().UTC() },
+		libraryWake:    make(chan struct{}, 1),
+		requestWake:    make(chan struct{}, 1),
+		autoManualWake: make(chan struct{}, 1),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -161,7 +150,19 @@ func NewService(opts ...Option) *Service {
 	return svc
 }
 
-// EnsureSchema creates tables, indexes, preset rule templates, and default popular config idempotently.
+// StartScheduler is retained as a lifecycle compatibility hook; content checks,
+// wash upgrades, and FBZ subscription sync run via StartContentAutoScheduler.
+func (s *Service) StartScheduler(_ context.Context) {}
+
+// StopScheduler stops background subscription schedulers cleanly.
+func (s *Service) StopScheduler() {
+	if s == nil {
+		return
+	}
+	s.StopContentAutoScheduler()
+}
+
+// EnsureSchema creates tables, indexes, and preset rule templates idempotently.
 func (s *Service) EnsureSchema(ctx context.Context) error {
 	if s == nil || s.store == nil {
 		return nil
@@ -840,68 +841,11 @@ func (s *Service) validateContentUpsert(ctx context.Context, req ContentUpsertRe
 	}, nil
 }
 
-// ---------------- Popular Config & Runs Queries ----------------
-
-func (s *Service) GetPopularConfig(ctx context.Context) (*PopularConfig, error) {
-	return s.store.GetPopularConfig(ctx)
-}
-
-func (s *Service) UpdatePopularConfig(ctx context.Context, cfg PopularConfig) (*PopularConfig, error) {
-	if expr := strings.TrimSpace(cfg.CronExpr); expr != "" {
-		if err := ValidatePopularCronExpr(expr); err != nil {
-			return nil, err
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
 		}
 	}
-	if cfg.DefaultMovieTemplateID != nil && *cfg.DefaultMovieTemplateID > 0 {
-		if _, err := s.store.GetRuleTemplate(ctx, *cfg.DefaultMovieTemplateID); err != nil {
-			return nil, fmt.Errorf("%w: 默认电影规则模板不存在", ErrInvalidArgument)
-		}
-	}
-	if cfg.DefaultTVTemplateID != nil && *cfg.DefaultTVTemplateID > 0 {
-		if _, err := s.store.GetRuleTemplate(ctx, *cfg.DefaultTVTemplateID); err != nil {
-			return nil, fmt.Errorf("%w: 默认剧集规则模板不存在", ErrInvalidArgument)
-		}
-	}
-	s.popularCfgMu.Lock()
-	saved, err := s.store.SavePopularConfig(ctx, cfg)
-	s.popularCfgMu.Unlock()
-	if err != nil {
-		return nil, err
-	}
-	s.ReloadPopularScheduler()
-	return saved, nil
-}
-
-func (s *Service) ListPopularRuns(ctx context.Context, limit int) ([]PopularRun, error) {
-	runs, err := s.store.ListPopularRuns(ctx, limit)
-	if err != nil {
-		return nil, err
-	}
-	needResolve := false
-	for i := range runs {
-		if len(runs[i].SourceKeys) > 0 && len(runs[i].SourceNames) == 0 {
-			needResolve = true
-			break
-		}
-	}
-	if needResolve {
-		chartMap := s.loadPopularChartNameMap(ctx)
-		for i := range runs {
-			if len(runs[i].SourceKeys) > 0 && len(runs[i].SourceNames) == 0 {
-				runs[i].SourceNames = resolvePopularSourceNamesWithMap(runs[i].SourceKeys, chartMap)
-			}
-		}
-	}
-	return runs, nil
-}
-
-func (s *Service) GetPopularRun(ctx context.Context, id int64) (*PopularRun, error) {
-	run, err := s.store.GetPopularRun(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if len(run.SourceKeys) > 0 && len(run.SourceNames) == 0 {
-		run.SourceNames = s.resolvePopularSourceNames(ctx, run.SourceKeys)
-	}
-	return run, nil
+	return ""
 }

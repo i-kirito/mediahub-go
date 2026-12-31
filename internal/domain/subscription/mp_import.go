@@ -3,14 +3,18 @@ package subscription
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"mediahub-go/internal/gateway/moviepilot"
+	"mediahub-go/internal/platform/logx"
 )
 
 type rawMPSubscribeRecord struct {
@@ -424,4 +428,32 @@ func validateMPBaseURL(raw string) (string, error) {
 		}
 	}
 	return strings.TrimRight(u.String(), "/"), nil
+}
+
+func parseYearFromDate(raw string) int {
+	s := strings.TrimSpace(raw)
+	if len(s) < 4 {
+		return 0
+	}
+	y, err := strconv.Atoi(s[:4])
+	if err != nil || y < 1900 || y > 2100 {
+		return 0
+	}
+	return y
+}
+
+var proxyCredsRe = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)([^/\s@]+)@`)
+
+func redactChartError(err error, secret string) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	if s := strings.TrimSpace(secret); s != "" {
+		msg = strings.ReplaceAll(msg, s, logx.RedactedValue)
+		msg = strings.ReplaceAll(msg, url.QueryEscape(s), logx.RedactedValue)
+	}
+	msg = proxyCredsRe.ReplaceAllString(msg, "${1}"+logx.RedactedValue+"@")
+	msg = logx.RedactInlineSecrets(msg)
+	return errors.New(msg)
 }

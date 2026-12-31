@@ -4,7 +4,7 @@
     const API_BASE = '/api/subscription-center';
     const VIEW_MODE_STORAGE_KEY = 'mh_subs_view_mode_v1';
     const ACTIVE_TAB_STORAGE_KEY = 'mh_subs_active_tab_v1';
-    const VALID_TABS = new Set(['contents', 'templates', 'popular', 'pt', 'pt-sites', 'providers']);
+    const VALID_TABS = new Set(['contents', 'templates', 'pt', 'pt-sites', 'providers']);
     const DEFAULT_CONTENT_STATUS = 'active';
     const DEFAULT_CONTENT_SORT = 'updated_desc';
     const VALID_CONTENT_STATUSES = new Set(['active', 'paused', 'wash_pending', 'completed']);
@@ -34,8 +34,6 @@
     const SAFE_BANGUMI_POSTER_PATH_RE = /^\/pic\/cover\/[lcmsg]\/[0-9a-f]{2}\/[0-9a-f]{2}\/[A-Za-z0-9_-]{4,80}\.(jpg|jpeg|png|webp)$/i;
     const SAFE_EMBY_PROXY_IMAGE_RE = /^\/api\/proxy\/image\/([A-Za-z0-9_-]{1,128})\/primary$/i;
     const SAFE_FBZ_ITEM_PRIMARY_RE = /^\/Items\/([A-Za-z0-9_-]{1,128})\/Images\/Primary(?:[/?].*)?$/i;
-    const POPULAR_MAX_FETCH_LIMIT = 100;
-    const POPULAR_DEFAULT_FETCH_LIMIT = 20;
     const PT_MP_DIMENSIONS = [
         { key: 'site', label: '站点', icon: 'fa-server' },
         { key: 'season', label: '季', icon: 'fa-tv' },
@@ -89,24 +87,6 @@
         selectedContentIDs: new Set(),
         fbzSyncing: false,
         templates: [],
-        popularConfig: null,
-        popularCatalog: null,
-        popularCharts: [],
-        popularRuns: [],
-        popularRunsFilter: 'valid',
-        popularRunsFilterExplicit: false,
-        popularFilter: 'enabled',
-        popularSearch: '',
-        popularLoading: false,
-        popularLoadSeq: 0,
-        popularMutationSeq: 0,
-        popularConfigWriteSeq: 0,
-        popularAbortCtrl: null,
-        popularTogglingKeys: new Set(),
-        popularExpandedKeys: new Set(),
-        popularParamDrafts: {},
-        popularGlobalSaving: false,
-        popularSyncing: false,
         mpMode: 'json',
         mpPreviewItems: [],
         mpSelectedKeys: new Set(),
@@ -181,7 +161,6 @@
         'sc-content-modal',
         'sc-backup-import-modal',
         'sc-template-modal',
-        'sc-pop-run-modal',
         'sc-search-drawer',
         'sc-pt-site-modal',
         'sc-pt-mp-import-modal',
@@ -566,7 +545,7 @@
         if (access.hasSubscriptions || !global.document || typeof global.document.querySelectorAll !== 'function') {
             return;
         }
-        const adminTabs = new Set(['contents', 'templates', 'popular', 'pt', 'pt-sites', 'providers']);
+        const adminTabs = new Set(['contents', 'templates', 'pt', 'pt-sites', 'providers']);
         global.document.querySelectorAll('[data-sc-tab]').forEach(btn => {
             const tab = btn.getAttribute('data-sc-tab');
             if (adminTabs.has(tab)) btn.classList.add('hidden');
@@ -575,9 +554,16 @@
         if (contentsPanel) contentsPanel.classList.add('hidden');
     }
 
+    function resolveTabName(tab) {
+        const normalized = String(tab || '').trim().toLowerCase();
+        if (normalized === 'mp-import') return 'templates';
+        if (normalized === 'popular') return 'contents';
+        return normalized;
+    }
+
     function switchTab(tab) {
         const access = getNavAccess();
-        const resolvedTab = tab === 'mp-import' ? 'templates' : tab;
+        const resolvedTab = resolveTabName(tab);
         if (!access.hasSubscriptions || !VALID_TABS.has(resolvedTab)) {
             return;
         }
@@ -587,7 +573,7 @@
                 global.sessionStorage.setItem(ACTIVE_TAB_STORAGE_KEY, resolvedTab);
             }
         } catch (_) {}
-        const panels = ['contents', 'templates', 'popular', 'pt', 'pt-sites', 'providers'];
+        const panels = ['contents', 'templates', 'pt', 'pt-sites', 'providers'];
         panels.forEach(name => {
             const p = byId('sc-panel-' + name);
             if (p) p.classList.toggle('hidden', name !== resolvedTab);
@@ -604,9 +590,6 @@
         }
         if (resolvedTab === 'templates' && !state.autoConfig && access.hasSubscriptions) {
             loadAutoRunner();
-        }
-        if (resolvedTab === 'popular' && !state.popularCatalog) {
-            loadPopularTab(false);
         }
         if (resolvedTab === 'pt') {
             populatePTSearchSubscriptions();
@@ -639,8 +622,6 @@
         const selectIds = [
             'sc-f-template-id',
             'sc-batch-template-select',
-            'sc-pop-movie-tpl',
-            'sc-pop-tv-tpl',
             'sc-mp-target-template',
         ];
         selectIds.forEach(id => {
@@ -1848,48 +1829,7 @@
         }
     }
 
-    // ==================== Tab 3: Popular Auto-Subscription (Live FBZ Rankings) ====================
-
-    function clampPopularLimit(val) {
-        const n = Math.floor(Number(val));
-        if (!Number.isFinite(n) || n <= 0) return POPULAR_DEFAULT_FETCH_LIMIT;
-        if (n > POPULAR_MAX_FETCH_LIMIT) return POPULAR_MAX_FETCH_LIMIT;
-        return n;
-    }
-
-    function normalizePopularKind(raw) {
-        const s = String(raw || '').trim().toLowerCase();
-        if (s === 'movie' || s === 'movies' || s === 'film') return 'movie';
-        if (s === 'tv' || s === 'series' || s === 'show' || s === 'shows' || s === 'anime') return 'tv';
-        return 'mixed';
-    }
-
-    function popularKindMeta(kind) {
-        const norm = normalizePopularKind(kind);
-        if (norm === 'movie') return { label: '电影', cls: 'sc-kind-pill sc-kind-pill--movie' };
-        if (norm === 'tv') return { label: '剧集', cls: 'sc-kind-pill sc-kind-pill--tv' };
-        return { label: '综合', cls: 'sc-kind-pill sc-kind-pill--mixed' };
-    }
-
-    function getPopularSourceState(chartKey, fallbackCfg) {
-        const cfg = state.popularConfig || {};
-        const sources = cfg.sources || {};
-        let saved = sources[chartKey];
-        if (!saved) {
-            if (fallbackCfg && typeof fallbackCfg === 'object') {
-                saved = fallbackCfg;
-            } else {
-                const ch = (state.popularCharts || []).find(item => item && item.chart_key === chartKey);
-                saved = (ch && ch.config && typeof ch.config === 'object') ? ch.config : {};
-            }
-        }
-        return {
-            enabled: !!saved.enabled,
-            min_rating: Number.isFinite(Number(saved.min_rating)) ? Math.max(0, Math.min(10, Number(saved.min_rating))) : 0,
-            min_year: Number.isFinite(Number(saved.min_year)) ? Math.max(0, Math.min(2100, Math.floor(Number(saved.min_year)))) : 0,
-            max_items: clampPopularLimit(saved.max_items),
-        };
-    }
+    // ==================== Shared Time Formatting Helpers ====================
 
     function parseTimestampMs(raw) {
         const s = String(raw || '').trim();
@@ -1974,972 +1914,6 @@
 
     function formatShortTimeHHMM(raw) {
         return formatBeijingTimeHHMM(raw);
-    }
-
-    function formatPopularThresholdSummary(sc) {
-        if (!sc) return '';
-        const parts = [];
-        if (Number(sc.min_rating) > 0) parts.push('≥' + Number(sc.min_rating) + '分');
-        if (Number(sc.min_year) > 0) parts.push('≥' + Math.floor(Number(sc.min_year)) + '年');
-        if (Number(sc.max_items) > 0 && Number(sc.max_items) !== POPULAR_DEFAULT_FETCH_LIMIT) {
-            parts.push('限' + Math.floor(Number(sc.max_items)) + '条');
-        }
-        return parts.join(' · ');
-    }
-
-    const LEGACY_POPULAR_CHART_NAMES = {
-        tmdb_trending_movie: 'TMDB 热门电影',
-        tmdb_trending_tv: 'TMDB 热门剧集',
-        douban_movie: '豆瓣热门电影',
-        douban_tv: '豆瓣热门剧集',
-        bangumi_calendar: 'Bangumi 每日放送',
-    };
-
-    function popularChartNameMap() {
-        const map = Object.create(null);
-        Object.keys(LEGACY_POPULAR_CHART_NAMES).forEach(k => {
-            map[k] = LEGACY_POPULAR_CHART_NAMES[k];
-        });
-        (state.popularCharts || []).forEach(ch => {
-            if (ch && ch.chart_key) map[ch.chart_key] = ch.name || ch.chart_key;
-        });
-        return map;
-    }
-
-    function formatPopularRunChartSummary(run, nameMap) {
-        const resolvedMap = nameMap || popularChartNameMap();
-        const collectUnique = list => {
-            const out = [];
-            const seen = Object.create(null);
-            if (!Array.isArray(list)) return out;
-            list.forEach(raw => {
-                const v = String(raw || '').trim();
-                if (!v || seen[v]) return;
-                seen[v] = true;
-                out.push(v);
-            });
-            return out;
-        };
-
-        let names = [];
-        if (run && Array.isArray(run.source_names) && run.source_names.length > 0) {
-            names = collectUnique(run.source_names);
-        }
-        if (names.length === 0 && run && Array.isArray(run.source_keys) && run.source_keys.length > 0) {
-            names = collectUnique(run.source_keys.map(k => {
-                const key = String(k || '').trim();
-                return key ? (resolvedMap[key] || key) : '';
-            }));
-        }
-        if (names.length === 0 && run && Array.isArray(run.items) && run.items.length > 0) {
-            names = collectUnique(run.items.map(it => {
-                const key = String((it && it.source) || '').trim();
-                return key ? (resolvedMap[key] || key) : '';
-            }));
-        }
-
-        const count = names.length;
-        if (count === 0) {
-            return { shortText: '', fullText: '', names: [], count: 0 };
-        }
-        if (count === 1) {
-            return { shortText: names[0], fullText: names[0], names, count: 1 };
-        }
-        if (count === 2) {
-            return {
-                shortText: names[0] + ' · ' + names[1],
-                fullText: names.join('、'),
-                names,
-                count: 2,
-            };
-        }
-        return {
-            shortText: names[0] + ' · ' + names[1] + ' 等 ' + count + ' 榜',
-            fullText: names.join('、'),
-            names,
-            count,
-        };
-    }
-
-    function computePopularChartStats() {
-        const charts = Array.isArray(state.popularCharts) ? state.popularCharts : [];
-        let enabled = 0;
-        let movie = 0;
-        let tv = 0;
-        let mixed = 0;
-        charts.forEach(ch => {
-            const st = getPopularSourceState(ch.chart_key, ch.config);
-            if (st.enabled) enabled++;
-            const k = normalizePopularKind(ch.kind);
-            if (k === 'movie') movie++;
-            else if (k === 'tv') tv++;
-            else mixed++;
-        });
-        return { total: charts.length, enabled, movie, tv, mixed };
-    }
-
-    function renderPopularFilterPills() {
-        const wrap = byId('sc-pop-filter-pills');
-        if (!wrap) return;
-        const stats = computePopularChartStats();
-        const defs = [
-            { key: 'all', label: '全部 (' + stats.total + ')' },
-            { key: 'enabled', label: '已开启 (' + stats.enabled + ')' },
-            { key: 'movie', label: '电影 (' + stats.movie + ')' },
-            { key: 'tv', label: '剧集 (' + stats.tv + ')' },
-            { key: 'mixed', label: '综合 (' + stats.mixed + ')' },
-        ];
-        wrap.innerHTML = defs.map(d =>
-            '<button type="button" class="sc-pop-filter-btn' + (state.popularFilter === d.key ? ' is-active' : '') + '" data-sc-pop-filter="' + escapeHTML(d.key) + '">'
-            + escapeHTML(d.label) + '</button>'
-        ).join('');
-    }
-
-    function renderPopularCatalogMeta() {
-        const metaEl = byId('sc-pop-catalog-meta');
-        if (!metaEl) return;
-        const cat = state.popularCatalog;
-        if (state.popularLoading && !cat) {
-            metaEl.textContent = '正在从 FBZ 获取榜单目录...';
-            return;
-        }
-        if (!cat) {
-            metaEl.textContent = '尚未加载 FBZ 排行榜目录';
-            return;
-        }
-        if (!cat.fbz_configured) {
-            metaEl.innerHTML = '<span class="sc-chip sc-chip-warning">FBZ 未配置</span><span>请先在系统设置中配置媒体服地址与 API Key</span>';
-            return;
-        }
-        if (!cat.fbz_available) {
-            metaEl.innerHTML = '<span class="sc-chip sc-chip-danger">FBZ 暂不可达</span><span>' + escapeHTML(cat.fbz_error || '无法连接 FBZ 排行榜接口') + '</span>';
-            return;
-        }
-        const stats = computePopularChartStats();
-        const syncedTime = formatBeijingTimeHHMM(cat.fetched_at);
-        metaEl.textContent = stats.total + ' 个榜单 · 已开启 ' + stats.enabled + ' 个' + (syncedTime ? ' · 同步于 ' + syncedTime : '');
-    }
-
-    function setPopularFilter(filterKey) {
-        const valid = new Set(['all', 'enabled', 'movie', 'tv', 'mixed']);
-        state.popularFilter = valid.has(filterKey) ? filterKey : 'all';
-        renderPopularFilterPills();
-        renderPopularChartsGrid();
-    }
-
-    function setPopularSearch(query) {
-        state.popularSearch = String(query || '').trim();
-        renderPopularChartsGrid();
-    }
-
-    function getPopularParamDraft(chartKey, fallbackCfg) {
-        const persisted = getPopularSourceState(chartKey, fallbackCfg);
-        const draft = (state.popularParamDrafts && state.popularParamDrafts[chartKey]) || null;
-        if (!draft) return persisted;
-        return {
-            enabled: persisted.enabled,
-            min_rating: Number.isFinite(Number(draft.min_rating)) ? Math.max(0, Math.min(10, Number(draft.min_rating))) : persisted.min_rating,
-            min_year: Number.isFinite(Number(draft.min_year)) ? Math.max(0, Math.min(2100, Math.floor(Number(draft.min_year)))) : persisted.min_year,
-            max_items: clampPopularLimit(draft.max_items != null ? draft.max_items : persisted.max_items),
-        };
-    }
-
-    function syncPopularDraftInput(chartKey, field, rawValue) {
-        if (!chartKey) return;
-        if (!state.popularParamDrafts || typeof state.popularParamDrafts !== 'object') {
-            state.popularParamDrafts = {};
-        }
-        const cur = getPopularParamDraft(chartKey);
-        if (field === 'min_rating') {
-            const v = Number(rawValue);
-            cur.min_rating = Number.isFinite(v) ? Math.max(0, Math.min(10, v)) : 0;
-        } else if (field === 'min_year') {
-            const v = Math.floor(Number(rawValue));
-            cur.min_year = Number.isFinite(v) ? Math.max(0, Math.min(2100, v)) : 0;
-        } else if (field === 'max_items') {
-            cur.max_items = clampPopularLimit(rawValue);
-        }
-        state.popularParamDrafts[chartKey] = {
-            min_rating: cur.min_rating,
-            min_year: cur.min_year,
-            max_items: cur.max_items,
-        };
-    }
-
-    async function loadPopularTab(forceRefresh) {
-        const reqSeq = ++state.popularLoadSeq;
-        if (state.popularAbortCtrl && typeof state.popularAbortCtrl.abort === 'function') {
-            try { state.popularAbortCtrl.abort(); } catch (_) {}
-        }
-        let signal;
-        if (typeof global.AbortController === 'function') {
-            state.popularAbortCtrl = new global.AbortController();
-            signal = state.popularAbortCtrl.signal;
-        } else {
-            state.popularAbortCtrl = null;
-        }
-
-        state.popularLoading = true;
-        renderPopularCatalogMeta();
-        const grid = byId('sc-pop-sources-grid');
-        if (grid && !state.popularCatalog) {
-            grid.innerHTML = '<div class="sc-pop-empty-state"><div class="sc-pop-empty-icon"><i class="fa-solid fa-spinner fa-spin"></i></div><div class="sc-pop-empty-title">正在实时获取 FBZ 排行榜榜单...</div><div class="sc-pop-empty-desc">榜单目录动态来自您的 FBZ 服务器，请稍候</div></div>';
-        }
-
-        const chartsPath = forceRefresh ? '/popular/charts?refresh=1' : '/popular/charts';
-        const fetchOpts = signal ? { signal } : {};
-        try {
-            const [chartsRes, runsRes] = await Promise.all([
-                apiFetch(chartsPath, fetchOpts),
-                apiFetch('/popular/runs?limit=20', fetchOpts),
-            ]);
-            if (reqSeq !== state.popularLoadSeq) return;
-            const catalog = chartsRes.data || {};
-            state.popularCatalog = catalog;
-            state.popularCharts = Array.isArray(catalog.charts) ? catalog.charts : [];
-            state.popularConfig = catalog.config || state.popularConfig || { sources: {} };
-            if (!state.popularConfig.sources || typeof state.popularConfig.sources !== 'object') {
-                state.popularConfig.sources = {};
-            }
-            state.popularRuns = Array.isArray(runsRes.data) ? runsRes.data : [];
-            if (!state.popularRunsFilterExplicit) {
-                const validCount = state.popularRuns.filter(isValidPopularRun).length;
-                const emptyCount = state.popularRuns.length - validCount;
-                state.popularRunsFilter = (validCount > 0 && emptyCount > 0) ? 'valid' : 'all';
-            }
-            state.popularLoading = false;
-            renderPopularConfig();
-            renderPopularRuns();
-        } catch (err) {
-            if (reqSeq !== state.popularLoadSeq) return;
-            if (err && err.name === 'AbortError') return;
-            state.popularLoading = false;
-            state.popularCatalog = {
-                fbz_configured: true,
-                fbz_available: false,
-                fbz_error: err ? err.message : '加载 FBZ 排行榜失败',
-                charts: [],
-                config: state.popularConfig || { sources: {} },
-            };
-            state.popularCharts = [];
-            renderPopularConfig();
-            notify('error', '加载榜单配置失败', err ? err.message : '');
-        }
-    }
-
-    function renderPopularConfig() {
-        const cfg = state.popularConfig || {};
-        if (byId('sc-pop-enabled')) byId('sc-pop-enabled').checked = !!cfg.enabled;
-        if (byId('sc-pop-skip-lib')) byId('sc-pop-skip-lib').checked = cfg.skip_in_library !== false;
-        if (byId('sc-pop-skip-exist')) byId('sc-pop-skip-exist').checked = cfg.skip_existing_subscription !== false;
-        if (byId('sc-pop-cron')) byId('sc-pop-cron').value = cfg.cron_expr || '0 */6 * * *';
-        if (byId('sc-pop-interval')) byId('sc-pop-interval').value = String(cfg.interval_minutes || 360);
-        if (byId('sc-pop-max-add')) byId('sc-pop-max-add').value = String(cfg.max_add_per_run || 10);
-        if (byId('sc-pop-movie-tpl')) byId('sc-pop-movie-tpl').value = cfg.default_movie_template_id ? String(cfg.default_movie_template_id) : '';
-        if (byId('sc-pop-tv-tpl')) byId('sc-pop-tv-tpl').value = cfg.default_tv_template_id ? String(cfg.default_tv_template_id) : '';
-        if (byId('sc-pop-chart-search') && byId('sc-pop-chart-search').value !== state.popularSearch) {
-            byId('sc-pop-chart-search').value = state.popularSearch;
-        }
-        renderPopularCatalogMeta();
-        renderPopularFilterPills();
-        renderPopularChartsGrid();
-    }
-
-    function renderPopularChartsGrid() {
-        const grid = byId('sc-pop-sources-grid');
-        if (!grid) return;
-
-        const cat = state.popularCatalog;
-        if (!cat) {
-            if (state.popularLoading) {
-                grid.innerHTML = '<div class="sc-pop-empty-state"><div class="sc-pop-empty-icon"><i class="fa-solid fa-spinner fa-spin"></i></div><div class="sc-pop-empty-title">正在获取 FBZ 排行榜榜单...</div></div>';
-            } else {
-                grid.innerHTML = '<div class="sc-pop-empty-state"><div class="sc-pop-empty-icon"><i class="fa-solid fa-ranking-star"></i></div><div class="sc-pop-empty-title">尚未获取 FBZ 排行榜目录</div><div class="sc-pop-empty-actions"><button type="button" class="ra-act-btn ra-act-btn--solid-blue" data-sc-pop-retry-charts><i class="fa-solid fa-arrows-rotate"></i><span>重新获取</span></button></div></div>';
-            }
-            return;
-        }
-
-        if (!cat.fbz_configured || !cat.fbz_available) {
-            const title = !cat.fbz_configured ? '尚未配置 FBZ 媒体服' : '暂时无法获取 FBZ 排行榜';
-            const desc = cat.fbz_error || (!cat.fbz_configured
-                ? '榜单自动订阅已切换为实时读取 FBZ 排行榜（不再使用硬编码默认榜单），请先在系统设置中配置 FBZ / Emby 地址与 API Key。'
-                : '请检查 FBZ 服务是否在线并已升级至支持 /api/rankings 的版本，随后点击重新获取。');
-            grid.innerHTML = '<div class="sc-pop-empty-state">'
-                + '<div class="sc-pop-empty-icon"><i class="fa-solid fa-triangle-exclamation"></i></div>'
-                + '<div class="sc-pop-empty-title">' + escapeHTML(title) + '</div>'
-                + '<div class="sc-pop-empty-desc">' + escapeHTML(desc) + '</div>'
-                + '<div class="sc-pop-empty-actions">'
-                + '<button type="button" class="ra-act-btn ra-act-btn--solid-blue" data-sc-pop-retry-charts><i class="fa-solid fa-arrows-rotate"></i><span>重新获取</span></button>'
-                + '</div></div>';
-            return;
-        }
-
-        const charts = Array.isArray(state.popularCharts) ? state.popularCharts : [];
-        if (charts.length === 0) {
-            grid.innerHTML = '<div class="sc-pop-empty-state">'
-                + '<div class="sc-pop-empty-icon"><i class="fa-solid fa-inbox"></i></div>'
-                + '<div class="sc-pop-empty-title">FBZ 暂无可用外部排行榜</div>'
-                + '<div class="sc-pop-empty-desc">请在 FBZ 中启用排行榜插件，或点击下方「同步 FBZ 榜单」触发上游同步。</div>'
-                + '<div class="sc-pop-empty-actions">'
-                + '<button type="button" class="ra-act-btn ra-act-btn--violet" data-sc-pop-sync-charts><i class="fa-solid fa-cloud-arrow-down"></i><span>同步 FBZ 榜单</span></button>'
-                + '<button type="button" class="ra-head-btn ra-btn-sm" data-sc-pop-retry-charts><i class="fa-solid fa-arrows-rotate"></i><span>重新获取</span></button>'
-                + '</div></div>';
-            return;
-        }
-
-        const kw = String(state.popularSearch || '').trim().toLowerCase();
-        const filtered = charts.filter(ch => {
-            const st = getPopularSourceState(ch.chart_key, ch.config);
-            const normKind = normalizePopularKind(ch.kind);
-            if (state.popularFilter === 'enabled' && !st.enabled) return false;
-            if (state.popularFilter === 'movie' && normKind !== 'movie') return false;
-            if (state.popularFilter === 'tv' && normKind !== 'tv') return false;
-            if (state.popularFilter === 'mixed' && normKind !== 'mixed') return false;
-            if (kw) {
-                const hay = [ch.name, ch.chart_key, ch.source_plugin, ch.description].join(' ').toLowerCase();
-                if (!hay.includes(kw)) return false;
-            }
-            return true;
-        });
-
-        if (filtered.length === 0) {
-            const stats = computePopularChartStats();
-            if (state.popularFilter === 'enabled' && !state.popularSearch && stats.enabled === 0) {
-                grid.innerHTML = '<div class="sc-pop-empty-state">'
-                    + '<div class="sc-pop-empty-icon"><i class="fa-solid fa-fire"></i></div>'
-                    + '<div class="sc-pop-empty-title">暂未开启自动订阅榜单</div>'
-                    + '<div class="sc-pop-empty-desc">已同步 ' + escapeHTML(charts.length) + ' 个 FBZ 榜单，点击下方按钮浏览并开启需要自动追更的榜单</div>'
-                    + '<div class="sc-pop-empty-actions">'
-                    + '<button type="button" class="ra-act-btn ra-act-btn--solid-blue" data-sc-pop-filter="all"><span>浏览全部榜单 (' + escapeHTML(charts.length) + ')</span></button>'
-                    + '</div></div>';
-                return;
-            }
-            grid.innerHTML = '<div class="sc-pop-empty-state">'
-                + '<div class="sc-pop-empty-icon"><i class="fa-solid fa-filter-circle-xmark"></i></div>'
-                + '<div class="sc-pop-empty-title">当前筛选条件下没有匹配的 FBZ 榜单</div>'
-                + '<div class="sc-pop-empty-desc">已隐藏其余 ' + escapeHTML(charts.length) + ' 个榜单，可切换分类或清空关键字查看全部。</div>'
-                + '<div class="sc-pop-empty-actions">'
-                + '<button type="button" class="ra-head-btn ra-btn-sm" data-sc-pop-clear-filter><span>清除筛选</span></button>'
-                + '</div></div>';
-            return;
-        }
-
-        grid.innerHTML = filtered.map(ch => {
-            const key = ch.chart_key;
-            const sc = getPopularSourceState(key, ch.config);
-            const kindMeta = popularKindMeta(ch.kind);
-            const toggling = state.popularTogglingKeys.has(key);
-            const isExpanded = state.popularExpandedKeys.has(key);
-            const draft = isExpanded ? getPopularParamDraft(key, ch.config) : sc;
-            const desc = String(ch.description || '').trim();
-            const thresholdSummary = formatPopularThresholdSummary(sc);
-            const subHTML = (desc || thresholdSummary)
-                ? ('<div class="sc-source-card-sub">'
-                    + (desc ? '<span class="sc-source-card-desc" title="' + escapeHTML(desc) + '">' + escapeHTML(desc) + '</span>' : '<span class="sc-source-card-desc"></span>')
-                    + (thresholdSummary ? '<span class="sc-source-param-badge" title="自定义过滤参数：' + escapeHTML(thresholdSummary) + '">' + escapeHTML(thresholdSummary) + '</span>' : '')
-                    + '</div>')
-                : '';
-            const drawerHTML = isExpanded
-                ? ('<div class="sc-source-params-drawer" data-sc-pop-drawer="' + escapeHTML(key) + '">'
-                    + '<div class="sc-source-metrics">'
-                    + '<div class="sc-source-metric-cell"><label class="sc-source-metric-label">最低评分</label><input type="number" step="0.1" min="0" max="10" data-sc-src-field="min_rating" data-sc-chart-key="' + escapeHTML(key) + '" class="sc-input sc-input--sm sc-source-metric-input" placeholder="不限" value="' + escapeHTML(draft.min_rating || 0) + '"></div>'
-                    + '<div class="sc-source-metric-cell"><label class="sc-source-metric-label">最早年份</label><input type="number" min="0" max="2100" data-sc-src-field="min_year" data-sc-chart-key="' + escapeHTML(key) + '" class="sc-input sc-input--sm sc-source-metric-input" placeholder="不限" value="' + escapeHTML(draft.min_year || 0) + '"></div>'
-                    + '<div class="sc-source-metric-cell"><label class="sc-source-metric-label">抓取上限</label><input type="number" min="1" max="100" data-sc-src-field="max_items" data-sc-chart-key="' + escapeHTML(key) + '" class="sc-input sc-input--sm sc-source-metric-input" value="' + escapeHTML(draft.max_items || POPULAR_DEFAULT_FETCH_LIMIT) + '"></div>'
-                    + '</div>'
-                    + '<div class="sc-source-params-actions">'
-                    + '<button type="button" class="ra-act-btn ra-act-btn--slate sc-source-params-btn" data-sc-pop-params-close="' + escapeHTML(key) + '">收起</button>'
-                    + '<button type="button" class="ra-act-btn ra-act-btn--violet sc-source-params-btn" data-sc-pop-params-save="' + escapeHTML(key) + '"' + (toggling ? ' disabled' : '') + '>保存参数</button>'
-                    + '</div>'
-                    + '</div>')
-                : '';
-            return '<div class="sc-source-card' + (isExpanded ? ' is-expanded' : '') + '" data-sc-source-card="' + escapeHTML(key) + '">'
-                + '<div class="sc-source-card-head">'
-                + '<span class="sc-source-card-title-wrap">'
-                + '<span class="' + kindMeta.cls + '">' + escapeHTML(kindMeta.label) + '</span>'
-                + '<span class="sc-source-card-name" title="' + escapeHTML(ch.name || key) + '">' + escapeHTML(ch.name || key) + '</span>'
-                + '<span class="sc-source-count-badge">' + escapeHTML(Number(ch.item_count || 0)) + ' 条</span>'
-                + '</span>'
-                + '<span class="sc-source-card-head-actions">'
-                + '<button type="button" class="sc-source-gear-btn' + (isExpanded ? ' is-open' : '') + (thresholdSummary ? ' has-custom' : '') + '" data-sc-pop-gear="' + escapeHTML(key) + '" aria-expanded="' + (isExpanded ? 'true' : 'false') + '" aria-label="设置 ' + escapeHTML(ch.name || key) + ' 过滤参数" title="过滤参数"><i class="fa-solid fa-gear" aria-hidden="true"></i></button>'
-                + '<input type="checkbox" data-sc-src-field="enabled" data-sc-chart-key="' + escapeHTML(key) + '"'
-                + (sc.enabled ? ' checked' : '') + (toggling ? ' disabled' : '')
-                + ' aria-label="开启或关闭 ' + escapeHTML(ch.name || key) + ' 自动订阅">'
-                + '</span>'
-                + '</div>'
-                + subHTML
-                + drawerHTML
-                + '</div>';
-        }).join('');
-    }
-
-    function closePopularChartParams(chartKey) {
-        const key = String(chartKey || '').trim();
-        if (!key) return;
-        state.popularExpandedKeys.delete(key);
-        if (state.popularParamDrafts) delete state.popularParamDrafts[key];
-        renderPopularChartsGrid();
-    }
-
-    function togglePopularChartParams(chartKey) {
-        const key = String(chartKey || '').trim();
-        if (!key) return;
-        if (state.popularExpandedKeys.has(key)) {
-            closePopularChartParams(key);
-            return;
-        }
-        state.popularExpandedKeys.add(key);
-        renderPopularChartsGrid();
-    }
-
-    function syncChartParamsSaveBtnDOM(chartKey, fallbackBtn, disabled) {
-        const seen = new Set();
-        if (fallbackBtn) {
-            seen.add(fallbackBtn);
-            fallbackBtn.disabled = !!disabled;
-        }
-        if (global.document && typeof global.document.querySelectorAll === 'function') {
-            const nodes = global.document.querySelectorAll('[data-sc-pop-params-save]');
-            if (nodes && typeof nodes.forEach === 'function') {
-                nodes.forEach(btn => {
-                    if (!btn || seen.has(btn) || typeof btn.getAttribute !== 'function') return;
-                    if (btn.getAttribute('data-sc-pop-params-save') !== chartKey) return;
-                    seen.add(btn);
-                    btn.disabled = !!disabled;
-                });
-            }
-        }
-    }
-
-    async function savePopularChartParams(chartKey, triggerEl) {
-        const key = String(chartKey || '').trim();
-        if (!key) return;
-        if (state.popularTogglingKeys.has(key)) return;
-
-        const mutSeq = ++state.popularMutationSeq;
-        const cfgWriteSeq = state.popularConfigWriteSeq;
-        const cardEl = triggerEl && typeof triggerEl.closest === 'function' ? triggerEl.closest('[data-sc-source-card]') : null;
-        const cur = getPopularSourceState(key);
-        const thresholds = readCardThresholds(key, cardEl);
-
-        state.popularTogglingKeys.add(key);
-        syncChartToggleCheckboxDOM(key, null, undefined, true);
-        syncChartParamsSaveBtnDOM(key, triggerEl, true);
-        let shouldRerender = false;
-        try {
-            const res = await apiFetch('/popular/charts/toggle', {
-                method: 'POST',
-                body: {
-                    chart_key: key,
-                    enabled: !!cur.enabled,
-                    min_rating: thresholds.min_rating,
-                    min_year: thresholds.min_year,
-                    max_items: thresholds.max_items,
-                    auto_enable_scheduler: false,
-                },
-            });
-            const data = res.data || {};
-            const latestChart = (state.popularCharts || []).find(c => c && c.chart_key === key) || null;
-            const chartName = (latestChart && latestChart.name) ? latestChart.name : key;
-
-            if (cfgWriteSeq === state.popularConfigWriteSeq) {
-                if (!state.popularConfig || typeof state.popularConfig !== 'object') {
-                    state.popularConfig = { sources: {} };
-                }
-                if (!state.popularConfig.sources || typeof state.popularConfig.sources !== 'object') {
-                    state.popularConfig.sources = {};
-                }
-                const nextSource = (data.source && typeof data.source === 'object')
-                    ? Object.assign({}, data.source)
-                    : Object.assign({ enabled: !!cur.enabled }, thresholds);
-                state.popularConfig.sources[key] = nextSource;
-                if (latestChart) {
-                    latestChart.config = Object.assign({}, nextSource);
-                }
-                if (data.config && typeof data.config === 'object' && mutSeq === state.popularMutationSeq) {
-                    const topFields = Object.assign({}, data.config);
-                    delete topFields.sources;
-                    Object.assign(state.popularConfig, topFields);
-                }
-                if (mutSeq === state.popularMutationSeq && byId('sc-pop-enabled')) {
-                    byId('sc-pop-enabled').checked = !!(state.popularConfig && state.popularConfig.enabled);
-                }
-                if (state.popularParamDrafts) delete state.popularParamDrafts[key];
-                state.popularExpandedKeys.delete(key);
-                shouldRerender = true;
-            }
-            notify('success', '过滤参数已保存', chartName);
-        } catch (err) {
-            notify('error', '保存过滤参数失败', err ? err.message : '');
-        } finally {
-            state.popularTogglingKeys.delete(key);
-            if (shouldRerender) {
-                renderPopularCatalogMeta();
-                renderPopularFilterPills();
-                renderPopularChartsGrid();
-            }
-            const latestChart = (state.popularCharts || []).find(c => c && c.chart_key === key) || null;
-            const finalEnabled = getPopularSourceState(key, latestChart && latestChart.config).enabled;
-            syncChartToggleCheckboxDOM(key, null, finalEnabled, false);
-            syncChartParamsSaveBtnDOM(key, triggerEl, false);
-        }
-    }
-
-    function readCardThresholds(chartKey, cardEl) {
-        const fallback = getPopularParamDraft(chartKey);
-        if (!cardEl || typeof cardEl.querySelector !== 'function') {
-            return {
-                min_rating: fallback.min_rating,
-                min_year: fallback.min_year,
-                max_items: fallback.max_items,
-            };
-        }
-        const rEl = cardEl.querySelector('[data-sc-src-field="min_rating"]');
-        const yEl = cardEl.querySelector('[data-sc-src-field="min_year"]');
-        const mEl = cardEl.querySelector('[data-sc-src-field="max_items"]');
-        return {
-            min_rating: rEl ? Math.max(0, Math.min(10, Number(rEl.value || 0) || 0)) : fallback.min_rating,
-            min_year: yEl ? Math.max(0, Math.min(2100, Math.floor(Number(yEl.value || 0) || 0))) : fallback.min_year,
-            max_items: mEl ? clampPopularLimit(mEl.value) : fallback.max_items,
-        };
-    }
-
-    function syncChartToggleCheckboxDOM(chartKey, fallbackInputEl, enabled, disabled) {
-        const seen = new Set();
-        if (fallbackInputEl) {
-            seen.add(fallbackInputEl);
-            if (typeof enabled === 'boolean') fallbackInputEl.checked = enabled;
-            if (typeof disabled === 'boolean') fallbackInputEl.disabled = disabled;
-        }
-        if (global.document && typeof global.document.querySelectorAll === 'function') {
-            const nodes = global.document.querySelectorAll('[data-sc-source-card] input[data-sc-src-field="enabled"]');
-            if (nodes && typeof nodes.forEach === 'function') {
-                nodes.forEach(el => {
-                    if (!el || seen.has(el) || typeof el.getAttribute !== 'function') return;
-                    if (el.getAttribute('data-sc-chart-key') !== chartKey) return;
-                    seen.add(el);
-                    if (typeof enabled === 'boolean') el.checked = enabled;
-                    if (typeof disabled === 'boolean') el.disabled = disabled;
-                });
-            }
-        }
-    }
-
-    async function togglePopularChart(chartKey, nextEnabled, inputEl) {
-        const key = String(chartKey || '').trim();
-        if (!key) return;
-        if (state.popularTogglingKeys.has(key)) {
-            if (inputEl) inputEl.checked = !nextEnabled;
-            return;
-        }
-        const mutSeq = ++state.popularMutationSeq;
-        const cfgWriteSeq = state.popularConfigWriteSeq;
-        const persisted = getPopularSourceState(key);
-
-        state.popularTogglingKeys.add(key);
-        syncChartToggleCheckboxDOM(key, inputEl, undefined, true);
-        syncChartParamsSaveBtnDOM(key, null, true);
-        try {
-            const res = await apiFetch('/popular/charts/toggle', {
-                method: 'POST',
-                body: {
-                    chart_key: key,
-                    enabled: !!nextEnabled,
-                    min_rating: persisted.min_rating,
-                    min_year: persisted.min_year,
-                    max_items: persisted.max_items,
-                    auto_enable_scheduler: !!nextEnabled,
-                },
-            });
-            const data = res.data || {};
-            const latestChart = (state.popularCharts || []).find(c => c && c.chart_key === key) || null;
-            const chartName = (latestChart && latestChart.name) ? latestChart.name : key;
-
-            if (cfgWriteSeq === state.popularConfigWriteSeq) {
-                if (!state.popularConfig || typeof state.popularConfig !== 'object') {
-                    state.popularConfig = { sources: {} };
-                }
-                if (!state.popularConfig.sources || typeof state.popularConfig.sources !== 'object') {
-                    state.popularConfig.sources = {};
-                }
-                const nextSource = (data.source && typeof data.source === 'object')
-                    ? Object.assign({}, data.source)
-                    : Object.assign({ enabled: !!nextEnabled }, {
-                        min_rating: persisted.min_rating,
-                        min_year: persisted.min_year,
-                        max_items: persisted.max_items,
-                    });
-                state.popularConfig.sources[key] = nextSource;
-                if (data.config && typeof data.config === 'object' && mutSeq === state.popularMutationSeq) {
-                    const topFields = Object.assign({}, data.config);
-                    delete topFields.sources;
-                    Object.assign(state.popularConfig, topFields);
-                }
-                if (latestChart) {
-                    latestChart.config = Object.assign({}, nextSource);
-                }
-                if (mutSeq === state.popularMutationSeq && byId('sc-pop-enabled')) {
-                    byId('sc-pop-enabled').checked = !!(state.popularConfig && state.popularConfig.enabled);
-                }
-            }
-            renderPopularCatalogMeta();
-            renderPopularFilterPills();
-            if (state.popularFilter === 'enabled') {
-                renderPopularChartsGrid();
-            }
-            if (nextEnabled) {
-                if (data.auto_enabled_scheduler) {
-                    notify('success', '已开启自动订阅', '已开启「' + chartName + '」，并已自动启用定时订阅');
-                } else {
-                    notify('success', '已开启榜单', '已开启「' + chartName + '」自动订阅');
-                }
-            } else {
-                notify('info', '已关闭榜单', '已关闭「' + chartName + '」自动订阅');
-            }
-        } catch (err) {
-            const latestChart = (state.popularCharts || []).find(c => c && c.chart_key === key) || null;
-            const rollbackEnabled = getPopularSourceState(key, latestChart && latestChart.config).enabled;
-            syncChartToggleCheckboxDOM(key, inputEl, rollbackEnabled, false);
-            notify('error', '切换榜单开关失败', err ? err.message : '');
-        } finally {
-            state.popularTogglingKeys.delete(key);
-            const latestChart = (state.popularCharts || []).find(c => c && c.chart_key === key) || null;
-            const finalEnabled = getPopularSourceState(key, latestChart && latestChart.config).enabled;
-            syncChartToggleCheckboxDOM(key, inputEl, finalEnabled, false);
-            syncChartParamsSaveBtnDOM(key, null, false);
-        }
-    }
-
-    function syncChartsConfigFromPopularConfig() {
-        const sources = (state.popularConfig && state.popularConfig.sources) || {};
-        (state.popularCharts || []).forEach(ch => {
-            if (ch && ch.chart_key && sources[ch.chart_key]) {
-                ch.config = Object.assign({}, sources[ch.chart_key]);
-            }
-        });
-    }
-
-    async function togglePopularGlobalEnabled(nextEnabled, inputEl) {
-        if (state.popularGlobalSaving) {
-            if (inputEl) inputEl.checked = !nextEnabled;
-            return;
-        }
-        const mutSeq = ++state.popularMutationSeq;
-        state.popularConfigWriteSeq++;
-        state.popularGlobalSaving = true;
-        if (inputEl) inputEl.disabled = true;
-        try {
-            const payload = collectPopularConfig();
-            payload.enabled = !!nextEnabled;
-            const res = await apiFetch('/popular/config', { method: 'PUT', body: payload });
-            const nextCfg = res.data || payload;
-            if (mutSeq === state.popularMutationSeq) {
-                state.popularConfig = nextCfg;
-                syncChartsConfigFromPopularConfig();
-                if (byId('sc-pop-enabled')) byId('sc-pop-enabled').checked = !!state.popularConfig.enabled;
-            }
-            if (nextCfg.enabled) {
-                notify('success', '定时订阅已启用', '将按计划自动抓取已开启的 FBZ 榜单');
-            } else {
-                notify('info', '定时订阅已暂停', '已暂停定时调度，已开启的榜单清单已保留');
-            }
-        } catch (err) {
-            if (inputEl) inputEl.checked = !nextEnabled;
-            notify('error', '更新定时开关失败', err ? err.message : '');
-        } finally {
-            state.popularGlobalSaving = false;
-            if (inputEl) inputEl.disabled = false;
-        }
-    }
-
-    async function syncFBZPopularCharts() {
-        if (state.popularSyncing) return;
-        state.popularSyncing = true;
-        const btn = byId('sc-btn-popular-sync-charts');
-        if (btn) btn.disabled = true;
-        try {
-            const res = await apiFetch('/popular/charts/sync', { method: 'POST', body: {} });
-            const data = res.data || {};
-            if (data.catalog) {
-                ++state.popularLoadSeq;
-                if (state.popularAbortCtrl && typeof state.popularAbortCtrl.abort === 'function') {
-                    try { state.popularAbortCtrl.abort(); } catch (_) {}
-                }
-                state.popularAbortCtrl = null;
-                state.popularLoading = false;
-                state.popularCatalog = data.catalog;
-                state.popularCharts = Array.isArray(data.catalog.charts) ? data.catalog.charts : [];
-                if (data.catalog.config) state.popularConfig = data.catalog.config;
-                renderPopularConfig();
-            } else {
-                await loadPopularTab(true);
-            }
-            const sync = data.sync || {};
-            notify('success', 'FBZ 榜单同步完成', '更新 ' + (sync.charts_updated || 0) + ' 个榜单 · 写入 ' + (sync.entries_written || 0) + ' 条记录');
-        } catch (err) {
-            notify('error', '同步 FBZ 榜单失败', err ? err.message : '');
-        } finally {
-            state.popularSyncing = false;
-            if (btn) btn.disabled = false;
-        }
-    }
-
-    function collectPopularConfig() {
-        const sources = {};
-        (state.popularCharts || []).forEach(ch => {
-            if (ch && ch.chart_key) {
-                sources[ch.chart_key] = getPopularSourceState(ch.chart_key, ch.config);
-            }
-        });
-        const existing = (state.popularConfig && state.popularConfig.sources) ? state.popularConfig.sources : {};
-        Object.keys(existing).forEach(k => {
-            sources[k] = getPopularSourceState(k, existing[k]);
-        });
-        if (global.document && typeof global.document.querySelectorAll === 'function') {
-            global.document.querySelectorAll('[data-sc-source-card]').forEach(card => {
-                const key = card.getAttribute('data-sc-source-card');
-                if (!key) return;
-                const fallback = sources[key] || getPopularSourceState(key);
-                const enabledEl = card.querySelector('[data-sc-src-field="enabled"]');
-                sources[key] = {
-                    enabled: enabledEl ? !!enabledEl.checked : fallback.enabled,
-                    min_rating: fallback.min_rating,
-                    min_year: fallback.min_year,
-                    max_items: fallback.max_items,
-                };
-            });
-        }
-        const mTpl = byId('sc-pop-movie-tpl') ? byId('sc-pop-movie-tpl').value : '';
-        const tTpl = byId('sc-pop-tv-tpl') ? byId('sc-pop-tv-tpl').value : '';
-        return {
-            enabled: byId('sc-pop-enabled') ? byId('sc-pop-enabled').checked : false,
-            dry_run_default: false,
-            skip_in_library: byId('sc-pop-skip-lib') ? byId('sc-pop-skip-lib').checked : true,
-            skip_existing_subscription: byId('sc-pop-skip-exist') ? byId('sc-pop-skip-exist').checked : true,
-            cron_expr: byId('sc-pop-cron') ? byId('sc-pop-cron').value.trim() : '0 */6 * * *',
-            interval_minutes: Number(byId('sc-pop-interval') ? byId('sc-pop-interval').value : 360),
-            max_add_per_run: Number(byId('sc-pop-max-add') ? byId('sc-pop-max-add').value : 10),
-            default_movie_template_id: mTpl ? Number(mTpl) : null,
-            default_tv_template_id: tTpl ? Number(tTpl) : null,
-            sources,
-        };
-    }
-
-    async function savePopularConfig() {
-        const mutSeq = ++state.popularMutationSeq;
-        state.popularConfigWriteSeq++;
-        try {
-            const res = await apiFetch('/popular/config', { method: 'PUT', body: collectPopularConfig() });
-            if (mutSeq === state.popularMutationSeq && res.data) {
-                state.popularConfig = res.data;
-                syncChartsConfigFromPopularConfig();
-            }
-            renderPopularCatalogMeta();
-            renderPopularFilterPills();
-            notify('success', '保存成功', '榜单自动订阅配置已更新');
-        } catch (err) {
-            notify('error', '保存配置失败', err.message);
-        }
-    }
-
-    async function triggerPopularRun() {
-        try {
-            const res = await apiFetch('/popular/run', { method: 'POST', body: { dry_run: false } });
-            const run = res.data || {};
-            notify('success', '榜单自动订阅执行完成', '抓取 ' + (run.fetched_count || 0) + ' · 新增 ' + (run.added_count || 0) + ' · 库跳过 ' + (run.skipped_library_count || 0));
-            await loadPopularTab(false);
-            await loadContents();
-            if (run.id) await openPopularRunDetail(run.id);
-        } catch (err) {
-            notify('error', '执行失败', err.message);
-        }
-    }
-
-    function isValidPopularRun(run) {
-        if (!run) return false;
-        return (Number(run.fetched_count) || 0) > 0
-            || (Number(run.added_count) || 0) > 0
-            || (Number(run.would_add_count) || 0) > 0
-            || Boolean(String(run.error_message || '').trim())
-            || run.status === 'failed'
-            || run.status === 'partial'
-            || run.status === 'running';
-    }
-
-    function setPopularRunsFilter(mode) {
-        state.popularRunsFilter = mode === 'valid' ? 'valid' : 'all';
-        state.popularRunsFilterExplicit = true;
-        renderPopularRuns();
-    }
-
-    function popularRunStatusMeta(run) {
-        const status = String((run && run.status) || '').trim().toLowerCase();
-        const fetched = Number((run && run.fetched_count) || 0);
-        const added = Number((run && run.added_count) || 0);
-        const hasErr = Boolean(String((run && run.error_message) || '').trim());
-        if (status === 'completed') {
-            if (fetched === 0 && !hasErr) return { cls: 'sc-chip-neutral', label: '无抓取' };
-            if (added > 0) return { cls: 'sc-chip-success', label: '已入库' };
-            return { cls: 'sc-chip-success', label: '已完成' };
-        }
-        if (status === 'partial') return { cls: 'sc-chip-warning', label: '部分失败' };
-        if (status === 'failed') return { cls: 'sc-chip-danger', label: '失败' };
-        if (status === 'running') return { cls: 'sc-chip-primary', label: '运行中' };
-        return { cls: 'sc-chip-neutral', label: status || '未知' };
-    }
-
-    function formatPopularDecisionLabel(decision) {
-        switch (String(decision || '').trim().toLowerCase()) {
-            case 'added':
-                return '已新增';
-            case 'would_add':
-                return '预演新增';
-            case 'skipped_library':
-            case 'skipped_in_library':
-                return '库中已有';
-            case 'skipped_existing':
-                return '已在订阅';
-            case 'filtered':
-                return '规则过滤';
-            case 'failed':
-                return '失败';
-            default:
-                return String(decision || '未知');
-        }
-    }
-
-    function renderPopularRuns() {
-        const tbody = byId('sc-pop-runs-tbody');
-        const foldBar = byId('sc-pop-runs-fold-bar');
-        const allRuns = Array.isArray(state.popularRuns) ? state.popularRuns : [];
-        const validRuns = allRuns.filter(isValidPopularRun);
-        const emptyCount = allRuns.length - validRuns.length;
-
-        let activeFilter = state.popularRunsFilter === 'valid' ? 'valid' : 'all';
-        if (!state.popularRunsFilterExplicit) {
-            activeFilter = (validRuns.length > 0 && emptyCount > 0) ? 'valid' : 'all';
-            state.popularRunsFilter = activeFilter;
-        }
-
-        if (global.document && typeof global.document.querySelectorAll === 'function') {
-            global.document.querySelectorAll('#sc-pop-runs-filter [data-sc-pop-runs-filter]').forEach(btn => {
-                btn.classList.toggle('is-active', btn.getAttribute('data-sc-pop-runs-filter') === activeFilter);
-            });
-        }
-
-        const displayRuns = activeFilter === 'valid' ? validRuns : allRuns;
-        const foldedCount = activeFilter === 'valid' ? emptyCount : 0;
-
-        if (foldBar) {
-            if (foldedCount > 0) {
-                foldBar.classList.remove('hidden');
-                foldBar.innerHTML = '<span>已折叠 ' + escapeHTML(foldedCount) + ' 条无抓取记录</span>'
-                    + '<button type="button" class="sc-pop-runs-fold-btn" data-sc-pop-runs-filter="all">查看全部</button>';
-            } else {
-                foldBar.classList.add('hidden');
-                foldBar.innerHTML = '';
-            }
-        }
-
-        if (!tbody) return;
-        if (allRuns.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="4" class="text-center py-8 sc-muted">暂无运行记录</td></tr>';
-            return;
-        }
-        if (displayRuns.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="4" class="text-center py-8 sc-muted">暂无有效运行记录，可点击下方「查看全部」浏览历史空跑记录</td></tr>';
-            return;
-        }
-        const nameMap = popularChartNameMap();
-        tbody.innerHTML = displayRuns.map(run => {
-            const stMeta = popularRunStatusMeta(run);
-            const bjTime = formatBeijingDateTime(run.started_at);
-            const dur = formatRunDuration(run.started_at, run.finished_at);
-            const dryBadge = run.dry_run ? '<span class="sc-chip sc-chip-neutral sc-pop-run-dry-badge">演练</span>' : '';
-            const chartSummary = formatPopularRunChartSummary(run, nameMap);
-            const chartTitleHTML = chartSummary.shortText
-                ? '<span class="sc-pop-run-charts" title="' + escapeHTML(chartSummary.fullText) + '">' + escapeHTML(chartSummary.shortText) + '</span>'
-                : '';
-            const isValid = isValidPopularRun(run);
-            let statsHTML = '';
-            if (!isValid) {
-                statsHTML = '<span class="sc-pop-run-empty-note">未开启榜单，本轮无抓取</span>';
-            } else {
-                const added = Number(run.added_count || 0);
-                const wouldAdd = Number(run.would_add_count || 0);
-                const pills = [
-                    '<span class="sc-pop-stat-pill">抓取 ' + escapeHTML(Number(run.fetched_count || 0)) + '</span>',
-                    '<span class="sc-pop-stat-pill' + (added > 0 ? ' is-added' : '') + '">新增 ' + escapeHTML(added) + '</span>',
-                ];
-                if (run.dry_run || wouldAdd > 0) {
-                    pills.push('<span class="sc-pop-stat-pill">预演 ' + escapeHTML(wouldAdd) + '</span>');
-                }
-                pills.push('<span class="sc-pop-stat-pill">库已有 ' + escapeHTML(Number(run.skipped_library_count || 0)) + '</span>');
-                pills.push('<span class="sc-pop-stat-pill">已订 ' + escapeHTML(Number(run.skipped_existing_count || 0)) + '</span>');
-                pills.push('<span class="sc-pop-stat-pill">过滤 ' + escapeHTML(Number(run.filtered_count || 0)) + '</span>');
-                statsHTML = '<div class="sc-pop-run-stats">' + pills.join('') + '</div>';
-            }
-            return '<tr>'
-                + '<td><div class="sc-pop-run-id-row"><span class="font-bold sc-pop-run-id-num">#' + escapeHTML(run.id) + '</span>' + chartTitleHTML + dryBadge + '</div>'
-                + '<div class="sc-pop-run-time-row"><span class="font-mono">' + escapeHTML(bjTime || '-') + '</span>'
-                + (dur ? '<span class="sc-pop-run-duration">耗时 ' + escapeHTML(dur) + '</span>' : '') + '</div></td>'
-                + '<td><span class="sc-chip ' + stMeta.cls + '">' + escapeHTML(stMeta.label) + '</span></td>'
-                + '<td>' + statsHTML + '</td>'
-                + '<td class="text-right"><button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-pop-run-id="' + escapeHTML(run.id) + '">查看明细</button></td>'
-                + '</tr>';
-        }).join('');
-    }
-
-    async function openPopularRunDetail(runID) {
-        try {
-            const res = await apiFetch('/popular/runs/' + runID);
-            const run = res.data || {};
-            const nameMap = popularChartNameMap();
-            const chartSummary = formatPopularRunChartSummary(run, nameMap);
-            const bjTime = formatBeijingDateTime(run.started_at);
-            const dur = formatRunDuration(run.started_at, run.finished_at);
-            const stMeta = popularRunStatusMeta(run);
-            if (byId('sc-pop-run-modal-title')) {
-                byId('sc-pop-run-modal-title').textContent = chartSummary.shortText
-                    ? ('运行 #' + run.id + ' · ' + chartSummary.shortText)
-                    : ('运行 #' + run.id + ' 判定明细');
-            }
-            if (byId('sc-pop-run-modal-meta')) {
-                byId('sc-pop-run-modal-meta').innerHTML = ''
-                    + (chartSummary.count > 0
-                        ? '<span class="sc-chip sc-chip-neutral sc-pop-run-modal-charts" title="' + escapeHTML(chartSummary.fullText) + '">' + escapeHTML(chartSummary.count <= 4 ? chartSummary.fullText : chartSummary.shortText) + '</span>'
-                        : '')
-                    + (bjTime ? '<span class="sc-chip sc-chip-neutral font-mono">' + escapeHTML(bjTime) + ' (北京时间)</span>' : '')
-                    + (dur ? '<span class="sc-chip sc-chip-neutral">耗时 ' + escapeHTML(dur) + '</span>' : '')
-                    + '<span class="sc-chip ' + stMeta.cls + '">' + escapeHTML(stMeta.label) + '</span>'
-                    + (run.dry_run ? '<span class="sc-chip sc-chip-neutral">演练</span>' : '')
-                    + '<span class="sc-chip sc-chip-primary">抓取 ' + escapeHTML(Number(run.fetched_count || 0)) + '</span>'
-                    + '<span class="sc-chip sc-chip-success">新增 ' + escapeHTML(Number(run.added_count || 0)) + '</span>'
-                    + ((run.dry_run || Number(run.would_add_count || 0) > 0) ? '<span class="sc-chip sc-chip-neutral">预演 ' + escapeHTML(Number(run.would_add_count || 0)) + '</span>' : '')
-                    + '<span class="sc-chip sc-chip-neutral">过滤 ' + escapeHTML(Number(run.filtered_count || 0)) + '</span>'
-                    + (run.error_message ? '<div class="w-full text-[11px] sc-warn-text">来源告警：' + escapeHTML(run.error_message) + '</div>' : '');
-            }
-            const tbody = byId('sc-pop-run-items-tbody');
-            if (tbody) {
-                const items = Array.isArray(run.items) ? run.items : [];
-                if (items.length === 0) {
-                    tbody.innerHTML = '<tr><td colspan="4" class="text-center py-6 sc-muted">本轮无逐条明细</td></tr>';
-                } else {
-                    tbody.innerHTML = items.map(it => {
-                        const decCls = (it.decision === 'added' || it.decision === 'would_add') ? 'sc-chip-success' : (it.decision === 'failed' ? 'sc-chip-danger' : 'sc-chip-neutral');
-                        const srcLabel = nameMap[it.source] || it.source;
-                        const decLabel = formatPopularDecisionLabel(it.decision);
-                        return '<tr>'
-                            + '<td class="text-[11px]" title="' + escapeHTML(it.source) + '">' + escapeHTML(srcLabel) + '</td>'
-                            + '<td><div class="font-bold">' + escapeHTML(it.title) + '</div><div class="text-[11px] sc-muted">' + escapeHTML(it.year || '-') + ' · ★' + escapeHTML(it.rating || '-') + '</div></td>'
-                            + '<td><span class="sc-chip ' + decCls + '">' + escapeHTML(decLabel) + '</span></td>'
-                            + '<td class="text-[12px] sc-muted">' + escapeHTML(it.reason || '') + '</td></tr>';
-                    }).join('');
-                }
-            }
-            openModal('sc-pop-run-modal');
-        } catch (err) {
-            notify('error', '读取明细失败', err.message);
-        }
     }
 
     // ==================== Tab 4: MoviePilot Import ====================
@@ -3155,66 +2129,6 @@
                             .then(() => { notify('success', '已删除模板', ''); loadTemplates(); });
                     }).catch(err => notify('error', '删除失败', err.message));
                 }
-                return;
-            }
-
-            const popRunBtn = ev.target.closest ? ev.target.closest('[data-sc-pop-run-id]') : null;
-            if (popRunBtn) {
-                openPopularRunDetail(Number(popRunBtn.getAttribute('data-sc-pop-run-id')));
-                return;
-            }
-
-            const popRunsFilterBtn = ev.target.closest ? ev.target.closest('[data-sc-pop-runs-filter]') : null;
-            if (popRunsFilterBtn) {
-                setPopularRunsFilter(popRunsFilterBtn.getAttribute('data-sc-pop-runs-filter') || 'all');
-                return;
-            }
-
-            const popFilterBtn = ev.target.closest ? ev.target.closest('[data-sc-pop-filter]') : null;
-            if (popFilterBtn) {
-                setPopularFilter(popFilterBtn.getAttribute('data-sc-pop-filter') || 'all');
-                return;
-            }
-
-            const popRetryBtn = ev.target.closest ? ev.target.closest('[data-sc-pop-retry-charts]') : null;
-            if (popRetryBtn) {
-                loadPopularTab(true);
-                return;
-            }
-
-            const popSyncBtn = ev.target.closest ? ev.target.closest('[data-sc-pop-sync-charts]') : null;
-            if (popSyncBtn) {
-                syncFBZPopularCharts();
-                return;
-            }
-
-            const popClearFilterBtn = ev.target.closest ? ev.target.closest('[data-sc-pop-clear-filter]') : null;
-            if (popClearFilterBtn) {
-                state.popularFilter = 'all';
-                state.popularSearch = '';
-                if (byId('sc-pop-chart-search')) byId('sc-pop-chart-search').value = '';
-                renderPopularFilterPills();
-                renderPopularChartsGrid();
-                return;
-            }
-
-            const popGearBtn = ev.target.closest ? ev.target.closest('[data-sc-pop-gear]') : null;
-            if (popGearBtn) {
-                togglePopularChartParams(popGearBtn.getAttribute('data-sc-pop-gear') || '');
-                return;
-            }
-
-            const popParamsCloseBtn = ev.target.closest ? ev.target.closest('[data-sc-pop-params-close]') : null;
-            if (popParamsCloseBtn) {
-                const key = popParamsCloseBtn.getAttribute('data-sc-pop-params-close') || '';
-                if (key) closePopularChartParams(key);
-                return;
-            }
-
-            const popParamsSaveBtn = ev.target.closest ? ev.target.closest('[data-sc-pop-params-save]') : null;
-            if (popParamsSaveBtn) {
-                const key = popParamsSaveBtn.getAttribute('data-sc-pop-params-save') || '';
-                if (key) savePopularChartParams(key, popParamsSaveBtn);
                 return;
             }
 
@@ -3444,15 +2358,6 @@
             }
         });
 
-        doc.addEventListener('input', ev => {
-            const t = ev && ev.target;
-            if (!t || !t.hasAttribute || !t.hasAttribute('data-sc-src-field')) return;
-            const field = t.getAttribute('data-sc-src-field') || '';
-            if (field !== 'min_rating' && field !== 'min_year' && field !== 'max_items') return;
-            const chartKey = t.getAttribute('data-sc-chart-key') || (t.closest && t.closest('[data-sc-source-card]') ? t.closest('[data-sc-source-card]').getAttribute('data-sc-source-card') : '');
-            if (chartKey) syncPopularDraftInput(chartKey, field, t.value);
-        });
-
         doc.addEventListener('change', ev => {
             const t = ev.target;
             if (!t) return;
@@ -3507,22 +2412,6 @@
                 }
                 loadContents();
                 return;
-            }
-            if (t.id === 'sc-pop-enabled') {
-                togglePopularGlobalEnabled(Boolean(t.checked), t);
-                return;
-            }
-            if (t.hasAttribute && t.hasAttribute('data-sc-src-field')) {
-                const field = t.getAttribute('data-sc-src-field') || '';
-                const chartKey = t.getAttribute('data-sc-chart-key') || (t.closest && t.closest('[data-sc-source-card]') ? t.closest('[data-sc-source-card]').getAttribute('data-sc-source-card') : '');
-                if (field === 'enabled' && chartKey) {
-                    togglePopularChart(chartKey, Boolean(t.checked), t);
-                    return;
-                }
-                if (chartKey && (field === 'min_rating' || field === 'min_year' || field === 'max_items')) {
-                    syncPopularDraftInput(chartKey, field, t.value);
-                    return;
-                }
             }
             if (t.id === 'sc-f-status') {
                 const en = byId('sc-f-enabled');
@@ -3664,16 +2553,6 @@
         onClick('sc-page-next', () => { if (state.page * state.pageSize < state.total) { state.page++; loadContents(); } });
         onClick('sc-btn-add-template', () => openTemplateModal(null));
         onClick('sc-btn-save-template', saveTemplateFromModal);
-        onClick('sc-btn-popular-sync-charts', syncFBZPopularCharts);
-        onClick('sc-btn-popular-save', savePopularConfig);
-        onClick('sc-btn-popular-run', () => triggerPopularRun());
-        onClick('sc-btn-popular-refresh-runs', () => loadPopularTab(false));
-        const popSearchInput = byId('sc-pop-chart-search');
-        if (popSearchInput) {
-            popSearchInput.addEventListener('input', ev => {
-                setPopularSearch(ev && ev.target ? ev.target.value : popSearchInput.value);
-            });
-        }
         onClick('sc-btn-mp-preview-json', () => previewMPImport('json'));
         onClick('sc-btn-mp-preview-api', () => previewMPImport('api'));
         onClick('sc-btn-mp-select-new', () => {
@@ -8025,8 +6904,11 @@
                 const rawHash = global.location.hash.replace(/^#/, '').trim().toLowerCase();
                 if (rawHash.startsWith('tab=')) {
                     initialTab = rawHash.slice(4).trim();
-                } else if (VALID_TABS.has(rawHash) || rawHash === 'mp-import') {
-                    initialTab = rawHash;
+                } else {
+                    const resolvedHash = resolveTabName(rawHash);
+                    if (VALID_TABS.has(resolvedHash)) {
+                        initialTab = rawHash;
+                    }
                 }
             }
         } catch (_) {}
@@ -8038,9 +6920,11 @@
                 }
             } catch (_) {}
         }
-        const targetTab = initialTab || savedTab;
-        if (targetTab && (VALID_TABS.has(targetTab) || targetTab === 'mp-import') && targetTab !== 'contents') {
-            switchTab(targetTab);
+        const targetTab = resolveTabName(initialTab || savedTab);
+        if (targetTab && VALID_TABS.has(targetTab)) {
+            if (targetTab !== 'contents' || initialTab === 'popular' || savedTab === 'popular') {
+                switchTab(targetTab);
+            }
         }
         await Promise.all([loadTemplates(), loadAutoRunner(), loadWashConfig()]);
         await loadContents();
@@ -8088,9 +6972,6 @@
         openTemplateModal,
         renderSearchCandidates,
         searchTMDBForModal,
-        loadPopularTab,
-        collectPopularConfig,
-        triggerPopularRun,
         previewMPImport,
         executeMPImport,
         openSearchDrawer,
@@ -8185,26 +7066,7 @@
         formatBeijingDateTime,
         formatBeijingTimeHHMM,
         formatRunDuration,
-        isValidPopularRun,
-        setPopularRunsFilter,
-        renderPopularRuns,
-        openPopularRunDetail,
         formatBytesHuman,
-        loadPopularTab,
-        renderPopularConfig,
-        renderPopularChartsGrid,
-        togglePopularChartParams,
-        closePopularChartParams,
-        savePopularChartParams,
-        syncPopularDraftInput,
-        collectPopularConfig,
-        savePopularConfig,
-        togglePopularChart,
-        togglePopularGlobalEnabled,
-        syncFBZPopularCharts,
-        setPopularFilter,
-        setPopularSearch,
-        triggerPopularRun,
         posterProxyURL,
         init,
     };

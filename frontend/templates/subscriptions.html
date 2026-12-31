@@ -5,12 +5,12 @@
 
 {% block head %}
 <link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261223-full">
-<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v16-upload115-fbzsub1-rhua1-poptitle1-washcond1">
+<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v16-upload115-fbzsub1-rhua1-poptitle1-washcond1-nopop1">
 {% endblock %}
 
 {% block content %}
 <div id="sc-root" class="sc-page w-full ra-page-shell mx-auto py-4 pb-28 md:pb-8 px-4 sm:px-6 md:px-8 space-y-4">
-    <!-- 1. 顶部工作区头部卡 & 6-Tab 紧凑分段导航 -->
+    <!-- 1. 顶部工作区头部卡 & 5-Tab 紧凑分段导航 -->
     <div class="sc-header-shell">
         <header class="sc-header">
             <div class="sc-header-brand">
@@ -19,7 +19,7 @@
                 </div>
                 <div class="min-w-0">
                     <h2 class="sc-header-title">订阅中心</h2>
-                    <p class="sc-header-sub">内容追更订阅 · 规则模板与导入 · 榜单自动订阅 · PT 订阅与站点 · 资源源总控</p>
+                    <p class="sc-header-sub">内容追更订阅 · 规则模板与导入 · PT 订阅与站点 · 资源源总控</p>
                 </div>
             </div>
             <div class="ra-mode-seg sc-nav-seg" role="tablist" aria-label="订阅中心功能页签">
@@ -28,9 +28,6 @@
                 </button>
                 <button type="button" class="sc-tab-btn" data-sc-tab="templates" role="tab" aria-selected="false">
                     <i class="fa-solid fa-sliders text-xs"></i><span>规则与导入</span>
-                </button>
-                <button type="button" class="sc-tab-btn" data-sc-tab="popular" role="tab" aria-selected="false">
-                    <i class="fa-solid fa-fire text-xs"></i><span>榜单自动订阅</span>
                 </button>
                 <button type="button" class="sc-tab-btn" data-sc-tab="pt" role="tab" aria-selected="false">
                     <i class="fa-solid fa-magnet text-xs"></i><span>PT 订阅</span>
@@ -463,142 +460,6 @@
                 </div>
                 <div id="sc-mp-execute-result" class="hidden sc-surface-tonal text-xs"></div>
             </div>
-        </div>
-    </section>
-
-    <!-- ==================== TAB 3: 榜单自动订阅 ==================== -->
-    <section id="sc-panel-popular" class="hidden space-y-4">
-        <div class="apple-card sc-card space-y-3">
-            <div class="sc-card-head">
-                <div class="sc-card-title-wrap">
-                    <span class="sc-card-icon sc-card-icon--amber"><i class="fa-solid fa-fire"></i></span>
-                    <div class="min-w-0">
-                        <div class="sc-card-title-row">
-                            <h2 class="sc-card-title">榜单自动订阅</h2>
-                        </div>
-                    </div>
-                </div>
-                <div class="sc-card-actions">
-                    <label class="sc-pop-head-toggle" for="sc-pop-enabled">
-                        <span>启用榜单自动订阅</span>
-                        <input id="sc-pop-enabled" type="checkbox">
-                    </label>
-                    <button type="button" id="sc-btn-popular-sync-charts" class="ra-head-btn ra-btn-sm">
-                        <i class="fa-solid fa-arrows-rotate text-xs"></i><span>同步榜单</span>
-                    </button>
-                    <button type="button" id="sc-btn-popular-run" class="ra-act-btn ra-act-btn--solid-blue">
-                        <i class="fa-solid fa-bolt"></i><span>立即运行</span>
-                    </button>
-                </div>
-            </div>
-
-            <div class="sc-sources-shell space-y-3">
-                <div id="sc-pop-catalog-meta" class="sc-pop-meta-strip">正在从 FBZ 获取榜单目录...</div>
-                <div class="sc-pop-toolbar">
-                    <div id="sc-pop-filter-pills" class="sc-pop-filter-pills" role="group" aria-label="FBZ 榜单筛选">
-                        <button type="button" class="sc-pop-filter-btn" data-sc-pop-filter="all">全部</button>
-                        <button type="button" class="sc-pop-filter-btn is-active" data-sc-pop-filter="enabled">已开启 (0)</button>
-                        <button type="button" class="sc-pop-filter-btn" data-sc-pop-filter="movie">电影</button>
-                        <button type="button" class="sc-pop-filter-btn" data-sc-pop-filter="tv">剧集</button>
-                        <button type="button" class="sc-pop-filter-btn" data-sc-pop-filter="mixed">综合</button>
-                    </div>
-                    <div class="sc-pop-search-wrap">
-                        <i class="fa-solid fa-magnifying-glass sc-pop-search-icon" aria-hidden="true"></i>
-                        <input id="sc-pop-chart-search" type="search" class="sc-input sc-input--sm sc-pop-search-input" placeholder="搜索 FBZ 榜单名称 / 插件 / 简介..." autocomplete="off">
-                    </div>
-                </div>
-                <div id="sc-pop-sources-grid" class="sc-sources-grid"></div>
-            </div>
-
-            <details class="sc-advanced-fold">
-                <summary class="sc-advanced-fold-summary">
-                    <span>高级调度与过滤策略（默认每 6 小时 · 跳过已入库与已有订阅）</span>
-                    <i class="fa-solid fa-chevron-down sc-advanced-fold-chevron" aria-hidden="true"></i>
-                </summary>
-                <div class="sc-advanced-fold-body space-y-3">
-                    <div class="sc-toggles-grid sc-toggles-grid--2">
-                        <label class="sc-toggle-card">
-                            <div>
-                                <div class="text-xs font-bold">跳过媒体库已有</div>
-                                <div class="text-[11px] sc-muted mt-0.5">优先使用 FBZ 库内标记并兜底查重</div>
-                            </div>
-                            <input id="sc-pop-skip-lib" type="checkbox" checked>
-                        </label>
-                        <label class="sc-toggle-card">
-                            <div>
-                                <div class="text-xs font-bold">跳过已有订阅</div>
-                                <div class="text-[11px] sc-muted mt-0.5">按 TMDB ID 与归一化标题防重</div>
-                            </div>
-                            <input id="sc-pop-skip-exist" type="checkbox" checked>
-                        </label>
-                    </div>
-                    <div class="sc-form-grid-5 sc-pop-config-grid">
-                        <div>
-                            <label class="sc-field-label" for="sc-pop-cron">Cron 表达式</label>
-                            <input id="sc-pop-cron" type="text" class="sc-input font-mono" value="0 */6 * * *">
-                        </div>
-                        <div>
-                            <label class="sc-field-label" for="sc-pop-interval">兜底间隔 (分钟)</label>
-                            <input id="sc-pop-interval" type="number" min="15" class="sc-input" value="360">
-                        </div>
-                        <div>
-                            <label class="sc-field-label" for="sc-pop-max-add">单次最大新增上限</label>
-                            <input id="sc-pop-max-add" type="number" min="1" max="100" class="sc-input" value="10">
-                        </div>
-                        <div>
-                            <label class="sc-field-label" for="sc-pop-movie-tpl">电影默认规则模板</label>
-                            <select id="sc-pop-movie-tpl" class="sc-select"></select>
-                        </div>
-                        <div>
-                            <label class="sc-field-label" for="sc-pop-tv-tpl">剧集默认规则模板</label>
-                            <select id="sc-pop-tv-tpl" class="sc-select"></select>
-                        </div>
-                    </div>
-                    <div class="sc-pop-fold-foot">
-                        <button type="button" id="sc-btn-popular-save" class="ra-act-btn ra-act-btn--violet">
-                            <i class="fa-solid fa-floppy-disk"></i><span>保存策略</span>
-                        </button>
-                    </div>
-                </div>
-            </details>
-        </div>
-
-        <!-- Run History -->
-        <div class="apple-card sc-card space-y-3">
-            <div class="sc-card-head">
-                <div class="sc-card-title-wrap">
-                    <span class="sc-card-icon sc-card-icon--slate"><i class="fa-solid fa-clock-rotate-left"></i></span>
-                    <div class="min-w-0">
-                        <h3 class="sc-card-title">历史运行记录</h3>
-                        <p class="sc-card-sub">每次榜单自动订阅执行的结果汇总与逐条判定明细</p>
-                    </div>
-                </div>
-                <div class="sc-card-actions">
-                    <div id="sc-pop-runs-filter" class="sc-pop-runs-seg" role="group" aria-label="运行记录筛选">
-                        <button type="button" class="sc-pop-runs-seg-btn is-active" data-sc-pop-runs-filter="valid">仅有效</button>
-                        <button type="button" class="sc-pop-runs-seg-btn" data-sc-pop-runs-filter="all">全部</button>
-                    </div>
-                    <button type="button" id="sc-btn-popular-refresh-runs" class="ra-head-btn ra-btn-sm">
-                        <i class="fa-solid fa-rotate text-xs"></i><span>刷新历史</span>
-                    </button>
-                </div>
-            </div>
-            <div class="sc-table-wrap sc-table-wrap--minimal" data-app-table-scroll data-no-table-tools>
-                <table class="sc-table">
-                    <thead>
-                        <tr>
-                            <th>运行 / 时间（北京时间）</th>
-                            <th>状态</th>
-                            <th>执行统计</th>
-                            <th class="text-right">明细</th>
-                        </tr>
-                    </thead>
-                    <tbody id="sc-pop-runs-tbody">
-                        <tr><td colspan="4" class="text-center py-8 sc-muted">暂无运行记录</td></tr>
-                    </tbody>
-                </table>
-            </div>
-            <div id="sc-pop-runs-fold-bar" class="sc-pop-runs-fold-bar hidden"></div>
         </div>
     </section>
 
@@ -1464,38 +1325,6 @@
     </div>
 </div>
 
-<!-- ==================== MODAL 4: 榜单运行明细 ==================== -->
-<div id="sc-pop-run-modal" class="sc-modal-root hidden" data-app-modal role="dialog" aria-modal="true" aria-labelledby="sc-pop-run-modal-title">
-    <div class="ra-modal-backdrop" data-sc-close-modal="sc-pop-run-modal"></div>
-    <div class="ra-modal-panel sc-modal-panel sc-modal-panel--wide" data-app-modal-surface>
-        <header class="ra-modal-head">
-            <h3 id="sc-pop-run-modal-title" class="sc-modal-title">榜单运行判定明细</h3>
-            <button type="button" class="ra-modal-close" data-sc-close-modal="sc-pop-run-modal" data-modal-close aria-label="关闭窗口">
-                <i class="fa-solid fa-xmark text-xs"></i>
-            </button>
-        </header>
-        <div class="sc-modal-body space-y-3">
-            <div id="sc-pop-run-modal-meta" class="flex flex-wrap gap-2"></div>
-            <div class="sc-table-wrap sc-table-wrap--minimal" data-app-table-scroll data-no-table-tools>
-                <table class="sc-table">
-                    <thead>
-                        <tr>
-                            <th>来源</th>
-                            <th>片名 / 年份 / 评分</th>
-                            <th>判定结果</th>
-                            <th>说明</th>
-                        </tr>
-                    </thead>
-                    <tbody id="sc-pop-run-items-tbody"></tbody>
-                </table>
-            </div>
-        </div>
-        <footer class="ra-modal-foot sc-modal-foot" data-modal-actions>
-            <button type="button" class="ra-head-btn ra-btn-sm" data-sc-close-modal="sc-pop-run-modal">关闭</button>
-        </footer>
-    </div>
-</div>
-
 <!-- ==================== DRAWER 5: 立即搜索候选抽屉 ==================== -->
 <div id="sc-search-drawer" class="sc-drawer-root hidden" data-app-modal role="dialog" aria-modal="true" aria-labelledby="sc-drawer-title">
     <div class="ra-modal-backdrop" data-sc-close-modal="sc-search-drawer"></div>
@@ -1887,6 +1716,6 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v16-upload115-fbzsub1-rhua1-poptitle1-washcond1"></script>
+<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v16-upload115-fbzsub1-rhua1-poptitle1-washcond1-nopop1"></script>
 <script src="/static/js/pt-custom-rss.js?v={{ asset_version }}-crss-v1"></script>
 {% endblock %}

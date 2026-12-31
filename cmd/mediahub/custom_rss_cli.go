@@ -367,7 +367,6 @@ func initCustomRSSCLIService(ctx context.Context, stderr io.Writer) (*ptsub.Serv
 		subscription.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer),
 		subscription.WithLibraryChecker(web.NewSubscriptionLibraryAdapter(embyCommunityChecker)),
 		subscription.WithTMDBResolver(web.NewSubscriptionTMDBAdapter(tmdbClient)),
-		subscription.WithFBZRankingsClient(web.NewSubscriptionFBZRankingsAdapter(embyClient)),
 		subscription.WithLogger(logger),
 	)
 	if err := subscriptionSvc.EnsureSchema(ctx); err != nil {
