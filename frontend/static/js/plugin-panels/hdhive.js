@@ -318,13 +318,6 @@
         return `授权剩余 ${Math.ceil(seconds / 86400)} 天`;
     }
 
-    function formatSymediaTime(value) {
-        if (value == null || value === '') return '';
-        const seconds = Number(value);
-        const date = new Date(Number.isFinite(seconds) ? seconds * 1000 : value);
-        return Number.isNaN(date.getTime()) ? '' : date.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
-    }
-
     function formatNextCheckin(timestamp, enabled, authorized) {
         if (!enabled) return '已关闭自动签到';
         if (!authorized) return '等待重新授权';
@@ -371,10 +364,8 @@
 
     function hdhiveSourceLabel(data, account) {
         const raw = data?.account_source || account?.source || 'fbz';
-        const source = raw === 'cms' ? 'fbz' : raw;
-        if (source === 'symedia') return 'Symedia';
-        if (source === 'direct' || source === 're0') return '本地直连';
-        return 'FBZ 插件';
+        const source = (raw === 'direct' || raw === 're0') ? 'direct' : 'fbz';
+        return source === 'direct' ? '直连 Open API' : 'FBZ 插件';
     }
 
     function hdhiveVIPText(account) {
@@ -391,17 +382,12 @@
             ['每周免费额度', cmsQuotaText(account), 'text-blue-500']
         ];
         if (includeLevel) metrics.push(['账号等级', account.level, 'text-purple-500']);
-        const legacySymedia = account.source === 'symedia' && !account.symedia_internal_enabled;
-        const visible = metrics.filter(([, value]) => !legacySymedia || value != null);
-        const rows = visible.map(([label, value, color]) => `
+        const rows = metrics.map(([label, value, color]) => `
             <div class="rounded-xl bg-gray-50 dark:bg-black/20 p-3 text-center">
                 <div class="text-[9px] text-gray-400">${label}</div>
                 <div class="text-[13px] font-black ${color} truncate">${esc(value ?? '暂无数据')}</div>
             </div>`).join('');
-        const note = legacySymedia && visible.length < metrics.length
-            ? '<p class="mt-3 text-[11px] text-gray-500 dark:text-gray-400">由 Symedia 托管，Open API 暂未提供部分积分、签到或额度明细。</p>'
-            : '';
-        return '<div class="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-4">' + rows + '</div>' + note;
+        return '<div class="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-4">' + rows + '</div>';
     }
 
     function hdhiveTodayCheckin(account, successToday = 0) {
@@ -440,7 +426,6 @@
             const vipBadge = vipText && vipText !== '普通用户' ? '<span class="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-600 text-[8px] font-black shrink-0">' + vipText + '</span>' : '';
             const blockedBadge = cms.is_blocked ? '<span class="px-1.5 py-0.5 rounded bg-red-100 dark:bg-red-500/20 text-red-600 text-[8px] font-black shrink-0">已封禁</span>' : '';
             const username = cms.username ? `@${esc(cms.username)}` : hdhiveSourceLabel(data, cms);
-            const expiry = cms.symedia_internal_enabled ? formatSymediaTime(cms.refresh_expires_at) : '';
             primaryEl.innerHTML = `
                 <div class="flex items-center gap-3">
                     <div class="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 text-emerald-500 flex items-center justify-center font-black">${esc(String(cmsAccountName(cms)).slice(0, 1).toUpperCase())}</div>
@@ -449,9 +434,7 @@
                         <div class="text-[10px] text-gray-400 truncate">${username} · ${cms.authorized ? '已授权' : '未授权或需重新授权'}</div>
                     </div>
                 </div>
-                ${expiry ? `<p class="mt-2 text-[10px] text-gray-400">授权到期时间 ${esc(expiry)}（北京时间）</p>` : ''}
-                ${hdhiveAccountMetrics(cms, false)}
-                ${cms.symedia_internal_warning ? `<p class="mt-2 text-[11px] text-amber-600 dark:text-amber-400">${esc(cms.symedia_internal_warning)}</p>` : ''}`;
+                ${hdhiveAccountMetrics(cms, false)}`;
             cacheTimeEl.textContent = cms.fetched_at ? formatAge(cms.fetched_at) : hdhiveSourceLabel(data, cms) + ' 实时';
             usageEl.innerHTML = `<div class="grid grid-cols-3 gap-2 text-center">
                 <div class="rounded-xl bg-gray-50 dark:bg-black/20 p-3"><div class="text-[9px] text-gray-400">账号等级</div><div class="text-[13px] font-black text-purple-500 truncate">${esc(cms.level ?? '暂无数据')}</div></div>
@@ -498,7 +481,7 @@
         const username = cms.username ? `@${esc(cms.username)}` : esc(sourceLabel);
         const vipText = hdhiveVIPText(cms);
         const mode = data.settings?.checkin_mode === 'gambler' ? 'gambler' : 'normal';
-        const canCheckin = cms.authorized && (cms.source === 'fbz' || cms.source === 'direct' || cms.symedia_checkin_available);
+        const canCheckin = cms.authorized && (cms.source === 'fbz' || cms.source === 'direct');
         const badges = [
             vipText ? '<span class="px-2 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-500/20 text-amber-600 text-[9px] font-black">' + vipText + '</span>' : '',
             cms.authorized ? '<span class="px-2 py-0.5 rounded-lg bg-emerald-100 dark:bg-emerald-500/20 text-emerald-600 text-[9px] font-black">已授权</span>'
@@ -506,7 +489,7 @@
         ].join('');
         const detailRows = [
             ['分享次数', cms.share_num == null ? null : cms.share_num + ' 次'],
-            ['今日签到', cms.source === 'symedia' && cms.checked_in_today == null ? null : hdhiveTodayCheckin(cms)],
+            ['今日签到', hdhiveTodayCheckin(cms)],
             ['账号状态', cms.is_blocked === true ? '已封禁' : null],
             ['VIP 到期时间', cms.vip_expiration_date]
         ].filter(([, value]) => value != null).map(row => `<div class="flex items-center justify-between gap-3 rounded-xl bg-gray-50 dark:bg-black/20 px-3 py-2.5"><span class="text-[10px] font-bold text-gray-400">${row[0]}</span><span class="text-[11px] font-black text-gray-700 dark:text-gray-200">${esc(row[1])}</span></div>`).join('');
@@ -522,7 +505,7 @@
             </div>
             ${hdhiveAccountMetrics(cms, true)}
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3">${detailRows}</div>
-            <p class="mt-3 text-[10px] text-gray-400 leading-relaxed"><i class="fa-solid fa-circle-info mr-1"></i>更新账号凭据请前往 ${cms.source === 'direct' ? '影巢资源中心 → 设置' : cms.source === 'symedia' ? 'Symedia → 插件 → HDHive 配置' : 'FBZ → 插件中心 → HDHive (RE:0)'}。</p>
+            <p class="mt-3 text-[10px] text-gray-400 leading-relaxed"><i class="fa-solid fa-circle-info mr-1"></i>更新账号凭据请前往 ${cms.source === 'direct' ? '影巢资源中心 → 解锁设置' : 'FBZ → 插件中心 → HDHive (RE:0)'}。</p>
         </article>`;
     }
 
@@ -622,9 +605,7 @@
                 : '<i class="fa-solid fa-user-plus mr-1.5"></i>添加账号';
         }
         if (subtitle) subtitle.textContent = direct ? '原生 RE0 凭据在“解锁设置”中配置，支持标准 OAuth 2.0 一键授权与自动续期。' : (cms || data.fbz_slots_supported)
-            ? (data.account_source === 'symedia'
-                ? '影巢（RE0）账号由 Symedia 统一授权与托管，此处直接复用，无需重复绑定。'
-                : '影巢（RE0）账号由 FBZ 插件统一授权与托管，支持多槽位错峰自动签到。')
+            ? '影巢（RE0）账号由 FBZ 插件统一授权与托管，支持多槽位错峰自动签到。'
             : '主账号用于搜索、解锁和转存，其他账号可以独立签到。';
         let html = '';
         if (cms) {
@@ -684,8 +665,7 @@
         document.getElementById('hdhive-expiry-enabled').checked = !!settings.expiry_reminder_enabled;
         setCustomSelectValue('hdhive-expiry-interval', String(settings.expiry_reminder_interval_hours ?? 6));
         const sourceSelect = document.getElementById('hdhive-account-source');
-        if (sourceSelect) sourceSelect.value = ['direct', 're0'].includes(settings.account_source) ? 'direct'
-            : settings.account_source === 'symedia' ? 'symedia' : 'fbz';
+        if (sourceSelect) sourceSelect.value = ['direct', 're0'].includes(settings.account_source) ? 'direct' : 'fbz';
         const directRelayUrl = document.getElementById('hdhive-direct-relay-url');
         if (directRelayUrl) directRelayUrl.value = settings.direct_relay_url || '';
         document.getElementById('hdhive-direct-base-url').value = settings.direct_base_url || 'https://re0.me';
@@ -704,27 +684,13 @@
             input.value = '';
             input.placeholder = present ? '已配置（留空保持不变）' : fallback;
         }
-        const symediaUrl = document.getElementById('hdhive-symedia-base-url');
-        if (symediaUrl) symediaUrl.value = settings.symedia_base_url || 'http://127.0.0.1:8095';
-        const symediaKey = document.getElementById('hdhive-symedia-api-key');
-        if (symediaKey) {
-            symediaKey.value = '';
-            symediaKey.placeholder = settings.has_symedia_api_key ? '已配置（留空保持不变）' : 'Symedia → 系统 → 设置 → 常规设置 → API Token';
-        }
-        const symediaUsername = document.getElementById('hdhive-symedia-username');
-        if (symediaUsername) symediaUsername.value = settings.symedia_username || '';
-        const symediaPassword = document.getElementById('hdhive-symedia-password');
-        if (symediaPassword) {
-            symediaPassword.value = '';
-            symediaPassword.placeholder = settings.has_symedia_password ? '已配置（留空保持不变）' : '可选';
-        }
-        hdhiveToggleSymediaFields();
         const autoCheckin = document.getElementById('hdhive-auto-checkin');
         if (autoCheckin) autoCheckin.checked = !!settings.auto_checkin;
         const autoCheckinMode = document.getElementById('hdhive-auto-checkin-mode');
         if (autoCheckinMode) autoCheckinMode.value = settings.checkin_mode === 'gambler' ? 'gambler' : 'normal';
         const dryRunInput = document.getElementById('hdhive-dry-run');
         if (dryRunInput) dryRunInput.checked = settings.dry_run !== false;
+        hdhiveToggleSourceFields();
         updateSettingsChips(settings);
     }
 
@@ -735,21 +701,52 @@
         return '分钟';
     }
 
+    function formatRoutingActionLabel(action) {
+        const labels = {
+            save_inbox: '收件箱模式',
+            save_and_mount: '转存并挂载',
+            direct_share: '直连分享'
+        };
+        return labels[action] || '收件箱模式';
+    }
+
     function updateSettingsChips(settings = {}) {
         const rawSource = document.getElementById('hdhive-account-source')?.value || settings.account_source || 'fbz';
-        const source = rawSource === 'cms' ? 'fbz' : rawSource;
+        const source = (rawSource === 'direct' || rawSource === 're0') ? 'direct' : 'fbz';
+        const isDirect = source === 'direct';
+        const limitEnabled = document.getElementById('hdhive-unlock-limit-enabled')?.checked ?? (settings.unlock_limit_enabled !== false);
+        const pointsLimitRaw = document.getElementById('hdhive-unlock-points-limit')?.value;
+        const pointsLimit = pointsLimitRaw !== undefined && pointsLimitRaw !== ''
+            ? Number(pointsLimitRaw)
+            : Number(settings.unlock_points_limit ?? 10);
+        const routingAction = document.getElementById('hdhive-routing-action')?.value || state.storageRouting?.defaultDeliveryAction || 'save_inbox';
         const auto = document.getElementById('hdhive-auto-checkin')?.checked ?? !!settings.auto_checkin;
         const rateCount = Number(document.getElementById('hdhive-rate-count')?.value || settings.unlock_rate_count || 3);
         const rateWindow = Number(document.getElementById('hdhive-rate-window')?.value || settings.unlock_rate_window_seconds || 60);
-        const sourceLabel = hdhiveSourceLabel({account_source: source});
+        const sourceLabel = hdhiveSourceLabel({ account_source: source });
         const sourceChip = document.getElementById('hdhive-settings-source-chip');
-        if (sourceChip) sourceChip.innerHTML = `<i class="fa-solid fa-shuffle"></i>${sourceLabel}${source === 'symedia' ? ' 复用' : ''}`;
+        if (sourceChip) sourceChip.innerHTML = `<i class="fa-solid fa-shuffle"></i>${sourceLabel}`;
         const sourceBadge = document.getElementById('hdhive-settings-source-badge');
         if (sourceBadge) sourceBadge.textContent = sourceLabel;
+        const pointsChip = document.getElementById('hdhive-settings-points-chip');
+        if (pointsChip) {
+            pointsChip.innerHTML = `<i class="fa-solid fa-coins"></i>${limitEnabled ? `积分上限 ${Number.isFinite(pointsLimit) ? pointsLimit : 10} 分` : '不限积分'}`;
+        }
+        const routingChip = document.getElementById('hdhive-settings-routing-chip');
+        if (routingChip) {
+            routingChip.innerHTML = `<i class="fa-solid fa-route"></i>${formatRoutingActionLabel(routingAction)}`;
+            routingChip.classList.toggle('hidden', isDirect);
+        }
         const autoChip = document.getElementById('hdhive-settings-auto-chip');
-        if (autoChip) autoChip.innerHTML = `<i class="fa-regular fa-calendar-check"></i>${auto ? '自动签到已开启' : '自动签到未开启'}`;
+        if (autoChip) {
+            autoChip.innerHTML = `<i class="fa-regular fa-calendar-check"></i>${auto ? '自动签到已开启' : '自动签到未开启'}`;
+            autoChip.classList.toggle('hidden', !isDirect);
+        }
         const rateChip = document.getElementById('hdhive-settings-rate-chip');
-        if (rateChip) rateChip.innerHTML = `<i class="fa-solid fa-gauge-high"></i>${rateCount} 次/${formatRateWindow(rateWindow)}`;
+        if (rateChip) {
+            rateChip.innerHTML = `<i class="fa-solid fa-gauge-high"></i>${rateCount} 次/${formatRateWindow(rateWindow)}`;
+            rateChip.classList.toggle('hidden', !isDirect);
+        }
     }
 
     function renderCheckins(items) {
@@ -761,7 +758,7 @@
         }
         list.innerHTML = items.map(item => `<div class="bg-white dark:bg-[#2C2C2E] rounded-xl border border-gray-100 dark:border-white/5 p-3 flex items-center gap-3">
             <div class="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 text-emerald-500 flex items-center justify-center shrink-0"><i class="fa-solid ${item.mode === 'gambler' ? 'fa-dice' : 'fa-calendar-check'}"></i></div>
-            <div class="min-w-0 flex-1"><div class="text-[12px] font-bold text-gray-800 dark:text-gray-200 truncate">${esc(item.account_name || item.nickname || item.account_hint || `账号 ${item.account_id}`)}</div><div class="text-[10px] text-gray-400 mt-0.5 truncate">${esc((item.source && formatSymediaTime(item.created_at)) || item.checkin_date)} · ${esc(item.trigger_type === 'manual' ? '手动' : item.trigger_type === 'auto' ? '自动' : item.source || '自动')} · ${esc(item.message || '等待执行')}</div></div>
+            <div class="min-w-0 flex-1"><div class="text-[12px] font-bold text-gray-800 dark:text-gray-200 truncate">${esc(item.account_name || item.nickname || item.account_hint || `账号 ${item.account_id}`)}</div><div class="text-[10px] text-gray-400 mt-0.5 truncate">${esc(item.checkin_date || item.created_at || '')} · ${esc(item.trigger_type === 'manual' ? '手动' : item.trigger_type === 'auto' ? '自动' : item.source || '自动')} · ${esc(item.message || '等待执行')}</div></div>
             <div class="text-right shrink-0">${statusBadge(item.status)}<div class="mt-1 text-[10px] font-bold ${item.points_delta >= 0 ? 'text-emerald-500' : 'text-red-500'}">${item.points_delta ? `${item.points_delta > 0 ? '+' : ''}${item.points_delta} 分` : ''}</div></div>
         </div>`).join('');
     }
@@ -1008,13 +1005,11 @@
         }
     }
 
-    function hdhiveToggleSymediaFields() {
+    function hdhiveToggleSourceFields() {
         const rawSource = document.getElementById('hdhive-account-source')?.value || 'fbz';
-        const source = rawSource === 'cms' ? 'fbz' : rawSource;
-        const isSymedia = source === 'symedia';
+        const source = (rawSource === 'direct' || rawSource === 're0') ? 'direct' : 'fbz';
         document.querySelectorAll('[data-hdhive-fbz-field]').forEach(field => field.classList.toggle('hidden', source !== 'fbz'));
         document.querySelectorAll('[data-hdhive-direct-field]').forEach(field => field.classList.toggle('hidden', source !== 'direct'));
-        document.querySelectorAll('[data-hdhive-symedia-field]').forEach(field => field.classList.toggle('hidden', !isSymedia));
         const sourceField = document.getElementById('hdhive-account-source')?.closest('.hdhive-field');
         if (sourceField) sourceField.style.gridColumn = source === 'fbz' ? '1 / -1' : '';
         if (source === 'fbz' && !state.routingLoaded) {
@@ -1032,7 +1027,7 @@
                 unlock_points_limit: Number(document.getElementById('hdhive-unlock-points-limit').value || 0),
                 hide_over_limit: document.getElementById('hdhive-hide-over-limit').checked,
                 allow_unknown_points: document.getElementById('hdhive-allow-unknown-points').checked,
-                account_source: document.getElementById('hdhive-account-source').value,
+                account_source: document.getElementById('hdhive-account-source').value === 'direct' ? 'direct' : 'fbz',
                 direct_relay_url: document.getElementById('hdhive-direct-relay-url')?.value.trim() || '',
                 direct_relay_token: document.getElementById('hdhive-direct-relay-token')?.value || '',
                 direct_base_url: document.getElementById('hdhive-direct-base-url').value.trim() || 'https://re0.me',
@@ -1041,10 +1036,6 @@
                 direct_access_token: document.getElementById('hdhive-direct-access-token').value,
                 direct_refresh_token: document.getElementById('hdhive-direct-refresh-token')?.value || '',
                 direct_proxy: document.getElementById('hdhive-direct-proxy')?.value.trim() || '',
-                symedia_base_url: document.getElementById('hdhive-symedia-base-url')?.value.trim() || 'http://127.0.0.1:8095',
-                symedia_api_key: document.getElementById('hdhive-symedia-api-key')?.value || '',
-                symedia_username: document.getElementById('hdhive-symedia-username')?.value.trim() || '',
-                symedia_password: document.getElementById('hdhive-symedia-password')?.value || '',
                 auto_checkin: !!document.getElementById('hdhive-auto-checkin')?.checked,
                 checkin_mode: document.getElementById('hdhive-auto-checkin-mode')?.value === 'gambler' ? 'gambler' : 'normal',
                 dry_run: !!document.getElementById('hdhive-dry-run')?.checked,
@@ -1575,16 +1566,9 @@
         if (!container) return;
         const accounts = Array.isArray(state.storageAccounts) ? state.storageAccounts : [];
 
-        container.innerHTML = ROUTING_CHANNEL_DEFS.map(def => {
+        const renderChannelCard = (def, eligible) => {
             const ch = cfg.channels[def.key] || {};
             const selectedKey = ch.accountId ? `${ch.accountRefKind || ''}|${ch.accountId}` : '';
-            const eligible = accounts.filter(acc => {
-                const pan = String(acc.panType || acc.provider || '').toLowerCase();
-                if (def.requireOffline) {
-                    return acc.supportsEd2kOffline || pan.includes('115') || acc.supportsTransfer;
-                }
-                return def.panMatches.some(m => pan.includes(m)) || !pan;
-            });
             const listToUse = eligible.length ? eligible : accounts;
             const optionItems = ['<option value="">未选择账号</option>'].concat(listToUse.map(acc => {
                 const val = `${acc.refKind || ''}|${acc.id || ''}`;
@@ -1625,7 +1609,46 @@
                     </div>
                 </div>
             </div>`;
-        }).join('');
+        };
+
+        const primaryCards = [];
+        const secondaryCards = [];
+        ROUTING_CHANNEL_DEFS.forEach(def => {
+            const ch = cfg.channels[def.key] || {};
+            const eligible = accounts.filter(acc => {
+                const pan = String(acc.panType || acc.provider || '').toLowerCase();
+                if (def.requireOffline) {
+                    return acc.supportsEd2kOffline || pan.includes('115') || acc.supportsTransfer;
+                }
+                return def.panMatches.some(m => pan.includes(m));
+            });
+            const isConfigured = Boolean(ch.accountId || ch.movieDirId || ch.tvDirId);
+            const cardHtml = renderChannelCard(def, eligible);
+            if (isConfigured || eligible.length > 0) {
+                primaryCards.push(cardHtml);
+            } else {
+                secondaryCards.push(cardHtml);
+            }
+        });
+
+        let html = '';
+        if (primaryCards.length) {
+            html += `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">${primaryCards.join('')}</div>`;
+        } else {
+            html += '<p class="text-[11px] text-gray-400">暂未检测到已绑定的云盘账号，可展开下方通道手动选择。</p>';
+        }
+        if (secondaryCards.length) {
+            html += `<details class="hdhive-routing-more">
+                <summary class="hdhive-routing-more-summary">
+                    <i class="fa-solid fa-layer-group text-gray-400"></i>
+                    <span>更多未绑定网盘通道（${secondaryCards.length}）</span>
+                    <i class="fa-solid fa-chevron-down hdhive-advanced-chevron ml-auto" aria-hidden="true"></i>
+                </summary>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-3 mt-3">${secondaryCards.join('')}</div>
+            </details>`;
+        }
+        container.innerHTML = html;
+        updateSettingsChips();
     }
 
     async function hdhiveLoadStorageRouting(showToastOnError = false) {
@@ -1843,7 +1866,7 @@
         openHDHivePanel, closeHDHivePanel, hdhiveSwitchTab, hdhiveAuthorize,
         hdhiveSetPrimary, hdhiveSaveAccountOptions, hdhiveCheckinAccount,
         hdhiveDeleteAccount, hdhiveUseOfficialRate, hdhiveSaveSettings,
-        hdhiveRefreshAll, hdhiveLoadDashboard, hdhiveHideNotice, hdhiveToggleSymediaFields,
+        hdhiveRefreshAll, hdhiveLoadDashboard, hdhiveHideNotice, hdhiveToggleSourceFields,
         hdhiveRunAutoCheckin, hdhiveTestConnection, hdhiveSearchPreview, hdhiveTransferPreview,
         hdhivePreviewFiles, hdhiveCreateFBZSlot, hdhiveCheckinAllFBZSlots,
         hdhiveSaveFBZSlotConfig, hdhiveSetPrimaryFBZSlot, hdhiveDeleteFBZSlot,

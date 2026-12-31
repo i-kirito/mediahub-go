@@ -324,11 +324,8 @@ func (s *Service) buildHDHiveDashboard(ctx context.Context, refreshed bool) (map
 	// The selected provider owns the active RE0 credential and account snapshot.
 	accountSource := s.HDHiveSource(ctx)
 	providerLabel := "FBZ 插件"
-	switch accountSource {
-	case "symedia":
-		providerLabel = "Symedia"
-	case "direct":
-		providerLabel = "本地直连"
+	if accountSource == "direct" {
+		providerLabel = "直连 Open API"
 	}
 	client := s.activeHDHiveClient(ctx)
 	configured := client != nil && client.Configured()

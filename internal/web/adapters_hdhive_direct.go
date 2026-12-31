@@ -339,10 +339,10 @@ func (a *DirectHDHiveAdapter) accountInfo(ctx context.Context, refresh bool) (ma
 }
 
 func directHDHiveAccount(data map[string]any) (map[string]any, error) {
-	if symediaFirstString(data, "id") == "" {
+	if directFirstString(data, "id") == "" {
 		return nil, errors.New("影巢 Open API 未返回有效账号")
 	}
-	info := map[string]any{"authorized": !symediaFirstBool(data, "is_blocked")}
+	info := map[string]any{"authorized": !directFirstBool(data, "is_blocked")}
 	for _, key := range []string{"nickname", "username", "level", "points", "signin_days_total", "share_num",
 		"is_vip", "is_forever_vip", "is_blocked", "checked_in_today", "vip_expiration_date",
 		"weekly_free_quota", "weekly_free_quota_remaining", "weekly_free_quota_unlimited"} {
@@ -353,6 +353,63 @@ func directHDHiveAccount(data map[string]any) (map[string]any, error) {
 		copyHDHiveScalar(info, key, meta, key)
 	}
 	return info, nil
+}
+
+func directFirstString(m map[string]any, keys ...string) string {
+	for _, key := range keys {
+		switch v := m[key].(type) {
+		case string:
+			if strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		case float64:
+			return strconv.FormatInt(int64(v), 10)
+		case int:
+			return strconv.Itoa(v)
+		case json.Number:
+			return v.String()
+		}
+	}
+	return ""
+}
+
+func directFirstInt(m map[string]any, keys ...string) int {
+	for _, key := range keys {
+		switch v := m[key].(type) {
+		case float64:
+			return int(v)
+		case int:
+			return v
+		case json.Number:
+			if n, err := v.Int64(); err == nil {
+				return int(n)
+			}
+		case string:
+			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+func directFirstBool(m map[string]any, keys ...string) bool {
+	for _, key := range keys {
+		switch v := m[key].(type) {
+		case bool:
+			return v
+		case float64:
+			return v != 0
+		case int:
+			return v != 0
+		case string:
+			switch strings.ToLower(strings.TrimSpace(v)) {
+			case "1", "true", "yes", "on":
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func copyHDHiveScalar(dst map[string]any, key string, src map[string]any, field string) {
@@ -473,7 +530,7 @@ func (a *DirectHDHiveAdapter) Checkin(ctx context.Context, _ string, mode string
 		message = "今日已签到"
 	}
 	return &plugins.HDHiveCheckinOutcome{
-		Success: true, PointsEarned: symediaFirstInt(data, "points_earned", "points", "point", "integral", "earned"), Message: message,
+		Success: true, PointsEarned: directFirstInt(data, "points_earned", "points", "point", "integral", "earned"), Message: message,
 	}, nil
 }
 
@@ -496,6 +553,6 @@ func (a *DirectHDHiveAdapter) Unlock(ctx context.Context, req plugins.HDHiveUnlo
 		}
 	}
 	return &plugins.HDHiveUnlockOutcome{
-		Success: true, ShareURL: share.String(), PointsCost: symediaFirstInt(data, "points_cost", "points_spent", "actual_unlock_points"), Message: "解锁成功",
+		Success: true, ShareURL: share.String(), PointsCost: directFirstInt(data, "points_cost", "points_spent", "actual_unlock_points"), Message: "解锁成功",
 	}, nil
 }

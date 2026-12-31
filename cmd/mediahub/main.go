@@ -863,21 +863,6 @@ func run() error {
 	autoStatusProvider := web.NewAutoStatusAdapter(moviepilotClient, pluginsSvc)
 	communitySvc.SetAutoStatusProvider(autoStatusProvider)
 
-	// Symedia-owned HDHive account reuse. The adapter reads its connection
-	// settings from the hdhive plugin config on every request, so switching the
-	// reuse source between FBZ, Symedia, and Direct takes effect without a restart.
-	symediaHDHive := web.NewSymediaHDHiveAdapter(func(ctx context.Context) web.SymediaHDHiveConfig {
-		baseURL, apiKey, username, password, timeoutSeconds := pluginsSvc.HDHiveSymediaSettings(ctx)
-		return web.SymediaHDHiveConfig{
-			BaseURL:  baseURL,
-			APIKey:   apiKey,
-			Username: username,
-			Password: password,
-			Timeout:  time.Duration(timeoutSeconds) * time.Second,
-		}
-	})
-	symediaHDHive.SetLogger(logger)
-	pluginsSvc.SetHDHiveSymediaClient(symediaHDHive)
 	directHDHive := web.NewDirectHDHiveAdapter(pluginsSvc.HDHiveDirectSettings, fbzHDHive)
 	directHDHive.SetRelayProvider(pluginsSvc.HDHiveDirectRelaySettings)
 	directHDHive.SetProxyProvider(pluginsSvc.HDHiveDirectProxy)

@@ -166,8 +166,7 @@ func (s *Service) transferHDHiveGap(ctx context.Context, row map[string]any, tar
 		return nil, resources.ErrTransferNotStarted
 	}
 	client := s.hdhiveClientForSource(source)
-	fulfiller, isFBZFulfiller := client.(HDHiveFBZFulfiller)
-	useFBZ := source != "symedia" && isFBZFulfiller
+	fulfiller, useFBZ := client.(HDHiveFBZFulfiller)
 	cid := strings.TrimSpace(targetCID)
 	var err error
 	if !useFBZ {
@@ -199,10 +198,10 @@ func (s *Service) transferHDHiveGap(ctx context.Context, row map[string]any, tar
 			targetEpisodes = remaining
 		}
 	}
-	share := symediaHDHive115Share(row)
+	share := hdhive115Share(row)
 	alreadyUnlocked := !automatic && row["is_unlocked"] == true
 	if share == nil && maxCredit != nil && !alreadyUnlocked {
-		points, known := symediaHDHiveUnlockCost(row)
+		points, known := hdhiveUnlockCost(row)
 		if *maxCredit < 0 || !known || points < 0 || points > *maxCredit {
 			return nil, resources.PointsExceeded
 		}
@@ -213,25 +212,9 @@ func (s *Service) transferHDHiveGap(ctx context.Context, row map[string]any, tar
 		passcode = strings.TrimSpace(code)
 	}
 	var needPaidBlockCheck bool
-	if source == "symedia" {
-		if s.hdhiveSymedia == nil || !s.hdhiveSymedia.Configured() {
-			return nil, resources.ErrTransferNotStarted
-		}
-		if share == nil {
-			if resolveTarget != nil {
-				return nil, fmt.Errorf("%w: Symedia 未提供可按集筛选的 115 分享", resources.ErrTransferNotStarted)
-			}
-			res, ingErr := s.ingestSymediaGap(ctx, row, slug, title, cid)
-			if ingErr == nil && res["transferred"] == true && targetSeason > 0 && len(targetEpisodes) > 0 && !strings.EqualFold(mediaType, "movie") {
-				writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-				_ = s.store.recordHDHiveGapEpisodes(writeCtx, slug, targetSeason, targetEpisodes)
-				cancel()
-			}
-			return res, ingErr
-		}
-	} else if useFBZ {
+	if useFBZ {
 		if share == nil && !alreadyUnlocked {
-			points, known := symediaHDHiveUnlockCost(row)
+			points, known := hdhiveUnlockCost(row)
 			if maxCredit == nil && !s.gapUnlockPointsAllowed(ctx, known, points) {
 				return nil, resources.PointsExceeded
 			}
@@ -268,7 +251,7 @@ func (s *Service) transferHDHiveGap(ctx context.Context, row map[string]any, tar
 			}
 		}
 		var expectedPts *int
-		if pts, known := symediaHDHiveUnlockCost(row); known {
+		if pts, known := hdhiveUnlockCost(row); known {
 			p := pts
 			expectedPts = &p
 		}
@@ -348,7 +331,7 @@ func (s *Service) transferHDHiveGap(ctx context.Context, row map[string]any, tar
 		}, nil
 	} else if share == nil {
 		if !alreadyUnlocked {
-			points, known := symediaHDHiveUnlockCost(row)
+			points, known := hdhiveUnlockCost(row)
 			if maxCredit == nil && !s.gapUnlockPointsAllowed(ctx, known, points) {
 				return nil, resources.PointsExceeded
 			}
@@ -365,7 +348,7 @@ func (s *Service) transferHDHiveGap(ctx context.Context, row map[string]any, tar
 	if targetCID == "" && resolveTarget == nil {
 		cid, categoryLeaf = s.ResolveCloud115CategoryCID(ctx, cid, mediaType)
 	}
-	unlockedHere := source != "symedia" && share == nil
+	unlockedHere := share == nil
 	if unlockedHere {
 		releaseSlot, slotErr := s.reserveGapUnlockSlot(ctx, slug, title, needPaidBlockCheck, true)
 		if slotErr != nil {
@@ -454,39 +437,7 @@ func parseGapTargetEpisodes(row map[string]any) (int, []int) {
 	return season, compactSortedInts(eps)
 }
 
-// ingestSymediaGap reserves an unlock quota slot under a short lock before
-// performing the Symedia network ingest outside gapUnlockMu.
-func (s *Service) ingestSymediaGap(ctx context.Context, row map[string]any, slug, title, cid string) (map[string]any, error) {
-	ingester, ok := s.hdhiveSymedia.(HDHive115Ingester)
-	resourceURL, _ := resources.HDHive115Resource(row, slug)
-	if !ok || resourceURL == "" {
-		return nil, resources.ErrTransferNotStarted
-	}
-	points, known := symediaHDHiveUnlockCost(row)
-	if !s.symediaGapUnlockPointsAllowed(ctx, points, known) {
-		return nil, resources.PointsExceeded
-	}
-	needPaidBlockCheck := !(known && points == 0)
-	releaseSlot, err := s.reserveGapUnlockSlot(ctx, slug, title, needPaidBlockCheck, true)
-	if err != nil {
-		return nil, err
-	}
-	defer releaseSlot()
-	// Ingest uses Symedia's configured 115 intake. It must match MediaHub's target.
-	if err := ingester.IngestHDHive115(ctx, resourceURL); err != nil {
-		if errors.Is(err, resources.ErrHDHiveInsufficientPoints) || errors.Is(err, resources.InsufficientPoints) {
-			s.markHDHiveInsufficientPoints(ctx)
-			return nil, resources.ErrHDHiveInsufficientPoints
-		}
-		return nil, err
-	}
-	if s.onHDHiveIngestSuccess != nil {
-		s.onHDHiveIngestSuccess("symedia_hdhive")
-	}
-	return map[string]any{"transferred": true, "target_cid": cid, "message": "影巢资源已通过 Symedia 转存至 115，等待入库"}, nil
-}
-
-func symediaHDHiveUnlockCost(row map[string]any) (int, bool) {
+func hdhiveUnlockCost(row map[string]any) (int, bool) {
 	points, known, present := hdhiveRawPointsCost(row)
 	if !present {
 		return 0, false
@@ -494,18 +445,7 @@ func symediaHDHiveUnlockCost(row map[string]any) (int, bool) {
 	return points, known
 }
 
-func (s *Service) symediaGapUnlockPointsAllowed(ctx context.Context, points int, known bool) bool {
-	limit := s.HDHiveGapPointsLimit(ctx)
-	if limit == nil {
-		return true
-	}
-	if !known {
-		return s.configBool(ctx, "hdhive", "allow_unknown_points", false)
-	}
-	return points <= *limit
-}
-
-func symediaHDHive115Share(row map[string]any) *url.URL {
+func hdhive115Share(row map[string]any) *url.URL {
 	for _, key := range []string{"share_url", "full_url", "url"} {
 		raw, _ := row[key].(string)
 		if share := hdhive115ShareURL(raw); share != nil {

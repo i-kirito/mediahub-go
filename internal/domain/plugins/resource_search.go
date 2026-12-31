@@ -1,13 +1,11 @@
 package plugins
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"math"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -23,15 +21,12 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 		return nil, resources.Disabled
 	}
 	source := s.HDHiveSource(ctx)
-	symedia := q.Automatic && source == "symedia"
 	if q.Automatic {
 		if s.HDHiveGapDryRun(ctx) {
 			return nil, resources.Disabled
 		}
-		if !symedia {
-			if err := s.checkGapUnlockRate(ctx); err != nil {
-				return nil, err
-			}
+		if err := s.checkGapUnlockRate(ctx); err != nil {
+			return nil, err
 		}
 	}
 	client := s.hdhiveClientForSource(source)
@@ -63,7 +58,6 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 		return nil, hdhiveSearchError(err)
 	}
 	items, _ := found["items"].([]HDHiveSearchItem)
-	_, canIngest := client.(HDHive115Ingester)
 	rows := make([]map[string]any, 0, len(items))
 	blocked := false
 	insufficientBlocked := false
@@ -77,17 +71,6 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 		data := cloneMap(item.Raw)
 		if data == nil {
 			data = map[string]any{}
-		}
-		var resourceURL string
-		if symedia {
-			resourceURL, _ = resources.HDHive115Resource(data, item.Slug)
-		}
-		if resourceURL != "" {
-			// The resource page path gives the pan when the response omits it.
-			switch NormalizeHDHivePanType(data) {
-			case "re0.me", "hdhive.com":
-				data["pan_type"] = "115"
-			}
 		}
 		if q.Automatic {
 			if !IsHDHive115Resource(data) {
@@ -109,7 +92,7 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 			data["pan_type"] = "115"
 		}
 		data["title"], data["name"], data["slug"] = item.Title, item.Title, item.Slug
-		hasDirect115 := symediaHDHive115Share(data) != nil
+		hasDirect115 := hdhive115Share(data) != nil
 		rawPoints, rawPointsKnown, hasRawPoints := hdhiveRawPointsCost(data)
 		known := false
 		if hasRawPoints {
@@ -117,21 +100,7 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 		} else if item.PointsCost > 0 {
 			known = true
 		}
-		if symedia {
-			if hasDirect115 {
-				item.Unlocked, item.PointsCost, known = true, 0, true
-			} else {
-				if !canIngest || resourceURL == "" {
-					continue
-				}
-				item.PointsCost, known = symediaHDHiveUnlockCost(data)
-				item.Unlocked = false // Ingest decides whether to unlock the resource.
-				if q.MaxUnlockPoints == nil && !s.symediaGapUnlockPointsAllowed(ctx, item.PointsCost, known) {
-					blocked = true
-					continue
-				}
-			}
-		} else if q.Automatic && !hasDirect115 && q.MaxUnlockPoints == nil && !s.gapUnlockPointsAllowed(ctx, known, item.PointsCost) {
+		if q.Automatic && !hasDirect115 && q.MaxUnlockPoints == nil && !s.gapUnlockPointsAllowed(ctx, known, item.PointsCost) {
 			blocked = true
 			continue
 		}
@@ -173,27 +142,6 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 		if blocked {
 			return nil, resources.PointsExceeded
 		}
-	}
-	if symedia {
-		slices.SortStableFunc(rows, func(left, right map[string]any) int {
-			leftDirect := left["is_unlocked"] == true
-			rightDirect := right["is_unlocked"] == true
-			if leftDirect != rightDirect {
-				if leftDirect {
-					return -1
-				}
-				return 1
-			}
-			leftPoints, leftKnown := symediaHDHiveUnlockCost(left)
-			rightPoints, rightKnown := symediaHDHiveUnlockCost(right)
-			if leftKnown != rightKnown {
-				if leftKnown {
-					return -1
-				}
-				return 1
-			}
-			return cmp.Compare(leftPoints, rightPoints)
-		})
 	}
 	return rows, nil
 }
