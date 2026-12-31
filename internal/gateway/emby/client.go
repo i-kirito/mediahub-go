@@ -643,7 +643,14 @@ func (c *HTTPClient) GetAdminUsers(ctx context.Context) ([]AdminUser, error) {
 		return nil, ErrNotConfigured
 	}
 	var out []AdminUser
-	if err := c.doJSON(ctx, http.MethodGet, "/api/admin/users", nil, nil, true, &out); err != nil {
+	err := c.doJSON(ctx, http.MethodGet, "/api/admin/users", nil, nil, true, &out)
+	if err != nil && strings.HasSuffix(c.baseURL, "/emby") {
+		root := c.fbzNoRedirect(strings.TrimSuffix(c.baseURL, "/emby"))
+		if rErr := root.doJSON(ctx, http.MethodGet, "/api/admin/users", nil, nil, true, &out); rErr == nil {
+			return out, nil
+		}
+	}
+	if err != nil {
 		return nil, err
 	}
 	return out, nil

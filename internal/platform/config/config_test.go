@@ -365,3 +365,95 @@ func TestEdgeValidationRejectsEmptyOrInvalidTrustedCIDR(t *testing.T) {
 		t.Fatal("expected error when MH_ROUTES_RELOAD_INTERVAL exceeds 5s")
 	}
 }
+
+func TestLoadFBZBridgeConfigAndRedaction(t *testing.T) {
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, "config")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	legacy := `{
+		"fbz_bridge_url": "http://bridgeuser:legacy-bridge-pass@127.0.0.1:18781",
+		"fbz_bridge_token": "legacy-secret-bridge-token"
+	}`
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.json"), []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Load from legacy config.json
+	cfgFromJSON, err := LoadWithLookup(func(k string) (string, bool) {
+		switch k {
+		case "MH_CONFIG_DIR":
+			return cfgDir, true
+		case "MH_DATA_DIR":
+			return filepath.Join(tmp, "data"), true
+		default:
+			return "", false
+		}
+	})
+	if err != nil {
+		t.Fatalf("LoadWithLookup(json): %v", err)
+	}
+	if cfgFromJSON.FBZBridgeURL != "http://bridgeuser:legacy-bridge-pass@127.0.0.1:18781" {
+		t.Fatalf("unexpected FBZBridgeURL from JSON: %q", cfgFromJSON.FBZBridgeURL)
+	}
+	if cfgFromJSON.FBZBridgeToken != "legacy-secret-bridge-token" {
+		t.Fatalf("expected FBZBridgeToken loaded from JSON")
+	}
+
+	// 2. Environment variable overrides legacy JSON
+	cfgFromEnv, err := LoadWithLookup(func(k string) (string, bool) {
+		switch k {
+		case "MH_CONFIG_DIR":
+			return cfgDir, true
+		case "MH_DATA_DIR":
+			return filepath.Join(tmp, "data"), true
+		case "FBZ_BRIDGE_URL":
+			return "http://envuser:env-bridge-pass@127.0.0.1:18781", true
+		case "FBZ_BRIDGE_TOKEN":
+			return "env-override-bridge-token", true
+		default:
+			return "", false
+		}
+	})
+	if err != nil {
+		t.Fatalf("LoadWithLookup(env): %v", err)
+	}
+	if cfgFromEnv.FBZBridgeURL != "http://envuser:env-bridge-pass@127.0.0.1:18781" {
+		t.Fatalf("expected env override for FBZBridgeURL, got %q", cfgFromEnv.FBZBridgeURL)
+	}
+	if cfgFromEnv.FBZBridgeToken != "env-override-bridge-token" {
+		t.Fatalf("expected env override for FBZBridgeToken")
+	}
+
+	// 3. RedactedSummary must expose fbz_bridge_configured=true, count fbz_bridge_token as sensitive,
+	// and never leak tokens or URL credentials.
+	summary := cfgFromEnv.RedactedSummary()
+	if configured, ok := summary["fbz_bridge_configured"].(bool); !ok || !configured {
+		t.Fatalf("expected fbz_bridge_configured=true, got %#v", summary["fbz_bridge_configured"])
+	}
+	if count, ok := summary["legacy_config_sensitive_key_count"].(int); !ok || count < 1 {
+		t.Fatalf("expected fbz_bridge_token counted in legacy_config_sensitive_key_count, got %#v", summary["legacy_config_sensitive_key_count"])
+	}
+	sp, ok := summary["secrets_present"].(map[string]bool)
+	if !ok || !sp["fbz_bridge_token"] {
+		t.Fatalf("expected secrets_present[fbz_bridge_token]=true, got %#v", summary["secrets_present"])
+	}
+
+	sumBytes, err := json.Marshal(summary)
+	if err != nil {
+		t.Fatalf("marshal summary: %v", err)
+	}
+	sumStr := string(sumBytes)
+	for _, secret := range []string{
+		"legacy-secret-bridge-token",
+		"env-override-bridge-token",
+		"legacy-bridge-pass",
+		"env-bridge-pass",
+	} {
+		if strings.Contains(sumStr, secret) {
+			t.Fatalf("RedactedSummary leaked sensitive value %q: %s", secret, sumStr)
+		}
+	}
+}

@@ -14,7 +14,7 @@ let selectedDuration = 30;
 let currentAvatarUrl = "";
 let currentAvatarFile = null;
 
-// 🔥 用户标签相关
+// 用户标签相关
 let allTags = [];  // 全局标签列表
 const TAG_COLOR_CLASSES = {
     'red': {'bg': 'bg-red-100', 'text': 'text-red-700', 'dark_bg': 'dark:bg-red-500/20', 'dark_text': 'dark:text-red-400'},
@@ -181,7 +181,7 @@ let selectedInvites = new Set();
 let currentApplyTemplate = null;
 
 window.__epUsersShouldRenderForBindingOverview = function() {
-    return currentFilter === 'unbound115';
+    return true;
 };
 
 document.addEventListener('DOMContentLoaded', function() {
@@ -706,9 +706,24 @@ function refreshUserRouteBadges() {
 }
 
 function buildUsersRenderSignature(pageUsers, filteredTotal, totalPages) {
-    const bindingState = currentFilter === 'unbound115'
-        ? users.map(user => [user.Id, is115BindingOverviewReady(), isUserUnbound115(user)])
-        : null;
+    const bindingReady = is115BindingOverviewReady();
+    const bindingState = bindingReady
+        ? pageUsers.map(user => {
+            const row = getUser115BindingRow(user);
+            return row
+                ? [
+                    user.Id,
+                    row.bound === true,
+                    row.binding_mode || '',
+                    row.account_status || '',
+                    row.require_personal_115 === true,
+                    row['115_user_name'] || '',
+                    row.personal_account_name || '',
+                    row.assigned_account_name || ''
+                ]
+                : [user.Id, null];
+        })
+        : ['pending', bindingOverviewError];
     return JSON.stringify({
         filter: currentFilter,
         sort: currentSort,
@@ -879,10 +894,13 @@ function renderUsersLoadError(message) {
     if (desktop) desktop.innerHTML = '<tr><td colspan="8" class="px-6 py-16 text-center"><i class="fa-solid fa-triangle-exclamation text-3xl text-red-400 mb-3 block"></i><p class="text-[13px] font-bold text-gray-600 dark:text-gray-300" data-users-error></p><button type="button" data-users-retry class="mt-4 px-5 py-2.5 rounded-xl bg-brand-500 text-white text-[12px] font-bold">重新加载</button></td></tr>';
     if (mobile) mobile.innerHTML = '<div class="apple-card text-center py-12"><i class="fa-solid fa-triangle-exclamation text-3xl text-red-400 mb-3 block"></i><p class="text-[13px] font-bold text-gray-600 dark:text-gray-300" data-users-error></p><button type="button" data-users-retry class="mt-4 px-5 py-2.5 rounded-xl bg-brand-500 text-white text-[12px] font-bold">重新加载</button></div>';
     document.querySelectorAll('[data-users-error]').forEach(el => { el.textContent = message; });
-    document.querySelectorAll('[data-users-retry]').forEach(button => button.addEventListener('click', () => loadUsers(true), { once: true }));
+    document.querySelectorAll('[data-users-retry]').forEach(button => button.addEventListener('click', () => {
+        loadUsers(true);
+        loadBindingOverview();
+    }, { once: true }));
 }
 
-// 🔥 加载标签列表
+// 加载标签列表
 async function loadTags() {
     try {
         const res = await ApiCache.fetch('/api/manage/tags');
@@ -896,7 +914,7 @@ async function loadTags() {
     }
 }
 
-// 🔥 渲染标签筛选器
+// 渲染标签筛选器
 function renderTagFilter() {
     const container = document.getElementById('tag-filter-list');
     const section = document.getElementById('tag-filter-section');
@@ -922,9 +940,9 @@ function renderTagFilter() {
     syncUsersStickyOffset();
 }
 
-let currentTagFilters = new Set();  // 🔥 当前标签筛选（多选）
+let currentTagFilters = new Set();  // 当前标签筛选（多选）
 
-// 🔥 按标签筛选（支持多选）
+// 按标签筛选（支持多选）
 function filterByTag(tagName) {
     const clean = String(tagName || '').trim();
     if (!clean) {
@@ -941,7 +959,7 @@ function filterByTag(tagName) {
     loadUsers();
 }
 
-// 🔥 清除所有标签筛选
+// 清除所有标签筛选
 function clearAllTagFilters() {
     currentTagFilters.clear();
     renderTagFilter();
@@ -963,10 +981,10 @@ async function refreshUsers() {
     if (btnMobile) btnMobile.disabled = true;
 
     try {
-        const json = await loadUsers(true);
+        const [json] = await Promise.all([loadUsers(true), loadBindingOverview()]);
         if (json && json.status === 'success') {
             ApiCache.invalidate('/api/manage/users');
-            loadTags();  // 🔥 加载标签
+            loadTags();  // 加载标签
             showToast('success', '同步成功', '共 ' + (usersStats.total ?? usersTotal) + ' 位用户');
         } else {
             showToast('error', '同步失败', '请检查网络连接');
@@ -1030,7 +1048,7 @@ function setFilter(filter) {
     updateStickyBar();
 }
 
-// 🔒 XSS 防护：严格 HTML 文本与属性转义（同时转义 & < > " '，兼容浏览器与无 DOM 校验环境）
+// XSS 防护：严格 HTML 文本与属性转义（同时转义 & < > " '，兼容浏览器与无 DOM 校验环境）
 function escapeHtml(text) {
     if (text === null || text === undefined) return '';
     return String(text)
@@ -1041,7 +1059,7 @@ function escapeHtml(text) {
         .replace(/'/g, '&#39;');
 }
 
-// 🔒 XSS 防护：用于双引号 HTML 事件属性（如 onclick="..."）中的安全 JS 字符串字面量转义
+// XSS 防护：用于双引号 HTML 事件属性（如 onclick="..."）中的安全 JS 字符串字面量转义
 function escapeJsArg(value) {
     const literal = JSON.stringify(String(value ?? ''))
         .replace(/\u2028/g, '\\u2028')
@@ -1100,49 +1118,133 @@ function initUsersStickyHeaderObserver() {
     }
 }
 
-// 115 绑定状态以媒体服务器（FBZ /api/admin/users 的 preferredCloud115AccountId）为准，
+// 115 绑定状态以媒体服务器（FBZ 个人 115 + 管理员指定 115）为准，
 // 本页自己拉 /api/manage/115-binding/overview，不再依赖门户注入的 UI 脚本。
 let bindingOverviewRows = null;
 let bindingOverviewError = '';
+
+function normalizeBindingUserID(raw) {
+    return String(raw == null ? '' : raw).trim().toLowerCase().replace(/-/g, '');
+}
 
 function bindingRowUserID(row) {
     return String((row && (row.user_id ?? row.emby_id ?? row.UserId)) ?? '').trim();
 }
 
+function getUser115BindingRow(user) {
+    const rawId = typeof user === 'string'
+        ? user.trim()
+        : String((user && (user.Id ?? user.id ?? user.user_id ?? user.emby_id)) ?? '').trim();
+    const normId = normalizeBindingUserID(rawId);
+    if (!normId) return null;
+    if (Array.isArray(bindingOverviewRows)) {
+        const matched = bindingOverviewRows.find(item => normalizeBindingUserID(bindingRowUserID(item)) === normId);
+        if (matched) return matched;
+    }
+    const extMap = (typeof window !== 'undefined' && window.__ep115BindingOverviewMap && typeof window.__ep115BindingOverviewMap === 'object')
+        ? window.__ep115BindingOverviewMap
+        : null;
+    if (extMap) {
+        if (extMap[rawId]) return extMap[rawId];
+        if (extMap[normId]) return extMap[normId];
+        for (const key of Object.keys(extMap)) {
+            if (normalizeBindingUserID(key) === normId) return extMap[key];
+        }
+    }
+    return null;
+}
+
 function is115BindingOverviewReady() {
+    if (Array.isArray(bindingOverviewRows)) {
+        return true;
+    }
     if (typeof window.__ep115BindingOverviewReady === 'function'
         && window.__ep115BindingOverviewReady() === true) {
         return true;
     }
-    return Array.isArray(bindingOverviewRows);
+    return false;
 }
 
 function isUserUnbound115(user) {
     const id = String((user && (user.Id ?? user.id)) ?? '').trim();
     if (!id) return false;
+    if (Array.isArray(bindingOverviewRows)) {
+        const row = getUser115BindingRow(user);
+        return !!row && row.bound !== true;
+    }
     if (typeof window.__ep115IsUnboundUser === 'function' && is115BindingOverviewReady()) {
         const remote = window.__ep115IsUnboundUser(id);
         if (remote === true || remote === false) return remote === true;
     }
-    if (!Array.isArray(bindingOverviewRows)) return false;
-    const row = bindingOverviewRows.find(item => bindingRowUserID(item) === id);
+    const row = getUser115BindingRow(user);
     return !!row && row.bound !== true;
+}
+
+function renderUser115BindingBadge(user) {
+    if (!is115BindingOverviewReady()) return '';
+    const row = getUser115BindingRow(user);
+    if (!row) return '';
+    const mode = String(row.binding_mode || '').trim().toLowerCase();
+    const accountStatus = String(row.account_status || '').trim().toLowerCase();
+    const uid = String(row['115_user_name'] || '').trim();
+    const personalName = String(row.personal_account_name || '').trim();
+    const assignedName = String(row.assigned_account_name || '').trim();
+
+    if (row.bound === true) {
+        if (mode === 'both') {
+            const parts = [];
+            if (personalName) parts.push('个人: ' + personalName);
+            else if (uid) parts.push('个人 UID: ' + uid);
+            if (assignedName) parts.push('指定: ' + assignedName);
+            const tip = parts.length ? ('115 双绑 (' + parts.join(' / ') + ')') : '已同时绑定个人 115 与管理员指定 115';
+            return `<span class="u-badge u-badge--emerald rounded-full" data-user-115-badge="both" title="${escapeHtml(tip)}"><i class="fa-solid fa-cloud"></i><span>115 双绑</span></span>`;
+        }
+        if (mode === 'personal') {
+            const detail = [personalName, uid ? ('UID ' + uid) : ''].filter(Boolean).join(' · ');
+            const tip = detail ? ('个人 115: ' + detail) : '已绑定个人 115 账号';
+            return `<span class="u-badge u-badge--emerald rounded-full" data-user-115-badge="personal" title="${escapeHtml(tip)}"><i class="fa-solid fa-cloud"></i><span>115 个人</span></span>`;
+        }
+        if (mode === 'assigned') {
+            const detail = assignedName || uid;
+            const tip = detail ? ('管理员指定 115: ' + detail) : '已由管理员指定 115 播放账号';
+            return `<span class="u-badge u-badge--sky rounded-full" data-user-115-badge="assigned" title="${escapeHtml(tip)}"><i class="fa-solid fa-cloud"></i><span>115 指定</span></span>`;
+        }
+        const tip = uid ? ('已绑定 115: ' + uid) : '已绑定 115 账号';
+        return `<span class="u-badge u-badge--emerald rounded-full" data-user-115-badge="bound" title="${escapeHtml(tip)}"><i class="fa-solid fa-cloud"></i><span>115 已绑</span></span>`;
+    }
+
+    if (accountStatus === 'expired') {
+        return '<span class="u-badge u-badge--rose rounded-full" data-user-115-badge="expired" title="授权已过期，需重新绑定"><i class="fa-solid fa-cloud"></i><span>115 失效</span></span>';
+    }
+    if (accountStatus === 'pending') {
+        return '<span class="u-badge u-badge--amber rounded-full" data-user-115-badge="pending" title="已发起个人 115 绑定，等待扫码完成"><i class="fa-solid fa-cloud"></i><span>115 待扫码</span></span>';
+    }
+    if (row.require_personal_115 === true) {
+        return '<span class="u-badge u-badge--amber rounded-full" data-user-115-badge="required" title="FBZ 已要求绑定个人 115，尚未绑定"><i class="fa-solid fa-cloud"></i><span>未绑 115</span></span>';
+    }
+    if (currentFilter === 'unbound115') {
+        return '<span class="u-badge u-badge--neutral rounded-full" data-user-115-badge="unbound" title="尚未绑定 115 账号"><i class="fa-solid fa-cloud"></i><span>未绑 115</span></span>';
+    }
+    return '';
 }
 
 async function loadBindingOverview() {
     try {
-        const res = await fetch(USERS_BINDING_OVERVIEW_URL, { credentials: 'same-origin' });
+        const res = await fetch(USERS_BINDING_OVERVIEW_URL, { credentials: 'same-origin', cache: 'no-store' });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const payload = await res.json();
-        const rows = Array.isArray(payload) ? payload : (payload.data || payload.rows || []);
-        bindingOverviewRows = Array.isArray(rows) ? rows : [];
+        const rows = Array.isArray(payload) ? payload : (payload && (payload.data || payload.rows));
+        if (!Array.isArray(rows)) throw new Error('invalid binding overview');
+        bindingOverviewRows = rows;
         bindingOverviewError = '';
     } catch (err) {
         bindingOverviewRows = null;
         bindingOverviewError = String((err && err.message) || err || '');
     }
     updateUnbound115Stat();
-    renderUsers();
+    if (typeof renderUsers === 'function') {
+        try { renderUsers(); } catch (_) {}
+    }
 }
 
 function hasFullLibraryAccess(user) {
@@ -1371,7 +1473,7 @@ function renderUsers() {
         if (currentFilter === 'active' && !(u.StatusCat === 'normal' || u.StatusCat === 'expiring')) return false;
         if (currentFilter === 'expiring' && u.StatusCat !== 'expiring') return false;
         if (currentFilter === 'unbound115' && !isUserUnbound115(u)) return false;
-        // 🔥 标签筛选（支持多选，或关系）
+        // 标签筛选（支持多选，或关系）
         if (currentTagFilters.size > 0) {
             const userTags = (u.tags || '').split(',').filter(t => t.trim());
             // 用户包含任意一个选中标签即可
@@ -1513,8 +1615,9 @@ function renderUsers() {
             ? '<span class="u-badge u-badge--violet rounded-full" title="VIP 账号"><i class="fa-solid fa-crown"></i><span>VIP</span></span>'
             : '';
         const accessBadge = renderLibraryTemplateBadge(u);
+        const bindingBadge = renderUser115BindingBadge(u);
 
-        // 🔥 求片权限胶囊
+        // 求片权限胶囊
         let reqBadge = '';
         const reqFree = Number(u.req_free) === 1 || u.req_free === true;
         const rawReqCount = u.req_free_count;
@@ -1531,7 +1634,7 @@ function renderUsers() {
             }
         }
 
-        // 🔥 自定义用户标签胶囊
+        // 自定义用户标签胶囊
         let userTagsHtml = '';
         const userTags = String(u.tags || '').split(',').map(t => t.trim()).filter(Boolean);
         if (userTags.length > 0) {
@@ -1576,7 +1679,7 @@ function renderUsers() {
                         <div class="u-user-meta">
                             <div class="u-user-primary">
                                 <span class="u-user-name truncate" title="${safeName}">${safeName}</span>
-                                ${adminBadge}${pinBadge}${vipBadge}${accessBadge}${reqBadge}${userTagsHtml}
+                                ${adminBadge}${pinBadge}${vipBadge}${accessBadge}${reqBadge}${bindingBadge}${userTagsHtml}
                             </div>
                             ${secondaryRowHtml}
                         </div>
@@ -1612,7 +1715,7 @@ function renderUsers() {
                             <div class="u-user-meta">
                                 <div class="u-user-primary">
                                     <span class="u-user-name truncate" title="${safeName}">${safeName}</span>
-                                    ${adminBadge}${pinBadge}${vipBadge}${accessBadge}${reqBadge}${userTagsHtml}
+                                    ${adminBadge}${pinBadge}${vipBadge}${accessBadge}${reqBadge}${bindingBadge}${userTagsHtml}
                                 </div>
                                 ${secondaryRowHtml}
                             </div>
@@ -2280,7 +2383,7 @@ async function submitBatchRenew(val) {
             body: JSON.stringify(payload)
         });
 
-        // 🔥 核心拦截代码
+        // 核心拦截代码
         if (res.status === 402) {
             closeBatchRenewModal();
             void 0;
@@ -2754,7 +2857,7 @@ function toggleRouteModeEdit() {
     } else {
         desc.textContent = '屏蔽模式：用户看到所有未屏蔽的线路，可额外屏蔽指定线路';
     }
-    // 🔥 切换模式时不清空值，由 renderEditRoutesList 根据当前值重新渲染
+    // 切换模式时不清空值，由 renderEditRoutesList 根据当前值重新渲染
     const currentAllow = document.getElementById('edit-allow-routes').value;
     const currentBlock = document.getElementById('edit-block-routes').value;
     renderEditRoutesList(currentAllow, currentBlock);
@@ -2851,7 +2954,7 @@ document.addEventListener('click', (e) => {
     }
 });
 
-// 🔥 切换求片免费次数输入框显示
+// 切换求片免费次数输入框显示
 function toggleReqFreeCountWrapper() {
     const wrapper = document.getElementById('edit-req-count-wrapper');
     const selectedValue = document.querySelector('input[name="edit-req-free"]:checked')?.value;
@@ -2912,7 +3015,7 @@ async function openEditUserModal(uid) {
     document.getElementById('edit-username').value = user.Name;
     document.getElementById('edit-disabled').value = String(user.IsDisabled);
     // 更新自定义下拉菜单显示
-    selectCustomOption('edit-disabled', String(user.IsDisabled), user.IsDisabled ? '🚫 禁止访问' : '✅ 活跃正常');
+    selectCustomOption('edit-disabled', String(user.IsDisabled), user.IsDisabled ? '禁止访问' : '活跃正常');
     // 设置到期日期，并标记是否有日期（用于判断永久有效）
     const expireDate = normalizeUserDateOnly(user.ExpireDate);
     document.getElementById('edit-expire').value = expireDate;
@@ -2971,7 +3074,7 @@ async function openEditUserModal(uid) {
     // 更新永久有效按钮状态
     updatePermanentExpireButton();
 
-    // 🔥 加载用户求片权限
+    // 加载用户求片权限
     const reqFree = user.req_free || 0;
     const reqFreeCount = user.req_free_count !== undefined ? user.req_free_count : -1;
     document.querySelectorAll('input[name="edit-req-free"]').forEach(radio => {
@@ -2991,7 +3094,7 @@ async function openEditUserModal(uid) {
     toggleRouteModeEdit();
     renderEditRoutesList(userAllowRoutes, userBlockRoutes);
 
-    // 🔥 加载用户标签
+    // 加载用户标签
     currentUserTags = (user.tags || '').split(',').filter(t => t.trim());
     renderEditUserTags();
 }
@@ -3209,7 +3312,7 @@ async function submitEditUser() {
     }
 }
 
-// 🔥 单独保存媒体库权限
+// 单独保存媒体库权限
 async function saveLibraryPermission() {
     const saveBtn = document.getElementById('save-library-btn');
     saveBtn.disabled = true;
@@ -3340,7 +3443,7 @@ async function submitBatchTemplate() {
             body: JSON.stringify(payload)
         });
 
-        // 🔥 核心拦截代码
+        // 核心拦截代码
         if (res.status === 402) {
             closeBatchTemplateModal();
             void 0;
@@ -3597,7 +3700,7 @@ function showConfirmToast(type, message) {
     }, 3000);
 }
 
-// 🔥 排序下拉框控制
+// 排序下拉框控制
 function toggleSortDropdown() {
     // 同时切换桌面端和手机端的下拉框
     const dropdownDesktop = document.getElementById('sort-dropdown');
@@ -3636,7 +3739,7 @@ function selectSort(value, label) {
     else renderUsers();
 }
 
-// 🔥 确认对话框
+// 确认对话框
 let confirmDialogResolve = null;
 
 function showConfirmDialog(options) {
@@ -3698,7 +3801,7 @@ document.addEventListener('click', (e) => {
     }
 });
 
-// 🔥 用户标签相关函数
+// 用户标签相关函数
 let currentUserTags = [];  // 当前编辑用户的标签
 
 function renderEditUserTags() {
@@ -3821,7 +3924,7 @@ async function addNewTagToUser() {
     input.value = '';
 }
 
-// ========== 🔔 Toast & Confirm 系统函数 ==========
+// ========== Toast & Confirm 系统函数 ==========
 
 // Toast 通知
 function usersToast(type, message, duration = 3000) {

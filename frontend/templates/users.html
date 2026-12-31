@@ -2,7 +2,7 @@
 {% block title %}用户管理 - MediaHub{% endblock %}
 {% block head %}
 <link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261222-v4">
-<link rel="stylesheet" href="/static/css/users.css?v={{ asset_version }}-20261225-bento5">
+<link rel="stylesheet" href="/static/css/users.css?v={{ asset_version }}-20261225-bento5-fbz115">
 {% endblock %}
 
 {% block content %}
@@ -835,15 +835,15 @@
                             <label class="block text-[11px] font-bold text-gray-500 mb-1.5 uppercase tracking-wider">账号状态</label>
                             <div class="custom-select" id="edit-disabled-select">
                                 <div class="custom-select-trigger" onclick="toggleCustomSelect('edit-disabled')">
-                                    <span id="edit-disabled-display">✅ 活跃正常</span>
+                                    <span id="edit-disabled-display">活跃正常</span>
                                     <i class="fa-solid fa-chevron-down custom-select-trigger-icon"></i>
                                 </div>
                                 <div class="custom-select-menu" id="edit-disabled-menu">
-                                    <div class="custom-select-option active" data-value="false" onclick="selectCustomOption('edit-disabled', 'false', '✅ 活跃正常')">
+                                    <div class="custom-select-option active" data-value="false" onclick="selectCustomOption('edit-disabled', 'false', '活跃正常')">
                                         <i class="fa-solid fa-circle-check custom-select-option-icon text-green-500"></i>
                                         <span>活跃正常</span>
                                     </div>
-                                    <div class="custom-select-option" data-value="true" onclick="selectCustomOption('edit-disabled', 'true', '🚫 禁止访问')">
+                                    <div class="custom-select-option" data-value="true" onclick="selectCustomOption('edit-disabled', 'true', '禁止访问')">
                                         <i class="fa-solid fa-circle-xmark custom-select-option-icon text-red-500"></i>
                                         <span>禁止访问</span>
                                     </div>
@@ -918,7 +918,7 @@
                     </div>
                     <div id="edit-library-list" class="grid grid-cols-1 sm:grid-cols-2 gap-2 bg-white dark:bg-[#1C1C1E] p-3 rounded-xl border border-gray-200/80 dark:border-white/10 shadow-sm max-h-64 overflow-y-auto mac-scrollbar"></div>
                     
-                    <!-- 🔥 媒体库权限单独保存按钮 -->
+                    <!-- 媒体库权限单独保存按钮 -->
                     <div class="mt-3 flex items-center justify-between p-3 bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 rounded-xl">
                         <div class="flex items-center gap-2">
                             <i class="fa-solid fa-info-circle text-amber-500"></i>
@@ -1013,7 +1013,7 @@
                     </div>
                 </label>
                 
-                <!-- 🔥 求片权限设置 -->
+                <!-- 求片权限设置 -->
                 <div class="mt-4 p-4 border border-green-200/80 dark:border-green-500/30 bg-green-50 dark:bg-green-900/10 rounded-xl">
                     <div class="flex items-center gap-2 mb-3">
                         <i class="fa-solid fa-gift text-green-500 text-[14px]"></i>
@@ -1064,7 +1064,7 @@
                 <input type="hidden" id="edit-block-routes" value="">
             </div>
 
-            <!-- 🔥 用户标签设置 -->
+            <!-- 用户标签设置 -->
             <div id="edit-tab-tags" class="hidden space-y-4">
                 <div class="p-4 bg-indigo-50 dark:bg-indigo-500/10 rounded-xl border border-indigo-100 dark:border-indigo-500/10">
                     <div class="flex items-center gap-2 mb-2">
@@ -1169,8 +1169,8 @@
             <div>
                 <label class="block text-[11px] font-bold text-gray-500 mb-2 uppercase">码类型</label>
                 <div class="grid grid-cols-2 gap-2">
-                    <button onclick="selectCodeType('register')" id="code-type-register" class="code-type-btn px-3 py-2.5 border border-emerald-500 bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-bold rounded-xl text-xs shadow-sm transition-all">📝 注册码</button>
-                    <button class="private-store-only code-type-btn px-3 py-2.5 border border-gray-200 dark:border-white/10 rounded-xl text-xs hover:bg-amber-50 dark:hover:bg-amber-500/10 transition-all font-medium" onclick="selectCodeType('renew')" id="code-type-renew">🔄 续费码</button>
+                    <button onclick="selectCodeType('register')" id="code-type-register" class="code-type-btn px-3 py-2.5 border border-emerald-500 bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-bold rounded-xl text-xs shadow-sm transition-all"><i class="fa-solid fa-ticket mr-1"></i>注册码</button>
+                    <button class="private-store-only code-type-btn px-3 py-2.5 border border-gray-200 dark:border-white/10 rounded-xl text-xs hover:bg-amber-50 dark:hover:bg-amber-500/10 transition-all font-medium" onclick="selectCodeType('renew')" id="code-type-renew"><i class="fa-solid fa-arrows-rotate mr-1"></i>续费码</button>
                 </div>
             </div>
             <div>
@@ -1390,7 +1390,7 @@
     </div>
 </div>
 
-<!-- 🔥 确认对话框 -->
+<!-- 确认对话框 -->
 <div id="confirm-dialog-overlay" class="confirm-dialog-overlay" onclick="if(event.target===this) confirmDialogCancel()">
     <div class="confirm-dialog">
         <div id="confirm-dialog-icon" class="confirm-dialog-icon warning">
@@ -1406,11 +1406,11 @@
 </div>
 
 
-<script src="/static/js/users.js?v={{ asset_version }}-20261225-bento5"></script>
+<script src="/static/js/users.js?v={{ asset_version }}-20261225-bento5-fbz115"></script>
 
-<!-- 🔔 Toast 通知容器 -->
+<!-- Toast 通知容器 -->
 <div id="users-toast-container" class="users-toast-container"></div>
 
-<!-- 🔔 Confirm 确认框容器 -->
+<!-- Confirm 确认框容器 -->
 <div id="users-confirm-container"></div>
 {% endblock %}

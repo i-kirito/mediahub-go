@@ -212,6 +212,7 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("init emby client: %w", err)
 	}
+	fbzBridge := emby.NewFBZBridgeClient(cfg.FBZBridgeURL, cfg.FBZBridgeToken, nil)
 
 	// Media-server link base + style. FBZ serves a history-mode SPA whose item
 	// routes are /movie/:id, /tv/:id, /library/:id, while Emby 4.x uses the hash
@@ -622,7 +623,7 @@ func run() error {
 	var opsSvc *ops.Service
 	opsSvc = ops.NewService(
 		ops.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer),
-		ops.WithEmbyUsers(web.NewEmbyUsersAdapter(embyClient)),
+		ops.WithEmbyUsers(web.NewEmbyUsersAdapter(embyClient).WithFBZBridge(fbzBridge)),
 		ops.WithEmbyTaskProvider(web.NewEmbyTasksAdapter(embyClient)),
 		ops.WithCalendarProvider(web.NewOpsCalendarAdapter(embyClient)),
 		ops.WithSearchProvider("emby", web.NewEmbySearchAdapter(embyClient)),
@@ -716,6 +717,7 @@ func run() error {
 		community.WithEmbyChecker(embyCommunityChecker),
 		community.WithEmbyUserLister(embyCommunityUserLister),
 		community.WithEmbyUserAdmin(embyClient),
+		community.WithFBZBridge(fbzBridge),
 		community.WithConfigFile(cfg.ConfigFile),
 		community.WithWeComDefaults(cfg),
 		community.WithEmbyLibraries(func(ctx context.Context) ([]map[string]any, error) {
