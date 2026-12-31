@@ -1,12 +1,15 @@
 package resourcehub
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"golang.org/x/net/html"
+
+	"mediahub-go/internal/gateway/hhkan"
 )
 
 // providerRuntime holds shared execution options injected by Service into provider adapters.
@@ -16,6 +19,8 @@ type providerRuntime struct {
 	globalProxyURL   string
 	powMinDuration   time.Duration
 	onTokenRefreshed func(providerKey, newToken string)
+	loadHHKanMagnet  func(ctx context.Context, magnetID string) (hhkan.MagnetResult, bool)
+	saveHHKanMagnet  func(ctx context.Context, magnetID string, res hhkan.MagnetResult)
 }
 
 func (rt providerRuntime) effectiveProxy(cfg ProviderConfig) string {

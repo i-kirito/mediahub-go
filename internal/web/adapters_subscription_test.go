@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"mediahub-go/internal/domain/library"
@@ -13,6 +16,7 @@ import (
 	"mediahub-go/internal/domain/resourcehub"
 	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/domain/subscription"
+	"mediahub-go/internal/gateway/hhkan"
 	"mediahub-go/internal/platform/db"
 	"mediahub-go/migrations"
 )
@@ -24,6 +28,7 @@ type stubSubCloud115Client struct {
 	failCreate    bool
 	transferCIDs  []string
 	transferLinks []string
+	offlineLinks  []string
 }
 
 func (s *stubSubCloud115Client) Configured() bool { return true }
@@ -57,7 +62,8 @@ func (s *stubSubCloud115Client) UploadFile(_ context.Context, targetCID, _ strin
 	return &plugins.Cloud115TransferResult{Success: true, SavePath: targetCID}, nil
 }
 
-func (s *stubSubCloud115Client) CreateOfflineTask(_ context.Context, _ string, targetCID string) (map[string]any, error) {
+func (s *stubSubCloud115Client) CreateOfflineTask(_ context.Context, offlineURL string, targetCID string) (map[string]any, error) {
+	s.offlineLinks = append(s.offlineLinks, offlineURL)
 	s.transferCIDs = append(s.transferCIDs, targetCID)
 	return map[string]any{"ok": true, "status": "success", "submitted": true, "target_cid": targetCID}, nil
 }
@@ -595,5 +601,184 @@ func TestP1_2_UnifiedSubscriptionTargetPathResolution(t *testing.T) {
 		if strings.Contains(entry, "电影") || strings.Contains(entry, "tmdbid=") {
 			t.Fatalf("SaveDirOverride must not append category or TMDB folder, created=%v", stub115.created[createdBefore:])
 		}
+	}
+}
+
+func TestUnifiedHHKanLazyTransferTargetCIDGuardAndQuotaError(t *testing.T) {
+	ctx := context.Background()
+	var magnetCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/search":
+			_, _ = w.Write([]byte(`{"items":[{"i":0,"vodId":"v1","title":"人体雕像","year":"2006","type":"电影"}]}`))
+		case "/bt":
+			_, _ = w.Write([]byte(`{"title":"人体雕像","has_bt":true,"count":2,"bt_items":[
+				{"j":0,"magnetId":"4jo8pylg76","name":"Taxidermia.2006.1080p.BluRay.REMUX.mkv","size":"21.8 GB"},
+				{"j":1,"magnetId":"quota-mid","name":"Taxidermia.2006.720p.BluRay.mkv","size":"6.4 GB"}
+			]}`))
+		case "/magnet":
+			magnetCalls.Add(1)
+			switch r.URL.Query().Get("magnetId") {
+			case "4jo8pylg76":
+				_, _ = w.Write([]byte(`{"name":"Taxidermia.2006.1080p.BluRay.REMUX.mkv","magnet":"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567","size":"21.8 GB"}`))
+			case "quota-mid":
+				_, _ = w.Write([]byte(`{"type":"toast","message":"今天查阅已超上限，请明天再访问。"}`))
+			default:
+				http.NotFound(w, r)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	mgr, err := db.Open(ctx, db.Options{
+		MediaHubDBPath:      filepath.Join(dir, "mediahub.db"),
+		TelemetryDBPath:     filepath.Join(dir, "telemetry.db"),
+		MediaHubMigrations:  migrations.MediaHubFS(),
+		TelemetryMigrations: migrations.TelemetryFS(),
+	})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	stub115 := &stubSubCloud115Client{
+		folders: map[string][]plugins.Cloud115Folder{
+			"300": {{CID: "301", Name: "电影"}},
+			"301": {},
+		},
+	}
+	pluginsSvc := plugins.NewService(
+		plugins.WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		plugins.WithCloud115Client(stub115),
+		plugins.WithDryRun(false),
+	)
+	t.Cleanup(pluginsSvc.CloseAiying)
+	if err := pluginsSvc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("plugins EnsureSchema: %v", err)
+	}
+	if _, err := pluginsSvc.EnablePlugin(ctx, "cloud115"); err != nil {
+		t.Fatalf("EnablePlugin cloud115: %v", err)
+	}
+	if _, err := pluginsSvc.SavePluginConfig(ctx, "cloud115", map[string]any{
+		"dry_run": false,
+	}, "test"); err != nil {
+		t.Fatalf("SavePluginConfig cloud115: %v", err)
+	}
+
+	librarySvc := library.NewService(library.WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer))
+	if err := librarySvc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("library EnsureSchema: %v", err)
+	}
+	librarySvc.StartGapAutoFillWorker(ctx)
+	t.Cleanup(librarySvc.StopGapAutoFillWorker)
+
+	hubSvc := resourcehub.NewService(
+		resourcehub.WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, []byte("unified-hhkan-test-key")),
+		resourcehub.WithAllowPrivateNetworkForTest(true),
+	)
+	if err := hubSvc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("hub EnsureSchema: %v", err)
+	}
+	enabled := true
+	baseURL := srv.URL
+	if _, err := hubSvc.UpdateProvider(ctx, "hhkan", resourcehub.ProviderConfigUpdateRequest{
+		Enabled: &enabled,
+		BaseURL: &baseURL,
+	}); err != nil {
+		t.Fatalf("UpdateProvider hhkan: %v", err)
+	}
+
+	pipeline := NewUnifiedResourcePipeline(nil, hubSvc, pluginsSvc, librarySvc, mgr.MediaHub.Reader)
+
+	// 1. Search via unified pipeline must make 0 /magnet calls and pass through magnet_id/vod_id/lazy_magnet.
+	searchRes := pipeline.Search(ctx, resources.Query{
+		Title:     "人体雕像",
+		MediaType: "movie",
+		Providers: []string{"hhkan"},
+	})
+	if magnetCalls.Load() != 0 {
+		t.Fatalf("pipeline.Search must make 0 /magnet calls, got %d", magnetCalls.Load())
+	}
+	if len(searchRes.Items) != 2 {
+		t.Fatalf("expected 2 hhkan rows, got %+v", searchRes.Items)
+	}
+	firstRow := searchRes.Items[0]
+	if firstRow["magnet"] != "" || firstRow["magnet_id"] != "4jo8pylg76" || firstRow["vod_id"] != "v1" || firstRow["lazy_magnet"] != true {
+		t.Fatalf("unexpected lazy row fields: %+v", firstRow)
+	}
+
+	// 2. Transfer with INVALID target CID MUST fail BEFORE resolving magnet (0 quota consumed!).
+	cand1 := subscription.CandidateFromResource(firstRow)
+	if _, err := pipeline.Transfer(ctx, subscription.TransferRequest{
+		Subscription: subscription.ContentSubscription{
+			Title:           "人体雕像",
+			MediaType:       "movie",
+			TMDBID:          13189,
+			Year:            2006,
+			SaveDirOverride: "0",
+		},
+		Candidate:       cand1,
+		ProviderConsole: true,
+	}); err == nil || !strings.Contains(err.Error(), "无效的 115 目录 CID") {
+		t.Fatalf("expected invalid target CID error, got %v", err)
+	}
+	if magnetCalls.Load() != 0 {
+		t.Fatalf("invalid target CID must NOT consume hhkan quota, magnetCalls=%d", magnetCalls.Load())
+	}
+
+	// 3. Transfer with valid target CID lazily resolves magnet once and submits offline to 115.
+	out, err := pipeline.Transfer(ctx, subscription.TransferRequest{
+		Subscription: subscription.ContentSubscription{
+			Title:           "人体雕像",
+			MediaType:       "movie",
+			TMDBID:          13189,
+			Year:            2006,
+			SaveDirOverride: "301",
+		},
+		Candidate:       cand1,
+		ProviderConsole: true,
+	})
+	if err != nil || !out.Success {
+		t.Fatalf("lazy hhkan transfer failed: out=%+v err=%v", out, err)
+	}
+	if magnetCalls.Load() != 1 {
+		t.Fatalf("expected exactly 1 /magnet call for lazy transfer, got %d", magnetCalls.Load())
+	}
+	if len(stub115.offlineLinks) != 1 || stub115.offlineLinks[0] != "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567" {
+		t.Fatalf("unexpected 115 offline link submitted: %v", stub115.offlineLinks)
+	}
+	// Verify the resolved magnet was persisted into SQLite hhkan_magnet_cache.
+	if cached, ok := hubSvc.GetCachedHHKanMagnet(ctx, "4jo8pylg76"); !ok || cached.Magnet != "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567" {
+		t.Fatalf("expected persisted hhkan_magnet_cache entry, ok=%v cached=%+v", ok, cached)
+	}
+
+	// 4. Quota toast during lazy resolution surfaces resources.QuotaExhausted + real Chinese message.
+	cand2 := subscription.CandidateFromResource(searchRes.Items[1])
+	_, err = pipeline.Transfer(ctx, subscription.TransferRequest{
+		Subscription: subscription.ContentSubscription{
+			Title:           "人体雕像",
+			MediaType:       "movie",
+			TMDBID:          13189,
+			Year:            2006,
+			SaveDirOverride: "301",
+		},
+		Candidate:       cand2,
+		ProviderConsole: true,
+	})
+	if err == nil {
+		t.Fatal("expected quota exceeded error")
+	}
+	if !errors.Is(err, resources.QuotaExhausted) || resources.Reason(err) != resources.QuotaExhausted {
+		t.Fatalf("expected resources.QuotaExhausted, got err=%v reason=%q", err, resources.Reason(err))
+	}
+	if !errors.Is(err, hhkan.ErrDailyQuotaExceeded) {
+		t.Fatalf("expected hhkan.ErrDailyQuotaExceeded, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "今天查阅已超上限") || strings.Contains(err.Error(), "该资源未包含可用的磁力或离线链接") {
+		t.Fatalf("unexpected quota error text: %q", err.Error())
 	}
 }

@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+
+	"mediahub-go/internal/gateway/hhkan"
 )
 
 // MountRoutes registers all Phase 1B Resource Providers admin endpoints under /api/subscription-center/providers.
@@ -244,6 +246,8 @@ func statusCodeForErr(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, ErrEncryptionKeyRequired):
 		return http.StatusPreconditionFailed
+	case errors.Is(err, hhkan.ErrDailyQuotaExceeded):
+		return http.StatusTooManyRequests
 	case errors.Is(err, ErrBlocked), errors.Is(err, ErrAuthRequired), errors.Is(err, ErrRegionBlocked), errors.Is(err, ErrOutcomeUncertain):
 		return http.StatusBadGateway
 	default:
@@ -261,6 +265,8 @@ func errKeyForErr(err error) string {
 		return "unsupported_provider"
 	case errors.Is(err, ErrNotFound):
 		return "not_found"
+	case errors.Is(err, hhkan.ErrDailyQuotaExceeded):
+		return "quota_exhausted"
 	case errors.Is(err, ErrBlocked):
 		return "blocked"
 	case errors.Is(err, ErrAuthRequired):

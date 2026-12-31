@@ -1,21 +1,27 @@
 package resourcehub
 
 import (
+	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
+	"mediahub-go/internal/gateway/hhkan"
 	"mediahub-go/internal/platform/db"
 	"mediahub-go/migrations"
 )
@@ -130,6 +136,7 @@ func TestHHKanProviderPingAndSearchWithSidecar(t *testing.T) {
 	ctx := context.Background()
 	const wantToken = "sidecar-bearer-token-xyz"
 	var btProbes atomic.Int32
+	var magnetCalls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Authorization"); got != "Bearer "+wantToken {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -156,6 +163,7 @@ func TestHHKanProviderPingAndSearchWithSidecar(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"title":"沙丘2 花絮","has_bt":false,"count":0,"bt_items":[]}`))
 		case "/magnet":
+			magnetCalls.Add(1)
 			switch r.URL.Query().Get("magnetId") {
 			case "m1":
 				_, _ = w.Write([]byte(`{"name":"Dune.Part.Two.2024.2160p.WEB-DL.HDR.中字.mkv","magnet":"magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":"18.5 GB"}`))
@@ -204,13 +212,46 @@ func TestHHKanProviderPingAndSearchWithSidecar(t *testing.T) {
 	if btProbes.Load() != 2 {
 		t.Fatalf("probe_max=2 should probe 2 items, probed %d", btProbes.Load())
 	}
+	if magnetCalls.Load() != 0 {
+		t.Fatalf("Search must make 0 /magnet calls (lazy resolution), got %d", magnetCalls.Load())
+	}
 	if len(searchRes.Candidates) != 2 {
 		t.Fatalf("expected 2 candidates, got %d: %+v", len(searchRes.Candidates), searchRes.Candidates)
 	}
 	top := searchRes.Candidates[0]
-	if top.Provider != "hhkan" || top.ID != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ||
-		top.LinkType != "magnet" || !top.Transferable || !top.RuleMatched || top.SizeGB < 18.0 || top.Score <= 0 {
-		t.Fatalf("unexpected top candidate: %+v", top)
+	if top.Provider != "hhkan" || top.ID != "mid:m1" ||
+		top.LinkType != "magnet" || !top.Transferable || top.Locked || !top.RuleMatched ||
+		top.SizeGB < 18.0 || top.Score <= 0 || top.Magnet != "" ||
+		top.UnlockMeta["magnet_id"] != "m1" || top.UnlockMeta["vod_id"] != "v1" || top.UnlockMeta["lazy_magnet"] != true {
+		t.Fatalf("unexpected lazy top candidate: %+v", top)
+	}
+
+	// Lazy resolution fetches /magnet once and persists to SQLite hhkan_magnet_cache.
+	mag, err := svc.ResolveHHKanMagnet(ctx, "m1")
+	if err != nil || mag.Magnet != "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
+		t.Fatalf("ResolveHHKanMagnet: res=%+v err=%v", mag, err)
+	}
+	if magnetCalls.Load() != 1 {
+		t.Fatalf("expected 1 /magnet call on first lazy resolve, got %d", magnetCalls.Load())
+	}
+	// Second ResolveHHKanMagnet hits cache with 0 new calls.
+	mag2, err := svc.ResolveHHKanMagnet(ctx, "m1")
+	if err != nil || mag2.Magnet != mag.Magnet || magnetCalls.Load() != 1 {
+		t.Fatalf("expected cached ResolveHHKanMagnet: res=%+v err=%v calls=%d", mag2, err, magnetCalls.Load())
+	}
+	// Subsequent Search uses persisted cache for m1 while still making 0 /magnet calls.
+	searchRes2, err := svc.Search(ctx, SearchQuery{
+		Keyword:   "沙丘2",
+		Providers: []string{"hhkan"},
+	})
+	if err != nil {
+		t.Fatalf("second Search: %v", err)
+	}
+	if magnetCalls.Load() != 1 {
+		t.Fatalf("second Search must make 0 new /magnet calls, total=%d", magnetCalls.Load())
+	}
+	if searchRes2.Candidates[0].Magnet != mag.Magnet || searchRes2.Candidates[0].ID != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
+		t.Fatalf("expected cached m1 magnet populated on second Search: %+v", searchRes2.Candidates[0])
 	}
 }
 
@@ -541,9 +582,10 @@ func TestMigrateLegacyHHKanReencryptsWithLegacyPluginKey(t *testing.T) {
 func TestHHKanSearchMediaTypeFilterAndProbeBudget(t *testing.T) {
 	ctx := context.Background()
 	var (
-		mu       sync.Mutex
-		probed   []string
-		onlyFilm atomic.Bool
+		mu          sync.Mutex
+		probed      []string
+		onlyFilm    atomic.Bool
+		magnetCalls atomic.Int32
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -566,14 +608,8 @@ func TestHHKanSearchMediaTypeFilterAndProbeBudget(t *testing.T) {
 			mu.Unlock()
 			_, _ = w.Write([]byte(fmt.Sprintf(`{"title":"%s","has_bt":true,"count":1,"bt_items":[{"j":0,"magnetId":"m-%s","name":"%s.1080p.mkv"}]}`, vid, vid, vid)))
 		case "/magnet":
-			mid := r.URL.Query().Get("magnetId")
-			hash := fmt.Sprintf("%040x", len(mid)+100)
-			if mid == "m-mov1" {
-				hash = strings.Repeat("a", 40)
-			} else if mid == "m-tv1" {
-				hash = strings.Repeat("b", 40)
-			}
-			_, _ = w.Write([]byte(fmt.Sprintf(`{"name":"%s.mkv","magnet":"magnet:?xt=urn:btih:%s"}`, mid, hash)))
+			magnetCalls.Add(1)
+			http.Error(w, "Search must not call /magnet", http.StatusInternalServerError)
 		default:
 			http.NotFound(w, r)
 		}
@@ -592,7 +628,7 @@ func TestHHKanSearchMediaTypeFilterAndProbeBudget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("movie Search: %v", err)
 	}
-	if !slices.Equal(probed, []string{"mov1"}) || len(res.Candidates) != 1 || res.Candidates[0].ID != strings.Repeat("a", 40) {
+	if !slices.Equal(probed, []string{"mov1"}) || len(res.Candidates) != 1 || res.Candidates[0].ID != "mid:m-mov1" {
 		t.Fatalf("movie filter failed: probed=%v cands=%+v", probed, res.Candidates)
 	}
 
@@ -610,19 +646,17 @@ func TestHHKanSearchMediaTypeFilterAndProbeBudget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tv Search: %v", err)
 	}
-	if !slices.Equal(probed, []string{"tv1"}) || len(res.Candidates) != 1 || res.Candidates[0].ID != strings.Repeat("b", 40) {
+	if !slices.Equal(probed, []string{"tv1"}) || len(res.Candidates) != 1 || res.Candidates[0].ID != "mid:m-tv1" {
 		t.Fatalf("tv filter failed: probed=%v cands=%+v", probed, res.Candidates)
+	}
+	if magnetCalls.Load() != 0 {
+		t.Fatalf("Search must make 0 /magnet calls, got %d", magnetCalls.Load())
 	}
 }
 
-func TestHHKanSearchConcurrentMagnetResolutionPreservesOrderAndLimit(t *testing.T) {
+func TestHHKanSearchLazyPreservesOrderAndLimitZeroMagnetCalls(t *testing.T) {
 	ctx := context.Background()
-	var (
-		inFlight    atomic.Int32
-		maxInFlight atomic.Int32
-		twoRunning  = make(chan struct{})
-		closeOnce   sync.Once
-	)
+	var magnetCalls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -638,30 +672,8 @@ func TestHHKanSearchConcurrentMagnetResolutionPreservesOrderAndLimit(t *testing.
 				{"j":5,"magnetId":"m6","name":"Ep06.mkv","size":"1 GB"}
 			]}`))
 		case "/magnet":
-			cur := inFlight.Add(1)
-			defer inFlight.Add(-1)
-			for {
-				prev := maxInFlight.Load()
-				if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
-					break
-				}
-			}
-			if cur >= 2 {
-				closeOnce.Do(func() { close(twoRunning) })
-			}
-			select {
-			case <-twoRunning:
-			case <-time.After(150 * time.Millisecond):
-			}
-			mid := r.URL.Query().Get("magnetId")
-			if mid == "m1" {
-				// Finish m1 slower than m2..m4 to verify original bt.Items order is still preserved.
-				time.Sleep(25 * time.Millisecond)
-			}
-			var idx int
-			_, _ = fmt.Sscanf(mid, "m%d", &idx)
-			hash := fmt.Sprintf("%040x", idx)
-			_, _ = w.Write([]byte(fmt.Sprintf(`{"name":"Ep%02d.mkv","magnet":"magnet:?xt=urn:btih:%s","size":"1 GB"}`, idx, hash)))
+			magnetCalls.Add(1)
+			http.Error(w, "Search must not call /magnet", http.StatusInternalServerError)
 		default:
 			http.NotFound(w, r)
 		}
@@ -679,20 +691,13 @@ func TestHHKanSearchConcurrentMagnetResolutionPreservesOrderAndLimit(t *testing.
 	if err != nil {
 		t.Fatalf("Search(Limit=6): %v", err)
 	}
-	if gotMax := maxInFlight.Load(); gotMax < 2 || gotMax > hhkanMagnetConcurrency {
-		t.Fatalf("expected bounded concurrency in [2..%d], got maxInFlight=%d", hhkanMagnetConcurrency, gotMax)
-	}
-	wantIDs := []string{
-		fmt.Sprintf("%040x", 1),
-		fmt.Sprintf("%040x", 2),
-		fmt.Sprintf("%040x", 3),
-		fmt.Sprintf("%040x", 4),
-		fmt.Sprintf("%040x", 5),
-		fmt.Sprintf("%040x", 6),
-	}
+	wantIDs := []string{"mid:m1", "mid:m2", "mid:m3", "mid:m4", "mid:m5", "mid:m6"}
 	gotIDs := make([]string, 0, len(res.Candidates))
 	for _, c := range res.Candidates {
 		gotIDs = append(gotIDs, c.ID)
+		if c.UnlockMeta["lazy_magnet"] != true || c.Magnet != "" || !c.Transferable || c.Locked {
+			t.Fatalf("expected lazy candidate metadata: %+v", c)
+		}
 	}
 	if !slices.Equal(gotIDs, wantIDs) {
 		t.Fatalf("candidate order mismatch: got=%v want=%v", gotIDs, wantIDs)
@@ -710,4 +715,163 @@ func TestHHKanSearchConcurrentMagnetResolutionPreservesOrderAndLimit(t *testing.
 	if !slices.Equal(got3, wantIDs[:3]) {
 		t.Fatalf("limit=3 truncation mismatch: got=%v want=%v", got3, wantIDs[:3])
 	}
+	if magnetCalls.Load() != 0 {
+		t.Fatalf("Search must make strictly 0 /magnet calls, got %d", magnetCalls.Load())
+	}
+}
+
+func encryptHHKanNativeForTest(t *testing.T, payload map[string]any) []byte {
+	t.Helper()
+	const aesKey = "ayt5wy5afwmwrpb19k9s3psx3dymyd0n"
+	iv := []byte("0123456789abcdef")
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	block, err := aes.NewCipher([]byte(aesKey))
+	if err != nil {
+		t.Fatalf("NewCipher: %v", err)
+	}
+	pad := aes.BlockSize - (len(raw) % aes.BlockSize)
+	padded := append(append([]byte(nil), raw...), bytes.Repeat([]byte{byte(pad)}, pad)...)
+	ct := make([]byte, len(padded))
+	cipher.NewCBCEncrypter(block, iv).CryptBlocks(ct, padded)
+	return append(append([]byte(nil), iv...), ct...)
+}
+
+func TestHHKanBuiltinSearchZeroMagnetDetailAndRestartPersistentCache(t *testing.T) {
+	ctx := context.Background()
+	var detailCalls atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		switch r.URL.Path {
+		case "/vod/search/query":
+			payload = map[string]any{
+				"items": []any{
+					map[string]any{
+						"id":          "v-taxi",
+						"title":       "人体雕像",
+						"channelName": "电影",
+						"year":        map[string]any{"name": "2006"},
+					},
+				},
+			}
+		case "/v2/vod/detail.capi":
+			payload = map[string]any{
+				"id":        "v-taxi",
+				"title":     "人体雕像",
+				"magnetUrl": "vod/magnets?id=mk-taxi",
+			}
+		case "/vod/magnets.capi":
+			payload = map[string]any{
+				"magnets": []any{
+					map[string]any{
+						"items": []any{
+							map[string]any{
+								"id":       "4jo8pylg76",
+								"fileName": "Taxidermia.2006.1080p.BluRay.REMUX.AVC.DTS.HD.MA.5.1-ATELiER",
+								"fileSize": "21.8 GB",
+							},
+						},
+					},
+				},
+			}
+		case "/vod/magnet/detail":
+			detailCalls.Add(1)
+			payload = map[string]any{
+				"fileName": "Taxidermia.2006.1080p.BluRay.REMUX.AVC.DTS.HD.MA.5.1-ATELiER",
+				"magnet":   "magnet:?xt=urn:btih:cccccccccccccccccccccccccccccccccccccccc",
+				"fileSize": "21.8 GB",
+			}
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("encrypted", "1")
+		_, _ = w.Write(encryptHHKanNativeForTest(t, payload))
+	}))
+	defer srv.Close()
+
+	u, _ := url.Parse(srv.URL)
+	host, portStr, _ := net.SplitHostPort(u.Host)
+	port, _ := strconv.Atoi(portStr)
+
+	dir := t.TempDir()
+	mgr, err := db.Open(ctx, db.Options{
+		MediaHubDBPath:      filepath.Join(dir, "mediahub.db"),
+		TelemetryDBPath:     filepath.Join(dir, "telemetry.db"),
+		MediaHubMigrations:  migrations.MediaHubFS(),
+		TelemetryMigrations: migrations.TelemetryFS(),
+	})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	secret := []byte("hhkan-persist-key")
+	svc1 := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, secret))
+	if err := svc1.EnsureSchema(ctx); err != nil {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+	enabled := true
+	emptyBase := ""
+	if _, err := svc1.UpdateProvider(ctx, "hhkan", ProviderConfigUpdateRequest{
+		Enabled: &enabled,
+		BaseURL: &emptyBase,
+	}); err != nil {
+		t.Fatalf("UpdateProvider: %v", err)
+	}
+	hp1 := svc1.providers["hhkan"].(*hhkanProvider)
+	hp1.native.SetUpstreamForTest([]string{host}, port)
+
+	// 1) Search must call /vod/magnet/detail strictly 0 times.
+	searchRes, err := svc1.Search(ctx, SearchQuery{Keyword: "人体雕像", Providers: []string{"hhkan"}})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if detailCalls.Load() != 0 {
+		t.Fatalf("hhkanProvider.Search must call /vod/magnet/detail 0 times, got %d", detailCalls.Load())
+	}
+	if len(searchRes.Candidates) != 1 || searchRes.Candidates[0].UnlockMeta["magnet_id"] != "4jo8pylg76" || searchRes.Candidates[0].UnlockMeta["lazy_magnet"] != true {
+		t.Fatalf("unexpected search candidate: %+v", searchRes.Candidates)
+	}
+
+	// 2) First lazy resolution calls /vod/magnet/detail ONCE and persists to hhkan_magnet_cache.
+	mag1, err := svc1.ResolveHHKanMagnet(ctx, "4jo8pylg76")
+	if err != nil || mag1.Magnet != "magnet:?xt=urn:btih:cccccccccccccccccccccccccccccccccccccccc" {
+		t.Fatalf("first ResolveHHKanMagnet: res=%+v err=%v", mag1, err)
+	}
+	if detailCalls.Load() != 1 {
+		t.Fatalf("first ResolveHHKanMagnet must call /vod/magnet/detail once, got %d", detailCalls.Load())
+	}
+	var cachedCount int
+	if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM hhkan_magnet_cache WHERE magnet_id = '4jo8pylg76'`).Scan(&cachedCount); err != nil || cachedCount != 1 {
+		t.Fatalf("expected hhkan_magnet_cache persisted row, count=%d err=%v", cachedCount, err)
+	}
+
+	// 3) Simulate restart with a brand-new Service & NativeClient pointing to the same SQLite DB: 0 upstream calls!
+	svc2 := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, secret))
+	hp2 := svc2.providers["hhkan"].(*hhkanProvider)
+	hp2.native.SetUpstreamForTest([]string{host}, port)
+
+	mag2, err := svc2.ResolveHHKanMagnet(ctx, "4jo8pylg76")
+	if err != nil || mag2.Magnet != mag1.Magnet {
+		t.Fatalf("restarted ResolveHHKanMagnet: res=%+v err=%v", mag2, err)
+	}
+	if detailCalls.Load() != 1 {
+		t.Fatalf("restarted ResolveHHKanMagnet must make 0 new /vod/magnet/detail calls, total=%d", detailCalls.Load())
+	}
+	// Also verify Search on restarted service populates cached magnet with 0 upstream detail calls.
+	searchRes2, err := svc2.Search(ctx, SearchQuery{Keyword: "人体雕像", Providers: []string{"hhkan"}})
+	if err != nil || len(searchRes2.Candidates) != 1 || searchRes2.Candidates[0].Magnet != mag1.Magnet {
+		t.Fatalf("restarted Search should hydrate from SQLite cache: res=%+v err=%v", searchRes2, err)
+	}
+	if detailCalls.Load() != 1 {
+		t.Fatalf("restarted Search must make 0 new /vod/magnet/detail calls, total=%d", detailCalls.Load())
+	}
+	// Verify GetCachedHHKanMagnet exposes the same cached row for plugins.Service sharing.
+	if got, ok := svc2.GetCachedHHKanMagnet(ctx, "4jo8pylg76"); !ok || got.Magnet != mag1.Magnet {
+		t.Fatalf("GetCachedHHKanMagnet mismatch: ok=%v got=%+v", ok, got)
+	}
+	_ = hhkan.ErrDailyQuotaExceeded
 }

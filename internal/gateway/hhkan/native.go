@@ -38,9 +38,101 @@ const (
 )
 
 var (
-	defaultNativeHosts = []string{"43.248.103.33", "103.39.111.180"}
-	htmlTagRe          = regexp.MustCompile(`<[^>]+>`)
+	defaultNativeHosts    = []string{"43.248.103.33", "103.39.111.180"}
+	htmlTagRe             = regexp.MustCompile(`<[^>]+>`)
+	ErrDailyQuotaExceeded = errors.New("好好看今日查阅已超上限")
 )
+
+// UpstreamToastError represents a business-level toast or message returned by
+// upstream hhkan endpoints (such as daily magnet lookup quota exhaustion).
+type UpstreamToastError struct {
+	Message       string
+	QuotaExceeded bool
+}
+
+func (e *UpstreamToastError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if msg := strings.TrimSpace(e.Message); msg != "" {
+		return msg
+	}
+	if e.QuotaExceeded {
+		return ErrDailyQuotaExceeded.Error()
+	}
+	return "好好看返回提示信息"
+}
+
+func (e *UpstreamToastError) Unwrap() error {
+	if e != nil && e.QuotaExceeded {
+		return ErrDailyQuotaExceeded
+	}
+	return nil
+}
+
+func isQuotaExceededToast(msg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	if lower == "" {
+		return false
+	}
+	for _, kw := range []string{"上限", "超限", "明天再访问", "次数", "quota", "limit"} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func prefixHHKanToast(msg string) string {
+	msg = strings.TrimSpace(msg)
+	if msg == "" {
+		return "好好看：上游返回业务提示，未提供磁力链接"
+	}
+	if strings.HasPrefix(msg, "好好看：") || strings.HasPrefix(msg, "好好看:") {
+		return msg
+	}
+	return "好好看：" + msg
+}
+
+func parseToastFields(typ, msg string) (*UpstreamToastError, bool) {
+	typ = strings.TrimSpace(typ)
+	msg = strings.TrimSpace(msg)
+	if !strings.EqualFold(typ, "toast") && msg == "" {
+		return nil, false
+	}
+	return &UpstreamToastError{
+		Message:       prefixHHKanToast(msg),
+		QuotaExceeded: isQuotaExceededToast(msg),
+	}, true
+}
+
+func parseUpstreamToast(md map[string]any) (*UpstreamToastError, bool) {
+	if md == nil || strings.TrimSpace(flexString(md["magnet"])) != "" {
+		return nil, false
+	}
+	return parseToastFields(flexString(md["type"]), flexString(md["message"]))
+}
+
+func nextShanghaiMidnight(now time.Time) time.Time {
+	loc, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil || loc == nil {
+		loc = time.FixedZone("CST", 8*3600)
+	}
+	localNow := now.In(loc)
+	next := time.Date(localNow.Year(), localNow.Month(), localNow.Day()+1, 0, 0, 0, 0, loc)
+	if !next.After(now) {
+		next = next.Add(24 * time.Hour)
+	}
+	return next
+}
+
+func cloneMagnetResult(res MagnetResult) MagnetResult {
+	cp := res
+	if len(res.PanList) > 0 {
+		cp.PanList = append([]string(nil), res.PanList...)
+	}
+	return cp
+}
 
 type queryPair struct {
 	k string
@@ -58,10 +150,17 @@ type NativeClient struct {
 	timeout   time.Duration
 	nowFn     func() time.Time
 
-	mu          sync.RWMutex
-	lastItems   map[int]SearchItem
-	lastBT      []BTItem
-	lastNetdisk []string
+	mu                sync.RWMutex
+	lastItems         map[int]SearchItem
+	lastBT            []BTItem
+	lastNetdisk       []string
+	magnetCache       map[string]MagnetResult
+	quotaBlockedUntil time.Time
+	lastQuotaMsg      string
+
+	// Optional persistent cache callbacks (protected by mu when read/updated via SetMagnetCache).
+	LoadCachedMagnet func(ctx context.Context, magnetID string) (MagnetResult, bool)
+	SaveCachedMagnet func(ctx context.Context, magnetID string, res MagnetResult)
 }
 
 // NewNative creates an in-process hhkan protocol client.
@@ -85,10 +184,140 @@ func NewNative(timeout time.Duration) *NativeClient {
 			MaxIdleConns:          8,
 			IdleConnTimeout:       60 * time.Second,
 		},
-		timeout:   timeout,
-		nowFn:     time.Now,
-		lastItems: make(map[int]SearchItem),
+		timeout:     timeout,
+		nowFn:       time.Now,
+		lastItems:   make(map[int]SearchItem),
+		magnetCache: make(map[string]MagnetResult),
 	}
+}
+
+// SetUpstreamForTest overrides upstream host/port for local httptest servers in tests.
+func (n *NativeClient) SetUpstreamForTest(hosts []string, port int) {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	n.hosts = append([]string(nil), hosts...)
+	n.port = port
+	n.mu.Unlock()
+}
+
+// SetClockForTest overrides the clock used for signing and midnight circuit breaker checks.
+func (n *NativeClient) SetClockForTest(fn func() time.Time) {
+	if n == nil || fn == nil {
+		return
+	}
+	n.mu.Lock()
+	n.nowFn = fn
+	n.mu.Unlock()
+}
+
+// SetMagnetCache threadsafely configures persistent magnet cache callbacks.
+func (n *NativeClient) SetMagnetCache(
+	load func(ctx context.Context, magnetID string) (MagnetResult, bool),
+	save func(ctx context.Context, magnetID string, res MagnetResult),
+) {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	n.LoadCachedMagnet = load
+	n.SaveCachedMagnet = save
+	n.mu.Unlock()
+}
+
+// LookupCachedMagnet checks only local in-memory and persistent caches (0 network requests).
+func (n *NativeClient) LookupCachedMagnet(ctx context.Context, magnetID string) (MagnetResult, bool) {
+	magnetID = strings.TrimSpace(magnetID)
+	if n == nil || magnetID == "" {
+		return MagnetResult{}, false
+	}
+	n.mu.RLock()
+	if cached, ok := n.magnetCache[magnetID]; ok && strings.TrimSpace(cached.Magnet) != "" {
+		cp := cloneMagnetResult(cached)
+		n.mu.RUnlock()
+		return cp, true
+	}
+	loadFn := n.LoadCachedMagnet
+	n.mu.RUnlock()
+
+	if loadFn != nil {
+		if cached, ok := loadFn(ctx, magnetID); ok && strings.TrimSpace(cached.Magnet) != "" {
+			cached.MagnetID = magnetID
+			cached.Magnet = strings.TrimSpace(cached.Magnet)
+			cp := cloneMagnetResult(cached)
+			n.mu.Lock()
+			if n.magnetCache == nil {
+				n.magnetCache = make(map[string]MagnetResult)
+			}
+			n.magnetCache[magnetID] = cloneMagnetResult(cp)
+			n.mu.Unlock()
+			return cp, true
+		}
+	}
+	return MagnetResult{}, false
+}
+
+// CacheMagnet stores a resolved magnet in memory and invokes SaveCachedMagnet if configured.
+func (n *NativeClient) CacheMagnet(ctx context.Context, magnetID string, res MagnetResult) {
+	magnetID = strings.TrimSpace(magnetID)
+	res.Magnet = strings.TrimSpace(res.Magnet)
+	if n == nil || magnetID == "" || res.Magnet == "" {
+		return
+	}
+	res.MagnetID = magnetID
+	cp := cloneMagnetResult(res)
+	n.mu.Lock()
+	if n.magnetCache == nil {
+		n.magnetCache = make(map[string]MagnetResult)
+	}
+	n.magnetCache[magnetID] = cloneMagnetResult(cp)
+	saveFn := n.SaveCachedMagnet
+	n.mu.Unlock()
+	if saveFn != nil {
+		saveFn(ctx, magnetID, cp)
+	}
+}
+
+// CheckQuotaBlocked returns a quota UpstreamToastError if the daily quota circuit breaker is active.
+func (n *NativeClient) CheckQuotaBlocked() error {
+	if n == nil {
+		return nil
+	}
+	now := time.Now()
+	if n.nowFn != nil {
+		now = n.nowFn()
+	}
+	n.mu.RLock()
+	blockedUntil := n.quotaBlockedUntil
+	msg := n.lastQuotaMsg
+	n.mu.RUnlock()
+	if now.Before(blockedUntil) {
+		if strings.TrimSpace(msg) == "" {
+			msg = ErrDailyQuotaExceeded.Error()
+		}
+		return &UpstreamToastError{
+			Message:       msg,
+			QuotaExceeded: true,
+		}
+	}
+	return nil
+}
+
+// RecordQuotaBlocked activates the daily quota circuit breaker until the next Asia/Shanghai midnight.
+func (n *NativeClient) RecordQuotaBlocked(msg string) {
+	if n == nil {
+		return
+	}
+	now := time.Now()
+	if n.nowFn != nil {
+		now = n.nowFn()
+	}
+	fullMsg := prefixHHKanToast(msg)
+	n.mu.Lock()
+	n.quotaBlockedUntil = nextShanghaiMidnight(now)
+	n.lastQuotaMsg = fullMsg
+	n.mu.Unlock()
 }
 
 func (n *NativeClient) effectiveTimeout(override time.Duration) time.Duration {
@@ -374,22 +603,38 @@ func (n *NativeClient) MagnetByID(ctx context.Context, magnetID string, timeout 
 	if magnetID == "" {
 		return nil, errors.New("magnetId is required")
 	}
+	if cached, ok := n.LookupCachedMagnet(ctx, magnetID); ok {
+		return &cached, nil
+	}
+	if quotaErr := n.CheckQuotaBlocked(); quotaErr != nil {
+		return nil, quotaErr
+	}
 	md, err := n.fetchMagnetDetail(ctx, magnetID, timeout)
 	if err != nil {
 		return nil, err
+	}
+	if toastErr, ok := parseUpstreamToast(md); ok {
+		if toastErr.QuotaExceeded {
+			n.RecordQuotaBlocked(toastErr.Message)
+		}
+		return nil, toastErr
 	}
 	name := strings.TrimSpace(flexString(md["fileName"]))
 	n.mu.RLock()
 	panList := append([]string(nil), n.lastNetdisk...)
 	n.mu.RUnlock()
-	return &MagnetResult{
+	res := MagnetResult{
 		BT:       name,
 		Name:     name,
 		MagnetID: magnetID,
 		Magnet:   strings.TrimSpace(flexString(md["magnet"])),
 		Size:     strings.TrimSpace(flexString(md["fileSize"])),
 		PanList:  panList,
-	}, nil
+	}
+	if res.Magnet != "" {
+		n.CacheMagnet(ctx, magnetID, res)
+	}
+	return &res, nil
 }
 
 // Magnet resolves a magnet link by index j from the last BT call.
@@ -433,7 +678,14 @@ func (n *NativeClient) fetchMagnets(ctx context.Context, magnetKey string, timeo
 func (n *NativeClient) fetchMagnetDetail(ctx context.Context, magnetID string, timeout time.Duration) (map[string]any, error) {
 	params := append([]queryPair{{k: "magnetId", v: magnetID}}, nativeBaseParams()...)
 	return n.callAnyHost(ctx, "/vod/magnet/detail", params, timeout, func(m map[string]any) bool {
-		return m != nil && strings.TrimSpace(flexString(m["magnet"])) != ""
+		if m == nil {
+			return false
+		}
+		if strings.TrimSpace(flexString(m["magnet"])) != "" {
+			return true
+		}
+		_, isToast := parseUpstreamToast(m)
+		return isToast
 	})
 }
 

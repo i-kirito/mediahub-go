@@ -343,7 +343,39 @@ type MagnetResult struct {
 	BT       string   `json:"bt"`
 	PanList  []string `json:"pan_list"`
 	Activity string   `json:"activity"`
+	Type     string   `json:"type,omitempty"`
+	Message  string   `json:"message,omitempty"`
 	Error    string   `json:"error,omitempty"`
+}
+
+func checkSidecarMagnetResult(out *MagnetResult, err error) (*MagnetResult, error) {
+	if err != nil {
+		if isQuotaExceededToast(err.Error()) {
+			return nil, &UpstreamToastError{
+				Message:       prefixHHKanToast(err.Error()),
+				QuotaExceeded: true,
+			}
+		}
+		return nil, err
+	}
+	if out == nil {
+		return nil, nil
+	}
+	if out.Error != "" {
+		if isQuotaExceededToast(out.Error) {
+			return nil, &UpstreamToastError{
+				Message:       prefixHHKanToast(out.Error),
+				QuotaExceeded: true,
+			}
+		}
+		return nil, errors.New(out.Error)
+	}
+	if strings.TrimSpace(out.Magnet) == "" {
+		if toastErr, ok := parseToastFields(out.Type, out.Message); ok {
+			return nil, toastErr
+		}
+	}
+	return out, nil
 }
 
 // MagnetByID resolves a magnet directly by magnetId (stateless; preferred over j).
@@ -352,13 +384,8 @@ func (c *Client) MagnetByID(ctx context.Context, magnetID string) (*MagnetResult
 		return c.native.MagnetByID(ctx, magnetID, c.timeout)
 	}
 	var out MagnetResult
-	if err := c.get(ctx, "/magnet", url.Values{"magnetId": {magnetID}}, &out); err != nil {
-		return nil, err
-	}
-	if out.Error != "" {
-		return nil, errors.New(out.Error)
-	}
-	return &out, nil
+	err := c.get(ctx, "/magnet", url.Values{"magnetId": {magnetID}}, &out)
+	return checkSidecarMagnetResult(&out, err)
 }
 
 func (c *Client) Magnet(ctx context.Context, j int) (*MagnetResult, error) {
@@ -366,11 +393,6 @@ func (c *Client) Magnet(ctx context.Context, j int) (*MagnetResult, error) {
 		return c.native.Magnet(ctx, j, c.timeout)
 	}
 	var out MagnetResult
-	if err := c.get(ctx, "/magnet", url.Values{"j": {fmt.Sprint(j)}}, &out); err != nil {
-		return nil, err
-	}
-	if out.Error != "" {
-		return nil, errors.New(out.Error)
-	}
-	return &out, nil
+	err := c.get(ctx, "/magnet", url.Values{"j": {fmt.Sprint(j)}}, &out)
+	return checkSidecarMagnetResult(&out, err)
 }

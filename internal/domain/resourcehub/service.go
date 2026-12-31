@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"mediahub-go/internal/domain/subscription"
+	"mediahub-go/internal/gateway/hhkan"
 )
 
 // Option configures resourcehub.Service.
@@ -174,6 +175,8 @@ func NewService(opts ...Option) *Service {
 				_ = s.store.RotateAppToken(ctx, providerKey, newToken)
 			}
 		},
+		loadHHKanMagnet: s.GetCachedHHKanMagnet,
+		saveHHKanMagnet: s.SaveCachedHHKanMagnetResult,
 	}
 
 	builtIns := []Provider{
@@ -665,11 +668,34 @@ func (s *Service) TransferCandidate(ctx context.Context, req ProviderTransferReq
 	}
 	targetLink := firstNonEmpty(c.ShareURL, c.Magnet, c.ED2K, c.URL)
 	lt, transferable := classifyLinkType(targetLink)
+	lazyMagnetID := ""
+	if strings.EqualFold(strings.TrimSpace(c.Provider), "hhkan") && targetLink == "" {
+		if mid, ok := c.UnlockMeta["magnet_id"].(string); ok {
+			lazyMagnetID = strings.TrimSpace(mid)
+		}
+	}
+	if lazyMagnetID != "" {
+		lt = "magnet"
+		transferable = true
+	}
 	if !transferable || (lt != "115" && lt != "magnet" && lt != "ed2k") {
 		return nil, fmt.Errorf("%w: 仅支持 115 分享链接、磁力 (magnet) 或电驴 (ed2k) 转存", ErrInvalidArgument)
 	}
 	if s.transferer == nil {
 		return nil, fmt.Errorf("115 转存服务未配置")
+	}
+	if lazyMagnetID != "" && !s.unifiedTransfer && !req.DryRun {
+		resolved, err := s.ResolveHHKanMagnet(ctx, lazyMagnetID)
+		if err != nil {
+			return nil, err
+		}
+		if resolved == nil || strings.TrimSpace(resolved.Magnet) == "" {
+			return nil, fmt.Errorf("该资源未包含可用的磁力或离线链接")
+		}
+		targetLink = strings.TrimSpace(resolved.Magnet)
+		if clt, ok := classifyLinkType(targetLink); ok && (clt == "magnet" || clt == "ed2k") {
+			lt = clt
+		}
 	}
 
 	sub := subscription.ContentSubscription{
@@ -694,12 +720,19 @@ func (s *Service) TransferCandidate(ctx context.Context, req ProviderTransferReq
 	// - 115 share links use the native 115 share transfer pipeline ("tg_monitor" branch)
 	// - magnet / ed2k links use the native 115 offline pipeline ("hhkan" branch)
 	subCand := subscription.SearchCandidate{
-		Slug:     firstNonEmpty(c.ID, targetLink),
-		Title:    firstNonEmpty(c.Title, sub.Title),
-		ShareURL: c.ShareURL,
-		Passcode: c.Passcode,
-		Magnet:   c.Magnet,
-		SizeGB:   c.SizeGB,
+		Slug:       firstNonEmpty(c.ID, targetLink),
+		Title:      firstNonEmpty(c.Title, sub.Title),
+		ShareURL:   c.ShareURL,
+		Passcode:   c.Passcode,
+		Magnet:     c.Magnet,
+		MagnetID:   lazyMagnetID,
+		UnlockMeta: c.UnlockMeta,
+		SizeGB:     c.SizeGB,
+	}
+	if subCand.MagnetID == "" {
+		if mid, ok := c.UnlockMeta["magnet_id"].(string); ok {
+			subCand.MagnetID = strings.TrimSpace(mid)
+		}
 	}
 	if lt == "115" {
 		subCand.Provider = "tg_monitor"
@@ -774,9 +807,15 @@ func (s *Service) TransferCandidate(ctx context.Context, req ProviderTransferReq
 			})
 			res.Verified = &vRes
 		} else if (lt == "magnet" || lt == "ed2k") && s.offlineVerify != nil {
+			sourceURL := targetLink
+			if sourceURL == "" && outcome.Details != nil {
+				if resolvedURL, ok := outcome.Details["offline_url"].(string); ok && strings.TrimSpace(resolvedURL) != "" {
+					sourceURL = strings.TrimSpace(resolvedURL)
+				}
+			}
 			vRes := s.offlineVerify.Verify(ctx, OfflineVerifyRequest{
 				TargetCID:    res.TargetCID,
-				SourceURL:    targetLink,
+				SourceURL:    sourceURL,
 				DisplayTitle: firstNonEmpty(c.Filename, c.Title, sub.Title),
 				Season:       sub.Season,
 			})
@@ -784,6 +823,48 @@ func (s *Service) TransferCandidate(ctx context.Context, req ProviderTransferReq
 		}
 	}
 	return res, nil
+}
+
+// GetCachedHHKanMagnet looks up a persisted hhkan magnet result from SQLite (0 network requests).
+func (s *Service) GetCachedHHKanMagnet(ctx context.Context, magnetID string) (hhkan.MagnetResult, bool) {
+	if s == nil || s.store == nil {
+		return hhkan.MagnetResult{}, false
+	}
+	return s.store.GetHHKanMagnetCache(ctx, magnetID)
+}
+
+// SaveCachedHHKanMagnet persists a resolved hhkan magnet entry into SQLite for cross-restart reuse.
+func (s *Service) SaveCachedHHKanMagnet(ctx context.Context, magnetID, name, size, magnet string) {
+	if s == nil || s.store == nil {
+		return
+	}
+	_ = s.store.SaveHHKanMagnetCache(ctx, magnetID, name, size, magnet)
+}
+
+// SaveCachedHHKanMagnetResult adapts SaveCachedHHKanMagnet to hhkan.NativeClient's callback signature.
+func (s *Service) SaveCachedHHKanMagnetResult(ctx context.Context, magnetID string, res hhkan.MagnetResult) {
+	s.SaveCachedHHKanMagnet(ctx, magnetID, res.Name, res.Size, res.Magnet)
+}
+
+// ResolveHHKanMagnet lazily resolves one hhkan magnetId via memory cache, SQLite cache,
+// daily quota circuit breaker, and upstream hhkan client.
+func (s *Service) ResolveHHKanMagnet(ctx context.Context, magnetID string) (*hhkan.MagnetResult, error) {
+	if s == nil || s.store == nil {
+		return nil, fmt.Errorf("%w: 存储未初始化", ErrInvalidArgument)
+	}
+	p, err := s.getProvider("hhkan")
+	if err != nil {
+		return nil, err
+	}
+	hp, ok := p.(*hhkanProvider)
+	if !ok {
+		return nil, fmt.Errorf("%w: hhkan", ErrUnsupportedProvider)
+	}
+	cfg, err := s.store.GetConfig(ctx, "hhkan")
+	if err != nil {
+		return nil, err
+	}
+	return hp.ResolveMagnet(ctx, *cfg, magnetID)
 }
 
 // GetHHKanRuntimeConfig exposes hhkan's decrypted, clamped runtime config from resource_provider_configs
