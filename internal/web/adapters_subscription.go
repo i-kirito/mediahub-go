@@ -167,7 +167,7 @@ func convertEmbyFBZSubscription(it emby.FBZResourceSubscription) subscription.FB
 		})
 	}
 	return subscription.FBZSubscriptionItem{
-		ID:                   strings.TrimSpace(it.ID),
+		ID:                   strings.TrimSpace(string(it.ID)),
 		PluginID:             strings.TrimSpace(it.PluginID),
 		MediaType:            strings.TrimSpace(it.MediaType),
 		TMDBID:               int64(it.TMDBID),

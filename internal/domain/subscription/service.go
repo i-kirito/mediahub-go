@@ -38,6 +38,10 @@ type Service struct {
 	popularRunning       atomic.Bool
 	popularCfgMu         sync.Mutex
 	fbzSyncMu            sync.Mutex
+	fbzReconcileMu       sync.Mutex
+	fbzBgSyncing         atomic.Bool
+	fbzDelMu             sync.Mutex
+	fbzRecentDeletes     map[string]time.Time
 	fbzChartsCacheMu     sync.Mutex
 	fbzChartsCache       []FBZRankingChart
 	fbzChartsCacheAt     time.Time
@@ -382,9 +386,11 @@ func (s *Service) UpdateContent(ctx context.Context, id int64, req ContentUpsert
 	if err != nil {
 		return nil, err
 	}
-	if !updated.Enabled || updated.Status != StatusActive {
+	wasActive := existing.Enabled && existing.Status == StatusActive
+	isActive := updated.Enabled && updated.Status == StatusActive
+	if (wasActive && !isActive) || (!isActive && (updated.Status == StatusWashPending || updated.Status == StatusCompleted)) {
 		s.syncFBZPauseForSubscriptionIDs(ctx, []int64{id})
-	} else if updated.Enabled && updated.Status == StatusActive {
+	} else if !wasActive && isActive {
 		s.syncFBZResumeForSubscriptionIDs(ctx, []int64{id})
 	}
 	return updated, nil

@@ -93,10 +93,15 @@ func (st *Store) ensureAutomationSchema(ctx context.Context) error {
 			fbz_enabled INTEGER NOT NULL DEFAULT 1,
 			fbz_last_status TEXT NOT NULL DEFAULT '',
 			fbz_last_message TEXT NOT NULL DEFAULT '',
+			pending_action TEXT NOT NULL DEFAULT '',
 			synced_at TEXT NOT NULL DEFAULT '',
 			PRIMARY KEY (fbz_sub_id, subscription_id)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_subscription_fbz_links_sub ON subscription_fbz_links(subscription_id)`,
+		`CREATE TABLE IF NOT EXISTS subscription_fbz_pending_deletes (
+			fbz_sub_id TEXT PRIMARY KEY,
+			created_at TEXT NOT NULL DEFAULT ''
+		)`,
 		`CREATE TABLE IF NOT EXISTS subscription_migrations (
 			name TEXT PRIMARY KEY,
 			applied_at TEXT NOT NULL DEFAULT ''
@@ -113,6 +118,36 @@ func (st *Store) ensureAutomationSchema(ctx context.Context) error {
 		`INSERT OR IGNORE INTO subscription_wash_config (id) VALUES (1)`,
 	} {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return err
+		}
+	}
+
+	hasPendingAction := false
+	infoRows, err := tx.QueryContext(ctx, `PRAGMA table_info(subscription_fbz_links)`)
+	if err != nil {
+		return err
+	}
+	for infoRows.Next() {
+		var cid, notNull, pk int
+		var name, colType string
+		var dflt sql.NullString
+		if err := infoRows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			infoRows.Close()
+			return err
+		}
+		if strings.EqualFold(name, "pending_action") {
+			hasPendingAction = true
+		}
+	}
+	if err := infoRows.Err(); err != nil {
+		infoRows.Close()
+		return err
+	}
+	if err := infoRows.Close(); err != nil {
+		return err
+	}
+	if !hasPendingAction {
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE subscription_fbz_links ADD COLUMN pending_action TEXT NOT NULL DEFAULT ''`); err != nil {
 			return err
 		}
 	}

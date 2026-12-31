@@ -590,4 +590,64 @@ func TestFBZResourceSourceSubscriptionsCRUDAndFlexibleTypes(t *testing.T) {
 			t.Fatalf("patch 404 expected IsFBZResourceSourceNotFound, got %v", err)
 		}
 	})
+
+	// 5. Explicit null items, numeric id, snake_case targetEpisodes, and invalid object rejection
+	t.Run("null items numeric id and snake_case episode", func(t *testing.T) {
+		nullBodies := []struct {
+			name string
+			body string
+		}{
+			{"top-level items null", `{"items":null}`},
+			{"nested data.items null", `{"ok":true,"data":{"items":null}}`},
+		}
+		for _, tc := range nullBodies {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = io.WriteString(w, tc.body)
+				}))
+				defer srv.Close()
+				c := NewClient(srv.URL, token, 0)
+				items, err := c.FBZResourceSourceListSubscriptions(context.Background())
+				if err != nil {
+					t.Fatalf("expected nil error for %s, got %v", tc.name, err)
+				}
+				if items == nil || len(items) != 0 {
+					t.Fatalf("expected empty non-nil slice for %s, got %#v", tc.name, items)
+				}
+			})
+		}
+
+		t.Run("missing items and data still rejected", func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, `{"ok":true}`)
+			}))
+			defer srv.Close()
+			c := NewClient(srv.URL, token, 0)
+			if _, err := c.FBZResourceSourceListSubscriptions(context.Background()); err == nil {
+				t.Fatal("expected format error for object without items/data")
+			}
+		})
+
+		t.Run("numeric id and snake_case targetEpisodes", func(t *testing.T) {
+			body := `{"items":[{"id":12345,"tmdbId":999,"title":"Numeric","enabled":true,"targetEpisodes":[{"season_number":2,"episode_number":6}]}]}`
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, body)
+			}))
+			defer srv.Close()
+			c := NewClient(srv.URL, token, 0)
+			items, err := c.FBZResourceSourceListSubscriptions(context.Background())
+			if err != nil {
+				t.Fatalf("list failed: %v", err)
+			}
+			if len(items) != 1 {
+				t.Fatalf("expected 1 item, got %d", len(items))
+			}
+			if items[0].ID != FBZID("12345") {
+				t.Fatalf("expected ID FBZID(12345), got %q", items[0].ID)
+			}
+			if len(items[0].TargetEpisodes) != 1 || items[0].TargetEpisodes[0] != (FBZTargetEpisode{Season: 2, Episode: 6}) {
+				t.Fatalf("expected snake_case target episode {2,6}, got %+v", items[0].TargetEpisodes)
+			}
+		})
+	})
 }

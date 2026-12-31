@@ -86,6 +86,9 @@ func (s *Service) StartContentAutoScheduler(ctx context.Context, handlers AutoRu
 		var lastWash time.Time
 		var lastFBZSync time.Time
 		triggerFBZSync := func() {
+			if s.fbzBgSyncing.Load() {
+				return
+			}
 			fbzWG.Add(1)
 			go func() {
 				defer fbzWG.Done()

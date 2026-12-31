@@ -26,6 +26,7 @@ type stubFBZSubscriptionsClient struct {
 	configured   bool
 	items        []FBZSubscriptionItem
 	listErr      error
+	onList       func(context.Context)
 	patchErr     error
 	patchErrByID map[string]error
 	deleteErr    error
@@ -39,14 +40,20 @@ func (c *stubFBZSubscriptionsClient) Configured() bool {
 	return c.configured
 }
 
-func (c *stubFBZSubscriptionsClient) ListSubscriptions(_ context.Context) ([]FBZSubscriptionItem, error) {
+func (c *stubFBZSubscriptionsClient) ListSubscriptions(ctx context.Context) ([]FBZSubscriptionItem, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.listErr != nil {
-		return nil, c.listErr
-	}
+	listErr := c.listErr
+	onList := c.onList
 	out := make([]FBZSubscriptionItem, len(c.items))
 	copy(out, c.items)
+	c.mu.Unlock()
+
+	if onList != nil {
+		onList(ctx)
+	}
+	if listErr != nil {
+		return nil, listErr
+	}
 	return out, nil
 }
 
@@ -581,5 +588,267 @@ func TestFBZSubscriptionIncludedInAutoRunnerPTAndHTTPRoute(t *testing.T) {
 	count, err := svc.runContentAuto(ctx, false)
 	if err != nil || count != 1 || !searched {
 		t.Fatalf("expected runContentAuto to search fbz_subscription, count=%d searched=%v err=%v", count, searched, err)
+	}
+}
+
+func TestFBZUpdateContentManualRuleEditDoesNotTriggerReversePauseOrResume(t *testing.T) {
+	ctx := context.Background()
+	fbzClient := &stubFBZSubscriptionsClient{
+		configured: true,
+		items: []FBZSubscriptionItem{
+			{ID: "fbz-manual-1", MediaType: "movie", TMDBID: 6101, Title: "跨来源影片1", Enabled: false},
+			{ID: "fbz-manual-2", MediaType: "movie", TMDBID: 6102, Title: "跨来源影片2", Enabled: true},
+		},
+	}
+	svc, _, _ := newTestService(t, WithFBZSubscriptionsClient(fbzClient))
+
+	trueVal := true
+	falseVal := false
+	activeManual, err := svc.CreateContent(ctx, ContentUpsertRequest{
+		Title:     "跨来源影片1",
+		MediaType: "movie",
+		TMDBID:    6101,
+		SourceTag: "manual",
+		Enabled:   &trueVal,
+		Status:    StatusActive,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pausedManual, err := svc.CreateContent(ctx, ContentUpsertRequest{
+		Title:     "跨来源影片2",
+		MediaType: "movie",
+		TMDBID:    6102,
+		SourceTag: "manual",
+		Enabled:   &falseVal,
+		Status:    StatusPaused,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Link both manual subscriptions to FBZ subscriptions with opposite enabled states.
+	if _, err := svc.SyncFBZSubscriptions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fbzClient.resetCalls()
+
+	// Edit rule field on active manual sub (keeping enabled=true, status=active): must NOT trigger FBZ resume.
+	if _, err := svc.UpdateContent(ctx, activeManual.ID, ContentUpsertRequest{
+		Title:        "跨来源影片1",
+		MediaType:    "movie",
+		TMDBID:       6101,
+		IncludeRegex: "2160p",
+		Enabled:      &trueVal,
+		Status:       StatusActive,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Edit rule field on paused manual sub (keeping enabled=false, status=paused): must NOT trigger FBZ pause.
+	if _, err := svc.UpdateContent(ctx, pausedManual.ID, ContentUpsertRequest{
+		Title:        "跨来源影片2",
+		MediaType:    "movie",
+		TMDBID:       6102,
+		IncludeRegex: "REMUX",
+		Enabled:      &falseVal,
+		Status:       StatusPaused,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(fbzClient.patchCalls) != 0 {
+		t.Fatalf("editing rule fields without state transition must not call FBZ patch, got %+v", fbzClient.patchCalls)
+	}
+}
+
+func TestFBZDeleteTransientErrorCompensatesAndDoesNotResurrect(t *testing.T) {
+	ctx := context.Background()
+	fbzClient := &stubFBZSubscriptionsClient{
+		configured: true,
+		items: []FBZSubscriptionItem{
+			{ID: "fbz-del-1", MediaType: "movie", TMDBID: 6201, Title: "瞬时删除失败电影", Enabled: true},
+		},
+	}
+	svc, _, mgr := newTestService(t, WithFBZSubscriptionsClient(fbzClient))
+
+	if _, err := svc.SyncFBZSubscriptions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	list, err := svc.ListContents(ctx, ContentFilter{PageSize: 10})
+	if err != nil || len(list.Items) != 1 {
+		t.Fatalf("expected 1 synced item, got %+v err=%v", list, err)
+	}
+	subID := list.Items[0].ID
+
+	// DeleteContent hits transient FBZ DELETE failure -> persisted in subscription_fbz_pending_deletes.
+	fbzClient.deleteErr = errors.New("temporary 503")
+	if err := svc.DeleteContent(ctx, subID); err != nil {
+		t.Fatal(err)
+	}
+	if len(fbzClient.deleteCalls) != 1 || fbzClient.deleteCalls[0] != "fbz-del-1" {
+		t.Fatalf("expected initial delete attempt, got %+v", fbzClient.deleteCalls)
+	}
+	var pendingCount int
+	if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT COUNT(1) FROM subscription_fbz_pending_deletes WHERE fbz_sub_id = 'fbz-del-1'`).Scan(&pendingCount); err != nil || pendingCount != 1 {
+		t.Fatalf("expected pending delete row, got %d err=%v", pendingCount, err)
+	}
+
+	// Next sync while DELETE still fails: must NOT resurrect the deleted subscription.
+	fbzClient.resetCalls()
+	resStillFail, err := svc.SyncFBZSubscriptions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resStillFail.Created != 0 || resStillFail.Skipped != 1 {
+		t.Fatalf("expected deleted sub skipped during outage, got %+v", resStillFail)
+	}
+	afterOutage, err := svc.ListContents(ctx, ContentFilter{PageSize: 10})
+	if err != nil || len(afterOutage.Items) != 0 {
+		t.Fatalf("deleted sub must not resurrect during outage, got %+v err=%v", afterOutage, err)
+	}
+
+	// Next sync after FBZ recovers: compensates DELETE, clears pending record, and still does not resurrect.
+	fbzClient.resetCalls()
+	fbzClient.deleteErr = nil
+	resRecovered, err := svc.SyncFBZSubscriptions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fbzClient.deleteCalls) != 1 || fbzClient.deleteCalls[0] != "fbz-del-1" {
+		t.Fatalf("expected compensated delete call, got %+v", fbzClient.deleteCalls)
+	}
+	if resRecovered.Created != 0 || resRecovered.Skipped != 1 {
+		t.Fatalf("expected compensated deleted sub not resurrected, got %+v", resRecovered)
+	}
+	if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT COUNT(1) FROM subscription_fbz_pending_deletes WHERE fbz_sub_id = 'fbz-del-1'`).Scan(&pendingCount); err != nil || pendingCount != 0 {
+		t.Fatalf("expected pending delete row cleared, got %d err=%v", pendingCount, err)
+	}
+	afterRecover, err := svc.ListContents(ctx, ContentFilter{PageSize: 10})
+	if err != nil || len(afterRecover.Items) != 0 {
+		t.Fatalf("expected 0 local items after compensated delete, got %+v err=%v", afterRecover, err)
+	}
+}
+
+func TestFBZConcurrentDeleteDuringSyncDoesNotResurrect(t *testing.T) {
+	ctx := context.Background()
+	fbzClient := &stubFBZSubscriptionsClient{
+		configured: true,
+		items: []FBZSubscriptionItem{
+			{ID: "fbz-race-1", MediaType: "movie", TMDBID: 6301, Title: "并发删除电影", Enabled: true},
+		},
+	}
+	svc, _, _ := newTestService(t, WithFBZSubscriptionsClient(fbzClient))
+
+	if _, err := svc.SyncFBZSubscriptions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	list, err := svc.ListContents(ctx, ContentFilter{PageSize: 10})
+	if err != nil || len(list.Items) != 1 {
+		t.Fatalf("expected 1 synced item, got %+v err=%v", list, err)
+	}
+	subID := list.Items[0].ID
+
+	// Simulate DeleteContent running concurrently while SyncFBZSubscriptions is in ListSubscriptions
+	// and receives a stale remote snapshot still containing fbz-race-1.
+	var deleteErr error
+	fbzClient.onList = func(listCtx context.Context) {
+		deleteErr = svc.DeleteContent(listCtx, subID)
+	}
+	res, err := svc.SyncFBZSubscriptions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deleteErr != nil {
+		t.Fatalf("concurrent DeleteContent failed: %v", deleteErr)
+	}
+	if res.Created != 0 || res.Skipped != 1 {
+		t.Fatalf("expected concurrently deleted sub skipped, got %+v", res)
+	}
+	afterList, err := svc.ListContents(ctx, ContentFilter{PageSize: 10})
+	if err != nil || len(afterList.Items) != 0 {
+		t.Fatalf("concurrently deleted sub must not resurrect, got %+v err=%v", afterList, err)
+	}
+}
+
+func TestFBZManualPauseAndResumeTransientErrorCompensatesWithoutRemoteOverwrite(t *testing.T) {
+	ctx := context.Background()
+	fbzClient := &stubFBZSubscriptionsClient{
+		configured: true,
+		items: []FBZSubscriptionItem{
+			{ID: "fbz-pr-1", MediaType: "movie", TMDBID: 6401, Title: "启停补偿电影", Enabled: true},
+		},
+	}
+	svc, _, mgr := newTestService(t, WithFBZSubscriptionsClient(fbzClient))
+
+	if _, err := svc.SyncFBZSubscriptions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	list, err := svc.ListContents(ctx, ContentFilter{PageSize: 10})
+	if err != nil || len(list.Items) != 1 {
+		t.Fatalf("expected 1 synced item, got %+v err=%v", list, err)
+	}
+	subID := list.Items[0].ID
+
+	// 1. Manual pause hits transient PATCH error -> pending_action='pause'.
+	fbzClient.patchErr = errors.New("temporary 503")
+	if _, err := svc.BatchContents(ctx, BatchContentRequest{Action: "pause", IDs: []int64{subID}}); err != nil {
+		t.Fatal(err)
+	}
+	var pendingAction string
+	if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT pending_action FROM subscription_fbz_links WHERE fbz_sub_id = 'fbz-pr-1'`).Scan(&pendingAction); err != nil || pendingAction != "pause" {
+		t.Fatalf("expected pending_action='pause', got %q err=%v", pendingAction, err)
+	}
+
+	// Next sync after FBZ recovers (remote still reports enabled=true):
+	// must NOT overwrite local paused state, and must reconcile PATCH enabled=false.
+	fbzClient.resetCalls()
+	fbzClient.patchErr = nil
+	resPause, err := svc.SyncFBZSubscriptions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resPause.Reconciled != 1 || resPause.Resumed != 0 {
+		t.Fatalf("expected pause compensation reconciled=1 resumed=0, got %+v", resPause)
+	}
+	if len(fbzClient.patchCalls) != 1 || fbzClient.patchCalls[0].SubID != "fbz-pr-1" || fbzClient.patchCalls[0].Patch.Enabled == nil || *fbzClient.patchCalls[0].Patch.Enabled != false {
+		t.Fatalf("expected compensated pause patch, got %+v", fbzClient.patchCalls)
+	}
+	gotPaused, err := svc.GetContent(ctx, subID)
+	if err != nil || gotPaused.Status != StatusPaused || gotPaused.Enabled {
+		t.Fatalf("local paused state must be preserved, got %+v err=%v", gotPaused, err)
+	}
+	if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT pending_action FROM subscription_fbz_links WHERE fbz_sub_id = 'fbz-pr-1'`).Scan(&pendingAction); err != nil || pendingAction != "" {
+		t.Fatalf("expected cleared pending_action after pause reconcile, got %q err=%v", pendingAction, err)
+	}
+
+	// 2. Manual resume hits transient PATCH error -> pending_action='resume'.
+	fbzClient.resetCalls()
+	fbzClient.patchErr = errors.New("temporary 503")
+	if _, err := svc.BatchContents(ctx, BatchContentRequest{Action: "enable", IDs: []int64{subID}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT pending_action FROM subscription_fbz_links WHERE fbz_sub_id = 'fbz-pr-1'`).Scan(&pendingAction); err != nil || pendingAction != "resume" {
+		t.Fatalf("expected pending_action='resume', got %q err=%v", pendingAction, err)
+	}
+
+	// Next sync after FBZ recovers (remote still reports enabled=false):
+	// must NOT overwrite local active state, and must reconcile PATCH enabled=true.
+	fbzClient.resetCalls()
+	fbzClient.patchErr = nil
+	resResume, err := svc.SyncFBZSubscriptions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resResume.Reconciled != 1 || resResume.Paused != 0 {
+		t.Fatalf("expected resume compensation reconciled=1 paused=0, got %+v", resResume)
+	}
+	if len(fbzClient.patchCalls) != 1 || fbzClient.patchCalls[0].SubID != "fbz-pr-1" || fbzClient.patchCalls[0].Patch.Enabled == nil || *fbzClient.patchCalls[0].Patch.Enabled != true {
+		t.Fatalf("expected compensated resume patch, got %+v", fbzClient.patchCalls)
+	}
+	gotActive, err := svc.GetContent(ctx, subID)
+	if err != nil || gotActive.Status != StatusActive || !gotActive.Enabled {
+		t.Fatalf("local active state must be preserved, got %+v err=%v", gotActive, err)
+	}
+	if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT pending_action FROM subscription_fbz_links WHERE fbz_sub_id = 'fbz-pr-1'`).Scan(&pendingAction); err != nil || pendingAction != "" {
+		t.Fatalf("expected cleared pending_action after resume reconcile, got %q err=%v", pendingAction, err)
 	}
 }
