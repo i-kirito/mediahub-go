@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"sort"
 	"strings"
 
 	"mediahub-go/internal/domain/resources"
@@ -16,7 +17,27 @@ var (
 	washExplicitRemuxDiscRe = regexp.MustCompile(`(?i)(\bremux\b|\bbdremux\b|原盘|\.iso(\s|$|[\])】）]))`)
 	washRemuxDiscRe         = regexp.MustCompile(`(?i)(\bremux\b|\bbdremux\b|\buhd[\s._-]*blu-?ray\b|原盘|\.iso(\s|$|[\])】）]))`)
 	washEncodeExcludeRe     = regexp.MustCompile(`(?i)((?:\b|_)x26[45](?:\b|_)|(?:\b|_)h\.?26[45](?:\b|_)|(?:\b|_)web-?dl(?:\b|_)|(?:\b|_)webrip(?:\b|_)|(?:\b|_)bdrip(?:\b|_)|(?:\b|_)dvdrip(?:\b|_)|(?:\b|_)encode(?:\b|_))`)
+	washBluRayRe            = regexp.MustCompile(`(?i)((?:\b|_)blu-?ray(?:\b|_)|(?:\b|_)bdrip(?:\b|_))`)
+	washWebRe               = regexp.MustCompile(`(?i)((?:\b|_)web-?dl(?:\b|_)|(?:\b|_)webrip(?:\b|_))`)
 )
+
+type washLibraryQualityCtxKey struct{}
+
+// WithWashLibraryQuality attaches detailed library quality slots to ctx so
+// cloud and PT wash channels can evaluate multi-slot completion conditions
+// without breaking AutoRunnerHandlers.WashPTSearch signature.
+func WithWashLibraryQuality(ctx context.Context, q LibraryQuality) context.Context {
+	return context.WithValue(ctx, washLibraryQualityCtxKey{}, q)
+}
+
+// WashLibraryQualityFromContext retrieves LibraryQuality attached via WithWashLibraryQuality.
+func WashLibraryQualityFromContext(ctx context.Context) (LibraryQuality, bool) {
+	if ctx == nil {
+		return LibraryQuality{}, false
+	}
+	q, ok := ctx.Value(washLibraryQualityCtxKey{}).(LibraryQuality)
+	return q, ok
+}
 
 // IsValidWashSource reports whether raw is a supported wash source strategy.
 func IsValidWashSource(raw string) bool {
@@ -28,10 +49,11 @@ func IsValidWashSource(raw string) bool {
 	}
 }
 
-// IsValidWashTargetQuality reports whether raw is a supported wash target quality.
+// IsValidWashTargetQuality reports whether raw is a supported wash target quality / completion condition.
 func IsValidWashTargetQuality(raw string) bool {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case WashQuality4K, WashQuality4KRemux, WashQuality1080pRemux, WashQualityAnyHigher:
+	case WashQuality4K, WashQuality4KRemux, WashQuality1080pRemux, WashQualityAnyHigher,
+		WashQualityDualRemux, WashQualityDualBest, WashQualityBest1080p, WashQualityBest4K:
 		return true
 	default:
 		return false
@@ -57,7 +79,7 @@ func ValidateWashConfig(cfg WashConfig) (WashConfig, error) {
 	}
 	cfg.TargetQuality = strings.ToLower(strings.TrimSpace(cfg.TargetQuality))
 	if !IsValidWashTargetQuality(cfg.TargetQuality) {
-		return cfg, fmt.Errorf("%w: target_quality 仅支持 4k / 4k_remux / 1080p_remux / any_higher", ErrInvalidArgument)
+		return cfg, fmt.Errorf("%w: target_quality 仅支持 dual_remux / 4k_remux / 1080p_remux / dual_best / best_4k / best_1080p / 4k / any_higher", ErrInvalidArgument)
 	}
 	if cfg.IntervalMinutes < 15 || cfg.IntervalMinutes > 10080 {
 		return cfg, fmt.Errorf("%w: 洗版巡检间隔必须在 15..10080 分钟范围内", ErrInvalidArgument)
@@ -158,6 +180,175 @@ func WashCandidateQualifiesWithMax(text string, currentHeight, maxPresentHeight 
 	}
 }
 
+// WashQualityTier classifies a candidate or media path into the wash tier ladder:
+// 3 = REMUX/BDRemux/原盘/single .iso (absolute top tier),
+// 2 = BluRay/Blu-Ray/BDRip encode (non-WEB),
+// 1 = WEB-DL/WEBRip/generic resolution-tagged encode,
+// 0 = unknown.
+func WashQualityTier(text string) int {
+	if isWashRemuxCandidate(text) {
+		return WashTierRemux
+	}
+	if washBluRayRe.MatchString(text) && !washWebRe.MatchString(text) {
+		return WashTierBluRay
+	}
+	if resources.ParseResolutionHeight(text) > 0 {
+		return WashTierWeb
+	}
+	return WashTierNone
+}
+
+func normalizeLibraryQuality(q LibraryQuality) LibraryQuality {
+	if q.Exists && !q.Has1080p && !q.Has4K && q.Max1080pTier == WashTierNone && q.Max4KTier == WashTierNone {
+		if (q.MinHeight >= 1080 && q.MinHeight < 2160) || (q.MaxHeight >= 1080 && q.MaxHeight < 2160) {
+			q.Has1080p = true
+			q.Max1080pTier = WashTierWeb
+		}
+		if q.MaxHeight >= 2160 {
+			q.Has4K = true
+			q.Max4KTier = WashTierWeb
+		}
+	}
+
+	if q.Has1080pRemux && q.Max1080pTier < WashTierRemux {
+		q.Max1080pTier = WashTierRemux
+	}
+	if q.Max1080pTier >= WashTierRemux {
+		q.Has1080pRemux = true
+		q.Has1080pBest = true
+		q.Has1080p = true
+		q.IsRemux = true
+	} else if q.Has1080pBest {
+		if q.Max1080pTier < WashTierBluRay {
+			q.Max1080pTier = WashTierBluRay
+		}
+		q.Has1080p = true
+	} else if q.Max1080pTier >= WashTierBluRay {
+		q.Has1080pBest = true
+		q.Has1080p = true
+	} else if q.Max1080pTier >= WashTierWeb {
+		q.Has1080p = true
+	} else if q.Has1080p && q.Max1080pTier == WashTierNone {
+		q.Max1080pTier = WashTierWeb
+	}
+
+	if q.Has4KRemux && q.Max4KTier < WashTierRemux {
+		q.Max4KTier = WashTierRemux
+	}
+	if q.Max4KTier >= WashTierRemux {
+		q.Has4KRemux = true
+		q.Has4KBest = true
+		q.Has4K = true
+		q.IsRemux = true
+	} else if q.Has4KBest {
+		if q.Max4KTier < WashTierBluRay {
+			q.Max4KTier = WashTierBluRay
+		}
+		q.Has4K = true
+	} else if q.Max4KTier >= WashTierBluRay {
+		q.Has4KBest = true
+		q.Has4K = true
+	} else if q.Max4KTier >= WashTierWeb {
+		q.Has4K = true
+	} else if q.Has4K && q.Max4KTier == WashTierNone {
+		q.Max4KTier = WashTierWeb
+	}
+
+	return q
+}
+
+// AllowDual1080pSlotBackfill reports whether a 1080p candidate is intentionally
+// backfilling or upgrading the 1080p slot in a dual-version wash mode, so TV
+// downgrade guards should not reject it solely because 4K episodes are present.
+func AllowDual1080pSlotBackfill(targetQuality string, q LibraryQuality, candHeight int) bool {
+	if candHeight < 1080 || candHeight >= 2160 {
+		return false
+	}
+	q = normalizeLibraryQuality(q)
+	switch strings.ToLower(strings.TrimSpace(targetQuality)) {
+	case WashQualityDualBest:
+		return !q.Has1080pBest
+	case WashQualityDualRemux:
+		return !q.Has1080pRemux
+	default:
+		return false
+	}
+}
+
+// WashCandidateQualifiesForLibrary evaluates whether a candidate upgrades the
+// inspected library quality under targetQuality (including dual-slot and REMUX
+// completion conditions). Unknown currentHeight (<= 0) fails closed.
+func WashCandidateQualifiesForLibrary(text string, q LibraryQuality, currentHeight, maxPresentHeight int, targetQuality string) bool {
+	if currentHeight <= 0 {
+		return false
+	}
+	q = normalizeLibraryQuality(q)
+	normTarget := strings.ToLower(strings.TrimSpace(targetQuality))
+	switch normTarget {
+	case WashQuality4K, WashQualityAnyHigher:
+		return WashCandidateQualifiesWithMax(text, currentHeight, maxPresentHeight, normTarget)
+	case WashQuality4KRemux:
+		if q.Has4KRemux {
+			return false
+		}
+		return WashCandidateQualifiesWithMax(text, currentHeight, maxPresentHeight, normTarget)
+	case WashQuality1080pRemux:
+		if q.Has1080pRemux {
+			return false
+		}
+		return WashCandidateQualifiesWithMax(text, currentHeight, maxPresentHeight, normTarget)
+	}
+
+	candHeight := resources.ParseResolutionHeight(text)
+	candTier := WashQualityTier(text)
+	if candHeight <= 0 || candTier <= WashTierNone {
+		return false
+	}
+
+	switch normTarget {
+	case WashQualityBest1080p:
+		if candHeight < 1080 || candHeight >= 2160 {
+			return false
+		}
+		if q.Has1080pBest {
+			return false
+		}
+		if q.Has1080p {
+			return candTier > q.Max1080pTier
+		}
+		return currentHeight <= 1080 && (maxPresentHeight <= 0 || maxPresentHeight <= 1080)
+	case WashQualityBest4K:
+		if candHeight < 2160 {
+			return false
+		}
+		if q.Has4KBest {
+			return false
+		}
+		if q.Has4K {
+			return candTier > q.Max4KTier
+		}
+		return true
+	case WashQualityDualBest:
+		if candHeight >= 1080 && candHeight < 2160 {
+			return !q.Has1080pBest && (!q.Has1080p || candTier > q.Max1080pTier)
+		}
+		if candHeight >= 2160 {
+			return !q.Has4KBest && (!q.Has4K || candTier > q.Max4KTier)
+		}
+		return false
+	case WashQualityDualRemux:
+		if candHeight >= 1080 && candHeight < 2160 {
+			return !q.Has1080pRemux && (!q.Has1080p || candTier > q.Max1080pTier)
+		}
+		if candHeight >= 2160 {
+			return !q.Has4KRemux && (!q.Has4K || candTier > q.Max4KTier)
+		}
+		return false
+	default:
+		return WashCandidateQualifiesWithMax(text, currentHeight, maxPresentHeight, normTarget)
+	}
+}
+
 func isWashRemuxCandidate(text string) bool {
 	if washExplicitRemuxDiscRe.MatchString(text) || isSingleISOFile(text, "") {
 		return true
@@ -169,17 +360,57 @@ func isWashRemuxCandidate(text string) bool {
 }
 
 func isLibraryQualitySatisfied(targetQuality string, knownHeight int, qualityKnown bool) bool {
+	return isLibraryQualitySatisfiedWithDetails(targetQuality, LibraryQuality{}, knownHeight, qualityKnown)
+}
+
+func isLibraryQualitySatisfiedWithDetails(targetQuality string, q LibraryQuality, knownHeight int, qualityKnown bool) bool {
 	if !qualityKnown || knownHeight <= 0 {
 		return false
 	}
+	q = normalizeLibraryQuality(q)
 	switch strings.ToLower(strings.TrimSpace(targetQuality)) {
+	case WashQualityDualRemux:
+		return q.Has1080pRemux && q.Has4KRemux
+	case WashQualityDualBest:
+		return q.Has1080pBest && q.Has4KBest
+	case WashQualityBest1080p:
+		return q.Has1080pBest
+	case WashQualityBest4K:
+		return q.Has4KBest
+	case WashQuality4KRemux:
+		return q.Has4KRemux
+	case WashQuality1080pRemux:
+		return q.Has1080pRemux
 	case WashQuality4K:
 		return knownHeight >= 2160
-	case WashQuality4KRemux, WashQuality1080pRemux, WashQualityAnyHigher:
-		// Never auto-complete REMUX or any_higher targets purely from video height.
+	case WashQualityAnyHigher:
+		// Never auto-complete any_higher targets purely from library quality.
 		return false
 	default:
 		return false
+	}
+}
+
+func washSatisfiedMessage(targetQuality string, currentHeight int, dryRun bool) string {
+	suffix := "，已自动标记为已完成"
+	if dryRun {
+		suffix = "（预演未修改状态）"
+	}
+	switch strings.ToLower(strings.TrimSpace(targetQuality)) {
+	case WashQualityDualRemux:
+		return "媒体库已同时满足 1080p REMUX 与 4K REMUX" + suffix
+	case WashQuality4KRemux:
+		return "媒体库已满足 4K REMUX" + suffix
+	case WashQuality1080pRemux:
+		return "媒体库已满足 1080p REMUX" + suffix
+	case WashQualityDualBest:
+		return "媒体库已同时满足 1080p 最高画质与 4K 最高画质" + suffix
+	case WashQualityBest1080p:
+		return "媒体库已满足 1080p 最高画质" + suffix
+	case WashQualityBest4K:
+		return "媒体库已满足 4K 最高画质" + suffix
+	default:
+		return fmt.Sprintf("媒体库当前画质 (%dp) 已满足目标 %s%s", currentHeight, targetQuality, suffix)
 	}
 }
 
@@ -227,6 +458,94 @@ func computeTVWashLibraryQuality(sub ContentSubscription, inv SeasonInventory) (
 		}
 	}
 	return minHeight, maxHeight, false
+}
+
+func computeTVWashLibraryDetails(sub ContentSubscription, inv SeasonInventory) (q LibraryQuality, minHeight, maxHeight int, qualityKnown bool) {
+	minHeight, maxHeight, allEpisodesKnown := computeTVWashLibraryQuality(sub, inv)
+	q = LibraryQuality{
+		Exists:    maxHeight > 0 || len(inv.Present) > 0,
+		MinHeight: minHeight,
+		MaxHeight: maxHeight,
+	}
+	start := max(1, sub.StartEpisode)
+	seasonTotal := inv.Total
+	if seasonTotal <= 0 {
+		seasonTotal = sub.TotalEpisodes
+	}
+	if len(inv.EpisodeQualities) > 0 && allEpisodesKnown && seasonTotal >= start {
+		allHas1080p := true
+		allHas1080pBest := true
+		allHas1080pRemux := true
+		min1080pTier := -1
+		allHas4K := true
+		allHas4KBest := true
+		allHas4KRemux := true
+		min4KTier := -1
+		allIsRemux := true
+
+		for ep := start; ep <= seasonTotal; ep++ {
+			eq, ok := inv.EpisodeQualities[ep]
+			if !ok {
+				allHas1080p, allHas1080pBest, allHas1080pRemux, min1080pTier = false, false, false, 0
+				allHas4K, allHas4KBest, allHas4KRemux, min4KTier = false, false, false, 0
+				allIsRemux = false
+				break
+			}
+			eq = normalizeLibraryQuality(eq)
+			if !eq.Has1080p {
+				allHas1080p = false
+				allHas1080pBest = false
+				allHas1080pRemux = false
+				min1080pTier = 0
+			} else {
+				if !eq.Has1080pBest {
+					allHas1080pBest = false
+				}
+				if !eq.Has1080pRemux {
+					allHas1080pRemux = false
+				}
+				if min1080pTier < 0 || eq.Max1080pTier < min1080pTier {
+					min1080pTier = eq.Max1080pTier
+				}
+			}
+			if !eq.Has4K {
+				allHas4K = false
+				allHas4KBest = false
+				allHas4KRemux = false
+				min4KTier = 0
+			} else {
+				if !eq.Has4KBest {
+					allHas4KBest = false
+				}
+				if !eq.Has4KRemux {
+					allHas4KRemux = false
+				}
+				if min4KTier < 0 || eq.Max4KTier < min4KTier {
+					min4KTier = eq.Max4KTier
+				}
+			}
+			if !eq.IsRemux {
+				allIsRemux = false
+			}
+		}
+		if min1080pTier < 0 || !allHas1080p {
+			min1080pTier = 0
+		}
+		if min4KTier < 0 || !allHas4K {
+			min4KTier = 0
+		}
+		q.Exists = true
+		q.Has1080p = allHas1080p
+		q.Has1080pBest = allHas1080pBest
+		q.Has1080pRemux = allHas1080pRemux
+		q.Max1080pTier = min1080pTier
+		q.Has4K = allHas4K
+		q.Has4KBest = allHas4KBest
+		q.Has4KRemux = allHas4KRemux
+		q.Max4KTier = min4KTier
+		q.IsRemux = allIsRemux
+	}
+	return q, minHeight, maxHeight, allEpisodesKnown
 }
 
 // RunWash evaluates wash_pending subscriptions against library quality and dispatches
@@ -339,6 +658,84 @@ func (s *Service) washPendingIDs(ctx context.Context, limit int) ([]int64, error
 	return ids, rows.Err()
 }
 
+func (s *Service) inspectWashLibraryQuality(ctx context.Context, sub ContentSubscription) (libQuality LibraryQuality, currentHeight, maxPresentHeight int, qualityKnown bool, tvInv *SeasonInventory, err error) {
+	if sub.MediaType == "tv" {
+		if s.autoHandlers.SeasonInventory != nil && sub.TMDBID > 0 && sub.Season > 0 {
+			inv, invErr := s.autoHandlers.SeasonInventory(ctx, sub.TMDBID, sub.Season)
+			if invErr != nil {
+				return LibraryQuality{}, 0, 0, false, nil, invErr
+			}
+			tvInv = &inv
+			libQuality, currentHeight, maxPresentHeight, qualityKnown = computeTVWashLibraryDetails(sub, inv)
+		}
+		return libQuality, currentHeight, maxPresentHeight, qualityKnown, tvInv, nil
+	}
+	if s.autoHandlers.MovieQuality != nil && sub.TMDBID > 0 {
+		mq, mqErr := s.autoHandlers.MovieQuality(ctx, sub.TMDBID)
+		if mqErr != nil {
+			return LibraryQuality{}, 0, 0, false, nil, mqErr
+		}
+		libQuality = normalizeLibraryQuality(mq)
+		if libQuality.Exists {
+			h := libQuality.MaxHeight
+			if h <= 0 {
+				h = libQuality.MinHeight
+			}
+			if h > 0 {
+				currentHeight = h
+				maxPresentHeight = h
+				qualityKnown = true
+			}
+		}
+	}
+	return libQuality, currentHeight, maxPresentHeight, qualityKnown, nil, nil
+}
+
+// reconcileWashPendingCompletion performs a lightweight, search-free, download-free
+// check of wash_pending subscriptions on library ingest wake, immediately marking
+// items completed once their library quality satisfies the configured target.
+func (s *Service) reconcileWashPendingCompletion(ctx context.Context) {
+	washCfg, err := s.GetWashConfig(ctx)
+	if err != nil {
+		return
+	}
+	ids, err := s.washPendingIDs(ctx, 200)
+	if err != nil || len(ids) == 0 {
+		return
+	}
+	completedAny := false
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			break
+		}
+		sub, gErr := s.store.GetContent(ctx, id)
+		if gErr != nil || sub == nil || sub.Status != StatusWashPending {
+			continue
+		}
+		libQuality, currentHeight, _, qualityKnown, _, qErr := s.inspectWashLibraryQuality(ctx, *sub)
+		if qErr != nil || currentHeight <= 0 {
+			continue
+		}
+		if !isLibraryQualitySatisfiedWithDetails(washCfg.TargetQuality, libQuality, currentHeight, qualityKnown) {
+			continue
+		}
+		now := s.store.nowText()
+		res, uErr := s.store.writer.ExecContext(ctx, `
+			UPDATE content_subscriptions
+			SET status = ?, enabled = 0, next_check_at = '', last_checked_at = ?, last_error = '', updated_at = ?
+			WHERE id = ? AND status = ?
+		`, StatusCompleted, now, now, sub.ID, StatusWashPending)
+		if uErr == nil {
+			if affected, aErr := res.RowsAffected(); aErr == nil && affected > 0 {
+				completedAny = true
+			}
+		}
+	}
+	if completedAny {
+		s.reconcileFBZSubscriptionStates(ctx)
+	}
+}
+
 func (s *Service) washSingleSubscription(
 	ctx context.Context,
 	sub ContentSubscription,
@@ -352,48 +749,14 @@ func (s *Service) washSingleSubscription(
 		Title:          sub.Title,
 	}
 
-	currentHeight := 0
-	maxPresentHeight := 0
-	qualityKnown := false
-	var tvInv *SeasonInventory
-
-	if sub.MediaType == "tv" {
-		if s.autoHandlers.SeasonInventory != nil && sub.TMDBID > 0 && sub.Season > 0 {
-			inv, err := s.autoHandlers.SeasonInventory(ctx, sub.TMDBID, sub.Season)
-			if err != nil {
-				item.Action = WashActionError
-				item.Message = "读取媒体库当前画质失败: " + err.Error()
-				if !dryRun {
-					s.recordWashOutcome(ctx, sub.ID, false, "", item.Message)
-				}
-				return item
-			}
-			tvInv = &inv
-			currentHeight, maxPresentHeight, qualityKnown = computeTVWashLibraryQuality(sub, inv)
+	libQuality, currentHeight, maxPresentHeight, qualityKnown, tvInv, inspectErr := s.inspectWashLibraryQuality(ctx, sub)
+	if inspectErr != nil {
+		item.Action = WashActionError
+		item.Message = "读取媒体库当前画质失败: " + inspectErr.Error()
+		if !dryRun {
+			s.recordWashOutcome(ctx, sub.ID, false, "", item.Message)
 		}
-	} else {
-		if s.autoHandlers.MovieQuality != nil && sub.TMDBID > 0 {
-			mq, err := s.autoHandlers.MovieQuality(ctx, sub.TMDBID)
-			if err != nil {
-				item.Action = WashActionError
-				item.Message = "读取媒体库当前画质失败: " + err.Error()
-				if !dryRun {
-					s.recordWashOutcome(ctx, sub.ID, false, "", item.Message)
-				}
-				return item
-			}
-			if mq.Exists {
-				h := mq.MaxHeight
-				if h <= 0 {
-					h = mq.MinHeight
-				}
-				if h > 0 {
-					currentHeight = h
-					maxPresentHeight = h
-					qualityKnown = true
-				}
-			}
-		}
+		return item
 	}
 
 	if currentHeight <= 0 {
@@ -405,10 +768,10 @@ func (s *Service) washSingleSubscription(
 		return item
 	}
 
-	if isLibraryQualitySatisfied(targetQuality, currentHeight, qualityKnown) {
+	if isLibraryQualitySatisfiedWithDetails(targetQuality, libQuality, currentHeight, qualityKnown) {
 		item.Action = WashActionAlreadySatisfied
 		if dryRun {
-			item.Message = fmt.Sprintf("媒体库当前画质 (%dp) 已满足目标 %s（预演未修改状态）", currentHeight, targetQuality)
+			item.Message = washSatisfiedMessage(targetQuality, currentHeight, true)
 			return item
 		}
 		now := s.store.nowText()
@@ -421,10 +784,11 @@ func (s *Service) washSingleSubscription(
 			item.Message = "标记已完成失败: " + err.Error()
 			return item
 		}
-		item.Message = fmt.Sprintf("媒体库当前画质 (%dp) 已满足目标 %s，已自动标记为已完成", currentHeight, targetQuality)
+		item.Message = washSatisfiedMessage(targetQuality, currentHeight, false)
 		return item
 	}
 
+	washCtx := WithWashLibraryQuality(ctx, libQuality)
 	channels := washChannelOrder(effectiveSource)
 	var notes []string
 	allSkipped := true
@@ -435,9 +799,9 @@ func (s *Service) washSingleSubscription(
 		var chErr error
 		switch ch {
 		case WashSourceCloud:
-			outcome, chErr = s.tryWashCloud(ctx, sub, currentHeight, maxPresentHeight, tvInv, targetQuality, dryRun, automatic)
+			outcome, chErr = s.tryWashCloud(washCtx, sub, currentHeight, maxPresentHeight, tvInv, targetQuality, dryRun, automatic)
 		case WashSourcePT:
-			outcome, chErr = s.tryWashPT(ctx, sub, currentHeight, maxPresentHeight, tvInv, targetQuality, dryRun)
+			outcome, chErr = s.tryWashPT(washCtx, sub, currentHeight, maxPresentHeight, tvInv, targetQuality, dryRun)
 		}
 		if chErr != nil {
 			allSkipped = false
@@ -545,6 +909,7 @@ func (s *Service) tryWashCloud(
 		return WashChannelOutcome{}, err
 	}
 
+	libQuality, _ := WashLibraryQualityFromContext(ctx)
 	var qualified []*SearchCandidate
 	for i := range res.Candidates {
 		cand := &res.Candidates[i]
@@ -555,7 +920,7 @@ func (s *Service) tryWashCloud(
 			continue
 		}
 		evalText := buildCandidateEvalText(*cand)
-		if !WashCandidateQualifiesWithMax(evalText, currentHeight, maxPresentHeight, targetQuality) {
+		if !WashCandidateQualifiesForLibrary(evalText, libQuality, currentHeight, maxPresentHeight, targetQuality) {
 			continue
 		}
 		if sub.MediaType == "tv" && sub.Season > 0 {
@@ -566,12 +931,20 @@ func (s *Service) tryWashCloud(
 			if cov.HasOtherSeasonOnly {
 				continue
 			}
-			if tvInv != nil && resources.WouldDowngradePresentEpisodes(cov, resources.ParseResolutionHeight(evalText), tvInv.Present, tvInv.Heights) {
+			candHeight := resources.ParseResolutionHeight(evalText)
+			if tvInv != nil && !AllowDual1080pSlotBackfill(targetQuality, libQuality, candHeight) &&
+				resources.WouldDowngradePresentEpisodes(cov, candHeight, tvInv.Present, tvInv.Heights) {
 				continue
 			}
 		}
 		qualified = append(qualified, cand)
 	}
+
+	sort.SliceStable(qualified, func(i, j int) bool {
+		ti := WashQualityTier(buildCandidateEvalText(*qualified[i]))
+		tj := WashQualityTier(buildCandidateEvalText(*qualified[j]))
+		return ti > tj
+	})
 
 	if len(qualified) == 0 {
 		return WashChannelOutcome{

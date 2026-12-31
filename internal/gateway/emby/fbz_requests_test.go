@@ -271,3 +271,38 @@ func TestPresentSeasonEpisodeHeights(t *testing.T) {
 		t.Fatalf("heights = %v, want %v", heights, want)
 	}
 }
+
+func TestPresentSeasonEpisodeDetails(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("IncludeItemTypes") {
+		case "Series":
+			_, _ = w.Write([]byte(`{"Items":[{"Id":"tv-95396","Type":"Series","ProviderIds":{"Tmdb":"95396"}}]}`))
+		case "Episode":
+			_, _ = w.Write([]byte(`{"Items":[
+				{"Id":"e1","Type":"Episode","SeriesId":"tv-95396","ParentIndexNumber":1,"IndexNumber":1,"MediaSources":[
+					{"Name":"Severance.S01E01.1080p.WEB-DL","Path":"/media/Severance.S01E01.1080p.WEB-DL.mkv","MediaStreams":[{"Type":"Video","Width":1920,"Height":1080}]},
+					{"Name":"Severance.S01E01.2160p.UHD.REMUX","Path":"/media/Severance.S01E01.2160p.UHD.REMUX.strm","MediaStreams":[]}
+				]},
+				{"Id":"e2","Type":"Episode","SeriesId":"tv-95396","ParentIndexNumber":1,"IndexNumber":2,"Path":"/media/Severance.S01E02.1080p.BluRay.x265.mkv","MediaStreams":[{"Type":"Video","Width":1920,"Height":1080}]}
+			]}`))
+		default:
+			t.Errorf("unexpected query: %s", r.URL)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL+"/emby", "token", time.Second)
+	heights, variants, err := c.PresentSeasonEpisodeDetails(context.Background(), 95396, 1)
+	if err != nil {
+		t.Fatalf("PresentSeasonEpisodeDetails error: %v", err)
+	}
+	if heights[1] != 2160 || heights[2] != 1080 {
+		t.Fatalf("unexpected heights: %v", heights)
+	}
+	if len(variants[1]) != 2 || variants[1][0].Height != 1080 || variants[1][1].Height != 2160 || !strings.Contains(variants[1][1].Label, "REMUX") {
+		t.Fatalf("unexpected episode 1 variants: %+v", variants[1])
+	}
+	if len(variants[2]) != 1 || variants[2][0].Height != 1080 || !strings.Contains(variants[2][0].Label, "BluRay") {
+		t.Fatalf("unexpected episode 2 variants: %+v", variants[2])
+	}
+}

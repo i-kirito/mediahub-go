@@ -1668,6 +1668,47 @@ func (p unifiedSubscriptionAdapter) sendWithOptions(ctx context.Context, req sub
 	return nil, resources.ErrTransferNotStarted
 }
 
+func applyMediaVariantQualitySlot(out *subscription.LibraryQuality, height int, label string) {
+	if out == nil {
+		return
+	}
+	if height <= 0 {
+		height = resources.ParseResolutionHeight(label)
+	}
+	if height <= 0 {
+		return
+	}
+	tier := subscription.WashQualityTier(label)
+	if tier == subscription.WashTierNone {
+		tier = subscription.WashTierWeb
+	}
+	if height >= 1080 && height < 2160 {
+		out.Has1080p = true
+		if tier > out.Max1080pTier {
+			out.Max1080pTier = tier
+		}
+		if out.Max1080pTier >= subscription.WashTierBluRay {
+			out.Has1080pBest = true
+		}
+		if out.Max1080pTier >= subscription.WashTierRemux {
+			out.Has1080pRemux = true
+			out.IsRemux = true
+		}
+	} else if height >= 2160 {
+		out.Has4K = true
+		if tier > out.Max4KTier {
+			out.Max4KTier = tier
+		}
+		if out.Max4KTier >= subscription.WashTierBluRay {
+			out.Has4KBest = true
+		}
+		if out.Max4KTier >= subscription.WashTierRemux {
+			out.Has4KRemux = true
+			out.IsRemux = true
+		}
+	}
+}
+
 func NewSubscriptionSeasonInventory(tv *TMDBSeasonCounterAdapter, embyClient *emby.HTTPClient) func(context.Context, int64, int) (subscription.SeasonInventory, error) {
 	return func(ctx context.Context, tmdbID int64, season int) (subscription.SeasonInventory, error) {
 		if embyClient == nil || !embyClient.Configured() {
@@ -1676,7 +1717,7 @@ func NewSubscriptionSeasonInventory(tv *TMDBSeasonCounterAdapter, embyClient *em
 		if tv == nil || tv.client == nil || !tv.client.Configured() {
 			return subscription.SeasonInventory{}, tmdb.ErrNotConfigured
 		}
-		heights, err := embyClient.PresentSeasonEpisodeHeights(ctx, tmdbID, season)
+		heights, variants, err := embyClient.PresentSeasonEpisodeDetails(ctx, tmdbID, season)
 		if err != nil {
 			return subscription.SeasonInventory{}, err
 		}
@@ -1687,12 +1728,25 @@ func NewSubscriptionSeasonInventory(tv *TMDBSeasonCounterAdapter, embyClient *em
 		if progress == nil {
 			return subscription.SeasonInventory{}, errors.New("TMDB 未返回剧集进度")
 		}
+		episodeQualities := make(map[int]subscription.LibraryQuality, len(heights))
+		for ep, h := range heights {
+			eq := subscription.LibraryQuality{
+				Exists:    true,
+				MinHeight: h,
+				MaxHeight: h,
+			}
+			for _, v := range variants[ep] {
+				applyMediaVariantQualitySlot(&eq, v.Height, v.Label)
+			}
+			episodeQualities[ep] = eq
+		}
 		out := subscription.SeasonInventory{
-			Heights: heights,
-			Aired:   progress.AiredEpisodes,
-			Total:   progress.TotalEpisodes,
-			Ended:   progress.IsEnded && !progress.HasFutureEpisodes,
-			Ongoing: progress.HasFutureEpisodes || (!progress.IsEnded && progress.IsLatestSeason),
+			Heights:          heights,
+			EpisodeQualities: episodeQualities,
+			Aired:            progress.AiredEpisodes,
+			Total:            progress.TotalEpisodes,
+			Ended:            progress.IsEnded && !progress.HasFutureEpisodes,
+			Ongoing:          progress.HasFutureEpisodes || (!progress.IsEnded && progress.IsLatestSeason),
 		}
 		for episode := range heights {
 			out.Present = append(out.Present, episode)
@@ -1717,7 +1771,7 @@ func normalizeSubscriptionVideoHeight(width, height int) int {
 }
 
 // NewSubscriptionMovieQuality inspects Emby/FBZ movie video streams and paths to
-// report known resolution heights for wash-upgrade anti-downgrade decisions.
+// report known resolution heights and per-slot quality tiers for wash-upgrade decisions.
 func NewSubscriptionMovieQuality(embyClient *emby.HTTPClient) func(context.Context, int64) (subscription.LibraryQuality, error) {
 	return func(ctx context.Context, tmdbID int64) (subscription.LibraryQuality, error) {
 		if embyClient == nil || !embyClient.Configured() {
@@ -1757,18 +1811,34 @@ func NewSubscriptionMovieQuality(embyClient *emby.HTTPClient) func(context.Conte
 				continue
 			}
 			out.Exists = true
+			mvLabel := strings.TrimSpace(mv.Path + " " + mv.Name)
 			best := checkStreams(mv.MediaStreams)
-			for _, src := range mv.MediaSources {
-				srcH := checkStreams(src.MediaStreams)
-				if srcH == 0 {
-					srcH = resources.ParseResolutionHeight(src.Path + " " + src.Name)
+			if len(mv.MediaSources) > 0 {
+				for _, src := range mv.MediaSources {
+					srcLabel := strings.TrimSpace(src.Path + " " + src.Name)
+					if srcLabel == "" {
+						srcLabel = mvLabel
+					}
+					srcH := checkStreams(src.MediaStreams)
+					if srcH == 0 {
+						srcH = resources.ParseResolutionHeight(srcLabel)
+					}
+					if srcH == 0 && len(mv.MediaSources) == 1 {
+						srcH = best
+					}
+					if srcH > best {
+						best = srcH
+					}
+					applyMediaVariantQualitySlot(&out, srcH, srcLabel)
 				}
-				if srcH > best {
-					best = srcH
+			} else {
+				if best == 0 {
+					best = resources.ParseResolutionHeight(mvLabel)
 				}
+				applyMediaVariantQualitySlot(&out, best, mvLabel)
 			}
 			if best == 0 {
-				best = resources.ParseResolutionHeight(mv.Path + " " + mv.Name)
+				best = resources.ParseResolutionHeight(mvLabel)
 			}
 			if best > 0 {
 				if out.MinHeight == 0 || best < out.MinHeight {

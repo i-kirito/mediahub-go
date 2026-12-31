@@ -16,7 +16,16 @@
     const CONTENT_SOURCE_LABELS = { request: '求片', manual: '手动', popular: '榜单', mp_import: 'MP 导入', gap_autofill: '缺集补齐', fbz_subscription: 'FBZ 订阅' };
     const RESOURCE_SOURCE_LABELS = { aiying: '爱影', hdhive: '影巢', tg_monitor: 'TG', hhkan: '好好看' };
     const WASH_SOURCE_LABELS = { cloud: '仅网盘', pt: '仅 PT', cloud_first: '网盘优先', pt_first: 'PT 优先' };
-    const WASH_QUALITY_LABELS = { '4k': '4K', '4k_remux': '4K 原盘', '1080p_remux': '1080p+', 'any_higher': '任意更高' };
+    const WASH_QUALITY_LABELS = {
+        'dual_remux': '双版本 REMUX',
+        '4k_remux': '4K REMUX',
+        '1080p_remux': '1080p REMUX',
+        'dual_best': '双版本最高画质',
+        'best_4k': '4K 最高画质',
+        'best_1080p': '1080p 最高画质',
+        '4k': '4K',
+        'any_higher': '任意更高',
+    };
     const WASH_ACTION_LABELS = { already_satisfied: '已达目标画质', would_wash: '预演命中', washed: '已提交洗版', skipped: '已跳过', no_match: '暂无更高画质候选', error: '洗版失败' };
     const SAFE_POSTER_FILE_RE = /^[A-Za-z0-9_-]{4,80}\.(jpg|jpeg|png|webp)$/i;
     const SAFE_POSTER_SIZE_RE = /^[A-Za-z0-9_]{1,24}$/;

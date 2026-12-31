@@ -5947,8 +5947,8 @@ html.dark .sc-wash-seg-btn.is-active {
 }
 
 .sc-wash-quality-select {
-    flex: 0 1 132px;
-    min-width: 112px;
+    flex: 0 1 168px;
+    min-width: 148px;
     height: 36px;
     box-sizing: border-box;
 }
@@ -6232,7 +6232,7 @@ html.dark .sc-poster-wash-btn--done:active:not(:disabled) {
         width: 100%;
     }
     .sc-wash-quality-select {
-        flex: 1 1 120px;
+        flex: 1 1 148px;
     }
     .sc-poster-wash-actions {
         gap: 5px;

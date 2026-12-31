@@ -26,12 +26,24 @@ const (
 	WashSourcePTFirst    = "pt_first"
 )
 
-// Wash target quality values.
+// Wash target quality / completion condition values.
 const (
 	WashQuality4K         = "4k"
 	WashQuality4KRemux    = "4k_remux"
 	WashQuality1080pRemux = "1080p_remux"
 	WashQualityAnyHigher  = "any_higher"
+	WashQualityDualRemux  = "dual_remux"  // 双版本 REMUX：同时具备 1080p REMUX 与 4K REMUX 后完成
+	WashQualityDualBest   = "dual_best"   // 双版本最高画质：同时具备 1080p 最高画质与 4K 最高画质后完成
+	WashQualityBest1080p  = "best_1080p"  // 1080p 最高画质：达 1080p BluRay/REMUX 后完成
+	WashQualityBest4K     = "best_4k"     // 4K 最高画质：达 4K BluRay/REMUX 后完成
+)
+
+// Wash quality tier ladder (strictly ordered; REMUX is the absolute top tier).
+const (
+	WashTierNone   = 0
+	WashTierWeb    = 1 // WEB-DL / WEBRip / generic encode
+	WashTierBluRay = 2 // BluRay / Blu-Ray / BDRip (non-REMUX encode)
+	WashTierRemux  = 3 // REMUX / BDRemux / 原盘 / single .iso — absolute top wash tier
 )
 
 // Wash item outcome actions.
@@ -726,13 +738,21 @@ type WashConfig struct {
 	UpdatedAt       string `json:"updated_at"`
 }
 
-// LibraryQuality reports inspected video quality of a movie in Emby/FBZ.
+// LibraryQuality reports inspected video quality of a movie or episode in Emby/FBZ.
 type LibraryQuality struct {
-	Exists    bool
-	MinHeight int
-	MaxHeight int
-	IsRemux   bool
-	Label     string
+	Exists        bool
+	MinHeight     int
+	MaxHeight     int
+	IsRemux       bool
+	Label         string
+	Has1080p      bool
+	Has1080pRemux bool // Max1080pTier >= WashTierRemux (3)
+	Has1080pBest  bool // Max1080pTier >= WashTierBluRay (2)
+	Max1080pTier  int
+	Has4K         bool
+	Has4KRemux    bool // Max4KTier >= WashTierRemux (3)
+	Has4KBest     bool // Max4KTier >= WashTierBluRay (2)
+	Max4KTier     int
 }
 
 // WashChannelOutcome reports a single channel (cloud or pt) wash attempt result.
