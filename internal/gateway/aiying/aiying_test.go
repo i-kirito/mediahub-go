@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	gogram "github.com/amarnathcjd/gogram"
 	tg "github.com/amarnathcjd/gogram/telegram"
 	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/platform/logx"
@@ -656,4 +658,179 @@ func TestGogramConnectionsReuseResetAndUnauthorized(t *testing.T) {
 		t.Fatalf("Reset did not clear rejected state: connects=%d before=%d err=%v", connects.Load(), before, err)
 	}
 	pools.Reset()
+}
+
+func expandedGogramRPCError(t *testing.T, code int64, rawMessage, descFormat string) *gogram.ErrResponseCode {
+	t.Helper()
+	name, info := gogram.TryExpandError(rawMessage)
+	desc := descFormat
+	if info != nil {
+		desc = fmt.Sprintf(descFormat, info)
+	}
+	return &gogram.ErrResponseCode{
+		Code:           code,
+		Message:        name,
+		Description:    desc,
+		AdditionalInfo: info,
+	}
+}
+
+func TestMigrationDCParsing(t *testing.T) {
+	phoneMigrate5 := expandedGogramRPCError(t, 303, "PHONE_MIGRATE_5", "The phone number a user is trying to use for authorization is associated with DC %v")
+	networkMigrate5 := expandedGogramRPCError(t, 303, "NETWORK_MIGRATE_5", "The source IP address is associated with DC %v")
+	userMigrate2 := expandedGogramRPCError(t, 303, "USER_MIGRATE_2", "The user whose identity is being used to execute queries is associated with DC %v")
+
+	cases := []struct {
+		name string
+		err  error
+		want int
+	}{
+		{name: "gogram PHONE_MIGRATE_5", err: phoneMigrate5, want: 5},
+		{name: "gogram NETWORK_MIGRATE_5", err: networkMigrate5, want: 5},
+		{name: "gogram USER_MIGRATE_2", err: userMigrate2, want: 2},
+		{name: "wrapped gogram PHONE_MIGRATE_5", err: fmt.Errorf("send code: %w", phoneMigrate5), want: 5},
+		{
+			name: "gogram int32 additional info",
+			err:  &gogram.ErrResponseCode{Code: 303, Message: "PHONE_MIGRATE_X", Description: "associated with DC 3", AdditionalInfo: int32(3)},
+			want: 3,
+		},
+		{
+			name: "gogram nil additional info falls back to description",
+			err:  &gogram.ErrResponseCode{Code: 303, Message: "PHONE_MIGRATE_X", Description: "The phone number a user is trying to use for authorization is associated with DC 5"},
+			want: 5,
+		},
+		{
+			name: "plain formatted PHONE_MIGRATE_X string",
+			err:  errors.New("[PHONE_MIGRATE_X] The phone number a user is trying to use for authorization is associated with DC 5 (code 303)"),
+			want: 5,
+		},
+		{
+			name: "plain formatted NETWORK_MIGRATE_X string",
+			err:  errors.New("[NETWORK_MIGRATE_X] The source IP address is associated with DC 3 (code 303)"),
+			want: 3,
+		},
+		{
+			name: "plain formatted USER_MIGRATE_X string",
+			err:  errors.New("[USER_MIGRATE_X] The user whose identity is being used to execute queries is associated with DC 2 (code 303)"),
+			want: 2,
+		},
+		{name: "legacy PHONE_MIGRATE_5", err: errors.New("PHONE_MIGRATE_5"), want: 5},
+		{name: "legacy NETWORK_MIGRATE_3", err: errors.New("rpc error code 303: NETWORK_MIGRATE_3"), want: 3},
+		{name: "legacy USER_MIGRATE_1", err: errors.New("USER_MIGRATE_1"), want: 1},
+		{name: "nil error", err: nil, want: 0},
+		{name: "out of range DC 0 struct", err: &gogram.ErrResponseCode{Code: 303, Message: "PHONE_MIGRATE_X", Description: "DC 0", AdditionalInfo: 0}, want: 0},
+		{name: "out of range DC 6 struct", err: &gogram.ErrResponseCode{Code: 303, Message: "PHONE_MIGRATE_X", Description: "DC 6", AdditionalInfo: 6}, want: 0},
+		{name: "out of range DC 0 legacy", err: errors.New("PHONE_MIGRATE_0"), want: 0},
+		{name: "out of range DC 6 legacy", err: errors.New("PHONE_MIGRATE_6"), want: 0},
+		{name: "out of range DC 15 legacy", err: errors.New("PHONE_MIGRATE_15"), want: 0},
+		{name: "out of range DC 0 formatted", err: errors.New("[PHONE_MIGRATE_X] associated with DC 0 (code 303)"), want: 0},
+		{name: "out of range DC 6 formatted", err: errors.New("[PHONE_MIGRATE_X] associated with DC 6 (code 303)"), want: 0},
+		{name: "non-auth FILE_MIGRATE_X ignored", err: expandedGogramRPCError(t, 303, "FILE_MIGRATE_5", "The file to be accessed is currently stored in DC %v"), want: 0},
+		{name: "non-migration error", err: errors.New("PHONE_NUMBER_INVALID"), want: 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := migrationDC(tc.err); got != tc.want {
+				t.Fatalf("migrationDC(%v) = %d, want %d", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFloodWaitParsingAndTelegramError(t *testing.T) {
+	flood42 := expandedGogramRPCError(t, 420, "FLOOD_WAIT_42", "A wait of %v seconds is required before calling the method")
+	premium18 := expandedGogramRPCError(t, 420, "FLOOD_PREMIUM_WAIT_18", "A wait of %v seconds is required before calling the method")
+
+	cases := []struct {
+		name        string
+		err         error
+		wantSeconds int
+	}{
+		{name: "gogram FLOOD_WAIT_42", err: flood42, wantSeconds: 42},
+		{name: "gogram FLOOD_PREMIUM_WAIT_18", err: premium18, wantSeconds: 18},
+		{name: "wrapped gogram FLOOD_WAIT_42", err: fmt.Errorf("request failed: %w", flood42), wantSeconds: 42},
+		{
+			name:        "plain formatted FLOOD_WAIT_X string",
+			err:         errors.New("[FLOOD_WAIT_X] A wait of 37 seconds is required before calling the method (code 420)"),
+			wantSeconds: 37,
+		},
+		{
+			name:        "plain formatted FLOOD_PREMIUM_WAIT_X string",
+			err:         errors.New("[FLOOD_PREMIUM_WAIT_X] A wait of 19 seconds is required before calling the method (code 420)"),
+			wantSeconds: 19,
+		},
+		{name: "legacy FLOOD_WAIT_12", err: errors.New("FLOOD_WAIT_12"), wantSeconds: 12},
+		{name: "legacy FLOOD_PREMIUM_WAIT_25", err: errors.New("FLOOD_PREMIUM_WAIT_25"), wantSeconds: 25},
+		{name: "nil error", err: nil, wantSeconds: 0},
+		{
+			name:        "zero flood wait struct",
+			err:         &gogram.ErrResponseCode{Code: 420, Message: "FLOOD_WAIT_X", Description: "A wait of 0 seconds is required", AdditionalInfo: 0},
+			wantSeconds: 0,
+		},
+		{
+			name:        "negative flood wait struct",
+			err:         &gogram.ErrResponseCode{Code: 420, Message: "FLOOD_WAIT_X", Description: "A wait of -5 seconds is required", AdditionalInfo: -5},
+			wantSeconds: 0,
+		},
+		{name: "zero legacy flood wait", err: errors.New("FLOOD_WAIT_0"), wantSeconds: 0},
+		{name: "negative legacy flood wait", err: errors.New("FLOOD_WAIT_-5"), wantSeconds: 0},
+		{
+			name:        "zero formatted flood wait",
+			err:         errors.New("[FLOOD_WAIT_X] A wait of 0 seconds is required before calling the method (code 420)"),
+			wantSeconds: 0,
+		},
+		{
+			name:        "negative formatted flood wait",
+			err:         errors.New("[FLOOD_WAIT_X] A wait of -5 seconds is required before calling the method (code 420)"),
+			wantSeconds: 0,
+		},
+		{name: "non-flood error", err: errors.New("PHONE_NUMBER_INVALID"), wantSeconds: 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := floodWaitSeconds(tc.err); got != tc.wantSeconds {
+				t.Fatalf("floodWaitSeconds(%v) = %d, want %d", tc.err, got, tc.wantSeconds)
+			}
+			mapped := telegramError(tc.err)
+			if tc.err == nil {
+				if mapped != nil {
+					t.Fatalf("telegramError(nil) = %v, want nil", mapped)
+				}
+				return
+			}
+			if tc.wantSeconds > 0 {
+				var fw FloodWait
+				if !errors.As(mapped, &fw) || time.Duration(fw) != time.Duration(tc.wantSeconds)*time.Second {
+					t.Fatalf("telegramError(%v) = %T(%v), want FloodWait(%ds)", tc.err, mapped, mapped, tc.wantSeconds)
+				}
+				return
+			}
+			if !errors.Is(mapped, resources.Failed) {
+				t.Fatalf("telegramError(%v) = %v, want resources.Failed", tc.err, mapped)
+			}
+		})
+	}
+}
+
+func TestStringSessionPreservesDC5WithZeroDataCenter(t *testing.T) {
+	key := bytes.Repeat([]byte{0xCD}, 256)
+	raw := append([]byte{5}, net.ParseIP("91.108.56.151").To4()...)
+	raw = append(raw, 1, 187) // port 443
+	raw = append(raw, key...)
+	telethon := "1" + base64.URLEncoding.EncodeToString(raw)
+	sess, err := ImportString(telethon, 12345)
+	if err != nil {
+		t.Fatalf("ImportString failed: %v", err)
+	}
+	client, err := tg.NewClient(tg.ClientConfig{
+		AppID: 12345, AppHash: "hash", StringSession: sess, DataCenter: 0,
+		MemorySession: true, NoPreconnect: true, DisableCache: true, NoUpdates: true,
+		LogLevel: tg.LogDisable,
+	})
+	if err != nil {
+		t.Fatalf("tg.NewClient failed: %v", err)
+	}
+	if client.MTProto.Addr != "91.108.56.151:443" || client.GetDC() != 5 {
+		t.Fatalf("DataCenter: 0 overrode DC5 session: addr=%q dc=%d", client.MTProto.Addr, client.GetDC())
+	}
 }
