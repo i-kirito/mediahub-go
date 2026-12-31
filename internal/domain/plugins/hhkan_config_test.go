@@ -1,18 +1,26 @@
 package plugins
 
 import (
+	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
 
 	"mediahub-go/internal/domain/resources"
+	"mediahub-go/internal/gateway/hhkan"
 )
 
 const hhkanFixtureMagnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
@@ -357,5 +365,166 @@ func TestHHKanProviderErrorAndTOCTOUNoNilPanic(t *testing.T) {
 				t.Fatalf("second call err = %v, want %v", err, errProvider)
 			}
 		})
+	}
+}
+
+func encryptHHKanTestPayload(t *testing.T, payload map[string]any) []byte {
+	t.Helper()
+	const aesKey = "ayt5wy5afwmwrpb19k9s3psx3dymyd0n"
+	iv := []byte("0123456789abcdef")
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	block, err := aes.NewCipher([]byte(aesKey))
+	if err != nil {
+		t.Fatalf("NewCipher: %v", err)
+	}
+	pad := aes.BlockSize - (len(raw) % aes.BlockSize)
+	padded := append(append([]byte(nil), raw...), bytes.Repeat([]byte{byte(pad)}, pad)...)
+	ct := make([]byte, len(padded))
+	cipher.NewCBCEncrypter(block, iv).CryptBlocks(ct, padded)
+	return append(append([]byte(nil), iv...), ct...)
+}
+
+func TestHHKanMagnetByIDSurfacesDailyQuotaToastAndSharedCache(t *testing.T) {
+	ctx := context.Background()
+	var detailCalls atomic.Int32
+	var mode atomic.Int32 // 0=quota toast, 1=non-quota toast
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/vod/magnet/detail" {
+			http.NotFound(w, r)
+			return
+		}
+		detailCalls.Add(1)
+		payload := map[string]any{
+			"type":    "toast",
+			"message": "今天查阅已超上限，请明天再访问。",
+		}
+		if mode.Load() == 1 {
+			payload = map[string]any{
+				"type":    "toast",
+				"message": "该条目暂时维护中",
+			}
+		}
+		w.Header().Set("encrypted", "1")
+		_, _ = w.Write(encryptHHKanTestPayload(t, payload))
+	}))
+	defer srv.Close()
+
+	u, _ := url.Parse(srv.URL)
+	host, portStr, _ := net.SplitHostPort(u.Host)
+	port, _ := strconv.Atoi(portStr)
+
+	svc := NewService()
+	t.Cleanup(svc.CloseAiying)
+	svc.hhkanNative.SetUpstreamForTest([]string{host, host}, port)
+	svc.SetHHKanConfigProvider(func(context.Context) (HHKanRuntimeConfig, error) {
+		return HHKanRuntimeConfig{Enabled: true, BaseURL: "", TimeoutSeconds: 10}, nil
+	})
+	svc.SetHHKanMagnetCache(
+		func(_ context.Context, magnetID string) (hhkan.MagnetResult, bool) {
+			if magnetID == "cached-mid" {
+				return hhkan.MagnetResult{
+					MagnetID: "cached-mid",
+					Name:     "Cached.Movie.2024.mkv",
+					Size:     "10 GB",
+					Magnet:   hhkanFixtureMagnet,
+				}, true
+			}
+			return hhkan.MagnetResult{}, false
+		},
+		nil,
+	)
+
+	// 1) Shared persistent cache returns magnet with 0 upstream calls.
+	cachedRes, err := svc.HHKanMagnetByID(ctx, "cached-mid")
+	if err != nil || cachedRes["magnet"] != hhkanFixtureMagnet || detailCalls.Load() != 0 {
+		t.Fatalf("expected shared persistent cache hit with 0 upstream calls: res=%+v err=%v calls=%d", cachedRes, err, detailCalls.Load())
+	}
+
+	// 2) Non-quota toast surfaces real Chinese message without misreporting missing magnet.
+	mode.Store(1)
+	_, err = svc.HHKanMagnetByID(ctx, "nonquota-mid")
+	if err == nil {
+		t.Fatal("expected non-quota toast error")
+	}
+	if !strings.Contains(err.Error(), "好好看：该条目暂时维护中") || strings.Contains(err.Error(), "该资源未包含可用的磁力或离线链接") {
+		t.Fatalf("non-quota toast error was misreported: %v", err)
+	}
+	if errors.Is(err, resources.QuotaExhausted) || detailCalls.Load() != 1 {
+		t.Fatalf("non-quota toast should not be QuotaExhausted and must not retry host2: err=%v calls=%d", err, detailCalls.Load())
+	}
+
+	// 3) Daily quota toast returns resources.QuotaExhausted + ErrDailyQuotaExceeded + real Chinese message.
+	mode.Store(0)
+	_, err = svc.HHKanMagnetByID(ctx, "4jo8pylg76")
+	if err == nil {
+		t.Fatal("expected daily quota error")
+	}
+	if !errors.Is(err, resources.QuotaExhausted) || resources.Reason(err) != resources.QuotaExhausted {
+		t.Fatalf("expected resources.QuotaExhausted, got err=%v reason=%q", err, resources.Reason(err))
+	}
+	if !errors.Is(err, hhkan.ErrDailyQuotaExceeded) {
+		t.Fatalf("expected hhkan.ErrDailyQuotaExceeded, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "好好看：今天查阅已超上限，请明天再访问。") {
+		t.Fatalf("expected real Chinese toast message, got %q", err.Error())
+	}
+	if strings.Contains(err.Error(), "该资源未包含可用的磁力或离线链接") {
+		t.Fatalf("must NOT overwrite quota toast with missing-magnet message: %q", err.Error())
+	}
+	if detailCalls.Load() != 2 {
+		t.Fatalf("quota toast must not retry second host, calls=%d", detailCalls.Load())
+	}
+
+	// 4) Subsequent request is blocked by midnight circuit breaker with 0 upstream calls.
+	_, err2 := svc.HHKanMagnetByID(ctx, "another-uncached-mid")
+	if !errors.Is(err2, resources.QuotaExhausted) || !errors.Is(err2, hhkan.ErrDailyQuotaExceeded) || detailCalls.Load() != 2 {
+		t.Fatalf("expected circuit-broken quota error with 0 new calls: err=%v calls=%d", err2, detailCalls.Load())
+	}
+}
+
+func TestHHKanMagnetSidecarModeShortCircuitsOnQuotaBlock(t *testing.T) {
+	ctx := context.Background()
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/magnet" {
+			http.NotFound(w, r)
+			return
+		}
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"type":"toast","message":"今天查阅已超上限，请明天再访问。"}`))
+	}))
+	defer srv.Close()
+
+	svc := NewService()
+	t.Cleanup(svc.CloseAiying)
+	svc.SetHHKanConfigProvider(func(context.Context) (HHKanRuntimeConfig, error) {
+		return HHKanRuntimeConfig{
+			Enabled:        true,
+			BaseURL:        srv.URL,
+			TimeoutSeconds: 10,
+		}, nil
+	})
+
+	// First sidecar call hits upstream once and activates the midnight circuit breaker.
+	_, err1 := svc.HHKanMagnet(ctx, 0, 0)
+	if !errors.Is(err1, resources.QuotaExhausted) || !errors.Is(err1, hhkan.ErrDailyQuotaExceeded) {
+		t.Fatalf("first sidecar HHKanMagnet expected QuotaExhausted, got %v", err1)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected 1 sidecar call, got %d", calls.Load())
+	}
+
+	// Second sidecar call MUST short-circuit before hitting sidecar again (0 new calls).
+	_, err2 := svc.HHKanMagnet(ctx, 0, 1)
+	if !errors.Is(err2, resources.QuotaExhausted) || !errors.Is(err2, hhkan.ErrDailyQuotaExceeded) {
+		t.Fatalf("second sidecar HHKanMagnet expected circuit-broken QuotaExhausted, got %v", err2)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("sidecar HHKanMagnet must short-circuit on active quota block, calls=%d", calls.Load())
 	}
 }

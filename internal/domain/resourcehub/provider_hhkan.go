@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"mediahub-go/internal/domain/subscription"
@@ -26,7 +25,6 @@ const (
 	hhkanTimeoutSecondsMin = 5
 	hhkanTimeoutSecondsMax = 120
 	hhkanTimeoutSecondsVal = 30
-	hhkanMagnetConcurrency = 4
 )
 
 var hhkanBTIHRe = regexp.MustCompile(`(?i)magnet:\?xt=urn:btih:([0-9a-zA-Z]{32,40})`)
@@ -59,9 +57,11 @@ type hhkanProvider struct {
 }
 
 func newHHKanProvider(rt providerRuntime) *hhkanProvider {
+	native := hhkan.NewNative(time.Duration(hhkanTimeoutSecondsVal) * time.Second)
+	native.SetMagnetCache(rt.loadHHKanMagnet, rt.saveHHKanMagnet)
 	return &hhkanProvider{
 		rt:     rt,
-		native: hhkan.NewNative(time.Duration(hhkanTimeoutSecondsVal) * time.Second),
+		native: native,
 	}
 }
 
@@ -355,89 +355,75 @@ func (p *hhkanProvider) Search(ctx context.Context, cfg ProviderConfig, q Search
 			continue
 		}
 
-		for offset := 0; offset < len(bt.Items) && len(candidates) < maxCandidates; {
-			if searchCtx.Err() != nil {
+		for _, b := range bt.Items {
+			if len(candidates) >= maxCandidates || searchCtx.Err() != nil {
 				break
 			}
-			remaining := maxCandidates - len(candidates)
-			batchSize := remaining
-			if batchSize < hhkanMagnetConcurrency {
-				batchSize = hhkanMagnetConcurrency
+			mid := strings.TrimSpace(b.MagnetID)
+			var cached hhkan.MagnetResult
+			var hasCached bool
+			if mid != "" && p.native != nil {
+				cached, hasCached = p.native.LookupCachedMagnet(searchCtx, mid)
 			}
-			end := offset + batchSize
-			if end > len(bt.Items) {
-				end = len(bt.Items)
+			if !hasCached && mid == "" {
+				continue
 			}
-			batch := bt.Items[offset:end]
-			offset = end
 
-			resolved := resolveHHKanStatelessMagnets(searchCtx, client, batch, hhkanMagnetConcurrency)
+			link := ""
+			lt := "magnet"
+			lazyMagnet := true
+			if hasCached && strings.TrimSpace(cached.Magnet) != "" {
+				candLink := strings.TrimSpace(cached.Magnet)
+				if clt, ok := classifyLinkType(candLink); ok && (clt == "magnet" || clt == "ed2k") {
+					link = candLink
+					lt = clt
+					lazyMagnet = false
+				}
+			}
 
-			for idx, b := range batch {
-				if len(candidates) >= maxCandidates {
-					break
-				}
-				if searchCtx.Err() != nil {
-					break
-				}
-				var mRes *hhkan.MagnetResult
-				if strings.TrimSpace(b.MagnetID) != "" {
-					mRes = resolved[idx]
-				} else {
-					var mErr error
-					mRes, mErr = client.Magnet(searchCtx, b.J)
-					if mErr != nil {
-						continue
-					}
-				}
-				if mRes == nil {
-					continue
-				}
-				link := strings.TrimSpace(mRes.Magnet)
-				if link == "" {
-					continue
-				}
-				lt, transferable := classifyLinkType(link)
-				if !transferable || (lt != "magnet" && lt != "ed2k") {
-					continue
-				}
+			candID := hhkanCandidateID(link, item.VodID, mid, item.I, b.J)
+			dedupeKey := strings.ToLower(candID)
+			if _, dup := seen[dedupeKey]; dup {
+				continue
+			}
+			seen[dedupeKey] = struct{}{}
 
-				candID := hhkanCandidateID(link, item.VodID, b.MagnetID, item.I, b.J)
-				dedupeKey := strings.ToLower(candID)
-				if _, dup := seen[dedupeKey]; dup {
-					continue
-				}
-				seen[dedupeKey] = struct{}{}
+			btName := strings.TrimSpace(firstNonEmpty(b.Name, cached.Name))
+			displayTitle := formatHHKanCandidateTitle(item.Title, btName)
+			sizeText := strings.TrimSpace(firstNonEmpty(cached.Size, b.Size))
+			tags := buildHHKanTags(item, btName)
 
-				btName := strings.TrimSpace(firstNonEmpty(b.Name, mRes.Name))
-				displayTitle := formatHHKanCandidateTitle(item.Title, btName)
-				sizeText := strings.TrimSpace(firstNonEmpty(mRes.Size, b.Size))
-				tags := buildHHKanTags(item, btName)
+			meta := map[string]any{
+				"vod_id":    strings.TrimSpace(item.VodID),
+				"magnet_id": mid,
+			}
+			if lazyMagnet {
+				meta["lazy_magnet"] = true
+			}
 
-				cand := Candidate{
-					ID:           candID,
-					Provider:     p.Key(),
-					Title:        displayTitle,
-					Filename:     btName,
-					LinkType:     lt,
-					URL:          link,
-					SizeText:     sizeText,
-					SizeGB:       subscription.ParseSizeToGB(sizeText),
-					Year:         strings.TrimSpace(item.Year),
-					Tags:         tags,
-					Transferable: true,
-					UnlockMeta: map[string]any{
-						"vod_id":    strings.TrimSpace(item.VodID),
-						"magnet_id": strings.TrimSpace(b.MagnetID),
-					},
-				}
+			cand := Candidate{
+				ID:           candID,
+				Provider:     p.Key(),
+				Title:        displayTitle,
+				Filename:     btName,
+				LinkType:     lt,
+				URL:          link,
+				SizeText:     sizeText,
+				SizeGB:       subscription.ParseSizeToGB(sizeText),
+				Year:         strings.TrimSpace(item.Year),
+				Tags:         tags,
+				Transferable: true,
+				Locked:       false,
+				UnlockMeta:   meta,
+			}
+			if link != "" {
 				if lt == "magnet" {
 					cand.Magnet = link
 				} else if lt == "ed2k" {
 					cand.ED2K = link
 				}
-				candidates = append(candidates, cand)
 			}
+			candidates = append(candidates, cand)
 		}
 	}
 
@@ -449,6 +435,51 @@ func (p *hhkanProvider) Search(ctx context.Context, cfg ProviderConfig, q Search
 		Candidates: candidates,
 		Message:    note,
 	}, nil
+}
+
+// ResolveMagnet lazily resolves a single hhkan magnetId using memory cache,
+// persistent SQLite cache, and daily quota circuit breaker protection.
+func (p *hhkanProvider) ResolveMagnet(ctx context.Context, cfg ProviderConfig, magnetID string) (*hhkan.MagnetResult, error) {
+	magnetID = strings.TrimSpace(magnetID)
+	if magnetID == "" {
+		return nil, fmt.Errorf("%w: magnet_id 不能为空", ErrInvalidArgument)
+	}
+	if p.native != nil {
+		if cached, ok := p.native.LookupCachedMagnet(ctx, magnetID); ok {
+			return &cached, nil
+		}
+		if quotaErr := p.native.CheckQuotaBlocked(); quotaErr != nil {
+			return nil, quotaErr
+		}
+	}
+	client, extra, err := p.buildClient(cfg)
+	if err != nil {
+		return nil, redactError(err, cfg.AppToken)
+	}
+	resolveCtx, cancel := context.WithTimeout(ctx, time.Duration(extra.TimeoutSeconds)*time.Second)
+	defer cancel()
+
+	res, err := client.MagnetByID(resolveCtx, magnetID)
+	if err != nil {
+		var toastErr *hhkan.UpstreamToastError
+		if errors.As(err, &toastErr) {
+			if toastErr.QuotaExceeded && p.native != nil {
+				p.native.RecordQuotaBlocked(toastErr.Message)
+			}
+			return nil, toastErr
+		}
+		if errors.Is(err, hhkan.ErrDailyQuotaExceeded) {
+			if p.native != nil {
+				p.native.RecordQuotaBlocked(err.Error())
+			}
+			return nil, err
+		}
+		return nil, redactError(err, cfg.AppToken)
+	}
+	if res != nil && strings.TrimSpace(res.Magnet) != "" && p.native != nil && client.Mode() != "builtin" {
+		p.native.CacheMagnet(ctx, magnetID, *res)
+	}
+	return res, nil
 }
 
 func hhkanItemMatchesMediaType(mediaType, itemType string) bool {
@@ -469,54 +500,6 @@ func hhkanItemMatchesMediaType(mediaType, itemType string) bool {
 		}
 	}
 	return true
-}
-
-func resolveHHKanStatelessMagnets(ctx context.Context, client *hhkan.Client, batch []hhkan.BTItem, concurrency int) []*hhkan.MagnetResult {
-	results := make([]*hhkan.MagnetResult, len(batch))
-	jobs := make([]int, 0, len(batch))
-	for i, b := range batch {
-		if strings.TrimSpace(b.MagnetID) != "" {
-			jobs = append(jobs, i)
-		}
-	}
-	if len(jobs) == 0 {
-		return results
-	}
-	workers := min(concurrency, len(jobs))
-	if workers <= 1 {
-		for _, idx := range jobs {
-			if ctx.Err() != nil {
-				break
-			}
-			if mRes, err := client.MagnetByID(ctx, batch[idx].MagnetID); err == nil {
-				results[idx] = mRes
-			}
-		}
-		return results
-	}
-	jobCh := make(chan int, len(jobs))
-	for _, idx := range jobs {
-		jobCh <- idx
-	}
-	close(jobCh)
-
-	var wg sync.WaitGroup
-	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for idx := range jobCh {
-				if ctx.Err() != nil {
-					return
-				}
-				if mRes, err := client.MagnetByID(ctx, batch[idx].MagnetID); err == nil {
-					results[idx] = mRes
-				}
-			}
-		}()
-	}
-	wg.Wait()
-	return results
 }
 
 func hhkanCandidateID(link, vodID, magnetID string, idx, j int) string {

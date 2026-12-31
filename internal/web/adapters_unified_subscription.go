@@ -24,6 +24,7 @@ import (
 	"mediahub-go/internal/domain/subscription"
 	"mediahub-go/internal/gateway/cloud115"
 	"mediahub-go/internal/gateway/emby"
+	"mediahub-go/internal/gateway/hhkan"
 	"mediahub-go/internal/gateway/tmdb"
 )
 
@@ -559,6 +560,15 @@ func (p unifiedSubscriptionAdapter) searchSite(ctx context.Context, src resource
 		if tid := extractPositiveTMDBID(c.UnlockMeta["tmdb_id"]); tid > 0 {
 			row["tmdb_id"] = tid
 		}
+		if mid := strings.TrimSpace(strVal(c.UnlockMeta["magnet_id"])); mid != "" {
+			row["magnet_id"] = mid
+		}
+		if vid := strings.TrimSpace(strVal(c.UnlockMeta["vod_id"])); vid != "" {
+			row["vod_id"] = vid
+		}
+		if lazy, ok := c.UnlockMeta["lazy_magnet"].(bool); ok && lazy {
+			row["lazy_magnet"] = true
+		}
 		rows = append(rows, row)
 		if q.Limit > 0 && len(rows) >= q.Limit {
 			break
@@ -606,6 +616,10 @@ func (p unifiedSubscriptionAdapter) transfer(ctx context.Context, req subscripti
 		return nil, fmt.Errorf("%w: 资源源的自动离线设置为模拟执行", resources.ErrTransferNotStarted)
 	}
 	share, offline, passcode := c.ShareURL, c.Magnet, c.Passcode
+	c.MagnetID = strings.TrimSpace(c.MagnetID)
+	if c.MagnetID == "" && c.UnlockMeta != nil {
+		c.MagnetID = strings.TrimSpace(strVal(c.UnlockMeta["magnet_id"]))
+	}
 	if c.Provider == resources.Aiying {
 		actual, ok := p.plugins.AiyingCandidate(c.Slug)
 		if !ok {
@@ -615,13 +629,6 @@ func (p unifiedSubscriptionAdapter) transfer(ctx context.Context, req subscripti
 			offline = actual.URL
 		} else {
 			share, passcode = actual.URL, actual.Password
-		}
-	}
-	if c.Provider == resources.HHKan && offline == "" && c.MagnetID != "" {
-		resolve := NewHHKanMagnetByIDResolver(p.plugins)
-		offline, err = resolve(ctx, c.MagnetID)
-		if err != nil {
-			return nil, fmt.Errorf("%w: 无法读取好好看离线链接", resources.ErrTransferNotStarted)
 		}
 	}
 	if c.Provider == resources.HDHive && resources.TG115ShareCode(share) == "" {
@@ -645,10 +652,11 @@ func (p unifiedSubscriptionAdapter) transfer(ctx context.Context, req subscripti
 	var result map[string]any
 	targetPath := req.TargetPath
 	err = p.library.WithSubscriptionTransfer(ctx, mark, sub.TMDBID, aliases, func(ctx context.Context, reserveResolved func(string, []string) error) (bool, bool, error) {
-		// Validate and pin target CID configuration BEFORE any paid unlock so an invalid CID
-		// (whether share or offline/magnet) can never consume site credits or HDHive points.
+		// Validate and pin target CID configuration BEFORE any paid unlock or lazy hhkan magnet
+		// resolution so an invalid CID can never consume site credits, HDHive points, or hhkan quota.
 		var shareBase, offlineBase validatedTargetBase
 		needsUnlock := c.Locked && c.Provider != resources.HDHive
+		needsLazyHHKan := c.Provider == resources.HHKan && offline == "" && strings.TrimSpace(c.MagnetID) != ""
 		if needsUnlock {
 			var preErr error
 			shareBase, preErr = p.validateTargetBaseStruct(ctx, sub, false)
@@ -660,11 +668,11 @@ func (p unifiedSubscriptionAdapter) transfer(ctx context.Context, req subscripti
 				return false, true, fmt.Errorf("%w: %v", resources.ErrTransferNotStarted, preErr)
 			}
 		} else {
-			base, preErr := p.validateTargetBaseStruct(ctx, sub, offline != "")
+			base, preErr := p.validateTargetBaseStruct(ctx, sub, offline != "" || needsLazyHHKan)
 			if preErr != nil {
 				return false, true, fmt.Errorf("%w: %v", resources.ErrTransferNotStarted, preErr)
 			}
-			if offline != "" {
+			if offline != "" || needsLazyHHKan {
 				offlineBase = base
 			} else {
 				shareBase = base
@@ -693,6 +701,28 @@ func (p unifiedSubscriptionAdapter) transfer(ctx context.Context, req subscripti
 			}
 		}
 		paid := false
+		if needsLazyHHKan {
+			if p.plugins != nil {
+				if def, pErr := p.plugins.GetPlugin(ctx, "cloud115"); pErr != nil || !def.Enabled {
+					return false, true, fmt.Errorf("%w: %w", resources.ErrTransferNotStarted, plugins.ErrPluginDisabled)
+				}
+			}
+			resolvedOffline, magErr := p.resolveHHKanMagnet(ctx, c.MagnetID)
+			if magErr != nil {
+				return false, true, wrapLazyHHKanResolveError(magErr)
+			}
+			if resources.HHKanOfflineKey(resolvedOffline) == "" {
+				return false, true, fmt.Errorf("%w: 该资源未包含可用的磁力或离线链接", resources.ErrTransferNotStarted)
+			}
+			offline = resolvedOffline
+			resolvedKey, resolvedAliases := subscriptionResourceKeys(c, share, offline, sub.Season)
+			if resolvedKey == "" {
+				return false, true, fmt.Errorf("%w: 该资源未包含可用的磁力或离线链接", resources.ErrTransferNotStarted)
+			}
+			if err := reserveResolved(resolvedKey, resolvedAliases); err != nil {
+				return false, true, err
+			}
+		}
 		if c.Locked && c.Provider != resources.HDHive {
 			unlocked, unlockErr := p.unlock(ctx, c, src.MaxCredit)
 			if unlockErr != nil {
@@ -749,10 +779,50 @@ func (p unifiedSubscriptionAdapter) transfer(ctx context.Context, req subscripti
 			details[name] = val
 		}
 	}
+	if offline != "" {
+		details["offline_url"] = offline
+	}
 	return &subscription.TransferOutcome{
 		Triggered: true, Success: true, DryRun: isDry, Provider: c.Provider, Candidate: c.Title,
 		TargetPath: targetPath, TargetCID: targetCID, Details: details, Message: "已提交 115，等待媒体库入库",
 	}, nil
+}
+
+func (p unifiedSubscriptionAdapter) resolveHHKanMagnet(ctx context.Context, magnetID string) (string, error) {
+	magnetID = strings.TrimSpace(magnetID)
+	if magnetID == "" {
+		return "", errors.New("缺少好好看 magnet_id")
+	}
+	if p.hub != nil {
+		res, err := p.hub.ResolveHHKanMagnet(ctx, magnetID)
+		if err == nil {
+			if res == nil || strings.TrimSpace(res.Magnet) == "" {
+				return "", errors.New("该资源未包含可用的磁力或离线链接")
+			}
+			return strings.TrimSpace(res.Magnet), nil
+		}
+		if !errors.Is(err, resourcehub.ErrInvalidArgument) || p.plugins == nil {
+			return "", err
+		}
+	}
+	if p.plugins != nil {
+		resolve := NewHHKanMagnetByIDResolver(p.plugins)
+		return resolve(ctx, magnetID)
+	}
+	return "", errors.New("好好看磁力解析服务未配置")
+}
+
+func wrapLazyHHKanResolveError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, resources.QuotaExhausted) {
+		return fmt.Errorf("%w: %w", resources.ErrTransferNotStarted, err)
+	}
+	if errors.Is(err, hhkan.ErrDailyQuotaExceeded) {
+		return fmt.Errorf("%w: %w: %w", resources.ErrTransferNotStarted, resources.QuotaExhausted, err)
+	}
+	return fmt.Errorf("%w: %w", resources.ErrTransferNotStarted, err)
 }
 
 func (p unifiedSubscriptionAdapter) validShare(ctx context.Context, share, passcode string) bool {
@@ -785,8 +855,8 @@ func subscriptionResourceKeys(c subscription.SearchCandidate, share, offline str
 			aliases = append(aliases, fmt.Sprintf("autofill:tg:%x", sha256.Sum256([]byte(identity))))
 		}
 	}
-	if c.Provider == resources.HHKan && c.MagnetID != "" {
-		aliases = append(aliases, "hhkan:mid:"+c.MagnetID)
+	if mid := strings.TrimSpace(c.MagnetID); c.Provider == resources.HHKan && mid != "" {
+		aliases = append(aliases, "hhkan:mid:"+mid)
 	}
 	if !strings.HasPrefix(c.Slug, "aiying:") {
 		aliases = append(aliases, c.Slug)
@@ -809,6 +879,9 @@ func subscriptionResourceKeys(c subscription.SearchCandidate, share, offline str
 	}
 	if c.Provider == resources.HDHive {
 		return aliases[0], aliases[1:]
+	}
+	if c.Provider == resources.HHKan && strings.TrimSpace(c.MagnetID) != "" {
+		return fmt.Sprintf("unlock:hhkan:%x", sha256.Sum256([]byte("mid:"+strings.TrimSpace(c.MagnetID)))), aliases
 	}
 	if c.Locked && c.Slug != "" {
 		return fmt.Sprintf("unlock:%s:%x", c.Provider, sha256.Sum256([]byte(c.Slug))), nil

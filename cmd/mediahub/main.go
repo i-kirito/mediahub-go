@@ -1115,6 +1115,7 @@ func run() error {
 			AllowWholeSeason: rc.AllowWholeSeason,
 		}, nil
 	})
+	pluginsSvc.SetHHKanMagnetCache(resourceHubSvc.GetCachedHHKanMagnet, resourceHubSvc.SaveCachedHHKanMagnetResult)
 	unifiedPipeline := web.NewUnifiedResourcePipeline(
 		resourceRouter, resourceHubSvc, pluginsSvc, librarySvc, dbMgr.MediaHub.Reader,
 	)
