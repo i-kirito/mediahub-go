@@ -574,7 +574,7 @@ test('Subscription Center template, CSS and layout sidebar entry exist with 5 ta
   assert.equal(js.includes(retiredApi), false, 'retired automation API must be absent from JS');
   assert.doesNotMatch(js, /['"`]\/automation\//);
 
-  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v13/);
+  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v14/);
   assert.doesNotMatch(tpl, /\/api\/download-center/);
   assert.match(css, /var\(--ra-card\)/);
   assert.match(css, /var\(--ra-subtle\)/);
@@ -687,9 +687,9 @@ test('Apple Bento rewrite regression: CSS load order, zero missing CSS classes, 
 
   // 1. requests-admin.css MUST be loaded BEFORE subscriptions.css
   const raIdx = tpl.indexOf('/static/css/requests-admin.css?v={{ asset_version }}-20261223-full');
-  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-v13');
+  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-v14');
   assert.ok(raIdx !== -1, 'requests-admin.css link must exist');
-  assert.ok(subIdx !== -1, 'subscriptions.css bento-v13 link must exist');
+  assert.ok(subIdx !== -1, 'subscriptions.css bento-v14 link must exist');
   assert.ok(raIdx < subIdx, 'requests-admin.css must be loaded before subscriptions.css');
 
   // 2. Zero missing Tailwind/CSS classes across subscriptions.html and subscriptions.js
@@ -1040,8 +1040,8 @@ test('Phase 1B 资源站 tab: provider cards, masked modal + explicit clear, sea
   assert.match(elements['sc-rh-providers-grid'].innerHTML, /签到/);
   assert.match(elements['sc-rh-search-sub'].innerHTML, /沙丘2.*TMDB:693134/);
   assert.match(elements['sc-rh-snapshots-tbody'].innerHTML, /#5/);
-  assert.match(elements['sc-rh-snapshot-detail'].innerHTML, /selected/);
-  assert.match(elements['sc-rh-snapshot-detail'].innerHTML, /skipped/);
+  assert.match(elements['sc-rh-snapshot-detail'].innerHTML, /选中/);
+  assert.match(elements['sc-rh-snapshot-detail'].innerHTML, /淘汰/);
 
   // Masked config modal leaves credential inputs blank & submits explicit clear_cookie
   sc.openRHProviderModal(sc.state.rhProviders[0]);
@@ -2180,6 +2180,7 @@ test('Apple Bento Tabs 2-5 polish regression: header glow, lowered Bento breakpo
   await new Promise(r => setImmediate(r));
   await new Promise(r => setImmediate(r));
   await rhCtx.SubscriptionCenter.loadPopularTab();
+  rhCtx.SubscriptionCenter.setPopularFilter('all');
   await rhCtx.SubscriptionCenter.loadPTSites();
   await rhCtx.SubscriptionCenter.loadRHProviders();
 
@@ -4459,8 +4460,14 @@ test('FBZ dynamic popular rankings: renders live charts without hardcoded defaul
   assert.equal(sc.posterProxyURL('/Items/abc-123/Images/Primary?api_key=secret', 'w185'), '/api/proxy/image/abc-123/primary');
   assert.equal(sc.posterProxyURL('/api/proxy/image/abc-123/primary', 'w185'), '/api/proxy/image/abc-123/primary');
 
-  // Load dynamic FBZ charts (0 exposed number inputs by default; gear expands inline drawer with max="100")
+  // Load dynamic FBZ charts: defaults to 'enabled' filter with guided empty state when 0 enabled
   await sc.loadPopularTab(false);
+  assert.equal(sc.state.popularFilter, 'enabled');
+  assert.match(elements['sc-pop-sources-grid'].innerHTML, /暂未开启自动订阅榜单/);
+  assert.match(elements['sc-pop-sources-grid'].innerHTML, /浏览全部榜单 \(3\)/);
+
+  // Switch to 'all' to verify all dynamic FBZ charts (0 exposed number inputs by default; gear expands inline drawer with max="100")
+  sc.setPopularFilter('all');
   const gridHTML = elements['sc-pop-sources-grid'].innerHTML;
   assert.match(gridHTML, /data-sc-source-card="fbz_hot_movies"/);
   assert.match(gridHTML, /data-sc-source-card="bangumi_today"/);
@@ -4610,6 +4617,7 @@ test('PR #94 P1 regression: concurrent togglePopularChart out-of-order responses
     skip_existing_subscription: true,
     sources: {},
   };
+  sc.state.popularFilter = 'all';
   sc.renderPopularConfig();
 
   // 1. Concurrent toggles: chart_b resolves first, chart_a resolves later with a stale config snapshot lacking chart_b.

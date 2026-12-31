@@ -293,6 +293,61 @@ func (s *Service) ListSources(ctx context.Context) ([]SourceSettings, error) {
 	return sources, nil
 }
 
+func (s *Service) getLegacySource(ctx context.Context, key string) (*SourceSettings, error) {
+	if s == nil || s.store == nil {
+		return nil, ErrInvalidArgument
+	}
+	var src SourceSettings
+	err := s.store.readDB().QueryRowContext(ctx,
+		`SELECT source_key, enabled, priority, max_credit FROM subscription_legacy_sources WHERE source_key = ?`,
+		strings.TrimSpace(key),
+	).Scan(&src.Key, &src.Enabled, &src.Priority, &src.MaxCredit)
+	if err != nil {
+		return nil, err
+	}
+	src.Legacy = true
+	for _, def := range legacySources {
+		if def.Key == src.Key {
+			src.Name = def.Name
+			break
+		}
+	}
+	return &src, nil
+}
+
+// ReconcileHDHiveEnabled aligns subscription_legacy_sources('hdhive') with the plugins
+// runtime state once at startup so neither side drifts across upgrades.
+// Source-of-truth contract: at runtime subscription_legacy_sources driven via updateSources
+// is the single source of truth that synchronizes plugins enable/disable state.
+// On startup, if plugin_state was explicitly disabled while subscription_legacy_sources
+// still holds the default enabled=1, we honor the disabled state into subscription_legacy_sources;
+// conversely, if subscription_legacy_sources is disabled while plugin_state is enabled,
+// we disable the plugin via hdhiveBridge so both sides stay strictly aligned.
+func (s *Service) ReconcileHDHiveEnabled(ctx context.Context, pluginEnabled bool) error {
+	if s == nil || s.store == nil {
+		return nil
+	}
+	src, err := s.getLegacySource(ctx, "hdhive")
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if src.Enabled == pluginEnabled {
+		return nil
+	}
+	if !pluginEnabled && src.Enabled {
+		_, err = s.store.writer.ExecContext(ctx,
+			`UPDATE subscription_legacy_sources SET enabled = 0 WHERE source_key = 'hdhive'`)
+		return err
+	}
+	if !src.Enabled && pluginEnabled && s.hdhiveBridge != nil {
+		return s.hdhiveBridge.SyncEnabled(ctx, false)
+	}
+	return nil
+}
+
 type sourceUpdate struct {
 	Key       string `json:"key"`
 	Enabled   *bool  `json:"enabled"`
@@ -309,9 +364,25 @@ func (s *Service) updateSources(ctx context.Context, patches []sourceUpdate) err
 		return err
 	}
 	defer tx.Rollback()
+
+	var (
+		hdhiveToggled     bool
+		prevHDHiveEnabled bool
+		nextHDHiveEnabled bool
+	)
 	for _, p := range patches {
 		if p.Priority != nil && (*p.Priority < 0 || *p.Priority > 9999) || p.MaxCredit != nil && *p.MaxCredit < 0 {
 			return ErrInvalidArgument
+		}
+		if p.Key == "hdhive" && p.Enabled != nil {
+			if !hdhiveToggled {
+				var prevInt int
+				if qErr := tx.QueryRowContext(ctx, `SELECT enabled FROM subscription_legacy_sources WHERE source_key = 'hdhive'`).Scan(&prevInt); qErr == nil {
+					prevHDHiveEnabled = prevInt != 0
+				}
+			}
+			hdhiveToggled = true
+			nextHDHiveEnabled = *p.Enabled
 		}
 		var changed int64
 		if _, isSite := defaultSitePriority[p.Key]; isSite {
@@ -341,7 +412,25 @@ func (s *Service) updateSources(ctx context.Context, patches []sourceUpdate) err
 			return fmt.Errorf("%w: 未知资源源", ErrInvalidArgument)
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	// Single source of truth: subscription_legacy_sources drives plugins enable/disable state.
+	// Execute outside tx to avoid SQLite single-writer lock contention, and roll back on failure.
+	if hdhiveToggled && s.hdhiveBridge != nil {
+		if syncErr := s.hdhiveBridge.SyncEnabled(ctx, nextHDHiveEnabled); syncErr != nil {
+			rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			defer cancel()
+			prevVal := 0
+			if prevHDHiveEnabled {
+				prevVal = 1
+			}
+			_, _ = s.store.writer.ExecContext(rbCtx,
+				`UPDATE subscription_legacy_sources SET enabled = ? WHERE source_key = 'hdhive'`, prevVal)
+			return fmt.Errorf("同步影巢插件启停状态失败: %w", syncErr)
+		}
+	}
+	return nil
 }
 
 func (s *Service) handleSources(w http.ResponseWriter, r *http.Request) {

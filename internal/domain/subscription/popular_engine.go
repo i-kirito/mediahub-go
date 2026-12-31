@@ -707,8 +707,17 @@ func (s *Service) tickPopularScheduler(ctx context.Context, now time.Time, lastR
 	s.tickPopularSchedulerWithConfig(ctx, now, cfg, lastRunAt)
 }
 
+func hasEnabledPopularSource(sources map[string]PopularSourceConfig) bool {
+	for _, cfg := range sources {
+		if cfg.Enabled {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Service) tickPopularSchedulerWithConfig(ctx context.Context, now time.Time, cfg *PopularConfig, lastRunAt *time.Time) {
-	if cfg == nil || !cfg.Enabled {
+	if cfg == nil || !cfg.Enabled || !hasEnabledPopularSource(cfg.Sources) {
 		return
 	}
 	interval := time.Duration(cfg.IntervalMinutes) * time.Minute

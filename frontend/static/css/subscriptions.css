@@ -7254,3 +7254,173 @@ html.dark .sc-u115-tag.is-media {
     font-weight: 700;
     letter-spacing: 0.02em;
 }
+
+/* ==========================================================================
+   Tab 3 Run History & Tab 5 Merged Snapshots Fold (bento-v14)
+   ========================================================================== */
+.sc-table-wrap--minimal {
+    border-radius: 12px;
+}
+
+.sc-pop-runs-seg {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border-radius: 9999px;
+    background-color: var(--ra-subtle);
+    border: 1px solid var(--ra-border);
+    gap: 2px;
+}
+
+.sc-pop-runs-seg-btn {
+    padding: 4px 11px;
+    border-radius: 9999px;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--ra-text-2);
+    background-color: transparent;
+    border: none;
+    cursor: pointer;
+    transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.sc-pop-runs-seg-btn:hover {
+    color: var(--ra-text-1);
+}
+
+.sc-pop-runs-seg-btn.is-active {
+    background-color: var(--ra-card);
+    color: var(--ra-text-1);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+html.dark .sc-pop-runs-seg-btn.is-active {
+    background-color: rgba(255, 255, 255, 0.12);
+    box-shadow: none;
+}
+
+.sc-pop-runs-fold-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 12px;
+    border-radius: 12px;
+    border: 1px dashed var(--ra-border-strong);
+    background-color: var(--ra-subtle);
+    font-size: 12px;
+    color: var(--ra-text-2);
+}
+
+.sc-pop-runs-fold-bar.hidden {
+    display: none;
+}
+
+.sc-pop-runs-fold-btn {
+    padding: 4px 10px;
+    border-radius: 9999px;
+    border: 1px solid var(--ra-border);
+    background-color: var(--ra-card);
+    color: var(--ra-text-1);
+    font-size: 11.5px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.sc-pop-runs-fold-btn:hover {
+    background-color: var(--ra-subtle-hover);
+    border-color: var(--ra-border-strong);
+}
+
+.sc-pop-run-id-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.sc-pop-run-dry-badge {
+    font-size: 10px;
+    padding: 1px 6px;
+}
+
+.sc-pop-run-time-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 2px;
+    font-size: 11px;
+    color: var(--ra-text-3);
+    font-variant-numeric: tabular-nums;
+}
+
+.sc-pop-run-duration {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 9999px;
+    background-color: var(--ra-subtle);
+    border: 1px solid var(--ra-border);
+    color: var(--ra-text-2);
+    font-size: 10.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.sc-pop-run-stats {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    font-variant-numeric: tabular-nums;
+}
+
+.sc-pop-stat-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 9999px;
+    background-color: var(--ra-subtle);
+    border: 1px solid var(--ra-border);
+    color: var(--ra-text-2);
+    font-size: 11.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.sc-pop-stat-pill.is-added {
+    background-color: rgba(16, 185, 129, 0.12);
+    border-color: rgba(16, 185, 129, 0.3);
+    color: #059669;
+    font-weight: 700;
+}
+
+html.dark .sc-pop-stat-pill.is-added {
+    background-color: rgba(16, 185, 129, 0.2);
+    border-color: rgba(52, 211, 153, 0.34);
+    color: #6ee7b7;
+}
+
+.sc-pop-run-empty-note {
+    font-size: 12px;
+    color: var(--ra-text-3);
+}
+
+.sc-rh-snapshots-fold {
+    margin-top: 6px;
+}
+
+.sc-rh-snapshots-summary-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.sc-rh-snapshots-summary-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}

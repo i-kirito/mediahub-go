@@ -391,10 +391,37 @@ body.hdhive-panel-open .mobile-dock {
     font-size: 9px;
     font-weight: 900;
 }
+.hdhive-setting-badge.is-off {
+    border-color: rgba(100, 116, 139, .24);
+    background: rgba(241, 245, 249, .9);
+    color: #64748b;
+}
 .dark .hdhive-setting-badge {
     border-color: rgba(52, 211, 153, .2);
     background: rgba(16, 185, 129, .12);
     color: #6ee7b7;
+}
+.dark .hdhive-setting-badge.is-off {
+    border-color: rgba(148, 163, 184, .22);
+    background: rgba(148, 163, 184, .12);
+    color: #94a3b8;
+}
+
+.hdhive-subcenter-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    align-items: end;
+}
+@media (min-width: 640px) {
+    .hdhive-subcenter-grid {
+        grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+    }
+}
+.hdhive-subcenter-priority-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
 }
 
 .hdhive-field { display: block; min-width: 0; }

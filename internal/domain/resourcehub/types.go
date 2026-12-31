@@ -49,6 +49,24 @@ type Capabilities struct {
 	Supports115    bool `json:"supports_115,omitempty"`
 }
 
+// ProviderUnlockRequest aliases UnlockRequest for bridge/caller convenience.
+type ProviderUnlockRequest = UnlockRequest
+
+// ProviderUnlockResult aliases UnlockResult for bridge/caller convenience.
+type ProviderUnlockResult = UnlockResult
+
+// ProviderPingResult aliases PingResult for bridge/caller convenience.
+type ProviderPingResult = PingResult
+
+// HDHiveBridge connects resourcehub to the built-in HDHive plugin runtime for
+// unified enable/disable synchronization, zero-cost ping, aggregated search, and unlock.
+type HDHiveBridge interface {
+	SyncEnabled(ctx context.Context, enabled bool) error
+	Ping(ctx context.Context) (status string, msg string, ok bool)
+	Search(ctx context.Context, q SearchQuery) ([]Candidate, string, error)
+	Unlock(ctx context.Context, req ProviderUnlockRequest) (*ProviderUnlockResult, error)
+}
+
 // Provider is the pluggable interface implemented by every resource site adapter.
 // Future compliant providers (e.g. an official public API) can register via Service.RegisterProvider.
 type Provider interface {

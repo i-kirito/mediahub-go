@@ -846,8 +846,67 @@
             content.classList.remove('scale-95');
         });
         state.refreshPolls = 0;
+        hdhiveLoadSubscriptionSource();
         if (state.dashboard) renderDashboard({ data: state.dashboard });
         hdhiveLoadDashboard(!state.dashboard);
+    }
+
+    function updateSubscriptionSourceBadge(enabled) {
+        const badge = document.getElementById('hdhive-sub-enabled-badge');
+        if (!badge) return;
+        badge.textContent = enabled ? '已启用' : '已停用';
+        badge.classList.toggle('is-off', !enabled);
+    }
+
+    async function hdhiveLoadSubscriptionSource() {
+        const enabledEl = document.getElementById('hdhive-sub-enabled');
+        const priorityEl = document.getElementById('hdhive-sub-priority');
+        if (!enabledEl && !priorityEl) return;
+        try {
+            const body = await request('/api/subscription-center/sources', { cache: 'no-store' });
+            const items = Array.isArray(body.items) ? body.items : (Array.isArray(body.data) ? body.data : []);
+            const rec = items.find(item => item && item.key === 'hdhive');
+            if (!rec) return;
+            if (enabledEl) enabledEl.checked = Boolean(rec.enabled);
+            if (priorityEl) priorityEl.value = String(Number.isFinite(Number(rec.priority)) ? Number(rec.priority) : 20);
+            updateSubscriptionSourceBadge(Boolean(rec.enabled));
+        } catch (_) {}
+    }
+
+    async function hdhiveSaveSubscriptionSource() {
+        const enabledEl = document.getElementById('hdhive-sub-enabled');
+        const priorityEl = document.getElementById('hdhive-sub-priority');
+        const btn = document.getElementById('hdhive-sub-save-btn');
+        if (!enabledEl && !priorityEl) return;
+        const enabled = enabledEl ? Boolean(enabledEl.checked) : true;
+        const rawPriority = priorityEl ? parseInt(String(priorityEl.value || '20'), 10) : 20;
+        const priority = Number.isFinite(rawPriority) ? Math.max(0, Math.min(9999, rawPriority)) : 20;
+        if (btn) btn.disabled = true;
+        try {
+            const body = await request('/api/subscription-center/sources', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ key: 'hdhive', enabled, priority })
+            });
+            if (body.status && body.status !== 'success') throw new Error(body.message || '保存失败');
+            updateSubscriptionSourceBadge(enabled);
+            toast('success', '订阅中心接入已更新', enabled ? `已启用影巢资源源（优先级 P${priority}）` : '已停用影巢资源源');
+            if (window.SubscriptionCenter) {
+                const draftKeys = window.SubscriptionCenter.state?.rhDraftSelectedKeys;
+                if (draftKeys && typeof draftKeys.add === 'function' && typeof draftKeys.delete === 'function') {
+                    if (enabled) draftKeys.add('hdhive');
+                    else draftKeys.delete('hdhive');
+                }
+                if (typeof window.SubscriptionCenter.loadRHProviders === 'function') {
+                    Promise.resolve(window.SubscriptionCenter.loadRHProviders({ preserveSelection: true })).catch(() => {});
+                }
+            }
+        } catch (error) {
+            toast('error', '保存接入设置失败', error.message);
+            await hdhiveLoadSubscriptionSource();
+        } finally {
+            if (btn) btn.disabled = false;
+        }
     }
 
     function clearSlotAuthPolling(slotId, clearSession = true) {
@@ -881,6 +940,9 @@
             modal.classList.remove('flex');
             document.body.classList.remove('overflow-hidden', 'hdhive-panel-open');
         }, 200);
+        if (window.SubscriptionCenter && typeof window.SubscriptionCenter.loadRHProviders === 'function') {
+            Promise.resolve(window.SubscriptionCenter.loadRHProviders({ preserveSelection: true })).catch(() => {});
+        }
     }
 
     function hdhiveSwitchTab(tab) {
@@ -1873,7 +1935,8 @@
         hdhiveCheckinFBZSlot, hdhiveStartFBZSlotAuth, hdhivePollFBZSlotAuth,
         hdhiveRevokeFBZSlotAuth, hdhiveLoadStorageRouting, hdhiveSelectRoutingAccount,
         hdhiveToggleRoutingSubfolder, hdhiveSaveStorageRouting, hdhiveOpenDirPicker,
-        hdhiveEnterDirPicker, hdhiveJumpDirCrumb, hdhiveConfirmDirPicker, hdhiveCloseDirPicker
+        hdhiveEnterDirPicker, hdhiveJumpDirCrumb, hdhiveConfirmDirPicker, hdhiveCloseDirPicker,
+        hdhiveLoadSubscriptionSource, hdhiveSaveSubscriptionSource
     });
 })();
 

@@ -42,14 +42,14 @@ function makeElement(id, initial) {
   };
 }
 
-test('Tab 3 & Tab 5 simplification: bento-v13 cache bump, zero active backdrop-filter, clean template structure', () => {
+test('Tab 3 & Tab 5 simplification: bento-v14 cache bump, zero active backdrop-filter, clean template structure', () => {
   const tpl = read('templates/subscriptions.html');
   const css = read('static/css/subscriptions.css');
 
-  // 1. Cache-busting version bumped to bento-v13
-  assert.match(tpl, /subscriptions\.css\?v=\{\{\s*asset_version\s*\}\}-bento-v13/);
-  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v13/);
-  assert.doesNotMatch(tpl, /-bento-v12\b/);
+  // 1. Cache-busting version bumped to bento-v14
+  assert.match(tpl, /subscriptions\.css\?v=\{\{\s*asset_version\s*\}\}-bento-v14/);
+  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v14/);
+  assert.doesNotMatch(tpl, /-bento-v13\b/);
 
   // 2. Strictly zero active non-none backdrop-filter in subscriptions.css
   const activeBackdrop = [...css.matchAll(/backdrop-filter\s*:\s*([^;]+);/gi)]
@@ -223,11 +223,16 @@ test('Tab 3 simplification runtime: 0 exposed inputs, gear inline drawer save, s
 
   await sc.loadPopularTab(false);
 
-  // 1. Single-line concise meta without FBZ 实时榜单 pill
-  assert.equal(elements['sc-pop-catalog-meta'].textContent, '36 个榜单 · 已开启 3 个 · 同步于 14:25');
+  // 1. Single-line concise meta in Beijing time (14:25 UTC -> 22:25 Asia/Shanghai) without FBZ 实时榜单 pill
+  assert.equal(elements['sc-pop-catalog-meta'].textContent, '36 个榜单 · 已开启 3 个 · 同步于 22:25');
   assert.doesNotMatch(elements['sc-pop-catalog-meta'].innerHTML, /FBZ 实时榜单/);
+  assert.equal(sc.state.popularFilter, 'enabled', 'Tab 3 must default to enabled filter');
+  assert.equal((elements['sc-pop-sources-grid'].innerHTML.match(/data-sc-source-card="/g) || []).length, 3, 'default enabled filter shows 3 enabled charts');
 
-  // 2. Default 36 cards have 0 exposed number inputs, never print fbz.cloud.charts or per-card sync timestamp
+  // Switch to 'all' to verify all 36 cards
+  sc.setPopularFilter('all');
+
+  // 2. All 36 cards have 0 exposed number inputs, never print fbz.cloud.charts or per-card sync timestamp
   const gridHTML = elements['sc-pop-sources-grid'].innerHTML;
   assert.equal((gridHTML.match(/data-sc-source-card="/g) || []).length, 36);
   assert.doesNotMatch(gridHTML, /<input[^>]+type="number"/, 'must have 0 exposed threshold inputs by default');
@@ -295,10 +300,10 @@ test('Tab 3 simplification runtime: 0 exposed inputs, gear inline drawer save, s
   assert.doesNotMatch(elements['sc-pop-sources-grid'].innerHTML, /data-sc-pop-drawer="/, 'drawer should collapse after saving params');
   assert.match(elements['sc-pop-sources-grid'].innerHTML, /≥8\.2分 · ≥2025年 · 限15条/);
 
-  // 8. Merged sync button refreshes catalog cleanly
+  // 8. Merged sync button refreshes catalog cleanly (15:05 UTC -> 23:05 Asia/Shanghai)
   await sc.syncFBZPopularCharts();
   assert.ok(calls.some(c => c.url.endsWith('/popular/charts/sync') && c.method === 'POST'));
-  assert.equal(elements['sc-pop-catalog-meta'].textContent, '36 个榜单 · 已开启 3 个 · 同步于 15:05');
+  assert.equal(elements['sc-pop-catalog-meta'].textContent, '36 个榜单 · 已开启 3 个 · 同步于 23:05');
 });
 
 test('Tab 5 simplification runtime: 0 exposed inputs, enabled pinned, disabled fold memory & no red error bloat, legacy plugin modal + external field restore', async () => {
@@ -427,7 +432,7 @@ test('Tab 5 simplification runtime: 0 exposed inputs, enabled pinned, disabled f
   assert.match(enabledRegion, /data-sc-rh-action="checkin" data-sc-rh-key="framehdr"/);
   assert.match(enabledRegion, /data-sc-rh-action="config" data-sc-rh-key="aiying"/);
 
-  // 4. Disabled cards hide red error text (only keep title tooltip), have ONLY 配置 button (no ping/checkin)
+  // 4. Disabled cards hide red error text (only keep title tooltip), have ONLY 配置 button for external sites (no ping/checkin)
   assert.doesNotMatch(disabledRegion, /sc-rh-card-error|sc-danger-text/, 'disabled cards must not render visible red error blocks');
   assert.match(disabledRegion, new RegExp(`title="${longError.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`), 'disabled card preserves error via title tooltip');
   assert.doesNotMatch(disabledRegion, /data-sc-rh-action="ping"/, 'disabled cards must not render ping action');
@@ -592,7 +597,8 @@ test('PR #113 P1 #1 regression: popularParamDrafts isolates unsaved inputs, clos
     },
   };
 
-  // 1. Expand drawer and dispatch input + change events: ONLY popularParamDrafts is written
+  // 1. Switch to all, expand drawer and dispatch input + change events: ONLY popularParamDrafts is written
+  sc.state.popularFilter = 'all';
   sc.togglePopularChartParams('chart_draft');
   const dispatchFieldEvent = (type, field, value) => {
     const target = {
@@ -788,6 +794,7 @@ test('PR #113 P1 #2 regression: savePopularChartParams enforces popularTogglingK
     },
   };
 
+  sc.state.popularFilter = 'all';
   sc.togglePopularChartParams('chart_a');
   sc.syncPopularDraftInput('chart_a', 'min_rating', '8.8');
   const cbBefore = activeCheckboxes[0];
@@ -844,6 +851,7 @@ test('PR #113 P1 #2 regression: savePopularChartParams enforces popularTogglingK
   assert.equal(freshChartObj.config.min_rating, 8.8, 'latest chart object looked up after await must receive saved config');
 
   // 2. Interleaved race Direction A: PUT /popular/config starts first (old params) -> savePopularChartParams finishes -> stale PUT resolves late
+  sc.state.popularFilter = 'all';
   sc.togglePopularChartParams('chart_a');
   sc.syncPopularDraftInput('chart_a', 'min_rating', '9.2');
   const pOldPut = sc.savePopularConfig();
@@ -881,6 +889,7 @@ test('PR #113 P1 #2 regression: savePopularChartParams enforces popularTogglingK
   assert.equal(freshChartObj.config.min_rating, 9.2);
 
   // 3. Interleaved race Direction B: savePopularChartParams starts first -> newer PUT /popular/config finishes -> stale savePopularChartParams resolves late
+  sc.state.popularFilter = 'all';
   sc.togglePopularChartParams('chart_a');
   sc.syncPopularDraftInput('chart_a', 'min_rating', '7.1');
   const pStaleParamSave = sc.savePopularChartParams('chart_a', { disabled: false });
@@ -923,4 +932,396 @@ test('PR #113 P1 #2 regression: savePopularChartParams enforces popularTogglingK
   assert.equal(sc.state.popularTogglingKeys.has('chart_a'), false);
   assert.equal(activeCheckboxes[0].disabled, false);
   assert.equal(activeCheckboxes[0].checked, true, 'finally must restore checkbox to latest persisted enabled=true');
+});
+
+test('Tab 3 optimization: default enabled filter empty state, Beijing time, duration, valid/all run folding, 4-col table, localized detail modal', async () => {
+  const tpl = read('templates/subscriptions.html');
+  const jsSource = read('static/js/subscriptions.js');
+
+  // Template structural checks for Tab 3 run history & filter pills
+  const tab3 = tpl.slice(tpl.indexOf('id="sc-panel-popular"'), tpl.indexOf('id="sc-panel-pt"'));
+  assert.match(tab3, /data-sc-pop-filter="all">全部[\s\S]*data-sc-pop-filter="enabled">已开启[\s\S]*data-sc-pop-filter="movie">电影[\s\S]*data-sc-pop-filter="tv">剧集[\s\S]*data-sc-pop-filter="mixed">综合/);
+  assert.match(tab3, /class="sc-pop-filter-btn is-active" data-sc-pop-filter="enabled"/);
+  assert.match(tab3, /class="sc-table-wrap sc-table-wrap--minimal" data-app-table-scroll data-no-table-tools/);
+  assert.match(tab3, /<th>运行 \/ 时间（北京时间）<\/th>/);
+  assert.doesNotMatch(tab3, /<th>模式<\/th>/, 'redundant 模式 column must be removed');
+  assert.match(tab3, /data-sc-pop-runs-filter="valid"/);
+  assert.match(tab3, /data-sc-pop-runs-filter="all"/);
+  assert.match(tab3, /id="sc-pop-runs-fold-bar"/);
+
+  const ids = [
+    'sc-pop-enabled', 'sc-pop-skip-lib', 'sc-pop-skip-exist',
+    'sc-pop-cron', 'sc-pop-interval', 'sc-pop-max-add',
+    'sc-pop-movie-tpl', 'sc-pop-tv-tpl',
+    'sc-pop-catalog-meta', 'sc-pop-filter-pills', 'sc-pop-chart-search',
+    'sc-pop-sources-grid', 'sc-pop-runs-tbody', 'sc-pop-runs-fold-bar',
+    'sc-pop-run-modal', 'sc-pop-run-modal-title', 'sc-pop-run-modal-meta', 'sc-pop-run-items-tbody',
+  ];
+  const elements = {};
+  ids.forEach(id => { elements[id] = makeElement(id); });
+
+  const filterBtns = ['valid', 'all'].map(mode => {
+    const el = makeElement('seg-' + mode);
+    el.getAttribute = attr => (attr === 'data-sc-pop-runs-filter' ? mode : '');
+    return el;
+  });
+
+  const sampleRuns = [
+    {
+      id: 21,
+      status: 'completed',
+      dry_run: false,
+      started_at: '2026-12-31T04:00:52Z',
+      finished_at: '2026-12-31T04:01:09Z',
+      fetched_count: 12,
+      added_count: 2,
+      would_add_count: 0,
+      skipped_library_count: 5,
+      skipped_existing_count: 3,
+      filtered_count: 2,
+      error_message: '',
+    },
+    {
+      id: 20,
+      status: 'completed',
+      dry_run: false,
+      started_at: '2026-12-30T22:00:00Z',
+      finished_at: '2026-12-30T22:00:00.200Z',
+      fetched_count: 0,
+      added_count: 0,
+      would_add_count: 0,
+      skipped_library_count: 0,
+      skipped_existing_count: 0,
+      filtered_count: 0,
+      error_message: '',
+    },
+    {
+      id: 19,
+      status: 'partial',
+      dry_run: true,
+      started_at: '2026-12-30T16:00:00Z',
+      finished_at: '2026-12-30T16:01:12Z',
+      fetched_count: 8,
+      added_count: 0,
+      would_add_count: 3,
+      skipped_library_count: 2,
+      skipped_existing_count: 1,
+      filtered_count: 2,
+      error_message: 'bangumi timeout',
+    },
+  ];
+
+  const ctx = {
+    URLSearchParams,
+    Intl,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast() {},
+    document: {
+      readyState: 'complete',
+      getElementById: id => elements[id] || null,
+      querySelectorAll(sel) {
+        if (sel === '#sc-pop-runs-filter [data-sc-pop-runs-filter]') return filterBtns;
+        return [];
+      },
+      addEventListener() {},
+    },
+    async fetch(url) {
+      if (url.includes('/popular/charts')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: {
+              fbz_configured: true,
+              fbz_available: true,
+              fetched_at: '2026-12-31T05:21:00Z',
+              charts: [
+                { chart_key: 'c1', name: '榜单1', kind: 'movie', item_count: 20, config: { enabled: false } },
+                { chart_key: 'c2', name: '榜单2', kind: 'tv', item_count: 15, config: { enabled: false } },
+              ],
+              config: { enabled: false, sources: {} },
+            },
+          }),
+        };
+      }
+      if (url.includes('/popular/runs/21')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: {
+              ...sampleRuns[0],
+              items: [
+                { source: 'c1', title: '电影A', year: 2026, rating: 8.5, decision: 'added', reason: '已创建' },
+                { source: 'c1', title: '电影B', year: 2026, rating: 8.1, decision: 'would_add', reason: '预演' },
+                { source: 'c1', title: '电影C', year: 2025, rating: 8.0, decision: 'skipped_in_library', reason: '库已有' },
+                { source: 'c1', title: '电影D', year: 2025, rating: 7.9, decision: 'skipped_existing', reason: '已订' },
+                { source: 'c1', title: '电影E', year: 2010, rating: 6.0, decision: 'filtered', reason: '低于阈值' },
+                { source: 'c1', title: '电影F', year: 2026, rating: 8.2, decision: 'failed', reason: '异常' },
+              ],
+            },
+          }),
+        };
+      }
+      if (url.includes('/popular/runs')) {
+        return { ok: true, json: async () => ({ status: 'success', data: sampleRuns }) };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: {} }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+
+  const sc = ctx.SubscriptionCenter;
+  assert.equal(sc.formatBeijingDateTime('2026-12-31T04:00:52Z'), '2026-12-31 12:00:52');
+  assert.equal(sc.formatBeijingTimeHHMM('2026-12-31T05:21:00Z'), '13:21');
+  assert.equal(sc.formatRunDuration('2026-12-31T04:00:52Z', '2026-12-31T04:01:09Z'), '17s');
+  assert.equal(sc.formatRunDuration('2026-12-30T22:00:00Z', '2026-12-30T22:00:00.200Z'), '<1s');
+  assert.equal(sc.formatRunDuration('2026-12-30T16:00:00Z', '2026-12-30T16:01:12Z'), '1m 12s');
+  assert.equal(sc.formatRunDuration('2026-12-30T16:00:00Z', ''), '');
+
+  await sc.loadPopularTab(false);
+
+  // Beijing synced time + 0-enabled empty guidance
+  assert.equal(elements['sc-pop-catalog-meta'].textContent, '2 个榜单 · 已开启 0 个 · 同步于 13:21');
+  assert.match(elements['sc-pop-sources-grid'].innerHTML, /暂未开启自动订阅榜单/);
+  assert.match(elements['sc-pop-sources-grid'].innerHTML, /已同步 2 个 FBZ 榜单/);
+  assert.match(elements['sc-pop-sources-grid'].innerHTML, /data-sc-pop-filter="all"[^>]*><span>浏览全部榜单 \(2\)<\/span>/);
+
+  // Default run filter folds the 1 empty run (#20) and displays #21 + #19 with Beijing times & Chinese statuses
+  assert.equal(sc.state.popularRunsFilter, 'valid');
+  const validRowsHTML = elements['sc-pop-runs-tbody'].innerHTML;
+  assert.match(validRowsHTML, /#21/);
+  assert.match(validRowsHTML, /2026-12-31 12:00:52/);
+  assert.match(validRowsHTML, /耗时 17s/);
+  assert.match(validRowsHTML, />已入库</);
+  assert.match(validRowsHTML, /抓取 12/);
+  assert.match(validRowsHTML, /sc-pop-stat-pill is-added">新增 2/);
+  assert.match(validRowsHTML, /过滤 2/);
+  assert.match(validRowsHTML, /#19/);
+  assert.match(validRowsHTML, />演练</);
+  assert.match(validRowsHTML, />部分失败</);
+  assert.match(validRowsHTML, /预演 3/);
+  assert.doesNotMatch(validRowsHTML, /#20/, 'empty run must be folded by default when valid runs exist');
+  assert.equal(elements['sc-pop-runs-fold-bar'].classList.contains('hidden'), false);
+  assert.match(elements['sc-pop-runs-fold-bar'].innerHTML, /已折叠 1 条无抓取记录/);
+  assert.match(elements['sc-pop-runs-fold-bar'].innerHTML, /data-sc-pop-runs-filter="all">查看全部/);
+
+  // Switching to 'all' reveals #20 with 无抓取 status and concise empty text
+  sc.setPopularRunsFilter('all');
+  const allRowsHTML = elements['sc-pop-runs-tbody'].innerHTML;
+  assert.match(allRowsHTML, /#20/);
+  assert.match(allRowsHTML, />无抓取</);
+  assert.match(allRowsHTML, /未开启榜单，本轮无抓取/);
+  assert.equal(elements['sc-pop-runs-fold-bar'].classList.contains('hidden'), true);
+
+  // When ALL runs are empty, default filter automatically becomes 'all' to avoid empty table
+  sc.state.popularRunsFilterExplicit = false;
+  sc.state.popularRuns = [sampleRuns[1]];
+  sc.renderPopularRuns();
+  assert.equal(sc.state.popularRunsFilter, 'all');
+  assert.match(elements['sc-pop-runs-tbody'].innerHTML, /#20/);
+
+  // Run detail modal renders Beijing time, duration, filtered count, and localized decision badges
+  await sc.openPopularRunDetail(21);
+  assert.match(elements['sc-pop-run-modal-meta'].innerHTML, /2026-12-31 12:00:52/);
+  assert.match(elements['sc-pop-run-modal-meta'].innerHTML, /耗时 17s/);
+  assert.match(elements['sc-pop-run-modal-meta'].innerHTML, /过滤 2/);
+  const detailHTML = elements['sc-pop-run-items-tbody'].innerHTML;
+  for (const label of ['已新增', '预演新增', '库中已有', '已在订阅', '规则过滤', '失败']) {
+    assert.ok(detailHTML.includes(`>${label}<`), `detail modal must localize decision to ${label}`);
+  }
+});
+
+test('Tab 5 HDHive panel migration & unified search/snapshots card: no /plugins link on hdhive, inline panel loader, 11 selectable chips, merged details snapshots', async () => {
+  const tpl = read('templates/subscriptions.html');
+  const jsSource = read('static/js/subscriptions.js');
+
+  // 1. Template checks: #plugin-panel-host present, #sc-rh-snapshots-panel merged as <details> inside search card, zero Phase 1A jargon
+  assert.match(tpl, /<div id="plugin-panel-host" aria-live="polite"><\/div>/);
+  assert.doesNotMatch(tpl, /Phase 1A 规则门控/);
+  assert.doesNotMatch(jsSource, /Phase 1A 规则门控/);
+  const tab5 = tpl.slice(tpl.indexOf('id="sc-panel-providers"'), tpl.indexOf('MODAL 1:'));
+  assert.match(tab5, /<details id="sc-rh-snapshots-panel" class="sc-advanced-fold sc-rh-snapshots-fold">/);
+  assert.match(tab5, /id="sc-rh-snapshots-count"/);
+  assert.doesNotMatch(tab5, /Selection Snapshots|selected\s*\/\s*skipped/);
+  // Only 2 top-level .apple-card blocks in Tab 5 (Provider cards + merged Search/Snapshots card)
+  assert.equal((tab5.match(/class="apple-card sc-card/g) || []).length, 2, 'Tab 5 must have exactly 2 cards after merging snapshots into search card');
+  assert.match(tab5, /sc-rh-snapshots-fold[\s\S]*data-app-table-scroll data-no-table-tools/);
+
+  const ids = [
+    'sc-rh-providers-grid', 'sc-rh-search-provider-chips', 'sc-rh-selected-count', 'sc-rh-unsaved-badge',
+    'sc-rh-verify-summary', 'sc-rh-search-status', 'sc-rh-results-list', 'sc-rh-search-sub',
+    'sc-rh-search-keyword', 'sc-rh-search-verify115', 'sc-rh-search-expand',
+    'sc-rh-snapshots-count', 'sc-rh-snapshots-tbody', 'sc-rh-snapshot-detail',
+    'sc-btn-rh-save-selection', 'sc-btn-rh-verify-selected', 'plugin-panel-host',
+  ];
+  const elements = {};
+  ids.forEach(id => { elements[id] = makeElement(id); });
+  let mountedChildren = [];
+  elements['plugin-panel-host'].appendChild = node => { mountedChildren.push(node); };
+  elements['plugin-panel-host'].querySelector = sel => (sel === '[data-plugin-panel-root="hdhive"]' ? mountedChildren[0] || null : null);
+
+  let sources = [
+    { key: 'aiying', name: '爱影', enabled: true, priority: 10, max_credit: 0, legacy: true },
+    { key: 'hdhive', name: '影巢', enabled: true, priority: 20, max_credit: 0, legacy: true },
+    { key: 'tg_monitor', name: 'TG', enabled: true, priority: 30, max_credit: 0, legacy: true },
+    { key: 'sidhub', name: 'SidHub', enabled: true, priority: 40, max_credit: 0, legacy: false },
+    { key: 'mikan', name: '蜜柑计划', enabled: false, priority: 60, max_credit: 0, legacy: false },
+  ];
+  const providers = [
+    { provider_key: 'sidhub', display_name: 'SidHub', enabled: true, priority: 40, capabilities: { search: true, ping: true } },
+    { provider_key: 'mikan', display_name: '蜜柑计划', enabled: false, priority: 60, capabilities: { search: true, ping: true } },
+  ];
+
+  const apiCalls = [];
+  const appendedHead = [];
+  let openedPanelCount = 0;
+
+  const ctx = {
+    URL,
+    URLSearchParams,
+    Intl,
+    console,
+    location: { origin: 'http://127.0.0.1:8080' },
+    setTimeout,
+    clearTimeout,
+    showToast() {},
+    document: {
+      readyState: 'complete',
+      head: {
+        appendChild(el) {
+          appendedHead.push(el);
+          if (el.src && el.src.includes('hdhive.js')) {
+            ctx.openHDHivePanel = () => { openedPanelCount++; };
+            ctx.PluginPanelLoader.register('hdhive', { open: ctx.openHDHivePanel });
+          }
+          if (typeof el.onload === 'function') el.onload();
+        },
+      },
+      createElement(tag) {
+        return { tagName: tag.toUpperCase(), dataset: {}, innerHTML: '', remove() { mountedChildren = []; } };
+      },
+      getElementById: id => elements[id] || null,
+      querySelector: sel => (sel.includes('subscriptions.js') ? { src: 'http://127.0.0.1:8080/static/js/subscriptions.js?v=test-bento-v14-upload115-fbzsub1' } : null),
+      querySelectorAll(sel) {
+        if (sel === '[data-sc-rh-search-provider]') {
+          return Array.from(ctx.SubscriptionCenter.state.rhDraftSelectedKeys).map(k => ({
+            checked: true,
+            getAttribute: () => k,
+          }));
+        }
+        return [];
+      },
+      addEventListener() {},
+    },
+    async fetch(url, opts) {
+      const method = (opts && opts.method) || 'GET';
+      const body = opts && opts.body ? JSON.parse(opts.body) : null;
+      apiCalls.push({ url, method, body });
+      if (url === '/api/plugin-center/panels/hdhive') {
+        return { ok: true, status: 200, text: async () => '<div id="hdhive-panel-modal"></div>' };
+      }
+      if (url.endsWith('/sources') && method === 'GET') {
+        return { ok: true, json: async () => ({ status: 'success', items: sources }) };
+      }
+      if (url.endsWith('/sources') && method === 'PUT') {
+        if (body && Array.isArray(body.items)) {
+          body.items.forEach(patch => {
+            const s = sources.find(item => item.key === patch.key);
+            if (s && typeof patch.enabled === 'boolean') s.enabled = patch.enabled;
+          });
+        }
+        return { ok: true, json: async () => ({ status: 'success', items: sources }) };
+      }
+      if (url.endsWith('/providers') && method === 'GET') {
+        return { ok: true, json: async () => ({ status: 'success', data: providers }) };
+      }
+      if (url.endsWith('/providers/hdhive/ping') && method === 'POST') {
+        return { ok: true, json: async () => ({ status: 'success', data: { provider: 'hdhive', ok: true, status: 'ok', message: '影巢账号已授权就绪', latency_ms: 15 } }) };
+      }
+      if (url.endsWith('/providers/search') && method === 'POST') {
+        return { ok: true, json: async () => ({ status: 'success', data: { provider_statuses: [{ provider: 'hdhive', status: 'ok', count: 1 }], candidates: [] } }) };
+      }
+      if (url.includes('/providers/snapshots')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: [{
+              id: 88,
+              subscription_id: 0,
+              status: 'ok',
+              message: '命中 1 条',
+              created_at: '2026-12-31T04:10:00Z',
+              decisions: [
+                { title: '影巢片源', source: 'hdhive', outcome: 'selected', score: 120, reason: '规则命中' },
+                { title: '淘汰片源', source: 'mikan', outcome: 'skipped', score: 10, reason: '分辨率不足' },
+              ],
+            }],
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: {} }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+
+  const sc = ctx.SubscriptionCenter;
+  await sc.loadRHProviders();
+
+  // 2. HDHive card has zero /plugins link, renders [配置] (data-sc-rh-hdhive-panel) + [停用] (data-sc-rh-toggle-source="hdhive")
+  const gridHTML = elements['sc-rh-providers-grid'].innerHTML;
+  const hdhiveIdx = gridHTML.indexOf('>影巢<');
+  assert.ok(hdhiveIdx !== -1, 'hdhive card must be rendered');
+  const hdhiveBlock = gridHTML.slice(hdhiveIdx, gridHTML.indexOf('<div class="sc-rh-provider-card', hdhiveIdx));
+  assert.doesNotMatch(hdhiveBlock, /href="\/plugins"/, 'hdhive card must NOT link to /plugins');
+  assert.match(hdhiveBlock, /data-sc-rh-hdhive-panel="1"/);
+  assert.match(hdhiveBlock, /data-sc-rh-toggle-source="hdhive"/);
+  assert.match(hdhiveBlock, />停用</);
+
+  // 3. HDHive is included in selectable chips (sorted by priority: hdhive P20, sidhub P40, mikan P60)
+  const selectable = sc.getRHSelectableProviders();
+  assert.deepEqual(selectable.map(p => p.provider_key), ['hdhive', 'sidhub', 'mikan']);
+  assert.match(elements['sc-rh-search-provider-chips'].innerHTML, /data-sc-rh-chip="hdhive"/);
+  assert.match(elements['sc-rh-search-provider-chips'].innerHTML, /影巢 \(HDHive\)/);
+  assert.equal(elements['sc-rh-selected-count'].textContent, '已选 2 / 3 站 · 可用 0 站');
+
+  // 4. Ping hdhive chip calls POST /providers/hdhive/ping
+  await sc.verifySelectedRHProviders(['hdhive']);
+  assert.ok(apiCalls.some(c => c.url.endsWith('/providers/hdhive/ping') && c.method === 'POST'));
+  assert.match(elements['sc-rh-selected-count'].textContent, /可用 1 站/);
+
+  // 5. Save selection submits hdhive along with site providers to PUT /sources
+  sc.state.rhDraftSelectedKeys.delete('hdhive');
+  assert.equal(sc.isRHSelectionDirty(), true);
+  await sc.saveRHProviderSelection();
+  const putSrc = apiCalls.filter(c => c.url.endsWith('/sources') && c.method === 'PUT').pop();
+  assert.deepEqual(putSrc.body.items.find(i => i.key === 'hdhive'), { key: 'hdhive', enabled: false });
+
+  // 6. Search submits hdhive when selected
+  sc.state.rhDraftSelectedKeys.add('hdhive');
+  elements['sc-rh-search-keyword'].value = '沙丘2';
+  await sc.runRHSearch();
+  const searchCall = apiCalls.find(c => c.url.endsWith('/providers/search'));
+  assert.ok(searchCall.body.providers.includes('hdhive'));
+
+  // 7. Inline HDHive panel loader fetches HTML once, loads same-origin CSS/JS with bento-v14, and reuses registration on second open
+  await sc.openHDHiveConfigPanel();
+  assert.equal(openedPanelCount, 1);
+  assert.ok(appendedHead.some(el => el.href && el.href.includes('/static/css/plugin-panels/hdhive.css?v=test-bento-v14')));
+  assert.ok(appendedHead.some(el => el.src && el.src.includes('/static/js/plugin-panels/hdhive.js?v=test-bento-v14')));
+  await sc.openHDHiveConfigPanel();
+  assert.equal(openedPanelCount, 2);
+  assert.equal(apiCalls.filter(c => c.url === '/api/plugin-center/panels/hdhive').length, 1, 'second open must reuse mounted panel');
+
+  // 8. Snapshots counter, Beijing time, and localized outcome labels
+  await sc.loadRHSnapshots();
+  assert.equal(elements['sc-rh-snapshots-count'].textContent, '1 条');
+  assert.match(elements['sc-rh-snapshots-tbody'].innerHTML, /2026-12-31 12:10:00/);
+  assert.match(elements['sc-rh-snapshot-detail'].innerHTML, />选中</);
+  assert.match(elements['sc-rh-snapshot-detail'].innerHTML, />淘汰</);
 });

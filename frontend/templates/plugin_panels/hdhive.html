@@ -109,6 +109,30 @@
                 </div>
 
                 <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <div id="hdhive-subcenter-card" class="hdhive-setting-card lg:col-span-2">
+                        <div class="hdhive-setting-head">
+                            <div class="hdhive-setting-icon is-emerald"><i class="fa-solid fa-layer-group"></i></div>
+                            <div class="min-w-0 flex-1">
+                                <h5 class="hdhive-setting-title">订阅中心接入</h5>
+                                <p class="hdhive-setting-sub">统一控制影巢资源源在订阅中心与聚合检索中的启用状态和排序优先级。</p>
+                            </div>
+                            <span id="hdhive-sub-enabled-badge" class="hdhive-setting-badge">已启用</span>
+                        </div>
+                        <div class="hdhive-subcenter-grid">
+                            <label class="hdhive-toggle-row">
+                                <span><strong>启用影巢资源源</strong><small>关闭后暂停参与聚合检索与自动资源拉取，随时可重新开启</small></span>
+                                <input id="hdhive-sub-enabled" type="checkbox" checked onchange="hdhiveSaveSubscriptionSource()" class="ep-checkbox">
+                            </label>
+                            <div class="hdhive-subcenter-priority-row">
+                                <label class="hdhive-field flex-1">
+                                    <span class="hdhive-field-label">检索优先级（越小越优先）</span>
+                                    <input id="hdhive-sub-priority" type="number" min="0" max="9999" value="20" class="hdhive-input">
+                                </label>
+                                <button type="button" id="hdhive-sub-save-btn" onclick="hdhiveSaveSubscriptionSource()" class="hdhive-secondary-btn hdhive-compact-btn shrink-0"><i class="fa-solid fa-check"></i>保存接入</button>
+                            </div>
+                        </div>
+                    </div>
+
                     <div class="hdhive-setting-card lg:col-span-2">
                         <div class="hdhive-setting-head">
                             <div class="hdhive-setting-icon is-emerald"><i class="fa-solid fa-shuffle"></i></div>

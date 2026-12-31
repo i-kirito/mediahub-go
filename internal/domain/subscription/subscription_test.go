@@ -773,14 +773,16 @@ func TestPopularConfigCronValidationAndFirstTickIntervalFallback(t *testing.T) {
 		t.Fatalf("invalid cron_expr PUT = %d want 400 (body=%s)", badRec.Code, badRec.Body.String())
 	}
 
-	// 2. Empty cron_expr (interval-only mode) accepted and triggers on FIRST tick (lastRunAt zero)
+	// 2. Empty cron_expr (interval-only mode) accepted and triggers on FIRST tick (lastRunAt zero) when at least one source is enabled
 	okRec := doSubReq(t, r, http.MethodPut, "/api/subscription-center/popular/config", map[string]any{
 		"enabled":          true,
 		"cron_expr":        "",
 		"interval_minutes": 60,
 		"dry_run_default":  true,
 		"max_add_per_run":  5,
-		"sources":          PopularSourcesConfig{},
+		"sources": PopularSourcesConfig{
+			"tmdb_movies_hot": {Enabled: true, MaxItems: 10},
+		},
 	})
 	if okRec.Code != http.StatusOK {
 		t.Fatalf("interval-only PUT = %d: %s", okRec.Code, okRec.Body.String())

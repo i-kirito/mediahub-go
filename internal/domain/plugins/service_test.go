@@ -265,8 +265,8 @@ func TestRegistryPlugins_RetiredBlocked_AndSchemaIdempotent(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
 		t.Fatalf("decode list: %v", err)
 	}
-	if listResp.Total != 9 || len(listResp.Plugins) != 9 {
-		t.Fatalf("expected 9 plugins, got total=%d len=%d", listResp.Total, len(listResp.Plugins))
+	if listResp.Total != 8 || len(listResp.Plugins) != 8 {
+		t.Fatalf("expected 8 visible plugins (hdhive hidden from center), got total=%d len=%d", listResp.Total, len(listResp.Plugins))
 	}
 
 	removedSet := map[string]bool{
@@ -278,8 +278,8 @@ func TestRegistryPlugins_RetiredBlocked_AndSchemaIdempotent(t *testing.T) {
 	enabledCount := 0
 	for i := range listResp.Plugins {
 		p := &listResp.Plugins[i]
-		if removedSet[p.ID] {
-			t.Fatalf("removed plugin %q must not appear in GET /api/plugins", p.ID)
+		if removedSet[p.ID] || p.ID == "hdhive" {
+			t.Fatalf("removed or hidden plugin %q must not appear in GET /api/plugins", p.ID)
 		}
 		if p.Retired {
 			t.Fatalf("unexpected retired plugin in builtin registry: %+v", p)
@@ -291,8 +291,11 @@ func TestRegistryPlugins_RetiredBlocked_AndSchemaIdempotent(t *testing.T) {
 			t.Fatalf("plugin %s updated_at %q does not match fixed-width SQLiteTimeLayout", p.ID, p.UpdatedAt)
 		}
 	}
-	if enabledCount != 8 {
-		t.Fatalf("expected 8 enabled plugins, got %d", enabledCount)
+	if enabledCount != 7 {
+		t.Fatalf("expected 7 enabled visible plugins, got %d", enabledCount)
+	}
+	if hdDef, hdErr := svc.GetPlugin(ctx, "hdhive"); hdErr != nil || hdDef.ID != "hdhive" || !hdDef.Enabled {
+		t.Fatalf("hdhive must remain accessible via GetPlugin: def=%+v err=%v", hdDef, hdErr)
 	}
 
 	// Removed plugins must return 404 on generic lifecycle/config/panel endpoints.

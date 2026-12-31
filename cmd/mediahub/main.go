@@ -1087,6 +1087,7 @@ func run() error {
 		resourcehub.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer, resourceHubSecretKey),
 		resourcehub.WithLegacyPluginSecretKey(pluginsSecretKey),
 		resourcehub.WithSubscriptionService(subscriptionSvc),
+		resourcehub.WithHDHiveBridge(web.NewResourceHubHDHiveBridge(pluginsSvc)),
 		resourcehub.WithTransferVerifiers(
 			resourcehub.NewShareTransferVerifier(rhCloudLister, 3, 1500*time.Millisecond),
 			resourcehub.NewOfflineTransferVerifier(rhCloudLister, rhCloudLister, 3, 1500*time.Millisecond),
@@ -1096,6 +1097,11 @@ func run() error {
 	)
 	if err := resourceHubSvc.EnsureSchema(ctx); err != nil {
 		return fmt.Errorf("ensure resourcehub schema: %w", err)
+	}
+	if hdhiveDef, hErr := pluginsSvc.GetPlugin(ctx, "hdhive"); hErr == nil {
+		if rErr := resourceHubSvc.ReconcileHDHiveEnabled(ctx, hdhiveDef.Enabled); rErr != nil {
+			logger.Warn("reconcile hdhive enabled state failed", "error", rErr.Error())
+		}
 	}
 	pluginsSvc.SetHHKanConfigProvider(func(pCtx context.Context) (plugins.HHKanRuntimeConfig, error) {
 		rc, err := resourceHubSvc.GetHHKanRuntimeConfig(pCtx)

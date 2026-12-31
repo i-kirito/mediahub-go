@@ -57,9 +57,10 @@ type PluginDefinition struct {
 	Description   string            `json:"description"`
 	Stage         string            `json:"stage"`
 	Category      string            `json:"category"`
-	Enabled       bool              `json:"enabled"`
-	Retired       bool              `json:"retired"`
-	HasPanel      bool              `json:"has_panel"`
+	Enabled        bool              `json:"enabled"`
+	Retired        bool              `json:"retired"`
+	HiddenInCenter bool              `json:"-"`
+	HasPanel       bool              `json:"has_panel"`
 	Icon          string            `json:"icon"`
 	IconColor     string            `json:"icon_color"`
 	Author        string            `json:"author"`
