@@ -1,5 +1,14 @@
 # MediaHub 更新日志
 
+## [2.1.51] - 2026-12-31
+
+> 2.1.51 版本：全面对接 FBZ `v0.2.70` 核心新能力（PR #119），涵盖影巢（HDHive）多账号槽位与普通/赌狗错峰自动签到、默认存储路由（收件箱模式）与云盘目录浏览选择弹窗、全链路 ED2K 支持与 0 积分文件列表预览、整理器 `dedupeIdenticalSha1` 透传、缺集按季忽略透传及国内榜单精简命名回归验证。
+
+- **新增 · 影巢（HDHive）多账号槽位与错峰自动签到（PR #119）**：对接 FBZ `v0.2.70` `/api/resource-sources/{plugin_id}/slots` 全套接口，新增 `/api/plugins/hdhive/fbz-slots*` 管理员路由与影巢「账号」Tab 多槽位管理卡片（支持新增槽位、主号切换、优先级、OAuth 弹窗授权/轮询/解绑、单号普通/赌狗签到、一键全槽位签到、每日错峰自动签到时间与通知开关），FBZ 侧开启自动签到时 MediaHub 本地自动避让防重复签到。
+- **新增 · 默认存储路由（收件箱模式）与云盘目录浏览弹窗（PR #119）**：对接 FBZ `/storage-routing`、`/accounts/{refKind}/{accountId}/dirs` 与 `/default-target-dir`，`FulfillHDHive` 优先遵循 `save_inbox` 将资源落盘至收件箱目录（如 `/115转存/{电影,剧集}`）交由 FBZ 实时整理接管并在异常账号或仅分享账号下平滑回退 `direct_library`；影巢「解锁设置」新增可视化云盘目录选择弹窗与面包屑导航。
+- **新增 · 全链路 ED2K 支持与 0 积分文件列表预览（PR #119）**：打通 `ed2k` 资源识别与 `offline_ed2k` 离线入库链路，新增 `POST /api/plugins/hdhive/preview-files` 接口，影巢搜索预览与求片管理均支持「0 积分预览文件」查看文件体积与识别集数后再决定是否扣分解锁。
+- **增强 · 整理器去重副本字段、缺集按季忽略与安全加固（PR #119）**：`FBZOrganizerMapping` 透传 `dedupeIdenticalSha1`，缺集源整季忽略同步透传 FBZ `/series/{seriesID}/ignore-season`；同步补齐路径段穿越防线、OAuth 弹窗 `opener=null` 与并发轮询互斥、上游响应全量脱敏、国内精简榜单命名回归测试及 176+ 前端自动化测试。
+
 ## [2.1.50] - 2026-12-31
 
 > 2.1.50 版本：新增 MediaHub 原生 115 本地直传引擎与全套进度/历史/配置前端界面（PR #115、PR #118），升级仪表盘「下载概览」为无闪烁无感刷新（PR #114），修复影巢 FBZ 资源源搜索与解锁分发（PR #116），并支持全局搜索「本地库」同步查 TMDB 未上映条目一键订阅（PR #117）。
