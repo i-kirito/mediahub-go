@@ -485,3 +485,46 @@ func TestHHKanMagnetByIDSurfacesDailyQuotaToastAndSharedCache(t *testing.T) {
 		t.Fatalf("expected circuit-broken quota error with 0 new calls: err=%v calls=%d", err2, detailCalls.Load())
 	}
 }
+
+func TestHHKanMagnetSidecarModeShortCircuitsOnQuotaBlock(t *testing.T) {
+	ctx := context.Background()
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/magnet" {
+			http.NotFound(w, r)
+			return
+		}
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"type":"toast","message":"今天查阅已超上限，请明天再访问。"}`))
+	}))
+	defer srv.Close()
+
+	svc := NewService()
+	t.Cleanup(svc.CloseAiying)
+	svc.SetHHKanConfigProvider(func(context.Context) (HHKanRuntimeConfig, error) {
+		return HHKanRuntimeConfig{
+			Enabled:        true,
+			BaseURL:        srv.URL,
+			TimeoutSeconds: 10,
+		}, nil
+	})
+
+	// First sidecar call hits upstream once and activates the midnight circuit breaker.
+	_, err1 := svc.HHKanMagnet(ctx, 0, 0)
+	if !errors.Is(err1, resources.QuotaExhausted) || !errors.Is(err1, hhkan.ErrDailyQuotaExceeded) {
+		t.Fatalf("first sidecar HHKanMagnet expected QuotaExhausted, got %v", err1)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected 1 sidecar call, got %d", calls.Load())
+	}
+
+	// Second sidecar call MUST short-circuit before hitting sidecar again (0 new calls).
+	_, err2 := svc.HHKanMagnet(ctx, 0, 1)
+	if !errors.Is(err2, resources.QuotaExhausted) || !errors.Is(err2, hhkan.ErrDailyQuotaExceeded) {
+		t.Fatalf("second sidecar HHKanMagnet expected circuit-broken QuotaExhausted, got %v", err2)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("sidecar HHKanMagnet must short-circuit on active quota block, calls=%d", calls.Load())
+	}
+}

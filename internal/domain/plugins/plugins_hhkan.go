@@ -463,6 +463,11 @@ func (s *Service) HHKanMagnet(ctx context.Context, idx, j int) (map[string]any, 
 	if !ok {
 		return nil, errors.New("hhkan plugin is disabled or sidecar base_url is not configured")
 	}
+	if c.Mode() != "builtin" && s.hhkanNative != nil {
+		if quotaErr := s.hhkanNative.CheckQuotaBlocked(); quotaErr != nil {
+			return nil, wrapHHKanMagnetError(quotaErr)
+		}
+	}
 	m, err := c.Magnet(ctx, j)
 	if err != nil {
 		if c.Mode() != "builtin" && s.hhkanNative != nil && errors.Is(err, hhkan.ErrDailyQuotaExceeded) {

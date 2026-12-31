@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"mediahub-go/internal/domain/subscription"
 	"mediahub-go/internal/gateway/hhkan"
 	"mediahub-go/internal/platform/db"
 	"mediahub-go/migrations"
@@ -874,4 +875,73 @@ func TestHHKanBuiltinSearchZeroMagnetDetailAndRestartPersistentCache(t *testing.
 		t.Fatalf("GetCachedHHKanMagnet mismatch: ok=%v got=%+v", ok, got)
 	}
 	_ = hhkan.ErrDailyQuotaExceeded
+}
+
+func TestHHKanTransferCandidateNonUnifiedRejectsInvalidResolvedLink(t *testing.T) {
+	ctx := context.Background()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/magnet" {
+			_, _ = w.Write([]byte(`{"name":"Invalid.mkv","magnet":"https://example.com/not-a-magnet","size":"1 GB"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	mgr, err := db.Open(ctx, db.Options{
+		MediaHubDBPath:      filepath.Join(dir, "mediahub.db"),
+		TelemetryDBPath:     filepath.Join(dir, "telemetry.db"),
+		MediaHubMigrations:  migrations.MediaHubFS(),
+		TelemetryMigrations: migrations.TelemetryFS(),
+	})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	var transferCalled atomic.Bool
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, []byte("rh-invalid-link-key")),
+		WithAllowPrivateNetworkForTest(true),
+		WithResourceTransferer(func(context.Context, subscription.TransferRequest) (*subscription.TransferOutcome, error) {
+			transferCalled.Store(true)
+			return &subscription.TransferOutcome{Success: true}, nil
+		}),
+	)
+	if err := svc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+	enabled := true
+	baseURL := srv.URL
+	if _, err := svc.UpdateProvider(ctx, "hhkan", ProviderConfigUpdateRequest{
+		Enabled: &enabled,
+		BaseURL: &baseURL,
+	}); err != nil {
+		t.Fatalf("UpdateProvider: %v", err)
+	}
+
+	_, err = svc.TransferCandidate(ctx, ProviderTransferRequest{
+		Title:     "无效链接测试",
+		MediaType: "movie",
+		DryRun:    false,
+		Candidate: Candidate{
+			ID:           "mid:bad-link",
+			Provider:     "hhkan",
+			Title:        "Invalid.mkv",
+			LinkType:     "magnet",
+			Transferable: true,
+			UnlockMeta: map[string]any{
+				"magnet_id":   "bad-link",
+				"lazy_magnet": true,
+			},
+		},
+	})
+	if !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument for non-magnet resolved link, got %v", err)
+	}
+	if transferCalled.Load() {
+		t.Fatal("transferer must NOT be invoked when resolved link is invalid")
+	}
 }

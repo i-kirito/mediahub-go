@@ -110,6 +110,17 @@ func (c *Client) Mode() string {
 	return "unconfigured"
 }
 
+type sidecarBusinessError struct {
+	msg string
+}
+
+func (e *sidecarBusinessError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.msg
+}
+
 func (c *Client) get(ctx context.Context, path string, q url.Values, out any) error {
 	if !c.Configured() {
 		return errors.New("hhkan sidecar base_url is not configured")
@@ -142,7 +153,7 @@ func (c *Client) get(ctx context.Context, path string, q url.Values, out any) er
 		Error string `json:"error"`
 	}
 	if err := json.Unmarshal(body, &env); err == nil && env.Error != "" {
-		return errors.New(env.Error)
+		return &sidecarBusinessError{msg: env.Error}
 	}
 	return json.Unmarshal(body, out)
 }
@@ -350,11 +361,18 @@ type MagnetResult struct {
 
 func checkSidecarMagnetResult(out *MagnetResult, err error) (*MagnetResult, error) {
 	if err != nil {
-		if isQuotaExceededToast(err.Error()) {
-			return nil, &UpstreamToastError{
-				Message:       prefixHHKanToast(err.Error()),
-				QuotaExceeded: true,
+		if errors.Is(err, ErrDailyQuotaExceeded) {
+			return nil, err
+		}
+		var bizErr *sidecarBusinessError
+		if errors.As(err, &bizErr) {
+			if isQuotaExceededToast(bizErr.msg) {
+				return nil, &UpstreamToastError{
+					Message:       prefixHHKanToast(bizErr.msg),
+					QuotaExceeded: true,
+				}
 			}
+			return nil, errors.New(bizErr.msg)
 		}
 		return nil, err
 	}

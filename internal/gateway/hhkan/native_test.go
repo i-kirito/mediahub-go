@@ -389,3 +389,141 @@ func TestNativeClientNonQuotaToastDoesNotTriggerCircuitBreaker(t *testing.T) {
 		t.Fatalf("non-quota toast must not trigger circuit breaker, calls=%d", calls.Load())
 	}
 }
+
+func TestTransientRateLimitAndSidecarTransportErrorsDoNotTriggerDailyQuota(t *testing.T) {
+	iv := []byte("1234567890abcdef")
+	var calls atomic.Int32
+	var curMsg atomic.Value
+	curMsg.Store("操作次数过多，请稍后再试")
+
+	nativeSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		payload := map[string]any{
+			"type":    "toast",
+			"message": curMsg.Load().(string),
+		}
+		raw, _ := json.Marshal(payload)
+		enc := encryptAES256CBCForTest(t, []byte(nativeAESKey), iv, raw)
+		w.Header().Set("encrypted", "1")
+		_, _ = w.Write(enc)
+	}))
+	defer nativeSrv.Close()
+
+	u, _ := url.Parse(nativeSrv.URL)
+	host, portStr, _ := net.SplitHostPort(u.Host)
+	port, _ := strconv.Atoi(portStr)
+
+	nc := NewNative(5 * time.Second)
+	nc.SetUpstreamForTest([]string{host}, port)
+
+	ctx := context.Background()
+	for i, transientMsg := range []string{"操作次数过多，请稍后再试", "rate limit exceeded"} {
+		curMsg.Store(transientMsg)
+		_, err := nc.MagnetByID(ctx, "transient-"+strconv.Itoa(i), 5*time.Second)
+		if err == nil {
+			t.Fatalf("msg %q: expected error", transientMsg)
+		}
+		if errors.Is(err, ErrDailyQuotaExceeded) {
+			t.Fatalf("transient message %q must NOT match ErrDailyQuotaExceeded: %v", transientMsg, err)
+		}
+		var toastErr *UpstreamToastError
+		if !errors.As(err, &toastErr) || toastErr.QuotaExceeded {
+			t.Fatalf("transient message %q must have QuotaExceeded=false: %+v", transientMsg, toastErr)
+		}
+		if nc.CheckQuotaBlocked() != nil {
+			t.Fatalf("transient message %q must NOT activate midnight circuit breaker", transientMsg)
+		}
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("expected both transient requests to reach upstream (no circuit break), calls=%d", calls.Load())
+	}
+
+	// Sidecar HTTP 429, connection errors, and transient JSON error must NOT upgrade to ErrDailyQuotaExceeded.
+	var sidecarMode atomic.Int32 // 0=429, 1=200 transient error, 2=200 daily quota toast
+	sidecarSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch sidecarMode.Load() {
+		case 0:
+			http.Error(w, "rate limit / daily limit temporary 429", http.StatusTooManyRequests)
+		case 1:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"error":"操作次数过多，请稍后再试"}`))
+		case 2:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"type":"toast","message":"今天查阅已超上限，请明天再访问。"}`))
+		}
+	}))
+	defer sidecarSrv.Close()
+
+	sidecarClient := NewWithHTTPClient(sidecarSrv.URL, "", 5*time.Second, sidecarSrv.Client())
+	sidecarMode.Store(0)
+	if _, err := sidecarClient.MagnetByID(ctx, "m1"); err == nil || errors.Is(err, ErrDailyQuotaExceeded) {
+		t.Fatalf("HTTP 429 must not upgrade to ErrDailyQuotaExceeded, got %v", err)
+	}
+	sidecarMode.Store(1)
+	if _, err := sidecarClient.MagnetByID(ctx, "m2"); err == nil || errors.Is(err, ErrDailyQuotaExceeded) {
+		t.Fatalf("transient sidecar JSON error must not upgrade to ErrDailyQuotaExceeded, got %v", err)
+	}
+	sidecarMode.Store(2)
+	if _, err := sidecarClient.MagnetByID(ctx, "m3"); !errors.Is(err, ErrDailyQuotaExceeded) {
+		t.Fatalf("explicit daily quota toast must return ErrDailyQuotaExceeded, got %v", err)
+	}
+
+	// Connection/transport failure whose error string contains "limit" must NOT upgrade to ErrDailyQuotaExceeded.
+	unreachableClient := NewWithHTTPClient("http://127.0.0.1:1", "", time.Second, &http.Client{
+		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("dial tcp: connection daily limit / context deadline exceeded")
+		}),
+	})
+	if _, err := unreachableClient.MagnetByID(ctx, "m4"); err == nil || errors.Is(err, ErrDailyQuotaExceeded) || !strings.Contains(err.Error(), "hhkan sidecar unreachable:") {
+		t.Fatalf("transport error must stay transport error without ErrDailyQuotaExceeded, got %v", err)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestNativeClientConcurrentClockAndUpstreamAccess(t *testing.T) {
+	iv := []byte("0123456789abcdef")
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		payload := map[string]any{
+			"fileName": "Race.mkv",
+			"magnet":   "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+			"fileSize": "1 GB",
+		}
+		raw, _ := json.Marshal(payload)
+		enc := encryptAES256CBCForTest(t, []byte(nativeAESKey), iv, raw)
+		w.Header().Set("encrypted", "1")
+		_, _ = w.Write(enc)
+	}))
+	defer srv.Close()
+
+	u, _ := url.Parse(srv.URL)
+	host, portStr, _ := net.SplitHostPort(u.Host)
+	port, _ := strconv.Atoi(portStr)
+
+	nc := NewNative(2 * time.Second)
+	nc.SetUpstreamForTest([]string{host}, port)
+
+	ctx := context.Background()
+	var wg sync.WaitGroup
+	for g := 0; g < 6; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 15; i++ {
+				switch id % 3 {
+				case 0:
+					nc.SetClockForTest(func() time.Time { return time.Now() })
+					nc.SetUpstreamForTest([]string{host}, port)
+				case 1:
+					_ = nc.CheckQuotaBlocked()
+					_, _ = nc.Health(ctx)
+				case 2:
+					_, _ = nc.MagnetByID(ctx, "race-mid", 2*time.Second)
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+}

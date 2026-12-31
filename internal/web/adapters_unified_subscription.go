@@ -616,7 +616,8 @@ func (p unifiedSubscriptionAdapter) transfer(ctx context.Context, req subscripti
 		return nil, fmt.Errorf("%w: 资源源的自动离线设置为模拟执行", resources.ErrTransferNotStarted)
 	}
 	share, offline, passcode := c.ShareURL, c.Magnet, c.Passcode
-	if strings.TrimSpace(c.MagnetID) == "" && c.UnlockMeta != nil {
+	c.MagnetID = strings.TrimSpace(c.MagnetID)
+	if c.MagnetID == "" && c.UnlockMeta != nil {
 		c.MagnetID = strings.TrimSpace(strVal(c.UnlockMeta["magnet_id"]))
 	}
 	if c.Provider == resources.Aiying {
@@ -709,6 +710,9 @@ func (p unifiedSubscriptionAdapter) transfer(ctx context.Context, req subscripti
 			resolvedOffline, magErr := p.resolveHHKanMagnet(ctx, c.MagnetID)
 			if magErr != nil {
 				return false, true, wrapLazyHHKanResolveError(magErr)
+			}
+			if resources.HHKanOfflineKey(resolvedOffline) == "" {
+				return false, true, fmt.Errorf("%w: 该资源未包含可用的磁力或离线链接", resources.ErrTransferNotStarted)
 			}
 			offline = resolvedOffline
 			resolvedKey, resolvedAliases := subscriptionResourceKeys(c, share, offline, sub.Season)
@@ -851,8 +855,8 @@ func subscriptionResourceKeys(c subscription.SearchCandidate, share, offline str
 			aliases = append(aliases, fmt.Sprintf("autofill:tg:%x", sha256.Sum256([]byte(identity))))
 		}
 	}
-	if c.Provider == resources.HHKan && c.MagnetID != "" {
-		aliases = append(aliases, "hhkan:mid:"+c.MagnetID)
+	if mid := strings.TrimSpace(c.MagnetID); c.Provider == resources.HHKan && mid != "" {
+		aliases = append(aliases, "hhkan:mid:"+mid)
 	}
 	if !strings.HasPrefix(c.Slug, "aiying:") {
 		aliases = append(aliases, c.Slug)

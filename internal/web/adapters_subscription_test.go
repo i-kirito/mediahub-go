@@ -782,3 +782,136 @@ func TestUnifiedHHKanLazyTransferTargetCIDGuardAndQuotaError(t *testing.T) {
 		t.Fatalf("unexpected quota error text: %q", err.Error())
 	}
 }
+
+func TestUnifiedHHKanLazyInvalidLinkRejectedAndMagnetIDTrimmed(t *testing.T) {
+	ctx := context.Background()
+	var gotMagnetIDs []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/magnet" {
+			http.NotFound(w, r)
+			return
+		}
+		mid := r.URL.Query().Get("magnetId")
+		gotMagnetIDs = append(gotMagnetIDs, mid)
+		switch mid {
+		case "bad-link-mid":
+			_, _ = w.Write([]byte(`{"name":"Broken.mkv","magnet":"https://example.com/not-a-magnet","size":"1 GB"}`))
+		case "good-trim-mid":
+			_, _ = w.Write([]byte(`{"name":"Good.mkv","magnet":"magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":"2 GB"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	mgr, err := db.Open(ctx, db.Options{
+		MediaHubDBPath:      filepath.Join(dir, "mediahub.db"),
+		TelemetryDBPath:     filepath.Join(dir, "telemetry.db"),
+		MediaHubMigrations:  migrations.MediaHubFS(),
+		TelemetryMigrations: migrations.TelemetryFS(),
+	})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	stub115 := &stubSubCloud115Client{
+		folders: map[string][]plugins.Cloud115Folder{
+			"301": {},
+		},
+	}
+	pluginsSvc := plugins.NewService(
+		plugins.WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		plugins.WithCloud115Client(stub115),
+		plugins.WithDryRun(false),
+	)
+	t.Cleanup(pluginsSvc.CloseAiying)
+	if err := pluginsSvc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("plugins EnsureSchema: %v", err)
+	}
+	if _, err := pluginsSvc.EnablePlugin(ctx, "cloud115"); err != nil {
+		t.Fatalf("EnablePlugin cloud115: %v", err)
+	}
+	if _, err := pluginsSvc.SavePluginConfig(ctx, "cloud115", map[string]any{"dry_run": false}, "test"); err != nil {
+		t.Fatalf("SavePluginConfig cloud115: %v", err)
+	}
+
+	librarySvc := library.NewService(library.WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer))
+	if err := librarySvc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("library EnsureSchema: %v", err)
+	}
+	librarySvc.StartGapAutoFillWorker(ctx)
+	t.Cleanup(librarySvc.StopGapAutoFillWorker)
+
+	hubSvc := resourcehub.NewService(
+		resourcehub.WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, []byte("lazy-invalid-link-key")),
+		resourcehub.WithAllowPrivateNetworkForTest(true),
+	)
+	if err := hubSvc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("hub EnsureSchema: %v", err)
+	}
+	enabled := true
+	baseURL := srv.URL
+	if _, err := hubSvc.UpdateProvider(ctx, "hhkan", resourcehub.ProviderConfigUpdateRequest{
+		Enabled: &enabled,
+		BaseURL: &baseURL,
+	}); err != nil {
+		t.Fatalf("UpdateProvider hhkan: %v", err)
+	}
+
+	pipeline := NewUnifiedResourcePipeline(nil, hubSvc, pluginsSvc, librarySvc, mgr.MediaHub.Reader)
+
+	// 1. Lazy resolution returning an invalid non-magnet URL MUST be rejected (not passed to 115) and trim MagnetID.
+	_, err = pipeline.Transfer(ctx, subscription.TransferRequest{
+		Subscription: subscription.ContentSubscription{
+			Title:           "无效链接测试",
+			MediaType:       "movie",
+			SaveDirOverride: "301",
+		},
+		Candidate: subscription.SearchCandidate{
+			Provider: resources.HHKan,
+			Slug:     "hhkan:mid:bad-link-mid",
+			Title:    "Broken.mkv",
+			MagnetID: "  bad-link-mid  ",
+		},
+		ProviderConsole: true,
+	})
+	if err == nil || !errors.Is(err, resources.ErrTransferNotStarted) {
+		t.Fatalf("expected ErrTransferNotStarted for invalid lazy link, got %v", err)
+	}
+	if len(stub115.offlineLinks) != 0 {
+		t.Fatalf("invalid lazy link must NEVER reach 115 offline submitter: %v", stub115.offlineLinks)
+	}
+	if len(gotMagnetIDs) != 1 || gotMagnetIDs[0] != "bad-link-mid" {
+		t.Fatalf("expected trimmed magnetId bad-link-mid, got %v", gotMagnetIDs)
+	}
+	var markCount int
+	if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM gap_transfer_marks`).Scan(&markCount); err != nil || markCount != 0 {
+		t.Fatalf("failed invalid lazy link must not leave pending transfer marks, count=%d err=%v", markCount, err)
+	}
+
+	// 2. Valid padded MagnetID trims cleanly and persists canonical hhkan:mid:<trimmed> key.
+	out, err := pipeline.Transfer(ctx, subscription.TransferRequest{
+		Subscription: subscription.ContentSubscription{
+			Title:           "空格修剪测试",
+			MediaType:       "movie",
+			SaveDirOverride: "301",
+		},
+		Candidate: subscription.SearchCandidate{
+			Provider: resources.HHKan,
+			Slug:     "hhkan:mid:good-trim-mid",
+			Title:    "Good.mkv",
+			MagnetID: "  good-trim-mid  ",
+		},
+		ProviderConsole: true,
+	})
+	if err != nil || !out.Success {
+		t.Fatalf("trimmed valid lazy transfer failed: out=%+v err=%v", out, err)
+	}
+	var trimmedMarkCount int
+	if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM gap_transfer_marks WHERE resource_key = 'hhkan:mid:good-trim-mid'`).Scan(&trimmedMarkCount); err != nil || trimmedMarkCount != 1 {
+		t.Fatalf("expected trimmed hhkan:mid:good-trim-mid transfer mark, count=%d err=%v", trimmedMarkCount, err)
+	}
+}

@@ -75,7 +75,26 @@ func isQuotaExceededToast(msg string) bool {
 	if lower == "" {
 		return false
 	}
-	for _, kw := range []string{"上限", "超限", "明天再访问", "次数", "quota", "limit"} {
+	for _, kw := range []string{
+		"今天查阅已超上限",
+		"今日查阅已超上限",
+		"今天已超上限",
+		"今日已超上限",
+		"明天再访问",
+		"明日再访问",
+		"今日上限",
+		"今天上限",
+		"今日查阅上限",
+		"今天查阅上限",
+		"今日次数已达上限",
+		"今天次数已达上限",
+		"今日次数已用完",
+		"今天次数已用完",
+		"每日上限",
+		"日限额",
+		"daily quota",
+		"daily limit",
+	} {
 		if strings.Contains(lower, kw) {
 			return true
 		}
@@ -279,19 +298,48 @@ func (n *NativeClient) CacheMagnet(ctx context.Context, magnetID string, res Mag
 	}
 }
 
+func (n *NativeClient) now() time.Time {
+	if n == nil {
+		return time.Now()
+	}
+	n.mu.RLock()
+	fn := n.nowFn
+	n.mu.RUnlock()
+	if fn != nil {
+		return fn()
+	}
+	return time.Now()
+}
+
+func (n *NativeClient) upstreamSnapshot() ([]string, int, string) {
+	if n == nil {
+		return nil, 0, "https"
+	}
+	n.mu.RLock()
+	hosts := append([]string(nil), n.hosts...)
+	port := n.port
+	scheme := n.scheme
+	n.mu.RUnlock()
+	if scheme == "" {
+		scheme = "https"
+	}
+	return hosts, port, scheme
+}
+
 // CheckQuotaBlocked returns a quota UpstreamToastError if the daily quota circuit breaker is active.
 func (n *NativeClient) CheckQuotaBlocked() error {
 	if n == nil {
 		return nil
 	}
-	now := time.Now()
-	if n.nowFn != nil {
-		now = n.nowFn()
-	}
 	n.mu.RLock()
+	fn := n.nowFn
 	blockedUntil := n.quotaBlockedUntil
 	msg := n.lastQuotaMsg
 	n.mu.RUnlock()
+	now := time.Now()
+	if fn != nil {
+		now = fn()
+	}
 	if now.Before(blockedUntil) {
 		if strings.TrimSpace(msg) == "" {
 			msg = ErrDailyQuotaExceeded.Error()
@@ -309,10 +357,7 @@ func (n *NativeClient) RecordQuotaBlocked(msg string) {
 	if n == nil {
 		return
 	}
-	now := time.Now()
-	if n.nowFn != nil {
-		now = n.nowFn()
-	}
+	now := n.now()
 	fullMsg := prefixHHKanToast(msg)
 	n.mu.Lock()
 	n.quotaBlockedUntil = nextShanghaiMidnight(now)
@@ -332,12 +377,13 @@ func (n *NativeClient) effectiveTimeout(override time.Duration) time.Duration {
 
 // Health verifies connectivity to at least one upstream hhkan API host.
 func (n *NativeClient) Health(ctx context.Context) (bool, string) {
-	if n == nil || len(n.hosts) == 0 {
+	hosts, port, _ := n.upstreamSnapshot()
+	if len(hosts) == 0 {
 		return false, "no hhkan upstream hosts configured"
 	}
 	var lastErr error
-	for _, host := range n.hosts {
-		addr := net.JoinHostPort(host, strconv.Itoa(n.port))
+	for _, host := range hosts {
+		addr := net.JoinHostPort(host, strconv.Itoa(port))
 		dialCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		dialer := &tls.Dialer{
 			NetDialer: &net.Dialer{Timeout: 5 * time.Second},
@@ -705,12 +751,13 @@ func (n *NativeClient) callAnyHost(
 	timeout time.Duration,
 	valid func(map[string]any) bool,
 ) (map[string]any, error) {
-	if n == nil || len(n.hosts) == 0 {
+	hosts, _, _ := n.upstreamSnapshot()
+	if len(hosts) == 0 {
 		return nil, errors.New("hhkan upstream hosts not configured")
 	}
 	var lastErr error
 	var lastObj map[string]any
-	for _, host := range n.hosts {
+	for _, host := range hosts {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -744,16 +791,13 @@ func (n *NativeClient) callHost(
 	defer cancel()
 
 	ordered := buildOrderedQuery(params)
-	ts := strconv.FormatInt(n.nowFn().UnixMilli(), 10)
+	ts := strconv.FormatInt(n.now().UnixMilli(), 10)
 	sign := signNativeRequest(path, params, ts)
 
-	scheme := n.scheme
-	if scheme == "" {
-		scheme = "https"
-	}
+	_, port, scheme := n.upstreamSnapshot()
 	hostPort := host
-	if n.port > 0 {
-		hostPort = net.JoinHostPort(host, strconv.Itoa(n.port))
+	if port > 0 {
+		hostPort = net.JoinHostPort(host, strconv.Itoa(port))
 	}
 	rawURL := fmt.Sprintf("%s://%s%s?%s", scheme, hostPort, path, ordered)
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)

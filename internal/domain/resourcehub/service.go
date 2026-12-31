@@ -693,9 +693,11 @@ func (s *Service) TransferCandidate(ctx context.Context, req ProviderTransferReq
 			return nil, fmt.Errorf("该资源未包含可用的磁力或离线链接")
 		}
 		targetLink = strings.TrimSpace(resolved.Magnet)
-		if clt, ok := classifyLinkType(targetLink); ok && (clt == "magnet" || clt == "ed2k") {
-			lt = clt
+		clt, ok := classifyLinkType(targetLink)
+		if !ok || (clt != "magnet" && clt != "ed2k") {
+			return nil, fmt.Errorf("%w: 好好看返回的离线链接无效", ErrInvalidArgument)
 		}
+		lt = clt
 	}
 
 	sub := subscription.ContentSubscription{
