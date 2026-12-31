@@ -205,6 +205,7 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			account_id TEXT NOT NULL DEFAULT 'primary',
 			checkin_date TEXT NOT NULL DEFAULT '',
+			trigger_type TEXT NOT NULL DEFAULT '',
 			mode TEXT NOT NULL DEFAULT 'normal',
 			points_earned INTEGER NOT NULL DEFAULT 0,
 			status TEXT NOT NULL DEFAULT 'success',
@@ -245,6 +246,9 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 		return err
 	}
 	if err := s.ensureColumn(ctx, "hdhive_checkin_history", "checkin_date", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "hdhive_checkin_history", "trigger_type", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
 	if err := s.ensureColumn(ctx, "hdhive_checkin_history", "points_earned", "INTEGER NOT NULL DEFAULT 0"); err != nil {
@@ -1275,12 +1279,21 @@ func (s *Store) addHDHiveCheckin(ctx context.Context, rec HDHiveCheckinRecord) (
 	if err := s.ensureReady(ctx); err != nil {
 		return HDHiveCheckinRecord{}, err
 	}
-	rec.CreatedAt = formatSQLiteTime(s.nowFn())
+	rec.CreatedAt = strings.TrimSpace(rec.CreatedAt)
+	if rec.CreatedAt == "" {
+		rec.CreatedAt = formatSQLiteTime(s.nowFn())
+	}
+	rec.CheckinDate = strings.TrimSpace(rec.CheckinDate)
+	rec.TriggerType = strings.TrimSpace(rec.TriggerType)
+	rec.PointsDelta = rec.PointsEarned
 	if s.writer == nil {
 		s.memMu.Lock()
 		defer s.memMu.Unlock()
 		s.memNextHistID++
 		rec.ID = s.memNextHistID
+		if rec.CheckinDate == "" && len(rec.CreatedAt) >= 10 {
+			rec.CheckinDate = rec.CreatedAt[:10]
+		}
 		s.memCheckins = append([]HDHiveCheckinRecord{rec}, s.memCheckins...)
 		return rec, nil
 	}
@@ -1289,7 +1302,10 @@ func (s *Store) addHDHiveCheckin(ctx context.Context, rec HDHiveCheckinRecord) (
 		dryInt = 1
 	}
 	accountIDArg := any(rec.AccountID)
-	checkinDate := rec.CreatedAt
+	checkinDate := rec.CheckinDate
+	if checkinDate == "" {
+		checkinDate = rec.CreatedAt
+	}
 	// Legacy 133MB mediahub.db has FOREIGN KEY(account_id) REFERENCES hdhive_accounts(id) and NOT NULL checkin_date.
 	var fkCount int
 	if fkRows, fkErr := s.reader.QueryContext(ctx, `PRAGMA foreign_key_list(hdhive_checkin_history)`); fkErr == nil {
@@ -1311,14 +1327,102 @@ func (s *Store) addHDHiveCheckin(ctx context.Context, rec HDHiveCheckinRecord) (
 		accountIDArg = resolvedID
 	}
 	res, err := s.writer.ExecContext(ctx, `
-		INSERT INTO hdhive_checkin_history (account_id, checkin_date, mode, points_earned, status, dry_run, message, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-	`, accountIDArg, checkinDate, rec.Mode, rec.PointsEarned, rec.Status, dryInt, rec.Message, rec.CreatedAt)
+		INSERT INTO hdhive_checkin_history (account_id, checkin_date, trigger_type, mode, points_earned, status, dry_run, message, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, accountIDArg, checkinDate, rec.TriggerType, rec.Mode, rec.PointsEarned, rec.Status, dryInt, rec.Message, rec.CreatedAt)
 	if err != nil {
 		return HDHiveCheckinRecord{}, err
 	}
 	rec.ID, _ = res.LastInsertId()
+	if rec.CheckinDate == "" && len(checkinDate) >= 10 {
+		rec.CheckinDate = checkinDate[:10]
+	}
 	return rec, nil
+}
+
+func (s *Store) hasHDHiveCheckinForDate(ctx context.Context, accountIDs []string, checkinDate string) (bool, error) {
+	if err := s.ensureReady(ctx); err != nil {
+		return false, err
+	}
+	checkinDate = strings.TrimSpace(checkinDate)
+	if len(checkinDate) > 10 {
+		checkinDate = checkinDate[:10]
+	}
+	if checkinDate == "" || len(accountIDs) == 0 {
+		return false, nil
+	}
+	cleanIDs := make([]string, 0, len(accountIDs))
+	seen := make(map[string]struct{}, len(accountIDs))
+	for _, raw := range accountIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		cleanIDs = append(cleanIDs, id)
+	}
+	if len(cleanIDs) == 0 {
+		return false, nil
+	}
+	if s.reader == nil {
+		s.memMu.RLock()
+		defer s.memMu.RUnlock()
+		for _, r := range s.memCheckins {
+			if r.DryRun || r.Status == "dry_run" {
+				continue
+			}
+			if _, ok := seen[strings.TrimSpace(r.AccountID)]; !ok {
+				continue
+			}
+			if hdhiveRecordMatchesDate(r.CheckinDate, r.CreatedAt, checkinDate) {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	placeholders := strings.Repeat("?,", len(cleanIDs))
+	placeholders = placeholders[:len(placeholders)-1]
+	args := make([]any, 0, len(cleanIDs)+3)
+	for _, id := range cleanIDs {
+		args = append(args, id)
+	}
+	args = append(args, checkinDate, checkinDate, checkinDate)
+	query := fmt.Sprintf(`
+		SELECT 1 FROM hdhive_checkin_history
+		WHERE CAST(account_id AS TEXT) IN (%s)
+		  AND COALESCE(dry_run, 0) = 0
+		  AND COALESCE(status, '') != 'dry_run'
+		  AND (
+			checkin_date = ?
+			OR substr(COALESCE(checkin_date, ''), 1, 10) = ?
+			OR (COALESCE(checkin_date, '') = '' AND substr(COALESCE(created_at, ''), 1, 10) = ?)
+		  )
+		LIMIT 1
+	`, placeholders)
+	var exists int
+	err := s.reader.QueryRowContext(ctx, query, args...).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return exists == 1, nil
+}
+
+func hdhiveRecordMatchesDate(checkinDate, createdAt, targetDate string) bool {
+	cd := strings.TrimSpace(checkinDate)
+	if len(cd) >= 10 {
+		return cd[:10] == targetDate
+	}
+	ca := strings.TrimSpace(createdAt)
+	if len(ca) >= 10 && ca[:10] == targetDate {
+		return true
+	}
+	return false
 }
 
 func (s *Store) listHDHiveCheckins(ctx context.Context, limit int) ([]HDHiveCheckinRecord, error) {
@@ -1331,19 +1435,25 @@ func (s *Store) listHDHiveCheckins(ctx context.Context, limit int) ([]HDHiveChec
 	if s.reader == nil {
 		s.memMu.RLock()
 		defer s.memMu.RUnlock()
-		n := len(s.memCheckins)
-		if n > limit {
-			n = limit
+		cp := make([]HDHiveCheckinRecord, len(s.memCheckins))
+		copy(cp, s.memCheckins)
+		sort.SliceStable(cp, func(i, j int) bool {
+			if cp[i].CreatedAt != cp[j].CreatedAt {
+				return cp[i].CreatedAt > cp[j].CreatedAt
+			}
+			return cp[i].ID > cp[j].ID
+		})
+		if len(cp) > limit {
+			cp = cp[:limit]
 		}
-		out := make([]HDHiveCheckinRecord, n)
-		copy(out, s.memCheckins[:n])
-		return out, nil
+		return cp, nil
 	}
 	rows, err := s.reader.QueryContext(ctx, `
-		SELECT id, COALESCE(CAST(account_id AS TEXT),'primary'), COALESCE(mode,'normal'),
+		SELECT id, COALESCE(CAST(account_id AS TEXT),'primary'), COALESCE(checkin_date,''),
+		       COALESCE(trigger_type,''), COALESCE(mode,'normal'),
 		       COALESCE(points_earned,0), COALESCE(status,''), COALESCE(dry_run,1),
 		       COALESCE(message,''), COALESCE(created_at,'')
-		FROM hdhive_checkin_history ORDER BY id DESC LIMIT ?
+		FROM hdhive_checkin_history ORDER BY created_at DESC, id DESC LIMIT ?
 	`, limit)
 	if err != nil {
 		return nil, err
@@ -1353,10 +1463,14 @@ func (s *Store) listHDHiveCheckins(ctx context.Context, limit int) ([]HDHiveChec
 	for rows.Next() {
 		var r HDHiveCheckinRecord
 		var dryInt int
-		if err := rows.Scan(&r.ID, &r.AccountID, &r.Mode, &r.PointsEarned, &r.Status, &dryInt, &r.Message, &r.CreatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.AccountID, &r.CheckinDate, &r.TriggerType, &r.Mode, &r.PointsEarned, &r.Status, &dryInt, &r.Message, &r.CreatedAt); err != nil {
 			return nil, err
 		}
 		r.DryRun = dryInt != 0
+		r.PointsDelta = r.PointsEarned
+		if len(r.CheckinDate) > 10 {
+			r.CheckinDate = r.CheckinDate[:10]
+		}
 		out = append(out, r)
 	}
 	return out, rows.Err()

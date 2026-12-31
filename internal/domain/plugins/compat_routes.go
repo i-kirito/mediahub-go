@@ -359,11 +359,38 @@ func (s *Service) buildHDHiveDashboard(ctx context.Context, refreshed bool) (map
 			cmsAccountErr = err.Error()
 		}
 	}
+	var fbzSlots []HDHiveFBZSlot
+	fbzSlotsSupported := false
+	if accountSource == "fbz" && configured {
+		if slotMgr, ok := client.(HDHiveFBZSlotManager); ok {
+			if slots, supported, sErr := slotMgr.ListFBZSlots(ctx); sErr == nil {
+				fbzSlots = slots
+				fbzSlotsSupported = supported
+			}
+		}
+	}
+	if fbzSlots == nil {
+		fbzSlots = []HDHiveFBZSlot{}
+	}
+	if accountSource == "fbz" && len(fbzSlots) > 0 {
+		s.syncFBZSlotsCheckinHistory(ctx, fbzSlots)
+		if s.syncPrimaryFBZSlotConfigToLocal(ctx, fbzSlots) {
+			if refreshedCfg, cErr := s.GetPluginConfig(ctx, "hdhive"); cErr == nil {
+				cfgView = refreshedCfg
+			}
+		}
+		if cmsAccount != nil {
+			if primarySlot := findPrimaryBoundFBZSlot(fbzSlots); primarySlot != nil && primarySlot.CheckedInToday {
+				cmsAccount["checked_in_today"] = true
+			}
+		}
+	}
 	if checkins == nil {
 		checkins, _ = s.listLocalHDHiveCheckinHistory(ctx, 20)
 	} else {
 		checkins = checkins[:min(len(checkins), 20)]
 	}
+	enrichHDHiveCheckinsWithFBZSlots(checkins, fbzSlots, cmsAccount)
 
 	s.compat.mu.Lock()
 	if refreshed || s.compat.memLastDashboardSync == "" {
@@ -383,20 +410,6 @@ func (s *Service) buildHDHiveDashboard(ctx context.Context, refreshed bool) (map
 	if primary == nil && len(accounts) > 0 {
 		cp := accounts[0]
 		primary = &cp
-	}
-
-	var fbzSlots []HDHiveFBZSlot
-	fbzSlotsSupported := false
-	if accountSource == "fbz" && configured {
-		if slotMgr, ok := client.(HDHiveFBZSlotManager); ok {
-			if slots, supported, sErr := slotMgr.ListFBZSlots(ctx); sErr == nil {
-				fbzSlots = slots
-				fbzSlotsSupported = supported
-			}
-		}
-	}
-	if fbzSlots == nil {
-		fbzSlots = []HDHiveFBZSlot{}
 	}
 
 	payload := map[string]any{

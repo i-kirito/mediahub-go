@@ -325,6 +325,7 @@ type HDHiveCheckinRecord struct {
 	ID           int64  `json:"id"`
 	AccountID    string `json:"account_id"`
 	AccountName  string `json:"account_name,omitempty"`
+	Nickname     string `json:"nickname,omitempty"`
 	Source       string `json:"source,omitempty"`
 	CheckinDate  string `json:"checkin_date,omitempty"`
 	TriggerType  string `json:"trigger_type,omitempty"`

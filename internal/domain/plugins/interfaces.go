@@ -165,9 +165,10 @@ type HDHiveQueryResolver interface {
 
 // HDHiveCheckinOutcome reports a live HDHive daily checkin response.
 type HDHiveCheckinOutcome struct {
-	Success      bool   `json:"success"`
-	PointsEarned int    `json:"points_earned"`
-	Message      string `json:"message"`
+	Success          bool   `json:"success"`
+	AlreadyCheckedIn bool   `json:"already_checked_in,omitempty"`
+	PointsEarned     int    `json:"points_earned"`
+	Message          string `json:"message"`
 }
 
 // HDHiveUnlockOutcome reports a live HDHive resource unlock response.

@@ -5,12 +5,479 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"mediahub-go/internal/platform/logx"
 )
+
+var (
+	beijingTZ                   = time.FixedZone("Asia/Shanghai", 8*3600)
+	reFBZCheckinDateStrip       = regexp.MustCompile(`\b\d{4}-\d{1,2}-\d{1,2}\b`)
+	reFBZCheckinTimeStrip       = regexp.MustCompile(`\b\d{1,2}:\d{2}(?::\d{2})?\b`)
+	reFBZCheckinLossPoints      = regexp.MustCompile(`(?:扣除|失去|损失|减少)\s*([+-]?\d+)\s*(?:点|个)?(?:积分|分)?`)
+	reFBZCheckinGainPoints      = regexp.MustCompile(`(?:获得|奖励|增加|赢得|赚取)\s*([+-]?\d+)\s*(?:点|个)?(?:积分|分)?`)
+	reFBZCheckinUnitPoints      = regexp.MustCompile(`(?:^|[^\d])([+-]?\d+)\s*(?:点|个)?(?:积分|分)`)
+	reFBZCheckinSignedPoints    = regexp.MustCompile(`(?:^|[^\d])([+-]\s*\d+)`)
+)
+
+func beijingDateString(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.In(beijingTZ).Format("2006-01-02")
+}
+
+func normalizeFBZCheckinTimestamp(raw string, fallback time.Time) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return formatSQLiteTime(fallback)
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+		if ts, err := time.Parse(layout, trimmed); err == nil {
+			return formatSQLiteTime(ts)
+		}
+	}
+	for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02 15:04"} {
+		if ts, err := time.ParseInLocation(layout, trimmed, beijingTZ); err == nil {
+			return formatSQLiteTime(ts)
+		}
+	}
+	return trimmed
+}
+
+func findPrimaryBoundFBZSlot(slots []HDHiveFBZSlot) *HDHiveFBZSlot {
+	for i := range slots {
+		if slots[i].Bound && slots[i].IsPrimary {
+			cp := slots[i]
+			return &cp
+		}
+	}
+	return nil
+}
+
+func findFBZSlotForAccount(slots []HDHiveFBZSlot, accountID string) *HDHiveFBZSlot {
+	id := strings.TrimSpace(accountID)
+	if id == "" || strings.EqualFold(id, "primary") {
+		if primary := findPrimaryBoundFBZSlot(slots); primary != nil {
+			return primary
+		}
+		for i := range slots {
+			if slots[i].Bound {
+				cp := slots[i]
+				return &cp
+			}
+		}
+		for i := range slots {
+			if slots[i].IsPrimary {
+				cp := slots[i]
+				return &cp
+			}
+		}
+		return nil
+	}
+	for i := range slots {
+		if strings.TrimSpace(slots[i].ID) == id {
+			cp := slots[i]
+			return &cp
+		}
+	}
+	return nil
+}
+
+func (s *Service) resolveFBZDefaultCheckinMode(ctx context.Context, accountID string) string {
+	if s == nil {
+		return ""
+	}
+	client := s.activeHDHiveClient(ctx)
+	slotMgr, ok := client.(HDHiveFBZSlotManager)
+	if !ok || client == nil || !client.Configured() {
+		return ""
+	}
+	slots, supported, err := slotMgr.ListFBZSlots(ctx)
+	if err != nil || !supported || len(slots) == 0 {
+		return ""
+	}
+	slot := findFBZSlotForAccount(slots, accountID)
+	if slot == nil {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(slot.AutoCheckinMode)) {
+	case "gambler":
+		return "gambler"
+	case "normal":
+		return "normal"
+	default:
+		return ""
+	}
+}
+
+func inferFBZCheckinMode(summary, autoCheckinMode string) string {
+	trimmed := strings.TrimSpace(summary)
+	lower := strings.ToLower(trimmed)
+	if strings.Contains(trimmed, "赌狗") || strings.Contains(lower, "gambler") {
+		return "gambler"
+	}
+	if strings.Contains(trimmed, "普通") || strings.Contains(lower, "normal") {
+		return "normal"
+	}
+	switch strings.ToLower(strings.TrimSpace(autoCheckinMode)) {
+	case "gambler":
+		return "gambler"
+	case "normal":
+		return "normal"
+	default:
+		return "normal"
+	}
+}
+
+func inferFBZCheckinStatus(summary string) string {
+	trimmed := strings.TrimSpace(summary)
+	lower := strings.ToLower(trimmed)
+	for _, token := range []string{"已经签到", "已签到过", "今日已签到", "今天已签到", "重复签到"} {
+		if strings.Contains(trimmed, token) {
+			return "already"
+		}
+	}
+	for _, token := range []string{"already checked", "already_checked_in"} {
+		if strings.Contains(lower, token) {
+			return "already"
+		}
+	}
+	return "success"
+}
+
+func parseFBZCheckinPoints(summary string) int {
+	trimmed := strings.TrimSpace(summary)
+	if trimmed == "" {
+		return 0
+	}
+	cleaned := reFBZCheckinDateStrip.ReplaceAllString(trimmed, " ")
+	cleaned = reFBZCheckinTimeStrip.ReplaceAllString(cleaned, " ")
+	if m := reFBZCheckinLossPoints.FindStringSubmatch(cleaned); len(m) > 1 {
+		if n, err := strconv.Atoi(strings.ReplaceAll(m[1], " ", "")); err == nil {
+			if n > 0 {
+				return -n
+			}
+			return n
+		}
+	}
+	if m := reFBZCheckinGainPoints.FindStringSubmatch(cleaned); len(m) > 1 {
+		if n, err := strconv.Atoi(strings.ReplaceAll(m[1], " ", "")); err == nil {
+			return n
+		}
+	}
+	if m := reFBZCheckinUnitPoints.FindStringSubmatch(cleaned); len(m) > 1 {
+		if n, err := strconv.Atoi(strings.ReplaceAll(m[1], " ", "")); err == nil {
+			return n
+		}
+	}
+	if m := reFBZCheckinSignedPoints.FindStringSubmatch(cleaned); len(m) > 1 {
+		if n, err := strconv.Atoi(strings.ReplaceAll(m[1], " ", "")); err == nil {
+			return n
+		}
+	}
+	return 0
+}
+
+func formatFBZSlotDisplayName(slot HDHiveFBZSlot) (accountName string, nickname string) {
+	label := strings.TrimSpace(slot.Label)
+	nick := strings.TrimSpace(slot.LastNickname)
+	user := strings.TrimSpace(slot.LastUsername)
+	identity := nick
+	if identity == "" {
+		identity = user
+	}
+	switch {
+	case label != "" && identity != "" && !strings.EqualFold(label, identity):
+		accountName = fmt.Sprintf("%s (%s)", label, identity)
+	case label != "":
+		accountName = label
+	case identity != "":
+		accountName = identity
+	case slot.IsPrimary:
+		accountName = "默认主号"
+	default:
+		accountName = "FBZ 账号"
+	}
+	nickname = identity
+	if nickname == "" {
+		nickname = accountName
+	}
+	return accountName, nickname
+}
+
+func enrichHDHiveCheckinsWithFBZSlots(checkins []HDHiveCheckinRecord, slots []HDHiveFBZSlot, cmsAccount map[string]any) {
+	if len(checkins) == 0 {
+		return
+	}
+	lookup := make(map[string]HDHiveFBZSlot, len(slots)+1)
+	var primarySlot *HDHiveFBZSlot
+	for i := range slots {
+		id := strings.TrimSpace(slots[i].ID)
+		if id != "" {
+			lookup[id] = slots[i]
+		}
+		if slots[i].IsPrimary && (primarySlot == nil || slots[i].Bound) {
+			cp := slots[i]
+			primarySlot = &cp
+		}
+	}
+	if primarySlot == nil {
+		for i := range slots {
+			if slots[i].Bound {
+				cp := slots[i]
+				primarySlot = &cp
+				break
+			}
+		}
+	}
+	if primarySlot != nil {
+		lookup["primary"] = *primarySlot
+	}
+	for i := range checkins {
+		accID := strings.TrimSpace(checkins[i].AccountID)
+		if slot, ok := lookup[accID]; ok {
+			accName, nick := formatFBZSlotDisplayName(slot)
+			if strings.TrimSpace(checkins[i].AccountName) == "" || checkins[i].AccountName == accID {
+				checkins[i].AccountName = accName
+			}
+			if strings.TrimSpace(checkins[i].Nickname) == "" || checkins[i].Nickname == accID {
+				checkins[i].Nickname = nick
+			}
+			continue
+		}
+		if (accID == "" || strings.EqualFold(accID, "primary")) && cmsAccount != nil {
+			nick, _ := cmsAccount["nickname"].(string)
+			user, _ := cmsAccount["username"].(string)
+			display := firstNonEmpty(nick, user)
+			if display != "" {
+				if strings.TrimSpace(checkins[i].AccountName) == "" {
+					checkins[i].AccountName = display
+				}
+				if strings.TrimSpace(checkins[i].Nickname) == "" {
+					checkins[i].Nickname = display
+				}
+			}
+		}
+	}
+}
+
+// syncFBZSlotsCheckinHistory idempotently mirrors FBZ slot check-in outcomes into local hdhive_checkin_history.
+func (s *Service) syncFBZSlotsCheckinHistory(ctx context.Context, slots []HDHiveFBZSlot) int {
+	if s == nil || s.store == nil || len(slots) == 0 {
+		return 0
+	}
+	s.fbzCheckinSyncMu.Lock()
+	defer s.fbzCheckinSyncMu.Unlock()
+
+	primarySlot := findPrimaryBoundFBZSlot(slots)
+	inserted := 0
+	now := s.nowFn()
+	for _, slot := range slots {
+		if !slot.Bound {
+			continue
+		}
+		checkinDate := strings.TrimSpace(slot.LastCheckinDate)
+		if len(checkinDate) > 10 {
+			checkinDate = checkinDate[:10]
+		}
+		if checkinDate == "" {
+			continue
+		}
+		summary := strings.TrimSpace(slot.LastCheckinSummary)
+		lastAt := strings.TrimSpace(slot.LastCheckinAt)
+		if summary == "" && lastAt == "" && !slot.CheckedInToday {
+			continue
+		}
+		slotID := strings.TrimSpace(slot.ID)
+		if slotID == "" {
+			slotID = "primary"
+		}
+		dedupeIDs := []string{slotID}
+		if slot.IsPrimary || (primarySlot != nil && primarySlot.ID == slot.ID) {
+			dedupeIDs = append(dedupeIDs, "primary")
+		}
+		exists, err := s.store.hasHDHiveCheckinForDate(ctx, dedupeIDs, checkinDate)
+		if err != nil || exists {
+			continue
+		}
+		points := parseFBZCheckinPoints(summary)
+		rec := HDHiveCheckinRecord{
+			AccountID:    slotID,
+			CheckinDate:  checkinDate,
+			TriggerType:  "fbz_sync",
+			Mode:         inferFBZCheckinMode(summary, slot.AutoCheckinMode),
+			PointsEarned: points,
+			PointsDelta:  points,
+			Status:       inferFBZCheckinStatus(summary),
+			DryRun:       false,
+			Message:      logx.RedactInlineSecrets(summary),
+			CreatedAt:    normalizeFBZCheckinTimestamp(lastAt, now),
+		}
+		if _, err := s.store.addHDHiveCheckin(ctx, rec); err == nil {
+			inserted++
+		}
+	}
+	return inserted
+}
+
+// syncPrimaryFBZSlotConfigToLocal mirrors the primary bound FBZ slot's auto check-in strategy
+// into local hdhive plugin config only when values differ, preserving all secrets and other keys.
+func (s *Service) syncPrimaryFBZSlotConfigToLocal(ctx context.Context, slots []HDHiveFBZSlot) bool {
+	if s == nil || s.store == nil || len(slots) == 0 {
+		return false
+	}
+	if s.HDHiveSource(ctx) != "fbz" {
+		return false
+	}
+	primary := findPrimaryBoundFBZSlot(slots)
+	if primary == nil {
+		return false
+	}
+	rawMode := strings.ToLower(strings.TrimSpace(primary.AutoCheckinMode))
+	wantAuto := rawMode == "normal" || rawMode == "gambler"
+	wantMode := ""
+	if rawMode == "gambler" || rawMode == "normal" {
+		wantMode = rawMode
+	}
+	wantNotify := primary.NotifyCheckin
+
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+
+	row, err := s.store.getRawConfig(ctx, "hdhive")
+	if err != nil {
+		return false
+	}
+	merged := cloneMap(row.Config)
+	if merged == nil {
+		merged = make(map[string]any)
+	}
+	changed := false
+	curAuto, hasAuto := merged["auto_checkin"].(bool)
+	if !hasAuto || curAuto != wantAuto {
+		merged["auto_checkin"] = wantAuto
+		changed = true
+	}
+	if wantMode != "" {
+		curMode, _ := merged["checkin_mode"].(string)
+		if strings.ToLower(strings.TrimSpace(curMode)) != wantMode {
+			merged["checkin_mode"] = wantMode
+			changed = true
+		}
+	}
+	curNotify, hasNotify := merged["notify_enabled"].(bool)
+	if !hasNotify || curNotify != wantNotify {
+		merged["notify_enabled"] = wantNotify
+		changed = true
+	}
+	if !changed {
+		return false
+	}
+	_, err = s.store.saveRawConfig(ctx, "hdhive", merged, "fbz_slot_sync")
+	return err == nil
+}
+
+// syncLocalHDHiveConfigToFBZPrimarySlot best-effort pushes explicit MediaHub changes of
+// auto_checkin / checkin_mode / notify_enabled back to FBZ's primary bound slot.
+func (s *Service) syncLocalHDHiveConfigToFBZPrimarySlot(ctx context.Context, prevCfg, incoming, savedCfg map[string]any) {
+	if s == nil || len(incoming) == 0 {
+		return
+	}
+	if s.HDHiveSource(ctx) != "fbz" {
+		return
+	}
+	_, autoIn := incoming["auto_checkin"]
+	_, modeIn := incoming["checkin_mode"]
+	_, notifyIn := incoming["notify_enabled"]
+	if !autoIn && !modeIn && !notifyIn {
+		return
+	}
+
+	prevAuto, hadPrevAuto := prevCfg["auto_checkin"].(bool)
+	newAuto, _ := savedCfg["auto_checkin"].(bool)
+	autoChanged := autoIn && (!hadPrevAuto || newAuto != prevAuto)
+
+	prevModeRaw, _ := prevCfg["checkin_mode"].(string)
+	newModeRaw, _ := savedCfg["checkin_mode"].(string)
+	prevMode := strings.ToLower(strings.TrimSpace(prevModeRaw))
+	newMode := strings.ToLower(strings.TrimSpace(newModeRaw))
+	modeChanged := modeIn && newMode != prevMode
+
+	prevNotify, hadPrevNotify := prevCfg["notify_enabled"].(bool)
+	newNotify, hasNewNotify := savedCfg["notify_enabled"].(bool)
+	notifyChanged := notifyIn && hasNewNotify && (!hadPrevNotify || newNotify != prevNotify)
+
+	if !autoChanged && !modeChanged && !notifyChanged {
+		return
+	}
+
+	client := s.activeHDHiveClient(ctx)
+	slotMgr, ok := client.(HDHiveFBZSlotManager)
+	if !ok || client == nil || !client.Configured() {
+		return
+	}
+	slots, supported, err := slotMgr.ListFBZSlots(ctx)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("反向同步影巢签到配置到 FBZ 时获取槽位失败", "error", logx.RedactInlineSecrets(err.Error()))
+		}
+		s.store.appendLog(ctx, "hdhive", "warn", "反向同步签到配置到 FBZ 失败: "+logx.RedactInlineSecrets(err.Error()))
+		return
+	}
+	if !supported || len(slots) == 0 {
+		return
+	}
+	primary := findPrimaryBoundFBZSlot(slots)
+	if primary == nil {
+		return
+	}
+
+	var patch HDHiveFBZUpdateSlotRequest
+	needUpdate := false
+	if autoChanged || modeChanged {
+		effectiveAuto := newAuto
+		if !autoChanged && !autoIn {
+			curFBZMode := strings.ToLower(strings.TrimSpace(primary.AutoCheckinMode))
+			if curFBZMode == "normal" || curFBZMode == "gambler" {
+				effectiveAuto = true
+			}
+		}
+		targetMode := "off"
+		if effectiveAuto {
+			if newMode == "gambler" {
+				targetMode = "gambler"
+			} else {
+				targetMode = "normal"
+			}
+		}
+		if strings.ToLower(strings.TrimSpace(primary.AutoCheckinMode)) != targetMode {
+			patch.AutoCheckinMode = &targetMode
+			needUpdate = true
+		}
+	}
+	if notifyChanged && primary.NotifyCheckin != newNotify {
+		v := newNotify
+		patch.NotifyCheckin = &v
+		needUpdate = true
+	}
+	if !needUpdate {
+		return
+	}
+	if _, err := slotMgr.UpdateFBZSlot(ctx, primary.ID, patch); err != nil {
+		if s.logger != nil {
+			s.logger.Warn("反向同步影巢签到配置到 FBZ 主槽位失败", "slot_id", primary.ID, "error", logx.RedactInlineSecrets(err.Error()))
+		}
+		s.store.appendLog(ctx, "hdhive", "warn", "反向同步签到配置到 FBZ 主槽位失败: "+logx.RedactInlineSecrets(err.Error()))
+		return
+	}
+	s.store.appendLog(ctx, "hdhive", "info", "已将签到配置反向同步至 FBZ 主槽位")
+}
 
 func (s *Service) activeFBZSlotManager(ctx context.Context) (HDHiveFBZSlotManager, error) {
 	def, err := s.GetPlugin(ctx, "hdhive")
@@ -150,6 +617,7 @@ func (s *Service) handleHDHiveCreateFBZSlot(w http.ResponseWriter, r *http.Reque
 	if items == nil {
 		items = []HDHiveFBZSlot{}
 	}
+	s.syncPrimaryFBZSlotConfigToLocal(r.Context(), items)
 	s.store.appendLog(r.Context(), "hdhive", "info", "created FBZ HDHive slot: "+logx.RedactInlineSecrets(req.Label))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
@@ -201,6 +669,7 @@ func (s *Service) handleHDHiveUpdateFBZSlot(w http.ResponseWriter, r *http.Reque
 	if items == nil {
 		items = []HDHiveFBZSlot{}
 	}
+	s.syncPrimaryFBZSlotConfigToLocal(r.Context(), items)
 	s.store.appendLog(r.Context(), "hdhive", "info", "updated FBZ HDHive slot")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
@@ -230,6 +699,7 @@ func (s *Service) handleHDHiveDeleteFBZSlot(w http.ResponseWriter, r *http.Reque
 	if items == nil {
 		items = []HDHiveFBZSlot{}
 	}
+	s.syncPrimaryFBZSlotConfigToLocal(r.Context(), items)
 	s.store.appendLog(r.Context(), "hdhive", "info", "deleted FBZ HDHive slot")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
@@ -276,6 +746,7 @@ func (s *Service) handleHDHiveCheckinAllFBZSlots(w http.ResponseWriter, r *http.
 		writeDomainError(w, err)
 		return
 	}
+	s.syncFBZSlotsCheckinHistory(r.Context(), res.Items)
 	s.clearHDHiveInsufficientPoints()
 	summary := logx.RedactInlineSecrets(strings.TrimSpace(res.Summary))
 	if summary == "" {
@@ -434,6 +905,13 @@ func (s *Service) handleHDHiveFBZSlotCheckin(w http.ResponseWriter, r *http.Requ
 	if err != nil {
 		writeDomainError(w, err)
 		return
+	}
+	if !rec.DryRun {
+		if mgr, mErr := s.activeFBZSlotManager(r.Context()); mErr == nil {
+			if slots, supported, lErr := mgr.ListFBZSlots(r.Context()); lErr == nil && supported && len(slots) > 0 {
+				s.syncFBZSlotsCheckinHistory(r.Context(), slots)
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",

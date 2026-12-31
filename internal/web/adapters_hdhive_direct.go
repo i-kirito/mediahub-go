@@ -525,12 +525,16 @@ func (a *DirectHDHiveAdapter) Checkin(ctx context.Context, _ string, mode string
 	if data["checked_in"] != true && data["already_checked_in"] != true {
 		return nil, errors.New("影巢未确认签到结果")
 	}
+	already := data["already_checked_in"] == true
 	message := "签到成功"
-	if data["already_checked_in"] == true {
+	if already {
 		message = "今日已签到"
 	}
 	return &plugins.HDHiveCheckinOutcome{
-		Success: true, PointsEarned: directFirstInt(data, "points_earned", "points", "point", "integral", "earned"), Message: message,
+		Success:          true,
+		AlreadyCheckedIn: already,
+		PointsEarned:     directFirstInt(data, "points_earned", "points", "point", "integral", "earned"),
+		Message:          message,
 	}, nil
 }
 
