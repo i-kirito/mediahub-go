@@ -175,6 +175,7 @@ func (st *Store) FindExistingForGapPromote(ctx context.Context, tmdbID int64, ti
 				c.poster_path, c.overview, c.season, c.start_episode, c.total_episodes, c.downloaded_episodes_json,
 				c.rule_template_id, COALESCE(t.name, ''), c.include_regex, c.exclude_regex, c.rule_config_json,
 				c.save_dir_override, c.source_tag, c.enabled, c.status, c.external_ref, c.next_check_at, c.last_provider, c.requester_name,
+				EXISTS (SELECT 1 FROM subscription_fbz_links WHERE subscription_id = c.id),
 				c.last_checked_at, c.last_matched_at, c.last_error, c.match_count, c.fail_count, c.created_at, c.updated_at
 			FROM content_subscriptions c
 			LEFT JOIN subscription_rule_templates t ON t.id = c.rule_template_id

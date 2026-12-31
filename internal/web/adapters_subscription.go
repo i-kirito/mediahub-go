@@ -144,6 +144,107 @@ func (a *SubscriptionFBZRankingsAdapter) SyncExternalRankingCharts(ctx context.C
 	}, nil
 }
 
+// SubscriptionFBZSubscriptionsAdapter bridges emby.HTTPClient to subscription.FBZSubscriptionsClient.
+type SubscriptionFBZSubscriptionsAdapter struct {
+	client *emby.HTTPClient
+}
+
+// NewSubscriptionFBZSubscriptionsAdapter creates an FBZ resource-source subscription adapter reusing EmbyHost + EmbyAPIKey.
+func NewSubscriptionFBZSubscriptionsAdapter(embyClient *emby.HTTPClient) subscription.FBZSubscriptionsClient {
+	return &SubscriptionFBZSubscriptionsAdapter{client: embyClient}
+}
+
+func (a *SubscriptionFBZSubscriptionsAdapter) Configured() bool {
+	return a != nil && a.client != nil && a.client.Configured()
+}
+
+func convertEmbyFBZSubscription(it emby.FBZResourceSubscription) subscription.FBZSubscriptionItem {
+	eps := make([]subscription.FBZTargetEpisode, 0, len(it.TargetEpisodes))
+	for _, ep := range it.TargetEpisodes {
+		eps = append(eps, subscription.FBZTargetEpisode{
+			Season:  ep.Season,
+			Episode: ep.Episode,
+		})
+	}
+	return subscription.FBZSubscriptionItem{
+		ID:                   strings.TrimSpace(it.ID),
+		PluginID:             strings.TrimSpace(it.PluginID),
+		MediaType:            strings.TrimSpace(it.MediaType),
+		TMDBID:               int64(it.TMDBID),
+		SeriesID:             strings.TrimSpace(string(it.SeriesID)),
+		RequestID:            strings.TrimSpace(string(it.RequestID)),
+		Title:                strings.TrimSpace(it.Title),
+		Enabled:              it.Enabled,
+		AutoUnlock:           it.AutoUnlock,
+		DeliveryMode:         strings.TrimSpace(it.DeliveryMode),
+		LandingMode:          strings.TrimSpace(it.LandingMode),
+		TargetDirID:          strings.TrimSpace(it.TargetDirID),
+		TargetDirName:        strings.TrimSpace(it.TargetDirName),
+		TargetLibraryID:      strings.TrimSpace(string(it.TargetLibraryID)),
+		TargetSeasons:        append([]int(nil), it.TargetSeasons...),
+		TargetEpisodes:       eps,
+		PreferredPanTypes:    append([]string(nil), it.PreferredPanTypes...),
+		CheckIntervalMinutes: it.CheckIntervalMinutes,
+		LastStatus:           strings.TrimSpace(it.LastStatus),
+		LastMessage:          strings.TrimSpace(it.LastMessage),
+		LastCheckedAt:        strings.TrimSpace(it.LastCheckedAt),
+		NextCheckAt:          strings.TrimSpace(it.NextCheckAt),
+		CreatedAt:            strings.TrimSpace(it.CreatedAt),
+	}
+}
+
+func (a *SubscriptionFBZSubscriptionsAdapter) ListSubscriptions(ctx context.Context) ([]subscription.FBZSubscriptionItem, error) {
+	if !a.Configured() {
+		return nil, subscription.ErrFBZNotConfigured
+	}
+	raw, err := a.client.FBZResourceSourceListSubscriptions(ctx)
+	if err != nil {
+		if emby.IsFBZResourceSourceNotFound(err) {
+			return nil, subscription.ErrFBZSubscriptionsUnsupported
+		}
+		return nil, err
+	}
+	out := make([]subscription.FBZSubscriptionItem, 0, len(raw))
+	for _, it := range raw {
+		out = append(out, convertEmbyFBZSubscription(it))
+	}
+	return out, nil
+}
+
+func (a *SubscriptionFBZSubscriptionsAdapter) PatchSubscription(ctx context.Context, subID string, patch subscription.FBZSubscriptionPatch) (*subscription.FBZSubscriptionItem, error) {
+	if !a.Configured() {
+		return nil, subscription.ErrFBZNotConfigured
+	}
+	res, err := a.client.FBZResourceSourcePatchSubscription(ctx, subID, emby.FBZResourceSubscriptionPatch{
+		Enabled:    patch.Enabled,
+		AutoUnlock: patch.AutoUnlock,
+	})
+	if err != nil {
+		if emby.IsFBZResourceSourceNotFound(err) {
+			return nil, subscription.ErrFBZSubscriptionNotFound
+		}
+		return nil, err
+	}
+	if res == nil {
+		return nil, nil
+	}
+	converted := convertEmbyFBZSubscription(*res)
+	return &converted, nil
+}
+
+func (a *SubscriptionFBZSubscriptionsAdapter) DeleteSubscription(ctx context.Context, subID string) error {
+	if !a.Configured() {
+		return subscription.ErrFBZNotConfigured
+	}
+	if err := a.client.FBZResourceSourceDeleteSubscription(ctx, subID); err != nil {
+		if emby.IsFBZResourceSourceNotFound(err) {
+			return subscription.ErrFBZSubscriptionNotFound
+		}
+		return err
+	}
+	return nil
+}
+
 // SubscriptionTMDBAdapter bridges tmdb.Client to subscription.TMDBResolver for Bangumi/Douban enrichment.
 type SubscriptionTMDBAdapter struct {
 	client tmdb.Client
@@ -218,6 +319,67 @@ func (a *SubscriptionTMDBAdapter) ResolveByTitle(ctx context.Context, title, med
 		}, nil
 	}
 	return nil, nil
+}
+
+func (a *SubscriptionTMDBAdapter) ResolveByTMDBID(ctx context.Context, mediaType string, tmdbID int64) (*subscription.TMDBMetadataMatch, error) {
+	if a == nil || a.client == nil || !a.client.Configured() || tmdbID <= 0 {
+		return nil, nil
+	}
+	mt := strings.ToLower(strings.TrimSpace(mediaType))
+	if mt == "tv" {
+		detail, err := a.client.GetTV(ctx, int(tmdbID))
+		if err != nil || detail == nil {
+			return nil, err
+		}
+		year := 0
+		if len(strings.TrimSpace(detail.FirstAirDate)) >= 4 {
+			year, _ = strconv.Atoi(strings.TrimSpace(detail.FirstAirDate)[:4])
+		}
+		latestSeason := 0
+		seasonEpisodes := make(map[int]int, len(detail.Seasons))
+		for _, sn := range detail.Seasons {
+			if sn.SeasonNumber <= 0 {
+				continue
+			}
+			if sn.EpisodeCount > 0 {
+				seasonEpisodes[sn.SeasonNumber] = sn.EpisodeCount
+			}
+			if sn.SeasonNumber > latestSeason {
+				latestSeason = sn.SeasonNumber
+			}
+		}
+		if latestSeason == 0 && detail.NumberOfSeasons > 0 {
+			latestSeason = detail.NumberOfSeasons
+		}
+		return &subscription.TMDBMetadataMatch{
+			TMDBID:         tmdbID,
+			MediaType:      "tv",
+			Title:          strings.TrimSpace(detail.Name),
+			OriginalTitle:  strings.TrimSpace(detail.OriginalName),
+			Year:           year,
+			PosterPath:     strings.TrimSpace(detail.PosterPath),
+			Overview:       strings.TrimSpace(detail.Overview),
+			LatestSeason:   latestSeason,
+			SeasonEpisodes: seasonEpisodes,
+		}, nil
+	}
+	detail, err := a.client.GetMovie(ctx, int(tmdbID))
+	if err != nil || detail == nil {
+		return nil, err
+	}
+	year := 0
+	if len(strings.TrimSpace(detail.ReleaseDate)) >= 4 {
+		year, _ = strconv.Atoi(strings.TrimSpace(detail.ReleaseDate)[:4])
+	}
+	return &subscription.TMDBMetadataMatch{
+		TMDBID:        tmdbID,
+		MediaType:     "movie",
+		Title:         strings.TrimSpace(detail.Title),
+		OriginalTitle: strings.TrimSpace(detail.OriginalTitle),
+		Year:          year,
+		PosterPath:    strings.TrimSpace(detail.PosterPath),
+		Overview:      strings.TrimSpace(detail.Overview),
+	}, nil
 }
 
 // NewSubscriptionResourceSearcher wraps the existing 4-source MultiSourceRouter.

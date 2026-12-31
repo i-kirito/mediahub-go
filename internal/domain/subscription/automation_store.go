@@ -12,7 +12,7 @@ const migrationCompletedToWashPending = "202604_completed_to_wash_pending_v1"
 
 func validContentSource(source string) bool {
 	switch source {
-	case "manual", "popular", "mp_import", "request", "gap_autofill":
+	case "manual", "popular", "mp_import", "request", "gap_autofill", "fbz_subscription":
 		return true
 	}
 	return false
@@ -24,23 +24,32 @@ func (st *Store) ensureAutomationSchema(ctx context.Context) error {
 		return err
 	}
 
-	const oldTags = "source_tag IN ('manual', 'popular', 'mp_import')"
-	const newTags = "source_tag IN ('manual', 'popular', 'mp_import', 'request', 'gap_autofill')"
+	const oldTagsV1 = "source_tag IN ('manual', 'popular', 'mp_import')"
+	const oldTagsV2 = "source_tag IN ('manual', 'popular', 'mp_import', 'request', 'gap_autofill')"
+	const newTags = "source_tag IN ('manual', 'popular', 'mp_import', 'request', 'gap_autofill', 'fbz_subscription')"
 	const oldStatuses = "status IN ('active', 'paused', 'completed')"
 	const newStatuses = "status IN ('active', 'paused', 'wash_pending', 'completed')"
 
 	needTagRebuild := !strings.Contains(ddl, newTags)
-	needStatusRebuild := !strings.Contains(ddl, newStatuses)
-	if needTagRebuild && !strings.Contains(ddl, oldTags) {
-		return fmt.Errorf("content_subscriptions: unexpected source_tag constraint")
+	matchedOldTags := ""
+	if needTagRebuild {
+		switch {
+		case strings.Contains(ddl, oldTagsV2):
+			matchedOldTags = oldTagsV2
+		case strings.Contains(ddl, oldTagsV1):
+			matchedOldTags = oldTagsV1
+		default:
+			return fmt.Errorf("content_subscriptions: unexpected source_tag constraint")
+		}
 	}
+	needStatusRebuild := !strings.Contains(ddl, newStatuses)
 	if needStatusRebuild && !strings.Contains(ddl, oldStatuses) {
 		return fmt.Errorf("content_subscriptions: unexpected status constraint")
 	}
 
 	needRebuild := needTagRebuild || needStatusRebuild
 	if needRebuild {
-		if err := st.upgradeContentSubscriptionsSchema(ctx, ddl, needTagRebuild, oldTags, newTags, needStatusRebuild, oldStatuses, newStatuses); err != nil {
+		if err := st.upgradeContentSubscriptionsSchema(ctx, ddl, needTagRebuild, matchedOldTags, newTags, needStatusRebuild, oldStatuses, newStatuses); err != nil {
 			return err
 		}
 	} else {
@@ -77,6 +86,17 @@ func (st *Store) ensureAutomationSchema(ctx context.Context) error {
 			PRIMARY KEY (external_ref, subscription_id)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_subscription_request_links_sub ON subscription_request_links(subscription_id)`,
+		`CREATE TABLE IF NOT EXISTS subscription_fbz_links (
+			fbz_sub_id TEXT NOT NULL,
+			subscription_id INTEGER NOT NULL REFERENCES content_subscriptions(id) ON DELETE CASCADE,
+			plugin_id TEXT NOT NULL DEFAULT '',
+			fbz_enabled INTEGER NOT NULL DEFAULT 1,
+			fbz_last_status TEXT NOT NULL DEFAULT '',
+			fbz_last_message TEXT NOT NULL DEFAULT '',
+			synced_at TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (fbz_sub_id, subscription_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_subscription_fbz_links_sub ON subscription_fbz_links(subscription_id)`,
 		`CREATE TABLE IF NOT EXISTS subscription_migrations (
 			name TEXT PRIMARY KEY,
 			applied_at TEXT NOT NULL DEFAULT ''
@@ -168,15 +188,18 @@ func (st *Store) upgradeContentSubscriptionsSchema(
 
 func checkContentSubscriptionForeignKeys(ctx context.Context, tx *sql.Tx) error {
 	tables := []string{"content_subscriptions"}
-	var hasRequestLinks int
-	if err := tx.QueryRowContext(
-		ctx,
-		`SELECT COUNT(1) FROM sqlite_schema WHERE type = 'table' AND name = 'subscription_request_links'`,
-	).Scan(&hasRequestLinks); err != nil {
-		return fmt.Errorf("check subscription_request_links table existence: %w", err)
-	}
-	if hasRequestLinks > 0 {
-		tables = append(tables, "subscription_request_links")
+	for _, refTable := range []string{"subscription_request_links", "subscription_fbz_links"} {
+		var exists int
+		if err := tx.QueryRowContext(
+			ctx,
+			`SELECT COUNT(1) FROM sqlite_schema WHERE type = 'table' AND name = ?`,
+			refTable,
+		).Scan(&exists); err != nil {
+			return fmt.Errorf("check %s table existence: %w", refTable, err)
+		}
+		if exists > 0 {
+			tables = append(tables, refTable)
+		}
 	}
 
 	for _, table := range tables {

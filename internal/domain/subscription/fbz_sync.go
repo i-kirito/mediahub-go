@@ -1,0 +1,807 @@
+package subscription
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+)
+
+const fbzSubExternalRefPrefix = "fbz_sub:"
+
+// FBZTargetEpisode mirrors a targeted season/episode entry on an FBZ resource subscription.
+type FBZTargetEpisode struct {
+	Season  int `json:"season_number,omitempty"`
+	Episode int `json:"episode_number,omitempty"`
+}
+
+// FBZSubscriptionItem is the domain representation of an FBZ resource-source subscription.
+type FBZSubscriptionItem struct {
+	ID                   string             `json:"id"`
+	PluginID             string             `json:"plugin_id,omitempty"`
+	MediaType            string             `json:"media_type"`
+	TMDBID               int64              `json:"tmdb_id"`
+	SeriesID             string             `json:"series_id,omitempty"`
+	RequestID            string             `json:"request_id,omitempty"`
+	Title                string             `json:"title"`
+	Enabled              bool               `json:"enabled"`
+	AutoUnlock           bool               `json:"auto_unlock"`
+	DeliveryMode         string             `json:"delivery_mode,omitempty"`
+	LandingMode          string             `json:"landing_mode,omitempty"`
+	TargetDirID          string             `json:"target_dir_id,omitempty"`
+	TargetDirName        string             `json:"target_dir_name,omitempty"`
+	TargetLibraryID      string             `json:"target_library_id,omitempty"`
+	TargetSeasons        []int              `json:"target_seasons,omitempty"`
+	TargetEpisodes       []FBZTargetEpisode `json:"target_episodes,omitempty"`
+	PreferredPanTypes    []string           `json:"preferred_pan_types,omitempty"`
+	CheckIntervalMinutes int                `json:"check_interval_minutes,omitempty"`
+	LastStatus           string             `json:"last_status,omitempty"`
+	LastMessage          string             `json:"last_message,omitempty"`
+	LastCheckedAt        string             `json:"last_checked_at,omitempty"`
+	NextCheckAt          string             `json:"next_check_at,omitempty"`
+	CreatedAt            string             `json:"created_at,omitempty"`
+}
+
+// FBZSubscriptionPatch updates mutable state of an FBZ resource subscription.
+type FBZSubscriptionPatch struct {
+	Enabled    *bool `json:"enabled,omitempty"`
+	AutoUnlock *bool `json:"auto_unlock,omitempty"`
+}
+
+// FBZSyncResult summarizes one FBZ resource-source subscription synchronization run.
+type FBZSyncResult struct {
+	Unsupported bool `json:"unsupported,omitempty"`
+	Fetched     int  `json:"fetched"`
+	Created     int  `json:"created"`
+	Linked      int  `json:"linked"`
+	Updated     int  `json:"updated"`
+	Paused      int  `json:"paused"`
+	Resumed     int  `json:"resumed"`
+	Unlinked    int  `json:"unlinked"`
+	Skipped     int  `json:"skipped"`
+	Reconciled  int  `json:"reconciled"`
+}
+
+// FBZSubscriptionsClient abstracts FBZ /api/resource-sources/subscriptions operations.
+type FBZSubscriptionsClient interface {
+	Configured() bool
+	ListSubscriptions(ctx context.Context) ([]FBZSubscriptionItem, error)
+	PatchSubscription(ctx context.Context, subID string, patch FBZSubscriptionPatch) (*FBZSubscriptionItem, error)
+	DeleteSubscription(ctx context.Context, subID string) error
+}
+
+type fbzLinkSnapshot struct {
+	FBZSubID       string
+	SubscriptionID int64
+	PluginID       string
+	FBZEnabled     bool
+	Season         int
+	SourceTag      string
+	Status         string
+	Enabled        bool
+}
+
+// SyncFBZSubscriptions synchronizes FBZ native resource-source subscriptions into
+// MediaHub's content_subscriptions without mutating FBZ state during import, then
+// reconciles any completed/wash_pending reverse pauses.
+func (s *Service) SyncFBZSubscriptions(ctx context.Context) (*FBZSyncResult, error) {
+	s.fbzSyncMu.Lock()
+	defer s.fbzSyncMu.Unlock()
+
+	if s == nil || s.store == nil || s.fbzSubscriptions == nil || !s.fbzSubscriptions.Configured() {
+		return nil, ErrFBZNotConfigured
+	}
+
+	remoteItems, err := s.fbzSubscriptions.ListSubscriptions(ctx)
+	if err != nil {
+		if errors.Is(err, ErrFBZSubscriptionsUnsupported) {
+			return &FBZSyncResult{Unsupported: true}, nil
+		}
+		return nil, err
+	}
+
+	result := &FBZSyncResult{
+		Fetched: len(remoteItems),
+	}
+
+	existingByFBZID, err := s.loadFBZLinkSnapshots(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	type tmdbCacheKey struct {
+		mediaType string
+		tmdbID    int64
+	}
+	tmdbCache := make(map[tmdbCacheKey]*TMDBMetadataMatch)
+	fetchTMDBMeta := func(mediaType string, tmdbID int64, title string) *TMDBMetadataMatch {
+		key := tmdbCacheKey{mediaType: mediaType, tmdbID: tmdbID}
+		if cached, ok := tmdbCache[key]; ok {
+			return cached
+		}
+		var meta *TMDBMetadataMatch
+		if s.tmdbResolver != nil {
+			if dr, ok := s.tmdbResolver.(TMDBDetailResolver); ok && tmdbID > 0 {
+				if m, mErr := dr.ResolveByTMDBID(ctx, mediaType, tmdbID); mErr == nil && m != nil {
+					meta = m
+				}
+			}
+			if meta == nil && strings.TrimSpace(title) != "" {
+				if m, mErr := s.tmdbResolver.ResolveByTitle(ctx, title, mediaType, 0); mErr == nil && m != nil {
+					meta = m
+				}
+			}
+		}
+		tmdbCache[key] = meta
+		return meta
+	}
+
+	now := s.store.nowText()
+	seenRemoteIDs := make(map[string]struct{}, len(remoteItems))
+	hasNewOrLinked := false
+
+	for _, item := range remoteItems {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		subID := strings.TrimSpace(item.ID)
+		title := strings.TrimSpace(item.Title)
+		if subID == "" || item.TMDBID <= 0 || title == "" {
+			result.Skipped++
+			continue
+		}
+		seenRemoteIDs[subID] = struct{}{}
+
+		existingLinks := existingByFBZID[subID]
+		existingBySubID := make(map[int64]fbzLinkSnapshot, len(existingLinks))
+		for _, lk := range existingLinks {
+			existingBySubID[lk.SubscriptionID] = lk
+		}
+
+		if len(existingLinks) == 0 && !item.Enabled {
+			result.Skipped++
+			continue
+		}
+
+		mediaType := normalizeMediaType(item.MediaType)
+		var seasons []int
+		if mediaType == "movie" {
+			seasons = []int{0}
+		} else {
+			seasons = resolveFBZTargetSeasons(item, existingLinks)
+			if len(seasons) == 0 {
+				meta := fetchTMDBMeta("tv", item.TMDBID, title)
+				if meta != nil && meta.LatestSeason > 0 {
+					seasons = []int{meta.LatestSeason}
+				} else {
+					seasons = []int{1}
+				}
+			}
+		}
+
+		pluginID := strings.TrimSpace(item.PluginID)
+		lastStatus := strings.TrimSpace(item.LastStatus)
+		lastMessage := strings.TrimSpace(item.LastMessage)
+
+		for _, season := range seasons {
+			localSub, err := s.store.FindDuplicateContent(ctx, mediaType, item.TMDBID, season, title, 0, 0)
+			if err != nil {
+				return nil, err
+			}
+
+			if localSub == nil {
+				if !item.Enabled {
+					result.Skipped++
+					continue
+				}
+				meta := fetchTMDBMeta(mediaType, item.TMDBID, title)
+				var origTitle, posterPath, overview string
+				var year, totalEpisodes int
+				if meta != nil {
+					origTitle = strings.TrimSpace(meta.OriginalTitle)
+					posterPath = strings.TrimSpace(meta.PosterPath)
+					overview = strings.TrimSpace(meta.Overview)
+					year = meta.Year
+					if mediaType == "tv" && meta.SeasonEpisodes != nil {
+						totalEpisodes = meta.SeasonEpisodes[season]
+					}
+				}
+				var defaultTplID *int64
+				if tpl, tErr := s.store.GetDefaultRuleTemplate(ctx, mediaType); tErr == nil && tpl != nil && tpl.ID > 0 {
+					idCopy := tpl.ID
+					defaultTplID = &idCopy
+				}
+				if err := s.createFBZLinkedSubscription(ctx, ContentSubscription{
+					Title:              title,
+					OriginalTitle:      origTitle,
+					MediaType:          mediaType,
+					TMDBID:             item.TMDBID,
+					Year:               year,
+					PosterPath:         posterPath,
+					Overview:           overview,
+					Season:             season,
+					TotalEpisodes:      totalEpisodes,
+					DownloadedEpisodes: []int{},
+					RuleTemplateID:     defaultTplID,
+					RuleConfig:         RuleConfig{},
+					SourceTag:          "fbz_subscription",
+					ExternalRef:        fbzSubExternalRefPrefix + subID,
+					Enabled:            true,
+					Status:             StatusActive,
+				}, subID, pluginID, true, lastStatus, lastMessage, now); err != nil {
+					return nil, err
+				}
+				result.Created++
+				hasNewOrLinked = true
+				continue
+			}
+
+			prevLink, wasLinked := existingBySubID[localSub.ID]
+			if !wasLinked {
+				resumed, err := s.linkExistingToFBZSubscription(ctx, *localSub, subID, pluginID, item.Enabled, lastStatus, lastMessage, now)
+				if err != nil {
+					return nil, err
+				}
+				result.Linked++
+				if resumed {
+					result.Resumed++
+				}
+				hasNewOrLinked = true
+				continue
+			}
+
+			paused, resumed, err := s.updateExistingFBZLink(ctx, *localSub, prevLink, subID, pluginID, item.Enabled, lastStatus, lastMessage, now)
+			if err != nil {
+				return nil, err
+			}
+			switch {
+			case paused:
+				result.Paused++
+			case resumed:
+				result.Resumed++
+			default:
+				result.Updated++
+			}
+		}
+	}
+
+	// Clean up historical links whose fbz_sub_id disappeared from a successful remote listing.
+	for oldFBZSubID := range existingByFBZID {
+		if _, stillExists := seenRemoteIDs[oldFBZSubID]; stillExists {
+			continue
+		}
+		pausedCount, err := s.unlinkVanishedFBZSubscription(ctx, oldFBZSubID, now)
+		if err != nil {
+			return nil, err
+		}
+		result.Unlinked++
+		result.Paused += pausedCount
+	}
+
+	if hasNewOrLinked {
+		s.NotifyLibraryAdded()
+	}
+
+	result.Reconciled = s.reconcileFBZSubscriptionStates(ctx)
+	return result, nil
+}
+
+func resolveFBZTargetSeasons(item FBZSubscriptionItem, existingLinks []fbzLinkSnapshot) []int {
+	if seasons := uniquePositiveInts(item.TargetSeasons); len(seasons) > 0 {
+		return seasons
+	}
+	epSeasons := make([]int, 0, len(item.TargetEpisodes))
+	for _, ep := range item.TargetEpisodes {
+		if ep.Season > 0 {
+			epSeasons = append(epSeasons, ep.Season)
+		}
+	}
+	if seasons := uniquePositiveInts(epSeasons); len(seasons) > 0 {
+		return seasons
+	}
+	linkSeasons := make([]int, 0, len(existingLinks))
+	for _, lk := range existingLinks {
+		if lk.Season > 0 {
+			linkSeasons = append(linkSeasons, lk.Season)
+		}
+	}
+	return uniquePositiveInts(linkSeasons)
+}
+
+func uniquePositiveInts(in []int) []int {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]int, 0, len(in))
+	for _, v := range in {
+		if v > 0 {
+			out = append(out, v)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func (s *Service) loadFBZLinkSnapshots(ctx context.Context) (map[string][]fbzLinkSnapshot, error) {
+	rows, err := s.store.reader.QueryContext(ctx, `
+		SELECT l.fbz_sub_id, l.subscription_id, l.plugin_id, l.fbz_enabled,
+			c.season, c.source_tag, c.status, c.enabled
+		FROM subscription_fbz_links l
+		JOIN content_subscriptions c ON c.id = l.subscription_id
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[string][]fbzLinkSnapshot)
+	for rows.Next() {
+		var lk fbzLinkSnapshot
+		var fbzEn, localEn int
+		if err := rows.Scan(
+			&lk.FBZSubID, &lk.SubscriptionID, &lk.PluginID, &fbzEn,
+			&lk.Season, &lk.SourceTag, &lk.Status, &localEn,
+		); err != nil {
+			return nil, err
+		}
+		lk.FBZEnabled = fbzEn != 0
+		lk.Enabled = localEn != 0
+		out[lk.FBZSubID] = append(out[lk.FBZSubID], lk)
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) createFBZLinkedSubscription(
+	ctx context.Context,
+	sub ContentSubscription,
+	fbzSubID, pluginID string,
+	fbzEnabled bool,
+	lastStatus, lastMessage, now string,
+) error {
+	dlJSON, _ := json.Marshal(nonNilIntSlice(sub.DownloadedEpisodes))
+	rcJSON, _ := json.Marshal(sub.RuleConfig)
+	var tplID any
+	if sub.RuleTemplateID != nil && *sub.RuleTemplateID > 0 {
+		tplID = *sub.RuleTemplateID
+	}
+
+	tx, err := s.store.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, `
+		INSERT INTO content_subscriptions (
+			title, original_title, media_type, tmdb_id, imdb_id, year, poster_path, overview,
+			season, start_episode, total_episodes, downloaded_episodes_json,
+			rule_template_id, include_regex, exclude_regex, rule_config_json,
+			save_dir_override, source_tag, external_ref, next_check_at, enabled, status,
+			last_checked_at, last_matched_at, last_error, match_count, fail_count, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'fbz_subscription', ?, '', 1, 'active', '', '', '', 0, 0, ?, ?)
+	`,
+		sub.Title, sub.OriginalTitle, sub.MediaType, sub.TMDBID, sub.IMDBID, sub.Year, sub.PosterPath, sub.Overview,
+		sub.Season, sub.StartEpisode, sub.TotalEpisodes, string(dlJSON),
+		tplID, sub.IncludeRegex, sub.ExcludeRegex, string(rcJSON),
+		sub.SaveDirOverride, sub.ExternalRef, now, now,
+	)
+	if err != nil {
+		return err
+	}
+	subID, err := res.LastInsertId()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO subscription_fbz_links
+			(fbz_sub_id, subscription_id, plugin_id, fbz_enabled, fbz_last_status, fbz_last_message, synced_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(fbz_sub_id, subscription_id) DO UPDATE SET
+			plugin_id = excluded.plugin_id,
+			fbz_enabled = excluded.fbz_enabled,
+			fbz_last_status = excluded.fbz_last_status,
+			fbz_last_message = excluded.fbz_last_message,
+			synced_at = excluded.synced_at
+	`, fbzSubID, subID, pluginID, boolToInt(fbzEnabled), lastStatus, lastMessage, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Service) linkExistingToFBZSubscription(
+	ctx context.Context,
+	localSub ContentSubscription,
+	fbzSubID, pluginID string,
+	fbzEnabled bool,
+	lastStatus, lastMessage, now string,
+) (resumed bool, err error) {
+	tx, err := s.store.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var hadAnyFBZLink int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM subscription_fbz_links WHERE subscription_id = ?`, localSub.ID).Scan(&hadAnyFBZLink); err != nil {
+		return false, err
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO subscription_fbz_links
+			(fbz_sub_id, subscription_id, plugin_id, fbz_enabled, fbz_last_status, fbz_last_message, synced_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(fbz_sub_id, subscription_id) DO UPDATE SET
+			plugin_id = excluded.plugin_id,
+			fbz_enabled = excluded.fbz_enabled,
+			fbz_last_status = excluded.fbz_last_status,
+			fbz_last_message = excluded.fbz_last_message,
+			synced_at = excluded.synced_at
+	`, fbzSubID, localSub.ID, pluginID, boolToInt(fbzEnabled), lastStatus, lastMessage, now); err != nil {
+		return false, err
+	}
+
+	if localSub.SourceTag == "fbz_subscription" && localSub.ExternalRef == "" {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE content_subscriptions SET external_ref = ? WHERE id = ? AND external_ref = ''
+		`, fbzSubExternalRefPrefix+fbzSubID, localSub.ID); err != nil {
+			return false, err
+		}
+	}
+
+	if localSub.SourceTag == "fbz_subscription" && localSub.Status == StatusPaused && hadAnyFBZLink == 0 && fbzEnabled {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE content_subscriptions
+			SET enabled = 1, status = 'active', last_error = '', updated_at = ?
+			WHERE id = ? AND source_tag = 'fbz_subscription' AND status = 'paused'
+		`, now, localSub.ID)
+		if err != nil {
+			return false, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			resumed = true
+		}
+	}
+
+	return resumed, tx.Commit()
+}
+
+func (s *Service) updateExistingFBZLink(
+	ctx context.Context,
+	localSub ContentSubscription,
+	prevLink fbzLinkSnapshot,
+	fbzSubID, pluginID string,
+	fbzEnabled bool,
+	lastStatus, lastMessage, now string,
+) (paused bool, resumed bool, err error) {
+	tx, err := s.store.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return false, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE subscription_fbz_links
+		SET plugin_id = ?, fbz_enabled = ?, fbz_last_status = ?, fbz_last_message = ?, synced_at = ?
+		WHERE fbz_sub_id = ? AND subscription_id = ?
+	`, pluginID, boolToInt(fbzEnabled), lastStatus, lastMessage, now, fbzSubID, localSub.ID); err != nil {
+		return false, false, err
+	}
+
+	if prevLink.FBZEnabled && !fbzEnabled {
+		if localSub.SourceTag == "fbz_subscription" && localSub.Status == StatusActive {
+			res, err := tx.ExecContext(ctx, `
+				UPDATE content_subscriptions
+				SET enabled = 0, status = 'paused', next_check_at = '', updated_at = ?
+				WHERE id = ? AND source_tag = 'fbz_subscription' AND status = 'active'
+				  AND NOT EXISTS (
+					SELECT 1 FROM subscription_fbz_links
+					WHERE subscription_id = content_subscriptions.id AND fbz_enabled = 1
+				  )
+				  AND NOT EXISTS (
+					SELECT 1 FROM subscription_request_links
+					WHERE subscription_id = content_subscriptions.id
+				  )
+			`, now, localSub.ID)
+			if err != nil {
+				return false, false, err
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
+				paused = true
+			}
+		}
+	} else if !prevLink.FBZEnabled && fbzEnabled {
+		if localSub.SourceTag == "fbz_subscription" && localSub.Status == StatusPaused {
+			res, err := tx.ExecContext(ctx, `
+				UPDATE content_subscriptions
+				SET enabled = 1, status = 'active', last_error = '', updated_at = ?
+				WHERE id = ? AND source_tag = 'fbz_subscription' AND status = 'paused'
+			`, now, localSub.ID)
+			if err != nil {
+				return false, false, err
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
+				resumed = true
+			}
+		}
+	}
+
+	return paused, resumed, tx.Commit()
+}
+
+func (s *Service) unlinkVanishedFBZSubscription(ctx context.Context, fbzSubID, now string) (int, error) {
+	tx, err := s.store.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, `SELECT subscription_id FROM subscription_fbz_links WHERE fbz_sub_id = ?`, fbzSubID)
+	if err != nil {
+		return 0, err
+	}
+	var subIDs []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		subIDs = append(subIDs, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM subscription_fbz_links WHERE fbz_sub_id = ?`, fbzSubID); err != nil {
+		return 0, err
+	}
+
+	oldRef := fbzSubExternalRefPrefix + fbzSubID
+	pausedCount := 0
+	for _, subID := range subIDs {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE content_subscriptions
+			SET external_ref = COALESCE((
+				SELECT 'fbz_sub:' || MIN(fbz_sub_id)
+				FROM subscription_fbz_links
+				WHERE subscription_id = content_subscriptions.id
+			), '')
+			WHERE id = ? AND external_ref = ?
+		`, subID, oldRef); err != nil {
+			return 0, err
+		}
+
+		res, err := tx.ExecContext(ctx, `
+			UPDATE content_subscriptions
+			SET enabled = 0, status = 'paused', next_check_at = '', last_error = 'FBZ 侧订阅已移除', updated_at = ?
+			WHERE id = ? AND source_tag = 'fbz_subscription' AND status = 'active'
+			  AND NOT EXISTS (
+				SELECT 1 FROM subscription_fbz_links
+				WHERE subscription_id = content_subscriptions.id
+			  )
+			  AND NOT EXISTS (
+				SELECT 1 FROM subscription_request_links
+				WHERE subscription_id = content_subscriptions.id
+			  )
+		`, now, subID)
+		if err != nil {
+			return 0, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			pausedCount++
+		}
+	}
+
+	return pausedCount, tx.Commit()
+}
+
+// reconcileFBZSubscriptionStates pauses any FBZ subscription whose linked MediaHub
+// subscriptions are all completed or wash_pending. Runs HTTP outside SQLite transactions.
+func (s *Service) reconcileFBZSubscriptionStates(ctx context.Context) int {
+	if s == nil || s.store == nil || s.fbzSubscriptions == nil || !s.fbzSubscriptions.Configured() {
+		return 0
+	}
+	rows, err := s.store.reader.QueryContext(ctx, `
+		SELECT l.fbz_sub_id
+		FROM subscription_fbz_links l
+		JOIN content_subscriptions c ON c.id = l.subscription_id
+		GROUP BY l.fbz_sub_id
+		HAVING MAX(l.fbz_enabled) = 1
+		   AND MIN(c.status IN ('completed', 'wash_pending')) = 1
+	`)
+	if err != nil {
+		if s.logger != nil && ctx.Err() == nil {
+			s.logger.Warn("查询待反向暂停的 FBZ 订阅失败", "error", err)
+		}
+		return 0
+	}
+	var fbzSubIDs []string
+	for rows.Next() {
+		var id string
+		if scanErr := rows.Scan(&id); scanErr == nil && strings.TrimSpace(id) != "" {
+			fbzSubIDs = append(fbzSubIDs, strings.TrimSpace(id))
+		}
+	}
+	rows.Close()
+
+	reconciled := 0
+	for _, fbzSubID := range fbzSubIDs {
+		if ctx.Err() != nil {
+			break
+		}
+		_, patchErr := s.fbzSubscriptions.PatchSubscription(ctx, fbzSubID, FBZSubscriptionPatch{Enabled: boolPtr(false)})
+		if patchErr == nil || errors.Is(patchErr, ErrFBZSubscriptionNotFound) {
+			if _, dbErr := s.store.writer.ExecContext(ctx, `
+				UPDATE subscription_fbz_links SET fbz_enabled = 0, synced_at = ? WHERE fbz_sub_id = ?
+			`, s.store.nowText(), fbzSubID); dbErr != nil && s.logger != nil {
+				s.logger.Warn("更新本地 FBZ 链接暂停状态失败", "fbz_sub_id", fbzSubID, "error", dbErr)
+			} else {
+				reconciled++
+			}
+			continue
+		}
+		if s.logger != nil {
+			s.logger.Warn("入库后反向暂停 FBZ 订阅失败，将在下轮自动重试", "fbz_sub_id", fbzSubID, "error", patchErr)
+		}
+	}
+	return reconciled
+}
+
+func (s *Service) syncFBZPauseForSubscriptionIDs(ctx context.Context, subIDs []int64) {
+	if s == nil || s.store == nil || s.fbzSubscriptions == nil || !s.fbzSubscriptions.Configured() || len(subIDs) == 0 {
+		return
+	}
+	placeholders, args := int64InClause(subIDs)
+	rows, err := s.store.reader.QueryContext(ctx, `
+		SELECT l.fbz_sub_id
+		FROM subscription_fbz_links l
+		JOIN content_subscriptions c ON c.id = l.subscription_id
+		WHERE l.fbz_sub_id IN (
+			SELECT DISTINCT fbz_sub_id FROM subscription_fbz_links
+			WHERE subscription_id IN `+placeholders+` AND fbz_enabled = 1
+		)
+		GROUP BY l.fbz_sub_id
+		HAVING MAX(l.fbz_enabled) = 1
+		   AND MIN(c.enabled = 0 OR c.status != 'active') = 1
+	`, args...)
+	if err != nil {
+		if s.logger != nil && ctx.Err() == nil {
+			s.logger.Warn("查询暂停联动 FBZ 订阅失败", "error", err)
+		}
+		return
+	}
+	var fbzSubIDs []string
+	for rows.Next() {
+		var id string
+		if scanErr := rows.Scan(&id); scanErr == nil && strings.TrimSpace(id) != "" {
+			fbzSubIDs = append(fbzSubIDs, strings.TrimSpace(id))
+		}
+	}
+	rows.Close()
+
+	for _, fbzSubID := range fbzSubIDs {
+		_, patchErr := s.fbzSubscriptions.PatchSubscription(ctx, fbzSubID, FBZSubscriptionPatch{Enabled: boolPtr(false)})
+		if patchErr == nil || errors.Is(patchErr, ErrFBZSubscriptionNotFound) {
+			_, _ = s.store.writer.ExecContext(ctx, `
+				UPDATE subscription_fbz_links SET fbz_enabled = 0, synced_at = ? WHERE fbz_sub_id = ?
+			`, s.store.nowText(), fbzSubID)
+			continue
+		}
+		if s.logger != nil {
+			s.logger.Warn("反向暂停 FBZ 订阅失败", "fbz_sub_id", fbzSubID, "error", patchErr)
+		}
+	}
+}
+
+func (s *Service) syncFBZResumeForSubscriptionIDs(ctx context.Context, subIDs []int64) {
+	if s == nil || s.store == nil || s.fbzSubscriptions == nil || !s.fbzSubscriptions.Configured() || len(subIDs) == 0 {
+		return
+	}
+	placeholders, args := int64InClause(subIDs)
+	rows, err := s.store.reader.QueryContext(ctx, `
+		SELECT DISTINCT fbz_sub_id
+		FROM subscription_fbz_links
+		WHERE subscription_id IN `+placeholders+` AND fbz_enabled = 0
+	`, args...)
+	if err != nil {
+		if s.logger != nil && ctx.Err() == nil {
+			s.logger.Warn("查询恢复联动 FBZ 订阅失败", "error", err)
+		}
+		return
+	}
+	var fbzSubIDs []string
+	for rows.Next() {
+		var id string
+		if scanErr := rows.Scan(&id); scanErr == nil && strings.TrimSpace(id) != "" {
+			fbzSubIDs = append(fbzSubIDs, strings.TrimSpace(id))
+		}
+	}
+	rows.Close()
+
+	for _, fbzSubID := range fbzSubIDs {
+		_, patchErr := s.fbzSubscriptions.PatchSubscription(ctx, fbzSubID, FBZSubscriptionPatch{Enabled: boolPtr(true)})
+		if patchErr == nil {
+			_, _ = s.store.writer.ExecContext(ctx, `
+				UPDATE subscription_fbz_links SET fbz_enabled = 1, synced_at = ? WHERE fbz_sub_id = ?
+			`, s.store.nowText(), fbzSubID)
+			continue
+		}
+		if s.logger != nil {
+			s.logger.Warn("反向恢复 FBZ 订阅失败", "fbz_sub_id", fbzSubID, "error", patchErr)
+		}
+	}
+}
+
+func (s *Service) listLinkedFBZSubIDs(ctx context.Context, subIDs []int64) []string {
+	if s == nil || s.store == nil || len(subIDs) == 0 {
+		return nil
+	}
+	placeholders, args := int64InClause(subIDs)
+	rows, err := s.store.reader.QueryContext(ctx, `
+		SELECT DISTINCT fbz_sub_id FROM subscription_fbz_links WHERE subscription_id IN `+placeholders,
+		args...,
+	)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err == nil && strings.TrimSpace(id) != "" {
+			out = append(out, strings.TrimSpace(id))
+		}
+	}
+	return out
+}
+
+func (s *Service) syncFBZDeleteOrphanedSubIDs(ctx context.Context, candidateFBZSubIDs []string) {
+	if s == nil || s.store == nil || s.fbzSubscriptions == nil || !s.fbzSubscriptions.Configured() || len(candidateFBZSubIDs) == 0 {
+		return
+	}
+	for _, fbzSubID := range candidateFBZSubIDs {
+		var remaining int
+		err := s.store.reader.QueryRowContext(ctx, `
+			SELECT COUNT(1)
+			FROM subscription_fbz_links l
+			JOIN content_subscriptions c ON c.id = l.subscription_id
+			WHERE l.fbz_sub_id = ?
+		`, fbzSubID).Scan(&remaining)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if remaining > 0 {
+			continue
+		}
+		if delErr := s.fbzSubscriptions.DeleteSubscription(ctx, fbzSubID); delErr != nil && !errors.Is(delErr, ErrFBZSubscriptionNotFound) {
+			if s.logger != nil {
+				s.logger.Warn("反向删除 FBZ 订阅失败", "fbz_sub_id", fbzSubID, "error", delErr)
+			}
+		}
+	}
+}
+
+func (s *Service) syncFBZSubscriptionsBestEffort(ctx context.Context) {
+	if s == nil || s.fbzSubscriptions == nil || !s.fbzSubscriptions.Configured() {
+		return
+	}
+	if _, err := s.SyncFBZSubscriptions(ctx); err != nil && !errors.Is(err, ErrFBZNotConfigured) && ctx.Err() == nil && s.logger != nil {
+		s.logger.Warn("定时同步 FBZ 订阅失败", "error", err)
+	}
+}
+
+func int64InClause(ids []int64) (string, []any) {
+	placeholders := make([]string, len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	return "(" + strings.Join(placeholders, ",") + ")", args
+}

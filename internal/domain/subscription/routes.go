@@ -31,6 +31,7 @@ func (s *Service) MountRoutes(r chi.Router) {
 		sc.Get("/wash/config", s.handleGetWashConfig)
 		sc.Put("/wash/config", s.handleUpdateWashConfig)
 		sc.Post("/wash/run", s.handleRunWash)
+		sc.Post("/fbz-sync", s.handleSyncFBZSubscriptions)
 
 		// Rule templates & sandbox compiler
 		sc.Get("/rule-templates", s.handleListRuleTemplates)
@@ -81,6 +82,18 @@ func (s *Service) handleAutoRunnerRun(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeSubError(w, ErrAutoRunInProgress)
 	}
+}
+
+func (s *Service) handleSyncFBZSubscriptions(w http.ResponseWriter, r *http.Request) {
+	res, err := s.SyncFBZSubscriptions(r.Context())
+	if err != nil {
+		writeSubError(w, err)
+		return
+	}
+	writeSubJSON(w, http.StatusOK, map[string]any{
+		"status": "success",
+		"data":   res,
+	})
 }
 
 func (s *Service) handleListContents(w http.ResponseWriter, r *http.Request) {
@@ -612,6 +625,12 @@ func writeSubError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrFBZUnavailable):
 		code = http.StatusBadGateway
 		errKey = "fbz_unavailable"
+	case errors.Is(err, ErrFBZSubscriptionsUnsupported):
+		code = http.StatusNotImplemented
+		errKey = "fbz_subscriptions_unsupported"
+	case errors.Is(err, ErrFBZSubscriptionNotFound):
+		code = http.StatusNotFound
+		errKey = "fbz_subscription_not_found"
 	}
 	writeSubJSON(w, code, map[string]any{
 		"status":  "error",

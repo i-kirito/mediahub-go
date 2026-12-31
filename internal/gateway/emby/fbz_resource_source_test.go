@@ -428,3 +428,166 @@ func TestFBZResourceSourceUnlockWrappedAndUnwrapped(t *testing.T) {
 		})
 	}
 }
+
+func TestFBZResourceSourceSubscriptionsCRUDAndFlexibleTypes(t *testing.T) {
+	const token = "fbz-sub-secret-token-777"
+
+	// 1. ID validation
+	for _, good := range []string{"sub-1", "sub_2:abc.def", "12345"} {
+		if !ValidFBZResourceSubscriptionID(good) {
+			t.Fatalf("expected valid subscription ID %q", good)
+		}
+	}
+	for _, bad := range []string{"", ".", "..", "a..b", "../x", "a/b", "bad id", "bad?q=1", strings.Repeat("a", 129)} {
+		if ValidFBZResourceSubscriptionID(bad) {
+			t.Fatalf("expected invalid subscription ID %q to be rejected", bad)
+		}
+		c := NewClient("http://127.0.0.1:9", token, 0)
+		if _, err := c.FBZResourceSourcePatchSubscription(context.Background(), bad, FBZResourceSubscriptionPatch{}); !errors.Is(err, ErrInvalidArgument) {
+			t.Fatalf("patch bad ID %q expected ErrInvalidArgument, got %v", bad, err)
+		}
+		if err := c.FBZResourceSourceDeleteSubscription(context.Background(), bad); !errors.Is(err, ErrInvalidArgument) {
+			t.Fatalf("delete bad ID %q expected ErrInvalidArgument, got %v", bad, err)
+		}
+	}
+
+	// 2. List envelopes + flexible FBZInt64 & FBZTargetEpisode + redaction
+	sampleItem := `{
+		"id":"sub-101",
+		"pluginId":"community.source.hdhive",
+		"mediaType":"tv",
+		"tmdbId":"1891953",
+		"seriesId":42,
+		"requestId":"req-9",
+		"title":"测试剧集 ` + token + `",
+		"enabled":true,
+		"autoUnlock":true,
+		"deliveryMode":"transfer_missing",
+		"landingMode":"inbox",
+		"targetDirId":"dir-1",
+		"targetDirName":"目录 ` + token + `",
+		"targetLibraryId":7,
+		"targetSeasons":[1,2],
+		"targetEpisodes":[{"seasonNumber":1,"episodeNumber":5},{"season":2,"episode":3},"S03E08",12],
+		"preferredPanTypes":["115"],
+		"checkIntervalMinutes":30,
+		"lastStatus":"idle",
+		"lastMessage":"ok token=abc123secret",
+		"lastCheckedAt":"2026-12-30T10:00:00Z",
+		"nextCheckAt":"2026-12-30T10:30:00Z",
+		"createdAt":"2026-12-30T09:00:00Z"
+	}`
+	listEnvelopes := []struct {
+		name string
+		body string
+	}{
+		{"items envelope", `{"items":[` + sampleItem + `]}`},
+		{"data.items envelope", `{"ok":true,"data":{"items":[` + sampleItem + `]}}`},
+		{"bare array", `[` + sampleItem + `]`},
+	}
+	for _, tc := range listEnvelopes {
+		t.Run("list "+tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/resource-sources/subscriptions" {
+					http.NotFound(w, r)
+					return
+				}
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+
+			c := NewClient(srv.URL+"/emby", token, 0)
+			items, err := c.FBZResourceSourceListSubscriptions(context.Background())
+			if err != nil {
+				t.Fatalf("list failed: %v", err)
+			}
+			if len(items) != 1 {
+				t.Fatalf("expected 1 item, got %d", len(items))
+			}
+			it := items[0]
+			if it.ID != "sub-101" || it.TMDBID != 1891953 || it.SeriesID != "42" || it.RequestID != "req-9" || it.TargetLibraryID != "7" {
+				t.Fatalf("unexpected decoded subscription: %+v", it)
+			}
+			if len(it.TargetEpisodes) != 4 ||
+				it.TargetEpisodes[0] != (FBZTargetEpisode{Season: 1, Episode: 5}) ||
+				it.TargetEpisodes[1] != (FBZTargetEpisode{Season: 2, Episode: 3}) ||
+				it.TargetEpisodes[2] != (FBZTargetEpisode{Season: 3, Episode: 8}) ||
+				it.TargetEpisodes[3] != (FBZTargetEpisode{Season: 0, Episode: 12}) {
+				t.Fatalf("unexpected targetEpisodes: %+v", it.TargetEpisodes)
+			}
+			if strings.Contains(it.Title, token) || strings.Contains(it.TargetDirName, token) || strings.Contains(it.LastMessage, "abc123secret") {
+				t.Fatalf("expected redacted fields, got title=%q dir=%q msg=%q", it.Title, it.TargetDirName, it.LastMessage)
+			}
+		})
+	}
+
+	// 3. Patch envelopes (item / data / direct) & 404 mapping
+	patchBodies := []struct {
+		name string
+		body string
+	}{
+		{"item envelope", `{"item":{"id":"sub-101","tmdbId":1891953,"title":"T","enabled":false,"autoUnlock":true}}`},
+		{"data envelope", `{"ok":true,"data":{"id":"sub-101","tmdbId":1891953,"title":"T","enabled":false,"autoUnlock":true}}`},
+		{"direct object", `{"id":"sub-101","tmdbId":1891953,"title":"T","enabled":false,"autoUnlock":true}`},
+	}
+	for _, tc := range patchBodies {
+		t.Run("patch "+tc.name, func(t *testing.T) {
+			var gotEnabled any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPatch || r.URL.Path != "/api/resource-sources/subscriptions/sub-101" {
+					http.NotFound(w, r)
+					return
+				}
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				gotEnabled = body["enabled"]
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+
+			c := NewClient(srv.URL, token, 0)
+			f := false
+			res, err := c.FBZResourceSourcePatchSubscription(context.Background(), "sub-101", FBZResourceSubscriptionPatch{Enabled: &f})
+			if err != nil {
+				t.Fatalf("patch failed: %v", err)
+			}
+			if gotEnabled != false || res.ID != "sub-101" || res.Enabled != false || res.TMDBID != 1891953 {
+				t.Fatalf("unexpected patch result: gotEnabled=%v res=%+v", gotEnabled, res)
+			}
+		})
+	}
+
+	// 4. Delete 204 empty body, 200 JSON envelope, and 404 error mapping
+	t.Run("delete and 404 mapping", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodDelete && r.URL.Path == "/api/resource-sources/subscriptions/sub-204":
+				w.WriteHeader(http.StatusNoContent)
+			case r.Method == http.MethodDelete && r.URL.Path == "/api/resource-sources/subscriptions/sub-200":
+				_, _ = io.WriteString(w, `{"ok":true}`)
+			case r.Method == http.MethodDelete && r.URL.Path == "/api/resource-sources/subscriptions/sub-404":
+				http.NotFound(w, r)
+			case r.Method == http.MethodPatch && r.URL.Path == "/api/resource-sources/subscriptions/sub-404":
+				http.NotFound(w, r)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		c := NewClient(srv.URL, token, 0)
+		if err := c.FBZResourceSourceDeleteSubscription(context.Background(), "sub-204"); err != nil {
+			t.Fatalf("delete 204 failed: %v", err)
+		}
+		if err := c.FBZResourceSourceDeleteSubscription(context.Background(), "sub-200"); err != nil {
+			t.Fatalf("delete 200 failed: %v", err)
+		}
+		if err := c.FBZResourceSourceDeleteSubscription(context.Background(), "sub-404"); !IsFBZResourceSourceNotFound(err) {
+			t.Fatalf("delete 404 expected IsFBZResourceSourceNotFound, got %v", err)
+		}
+		f := false
+		if _, err := c.FBZResourceSourcePatchSubscription(context.Background(), "sub-404", FBZResourceSubscriptionPatch{Enabled: &f}); !IsFBZResourceSourceNotFound(err) {
+			t.Fatalf("patch 404 expected IsFBZResourceSourceNotFound, got %v", err)
+		}
+	})
+}
