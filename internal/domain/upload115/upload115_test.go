@@ -1703,3 +1703,149 @@ func TestConfigValidationOptionOrderAndUploadGuards(t *testing.T) {
 	}
 }
 
+func TestTokenBucketSetLimitIdempotentAndDynamic(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Deterministic clock: same rate call must not reset tokens or last timestamp.
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	tb := NewTokenBucketWithClock(100, nowFn)
+	if err := tb.Wait(ctx, 80*1024); err != nil {
+		t.Fatalf("initial Wait: %v", err)
+	}
+	tb.mu.Lock()
+	tokensBefore := tb.tokens
+	lastBefore := tb.last
+	tb.mu.Unlock()
+	if tokensBefore != 20*1024 {
+		t.Fatalf("expected 20 KiB remaining tokens, got %v", tokensBefore)
+	}
+
+	advance(250 * time.Millisecond)
+	for i := 0; i < 5; i++ {
+		tb.SetLimitKBPS(100)
+	}
+	tb.mu.Lock()
+	rateAfter := tb.rateBPS
+	tokensAfter := tb.tokens
+	lastAfter := tb.last
+	tb.mu.Unlock()
+	if rateAfter != 100*1024 {
+		t.Fatalf("expected rateBPS=%v, got %v", float64(100*1024), rateAfter)
+	}
+	if tokensAfter != tokensBefore || !lastAfter.Equal(lastBefore) {
+		t.Fatalf("idempotent SetLimitKBPS(100) mutated bucket: tokens %v->%v, last %v->%v",
+			tokensBefore, tokensAfter, lastBefore, lastAfter)
+	}
+
+	// 2. Real-clock verification: draining burst then repeating SetLimitKBPS(same) must still throttle Wait.
+	tbReal := NewTokenBucket(100)
+	if err := tbReal.Wait(ctx, 100*1024); err != nil {
+		t.Fatalf("drain burst: %v", err)
+	}
+	for i := 0; i < 3; i++ {
+		tbReal.SetLimitKBPS(100)
+	}
+	start := time.Now()
+	if err := tbReal.Wait(ctx, 30*1024); err != nil {
+		t.Fatalf("throttled Wait after idempotent SetLimitKBPS: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < 150*time.Millisecond {
+		t.Fatalf("expected >=150ms throttling after idempotent SetLimitKBPS(100), got %v", elapsed)
+	}
+
+	// 3. Dynamic transitions: high->low, low->high, limited->unlimited, unlimited->limited.
+	tbDyn := NewTokenBucketWithClock(1000, nowFn)
+	assertRate := func(wantKBPS int64) {
+		t.Helper()
+		tbDyn.mu.Lock()
+		got := tbDyn.rateBPS
+		tbDyn.mu.Unlock()
+		want := float64(wantKBPS) * 1024.0
+		if got != want {
+			t.Fatalf("rateBPS mismatch: got %v want %v", got, want)
+		}
+	}
+	assertRate(1000)
+	tbDyn.SetLimitKBPS(200) // high -> low
+	assertRate(200)
+	tbDyn.SetLimitKBPS(2048) // low -> high
+	assertRate(2048)
+	tbDyn.SetLimitKBPS(0) // limited -> unlimited
+	assertRate(0)
+	tbDyn.SetLimitKBPS(-50) // negative also treated as 0 (idempotent)
+	assertRate(0)
+	if err := tbDyn.Wait(ctx, 1024*1024); err != nil {
+		t.Fatalf("unlimited Wait after SetLimitKBPS(0): %v", err)
+	}
+	tbDyn.SetLimitKBPS(512) // unlimited -> limited
+	assertRate(512)
+}
+
+func TestWorkerLoopHotSyncsSpeedLimitFromSQLite(t *testing.T) {
+	ctx := context.Background()
+	mgr := openTestDB(t)
+
+	svc := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer))
+	if err := svc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer func() {
+		cancel()
+		svc.Stop()
+	}()
+	svc.Start(runCtx)
+
+	waitForRate := func(wantKBPS int64) {
+		t.Helper()
+		wantBPS := float64(wantKBPS) * 1024.0
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			svc.limiter.mu.Lock()
+			got := svc.limiter.rateBPS
+			svc.limiter.mu.Unlock()
+			if got == wantBPS {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("limiter did not sync to %d KB/s (%v B/s) within 3s; last rateBPS=%v", wantKBPS, wantBPS, got)
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	}
+
+	updateSQLiteLimit := func(kbps int64) {
+		t.Helper()
+		if _, err := mgr.MediaHub.Writer.ExecContext(ctx,
+			`UPDATE upload115_config SET speed_limit_kbps = ? WHERE id = 1`, kbps,
+		); err != nil {
+			t.Fatalf("update upload115_config speed_limit_kbps=%d: %v", kbps, err)
+		}
+	}
+
+	// External writer sets a speed limit directly in SQLite (simulating yield daemon).
+	updateSQLiteLimit(512)
+	waitForRate(512)
+
+	// External writer lowers the limit (high -> low).
+	updateSQLiteLimit(128)
+	waitForRate(128)
+
+	// External writer removes the limit (back to unlimited).
+	updateSQLiteLimit(0)
+	waitForRate(0)
+}
+

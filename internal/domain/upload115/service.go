@@ -274,6 +274,7 @@ func (s *Service) workerLoop(ctx context.Context) {
 		if err != nil {
 			continue
 		}
+		s.limiter.SetLimitKBPS(cfg.SpeedLimitKBPS)
 		if !cfg.Enabled {
 			continue
 		}

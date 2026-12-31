@@ -37,19 +37,27 @@ func NewTokenBucketWithClock(kbps int64, nowFn func() time.Time) *TokenBucket {
 }
 
 // SetLimitKBPS updates the throughput limit dynamically (0 disables rate limiting).
+// Calling with the same effective rate is an idempotent no-op so periodic polling
+// never resets remaining tokens or the refill timestamp.
 func (tb *TokenBucket) SetLimitKBPS(kbps int64) {
 	if tb == nil {
 		return
 	}
 	tb.mu.Lock()
 	defer tb.mu.Unlock()
-	if kbps <= 0 {
+	var rate float64
+	if kbps > 0 {
+		rate = float64(kbps) * 1024.0
+	}
+	if rate == tb.rateBPS {
+		return
+	}
+	if rate <= 0 {
 		tb.rateBPS = 0
 		tb.burst = 0
 		tb.tokens = 0
 		return
 	}
-	rate := float64(kbps) * 1024.0
 	burst := rate
 	if burst < 32*1024 {
 		burst = 32 * 1024
