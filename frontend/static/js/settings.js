@@ -1167,6 +1167,9 @@ async function loadDbStatus(forceRefresh = false) {
                 tablesEl.innerHTML = `<span class="dbwh-val-err"><i class="fa-solid fa-circle-xmark"></i> 异常 (${escapeHtml(errHint)})</span>`;
             }
         }
+        if (typeof window !== 'undefined' && window && window.SettingsTabs && window.SettingsTabs.state) {
+            window.SettingsTabs.state.dbStatusLoaded = true;
+        }
     } catch (e) {
         console.error('获取数据库状态失败', e);
         const errHtml = `<span class="dbwh-val-err"><i class="fa-solid fa-circle-xmark"></i> 检测失败</span>`;
@@ -2524,3 +2527,187 @@ document.addEventListener('DOMContentLoaded', function() {
         setTimeout(loadSecuritySettings, 450);
     }
 });
+
+// ==================== 顶部 4 分类胶囊页签与深链锚点联动 ====================
+(function () {
+    const TABS = ['core', 'storage', 'integrations', 'system'];
+    const STORAGE_KEY = 'mh_settings_active_tab';
+    const HASH_MAP = {
+        '#downloader-clients': 'storage',
+        '#upload115-settings-card': 'storage',
+        '#cloud115-upload': 'storage',
+        '#cloud115-unified-card': 'storage',
+        '#cloud115-routing': 'storage',
+        '#cloud115-account': 'storage',
+        '#db-webhook-center-card': 'system',
+        '#local-auth-card': 'system',
+        '#ranking-blacklist-card': 'system',
+        '#moviepilot-card': 'integrations',
+        '#tmdb-proxy-card': 'integrations',
+        '#media-server-card': 'core',
+        '#public-portal-card': 'core',
+    };
+
+    const state = {
+        activeTab: 'core',
+        dbStatusLoaded: false,
+        bound: false,
+    };
+
+    function normalizeTab(tabName) {
+        const v = String(tabName || '').trim().toLowerCase();
+        return TABS.includes(v) ? v : 'core';
+    }
+
+    function resolveTabFromHash(rawHash) {
+        const loc = typeof window !== 'undefined' && window && window.location ? window.location : null;
+        const h = String(rawHash == null ? (loc && loc.hash ? loc.hash : '') : rawHash).trim().toLowerCase();
+        if (!h) return null;
+        return Object.prototype.hasOwnProperty.call(HASH_MAP, h) ? HASH_MAP[h] : null;
+    }
+
+    function readQueryTab() {
+        try {
+            const loc = typeof window !== 'undefined' && window && window.location ? window.location : null;
+            const search = loc && loc.search ? String(loc.search) : '';
+            if (!search) return null;
+            let raw = '';
+            if (typeof URLSearchParams === 'function') {
+                raw = new URLSearchParams(search).get('tab') || '';
+            } else {
+                const match = search.match(/[?&]tab=([^&]+)/i);
+                raw = match ? decodeURIComponent(match[1]) : '';
+            }
+            const v = String(raw || '').trim().toLowerCase();
+            return TABS.includes(v) ? v : null;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function readStoredTab() {
+        try {
+            const storage = typeof sessionStorage !== 'undefined'
+                ? sessionStorage
+                : (typeof window !== 'undefined' && window ? window.sessionStorage : null);
+            if (!storage || typeof storage.getItem !== 'function') return null;
+            const v = String(storage.getItem(STORAGE_KEY) || '').trim().toLowerCase();
+            return TABS.includes(v) ? v : null;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function writeStoredTab(tab) {
+        try {
+            const storage = typeof sessionStorage !== 'undefined'
+                ? sessionStorage
+                : (typeof window !== 'undefined' && window ? window.sessionStorage : null);
+            if (storage && typeof storage.setItem === 'function') {
+                storage.setItem(STORAGE_KEY, tab);
+            }
+        } catch (_) {}
+    }
+
+    function resolveTabFromLocation() {
+        const fromQuery = readQueryTab();
+        if (fromQuery) return fromQuery;
+        const fromHash = resolveTabFromHash();
+        if (fromHash) return fromHash;
+        const fromStorage = readStoredTab();
+        if (fromStorage) return fromStorage;
+        return 'core';
+    }
+
+    function switchTab(tabName, opts) {
+        const tab = normalizeTab(tabName);
+        state.activeTab = tab;
+
+        if (typeof document !== 'undefined' && document) {
+            if (typeof document.querySelectorAll === 'function') {
+                document.querySelectorAll('[data-st-tab]').forEach((btn) => {
+                    const btnTab = (btn.dataset && btn.dataset.stTab)
+                        || (typeof btn.getAttribute === 'function' ? btn.getAttribute('data-st-tab') : '');
+                    const active = btnTab === tab;
+                    if (btn.classList && typeof btn.classList.toggle === 'function') {
+                        btn.classList.toggle('is-active', active);
+                    }
+                    if (typeof btn.setAttribute === 'function') {
+                        btn.setAttribute('aria-selected', active ? 'true' : 'false');
+                    }
+                });
+            }
+
+            if (typeof document.getElementById === 'function') {
+                TABS.forEach((name) => {
+                    const panel = document.getElementById('st-panel-' + name);
+                    if (panel && panel.classList && typeof panel.classList.toggle === 'function') {
+                        panel.classList.toggle('hidden', name !== tab);
+                    }
+                });
+            }
+        }
+
+        if (!(opts && opts.persist === false)) {
+            writeStoredTab(tab);
+        }
+
+        if (tab === 'system' && !state.dbStatusLoaded && typeof loadDbStatus === 'function') {
+            Promise.resolve(loadDbStatus()).catch(() => {});
+        }
+
+        return tab;
+    }
+
+    function bindEvents() {
+        if (state.bound) return;
+        state.bound = true;
+
+        if (typeof document !== 'undefined' && document && typeof document.querySelectorAll === 'function') {
+            document.querySelectorAll('[data-st-tab]').forEach((btn) => {
+                if (typeof btn.addEventListener !== 'function') return;
+                btn.addEventListener('click', () => {
+                    const targetTab = (btn.dataset && btn.dataset.stTab)
+                        || (typeof btn.getAttribute === 'function' ? btn.getAttribute('data-st-tab') : '');
+                    if (targetTab) {
+                        switchTab(targetTab);
+                    }
+                });
+            });
+        }
+
+        if (typeof window !== 'undefined' && window && typeof window.addEventListener === 'function') {
+            window.addEventListener('hashchange', () => {
+                const targetTab = resolveTabFromHash();
+                if (targetTab) {
+                    switchTab(targetTab, { persist: false });
+                }
+            });
+        }
+    }
+
+    function init() {
+        bindEvents();
+        switchTab(resolveTabFromLocation(), { persist: false });
+    }
+
+    const api = {
+        state,
+        tabs: TABS.slice(),
+        switchTab,
+        resolveTabFromHash,
+        resolveTabFromLocation,
+    };
+
+    if (typeof window !== 'undefined' && window) {
+        window.SettingsTabs = api;
+    }
+
+    if (typeof document !== 'undefined' && document) {
+        if (document.readyState === 'loading' && typeof document.addEventListener === 'function') {
+            document.addEventListener('DOMContentLoaded', init);
+        } else {
+            init();
+        }
+    }
+})();

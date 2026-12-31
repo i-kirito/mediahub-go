@@ -392,8 +392,17 @@
         }
     }
 
-    function switchTab(tabName) {
+    function ensureStorageTabVisible() {
+        if (window.SettingsTabs && typeof window.SettingsTabs.switchTab === 'function') {
+            window.SettingsTabs.switchTab('storage', { persist: false });
+        }
+    }
+
+    function switchTab(tabName, opts) {
         const normalized = tabName === 'upload' ? 'upload' : 'clients';
+        if (!(opts && opts.activateOuter === false)) {
+            ensureStorageTabVisible();
+        }
         state.activeTab = normalized;
         if (typeof document.querySelectorAll === 'function') {
             document.querySelectorAll('[data-dl-tab]').forEach((btn) => {
@@ -429,6 +438,7 @@
     function applyHashTab(rawHash) {
         const target = resolveTabFromHash(rawHash);
         if (!target) return false;
+        ensureStorageTabVisible();
         switchTab(target);
         const card = document.getElementById('downloader-clients');
         if (card) {
@@ -465,6 +475,7 @@
     function highlightAnchorIfNeeded(instant, rawHash) {
         const targetTab = resolveTabFromHash(rawHash);
         if (!targetTab) return false;
+        ensureStorageTabVisible();
         switchTab(targetTab);
         const card = document.getElementById('downloader-clients');
         if (!card) return true;
@@ -594,7 +605,7 @@
         bindEvents();
         const hashApplied = highlightAnchorIfNeeded(true);
         if (!hashApplied) {
-            switchTab('clients');
+            switchTab('clients', { activateOuter: false });
         }
         void loadClients().then(() => {
             if (resolveTabFromHash()) {

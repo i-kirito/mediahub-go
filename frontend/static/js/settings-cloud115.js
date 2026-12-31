@@ -148,14 +148,26 @@
 
     // ---------------- Tab Navigation & Hash Sync ----------------
 
-    function switchTab(tabName) {
+    function ensureStorageTabVisible() {
+        if (window.SettingsTabs && typeof window.SettingsTabs.switchTab === 'function') {
+            window.SettingsTabs.switchTab('storage', { persist: false });
+        }
+    }
+
+    function switchTab(tabName, opts) {
         if (tabName === 'upload') {
+            if (!(opts && opts.activateOuter === false)) {
+                ensureStorageTabVisible();
+            }
             if (window.SettingsDownloaders && typeof window.SettingsDownloaders.switchTab === 'function') {
                 window.SettingsDownloaders.switchTab('upload');
             }
             return;
         }
         const normalized = ['routing', 'account'].includes(tabName) ? tabName : 'routing';
+        if (!(opts && opts.activateOuter === false)) {
+            ensureStorageTabVisible();
+        }
         state.activeTab = normalized;
         document.querySelectorAll('[data-s115-tab]').forEach(btn => {
             const active = btn.dataset && btn.dataset.s115Tab === normalized;
@@ -183,6 +195,7 @@
     function applyHashTab(rawHash) {
         const target = resolveTabFromHash(rawHash);
         if (!target) return false;
+        ensureStorageTabVisible();
         switchTab(target);
         const card = $('cloud115-unified-card');
         if (card && typeof card.scrollIntoView === 'function') {
@@ -894,7 +907,7 @@
         bindEvents();
         const hashApplied = applyHashTab();
         if (!hashApplied) {
-            switchTab('routing');
+            switchTab('routing', { activateOuter: false });
         }
         // Preload both routing and account status cleanly so tab switches are instant.
         if (!state.routingLoaded) loadRouting(false);
