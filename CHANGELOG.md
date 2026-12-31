@@ -1,5 +1,12 @@
 # MediaHub 更新日志
 
+## [2.1.60] - 2026-12-31
+
+> 2.1.60 版本：重写系统设置（`/settings`）前端为顶部 4 分类胶囊页签 Apple Bento 布局，并引入作用域 `@container` 自适应排版，彻底消除卡片乱序重排、互拉空白、滚动高度跳变与侧边栏拖拽错位（PR #134）。
+
+- **重构 · 系统设置 4 分类胶囊页签与 `@container` 自适应（PR #134）**：接入 `requests-admin.css` 原生 Apple Bento `--ra-*` 浅/深双主题视觉变量，将系统设置拆分为「核心与门户」「下载与 115」「外部联动」「安全与运维」4 个独立顶对齐页签分区（`#st-panel-core` / `#st-panel-storage` / `#st-panel-integrations` / `#st-panel-system`）；仅在 `.st-header-shell`（`st-hd`）与 `.st-stage-shell`（`st-stage`）作用域内启用 `container-type: inline-size` 以跟随可拖拽侧边栏宽度自适应，同时将全部既有弹窗、`#floating-save-btn` 与 `#settings-toast` 置于容器外确保 `position: fixed` 不受影响；彻底移除 `grid-flow-row-dense`、`content-visibility: auto`、`items-stretch` / `h-full`、大卡悬停上移抖动与活跃 `backdrop-filter`，完整保留全部 206 个既有元素 ID、4 个 `name`、53 个 `onclick` 与全部弹窗功能。
+- **优化 · 页签状态协调与深链锚点直达（PR #134）**：新增 `window.SettingsTabs` 统一管理页签切换与 `mh_settings_active_tab` 会话记忆（优先级 `?tab=` > `#hash` > `sessionStorage` > 默认 `core`），支持 `hashchange` 动态跳转与进入「安全与运维」页签时按需懒加载数据库健康状态；联动 `settings-downloaders.js`、`settings-cloud115.js`、`settings-upload115.js`，在点击内层页签、跨卡片「去修改目录」或访问 `#downloader-clients`、`#upload115-settings-card`、`#cloud115-unified-card` 等锚点时自动切到外层「下载与 115」页签，且不劫持首次默认落地页。
+
 ## [2.1.59] - 2026-12-31
 
 > 2.1.59 版本：合并系统设置「数据库管理中心」与「系统神经感知 (Webhook)」卡片并修复 `/api/db/*` 状态检测、备份恢复与 Webhook Token 原子落盘热生效（PR #132）；同时将「115 本地直传」迁入「下载器配置」双页签卡片并适配窄栏排版（PR #133）。
