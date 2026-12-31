@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"mediahub-go/internal/gateway/hhkan"
 )
 
 type store struct {
@@ -153,6 +155,13 @@ func (st *store) EnsureSchema(ctx context.Context) error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_resource_selection_snapshots_sub_created
 			ON resource_selection_snapshots (subscription_id, created_at DESC, id DESC)`,
+		`CREATE TABLE IF NOT EXISTS hhkan_magnet_cache (
+			magnet_id TEXT PRIMARY KEY,
+			name TEXT NOT NULL DEFAULT '',
+			size TEXT NOT NULL DEFAULT '',
+			magnet TEXT NOT NULL,
+			updated_at TEXT NOT NULL DEFAULT ''
+		)`,
 	}
 	for _, ddl := range ddls {
 		if _, err := st.writer.ExecContext(ctx, ddl); err != nil {
@@ -182,6 +191,57 @@ func (st *store) readDB() *sql.DB {
 		return st.reader
 	}
 	return st.writer
+}
+
+func (st *store) GetHHKanMagnetCache(ctx context.Context, magnetID string) (hhkan.MagnetResult, bool) {
+	db := st.readDB()
+	magnetID = strings.TrimSpace(magnetID)
+	if db == nil || magnetID == "" {
+		return hhkan.MagnetResult{}, false
+	}
+	var (
+		id     string
+		name   string
+		size   string
+		magnet string
+	)
+	err := db.QueryRowContext(ctx, `
+		SELECT magnet_id, name, size, magnet
+		FROM hhkan_magnet_cache
+		WHERE magnet_id = ?
+	`, magnetID).Scan(&id, &name, &size, &magnet)
+	if err != nil || strings.TrimSpace(magnet) == "" {
+		return hhkan.MagnetResult{}, false
+	}
+	return hhkan.MagnetResult{
+		MagnetID: strings.TrimSpace(id),
+		Name:     strings.TrimSpace(name),
+		BT:       strings.TrimSpace(name),
+		Size:     strings.TrimSpace(size),
+		Magnet:   strings.TrimSpace(magnet),
+	}, true
+}
+
+func (st *store) SaveHHKanMagnetCache(ctx context.Context, magnetID, name, size, magnet string) error {
+	if st == nil || st.writer == nil {
+		return nil
+	}
+	magnetID = strings.TrimSpace(magnetID)
+	magnet = strings.TrimSpace(magnet)
+	if magnetID == "" || magnet == "" {
+		return nil
+	}
+	now := st.nowFn().Format(time.RFC3339Nano)
+	_, err := st.writer.ExecContext(ctx, `
+		INSERT INTO hhkan_magnet_cache (magnet_id, name, size, magnet, updated_at)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(magnet_id) DO UPDATE SET
+			name = CASE WHEN excluded.name != '' THEN excluded.name ELSE hhkan_magnet_cache.name END,
+			size = CASE WHEN excluded.size != '' THEN excluded.size ELSE hhkan_magnet_cache.size END,
+			magnet = excluded.magnet,
+			updated_at = excluded.updated_at
+	`, magnetID, strings.TrimSpace(name), strings.TrimSpace(size), magnet, now)
+	return err
 }
 
 func (st *store) ListConfigs(ctx context.Context) ([]ProviderConfig, error) {

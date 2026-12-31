@@ -110,6 +110,17 @@ func (c *Client) Mode() string {
 	return "unconfigured"
 }
 
+type sidecarBusinessError struct {
+	msg string
+}
+
+func (e *sidecarBusinessError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.msg
+}
+
 func (c *Client) get(ctx context.Context, path string, q url.Values, out any) error {
 	if !c.Configured() {
 		return errors.New("hhkan sidecar base_url is not configured")
@@ -142,7 +153,7 @@ func (c *Client) get(ctx context.Context, path string, q url.Values, out any) er
 		Error string `json:"error"`
 	}
 	if err := json.Unmarshal(body, &env); err == nil && env.Error != "" {
-		return errors.New(env.Error)
+		return &sidecarBusinessError{msg: env.Error}
 	}
 	return json.Unmarshal(body, out)
 }
@@ -343,7 +354,46 @@ type MagnetResult struct {
 	BT       string   `json:"bt"`
 	PanList  []string `json:"pan_list"`
 	Activity string   `json:"activity"`
+	Type     string   `json:"type,omitempty"`
+	Message  string   `json:"message,omitempty"`
 	Error    string   `json:"error,omitempty"`
+}
+
+func checkSidecarMagnetResult(out *MagnetResult, err error) (*MagnetResult, error) {
+	if err != nil {
+		if errors.Is(err, ErrDailyQuotaExceeded) {
+			return nil, err
+		}
+		var bizErr *sidecarBusinessError
+		if errors.As(err, &bizErr) {
+			if isQuotaExceededToast(bizErr.msg) {
+				return nil, &UpstreamToastError{
+					Message:       prefixHHKanToast(bizErr.msg),
+					QuotaExceeded: true,
+				}
+			}
+			return nil, errors.New(bizErr.msg)
+		}
+		return nil, err
+	}
+	if out == nil {
+		return nil, nil
+	}
+	if out.Error != "" {
+		if isQuotaExceededToast(out.Error) {
+			return nil, &UpstreamToastError{
+				Message:       prefixHHKanToast(out.Error),
+				QuotaExceeded: true,
+			}
+		}
+		return nil, errors.New(out.Error)
+	}
+	if strings.TrimSpace(out.Magnet) == "" {
+		if toastErr, ok := parseToastFields(out.Type, out.Message); ok {
+			return nil, toastErr
+		}
+	}
+	return out, nil
 }
 
 // MagnetByID resolves a magnet directly by magnetId (stateless; preferred over j).
@@ -352,13 +402,8 @@ func (c *Client) MagnetByID(ctx context.Context, magnetID string) (*MagnetResult
 		return c.native.MagnetByID(ctx, magnetID, c.timeout)
 	}
 	var out MagnetResult
-	if err := c.get(ctx, "/magnet", url.Values{"magnetId": {magnetID}}, &out); err != nil {
-		return nil, err
-	}
-	if out.Error != "" {
-		return nil, errors.New(out.Error)
-	}
-	return &out, nil
+	err := c.get(ctx, "/magnet", url.Values{"magnetId": {magnetID}}, &out)
+	return checkSidecarMagnetResult(&out, err)
 }
 
 func (c *Client) Magnet(ctx context.Context, j int) (*MagnetResult, error) {
@@ -366,11 +411,6 @@ func (c *Client) Magnet(ctx context.Context, j int) (*MagnetResult, error) {
 		return c.native.Magnet(ctx, j, c.timeout)
 	}
 	var out MagnetResult
-	if err := c.get(ctx, "/magnet", url.Values{"j": {fmt.Sprint(j)}}, &out); err != nil {
-		return nil, err
-	}
-	if out.Error != "" {
-		return nil, errors.New(out.Error)
-	}
-	return &out, nil
+	err := c.get(ctx, "/magnet", url.Values{"j": {fmt.Sprint(j)}}, &out)
+	return checkSidecarMagnetResult(&out, err)
 }

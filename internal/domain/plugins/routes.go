@@ -12,6 +12,9 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+
+	"mediahub-go/internal/domain/resources"
+	"mediahub-go/internal/gateway/hhkan"
 )
 
 const maxBodyBytes = 1 << 20 // 1 MiB for JSON bodies
@@ -1210,6 +1213,8 @@ func writeDomainError(w http.ResponseWriter, err error) {
 		writeErrorJSON(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, ErrInvalidArgument):
 		writeErrorJSON(w, http.StatusBadRequest, "invalid_argument", err.Error())
+	case errors.Is(err, hhkan.ErrDailyQuotaExceeded), errors.Is(err, resources.QuotaExhausted):
+		writeErrorJSON(w, http.StatusTooManyRequests, "quota_exhausted", err.Error())
 	case errors.Is(err, ErrDependencyNotConfigured):
 		writeErrorJSON(w, http.StatusServiceUnavailable, "dependency_not_configured", err.Error())
 	default:

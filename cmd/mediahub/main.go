@@ -1009,6 +1009,7 @@ func run() error {
 		subscription.WithLibraryChecker(web.NewSubscriptionLibraryAdapter(embyCommunityChecker)),
 		subscription.WithTMDBResolver(web.NewSubscriptionTMDBAdapter(tmdbClient)),
 		subscription.WithFBZRankingsClient(web.NewSubscriptionFBZRankingsAdapter(embyClient)),
+		subscription.WithFBZSubscriptionsClient(web.NewSubscriptionFBZSubscriptionsAdapter(embyClient)),
 		subscription.WithMoviePilotClient(moviepilotClient),
 		subscription.WithLogger(logger),
 	)
@@ -1114,6 +1115,7 @@ func run() error {
 			AllowWholeSeason: rc.AllowWholeSeason,
 		}, nil
 	})
+	pluginsSvc.SetHHKanMagnetCache(resourceHubSvc.GetCachedHHKanMagnet, resourceHubSvc.SaveCachedHHKanMagnetResult)
 	resourceRouter.DynamicSearchAll = web.NewDynamicMultiSourceSearchAll(
 		resourceRouter, resourceHubSvc, pluginsSvc, librarySvc, dbMgr.MediaHub.Reader,
 	)

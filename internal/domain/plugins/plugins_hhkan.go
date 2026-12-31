@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/gateway/hhkan"
 )
 
@@ -336,8 +337,23 @@ func hhkanBTFrom(raw *hhkan.BTResult) *HHKanBTResult {
 	return out
 }
 
+func wrapHHKanMagnetError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, hhkan.ErrDailyQuotaExceeded) {
+		return fmt.Errorf("%w: %w", resources.QuotaExhausted, err)
+	}
+	var toastErr *hhkan.UpstreamToastError
+	if errors.As(err, &toastErr) {
+		return toastErr
+	}
+	return fmt.Errorf("hhkan magnet failed: %w", err)
+}
+
 // HHKanMagnetByID resolves a magnet by magnetId (stateless).
 func (s *Service) HHKanMagnetByID(ctx context.Context, magnetID string) (map[string]any, error) {
+	magnetID = strings.TrimSpace(magnetID)
 	c, ok, err := s.hhkanEnabledClient(ctx)
 	if err != nil {
 		return nil, err
@@ -345,12 +361,35 @@ func (s *Service) HHKanMagnetByID(ctx context.Context, magnetID string) (map[str
 	if !ok {
 		return nil, errors.New("hhkan plugin is disabled or sidecar base_url is not configured")
 	}
+	if c.Mode() != "builtin" && s.hhkanNative != nil && magnetID != "" {
+		if cached, hit := s.hhkanNative.LookupCachedMagnet(ctx, magnetID); hit {
+			return map[string]any{
+				"status":    "success",
+				"plugin":    "hhkan",
+				"magnet_id": magnetID,
+				"name":      cached.Name,
+				"magnet":    cached.Magnet,
+				"info_hash": HHKanInfoHash(cached.Magnet),
+				"size":      cached.Size,
+				"pan_list":  cached.PanList,
+			}, nil
+		}
+		if quotaErr := s.hhkanNative.CheckQuotaBlocked(); quotaErr != nil {
+			return nil, wrapHHKanMagnetError(quotaErr)
+		}
+	}
 	m, err := c.MagnetByID(ctx, magnetID)
 	if err != nil {
-		return nil, fmt.Errorf("hhkan magnet failed: %w", err)
+		if c.Mode() != "builtin" && s.hhkanNative != nil && errors.Is(err, hhkan.ErrDailyQuotaExceeded) {
+			s.hhkanNative.RecordQuotaBlocked(err.Error())
+		}
+		return nil, wrapHHKanMagnetError(err)
 	}
-	if m.Magnet == "" {
+	if m == nil || strings.TrimSpace(m.Magnet) == "" {
 		return nil, errors.New("该资源未包含可用的磁力或离线链接")
+	}
+	if c.Mode() != "builtin" && s.hhkanNative != nil && magnetID != "" {
+		s.hhkanNative.CacheMagnet(ctx, magnetID, *m)
 	}
 	return map[string]any{
 		"status":    "success",
@@ -424,11 +463,19 @@ func (s *Service) HHKanMagnet(ctx context.Context, idx, j int) (map[string]any, 
 	if !ok {
 		return nil, errors.New("hhkan plugin is disabled or sidecar base_url is not configured")
 	}
+	if c.Mode() != "builtin" && s.hhkanNative != nil {
+		if quotaErr := s.hhkanNative.CheckQuotaBlocked(); quotaErr != nil {
+			return nil, wrapHHKanMagnetError(quotaErr)
+		}
+	}
 	m, err := c.Magnet(ctx, j)
 	if err != nil {
-		return nil, fmt.Errorf("hhkan magnet failed: %w", err)
+		if c.Mode() != "builtin" && s.hhkanNative != nil && errors.Is(err, hhkan.ErrDailyQuotaExceeded) {
+			s.hhkanNative.RecordQuotaBlocked(err.Error())
+		}
+		return nil, wrapHHKanMagnetError(err)
 	}
-	if m.Magnet == "" {
+	if m == nil || strings.TrimSpace(m.Magnet) == "" {
 		return nil, errors.New("该资源未包含可用的磁力或离线链接")
 	}
 	return map[string]any{

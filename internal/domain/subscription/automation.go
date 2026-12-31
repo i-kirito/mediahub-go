@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -72,17 +73,41 @@ func (s *Service) StartContentAutoScheduler(ctx context.Context, handlers AutoRu
 	ctx, s.autoCancel = context.WithCancel(ctx)
 	s.autoDone = make(chan struct{})
 	go func() {
-		defer close(s.autoDone)
+		var fbzWG sync.WaitGroup
+		defer func() {
+			fbzWG.Wait()
+			close(s.autoDone)
+		}()
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
+		startupFBZTimer := time.NewTimer(5 * time.Second)
+		defer startupFBZTimer.Stop()
 		var last time.Time
 		var lastWash time.Time
+		var lastFBZSync time.Time
+		triggerFBZSync := func() {
+			if s.fbzBgSyncing.Load() {
+				return
+			}
+			fbzWG.Add(1)
+			go func() {
+				defer fbzWG.Done()
+				s.syncFBZSubscriptionsBestEffort(ctx)
+			}()
+		}
 		for {
 			select {
 			case <-ctx.Done():
 				return
+			case <-startupFBZTimer.C:
+				lastFBZSync = s.nowFn()
+				triggerFBZSync()
 			case <-ticker.C:
 				now := s.nowFn()
+				if s.fbzSubscriptions != nil && s.fbzSubscriptions.Configured() && now.Sub(lastFBZSync) >= 5*time.Minute {
+					lastFBZSync = now
+					triggerFBZSync()
+				}
 				cfg, err := s.GetAutoRunnerConfig(ctx)
 				if err == nil && now.Sub(last) >= time.Duration(cfg.IntervalMinutes)*time.Minute {
 					last = now
@@ -146,6 +171,7 @@ func (s *Service) runScheduledContentCheck(ctx context.Context, cfg AutoRunnerCo
 			s.logger.Warn("求片订阅同步失败", "error", err)
 		}
 	}
+	s.syncFBZSubscriptionsBestEffort(ctx)
 	s.reconcileOnWake(ctx, false)
 	s.runOnWake(ctx, !cfg.Enabled)
 }
@@ -280,7 +306,11 @@ func (s *Service) completeSubscription(ctx context.Context, id int64) error {
 	_, err := s.store.writer.ExecContext(ctx, `UPDATE content_subscriptions SET status = ?, enabled = 0,
 		last_error = '', next_check_at = '', updated_at = ? WHERE id = ? AND status = ?`,
 		StatusWashPending, s.store.nowText(), id, StatusActive)
-	return err
+	if err != nil {
+		return err
+	}
+	s.reconcileFBZSubscriptionStates(ctx)
+	return nil
 }
 
 // ReconcileSubscriptionsWithLibrary updates actual inventory and completes
@@ -313,6 +343,7 @@ func (s *Service) reconcileSubscriptionsWithLibrary(ctx context.Context, request
 			errs = append(errs, fmt.Errorf("订阅 %d: %w", id, err))
 		}
 	}
+	s.reconcileFBZSubscriptionStates(ctx)
 	return errors.Join(errors.Join(errs...), s.reportCompletedRequests(ctx))
 }
 
@@ -353,6 +384,7 @@ func (s *Service) runContentAuto(ctx context.Context, requestsOnly bool) (int, e
 	if requestsOnly && len(ids) == cfg.MaxPerRun && len(errs) == 0 {
 		s.WakeRequestSubscriptions()
 	}
+	s.reconcileFBZSubscriptionStates(ctx)
 	return len(ids), errors.Join(errors.Join(errs...), s.reportCompletedRequests(ctx))
 }
 

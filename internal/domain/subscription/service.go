@@ -30,12 +30,18 @@ type Service struct {
 	resourceTransferer ResourceTransferFunc
 	unifiedPipeline    *UnifiedResourcePipeline
 	fbzRankings        FBZRankingsClient
+	fbzSubscriptions   FBZSubscriptionsClient
 	chartProviders     []ChartProvider
 	logger             *logx.Logger
 	nowFn              func() time.Time
 
 	popularRunning       atomic.Bool
 	popularCfgMu         sync.Mutex
+	fbzSyncMu            sync.Mutex
+	fbzReconcileMu       sync.Mutex
+	fbzBgSyncing         atomic.Bool
+	fbzDelMu             sync.Mutex
+	fbzRecentDeletes     map[string]time.Time
 	fbzChartsCacheMu     sync.Mutex
 	fbzChartsCache       []FBZRankingChart
 	fbzChartsCacheAt     time.Time
@@ -105,6 +111,12 @@ func WithChartProviders(providers ...ChartProvider) Option {
 func WithFBZRankingsClient(client FBZRankingsClient) Option {
 	return func(s *Service) {
 		s.fbzRankings = client
+	}
+}
+
+func WithFBZSubscriptionsClient(client FBZSubscriptionsClient) Option {
+	return func(s *Service) {
+		s.fbzSubscriptions = client
 	}
 }
 
@@ -370,7 +382,18 @@ func (s *Service) UpdateContent(ctx context.Context, id int64, req ContentUpsert
 		return nil, err
 	}
 	convergeCompleteTVSubscription(&sub)
-	return s.store.UpdateContent(ctx, id, sub)
+	updated, err := s.store.UpdateContent(ctx, id, sub)
+	if err != nil {
+		return nil, err
+	}
+	wasActive := existing.Enabled && existing.Status == StatusActive
+	isActive := updated.Enabled && updated.Status == StatusActive
+	if (wasActive && !isActive) || (!isActive && (updated.Status == StatusWashPending || updated.Status == StatusCompleted)) {
+		s.syncFBZPauseForSubscriptionIDs(ctx, []int64{id})
+	} else if !wasActive && isActive {
+		s.syncFBZResumeForSubscriptionIDs(ctx, []int64{id})
+	}
+	return updated, nil
 }
 
 // isTVEpisodesComplete reports whether downloaded covers every episode in
@@ -406,11 +429,40 @@ func convergeCompleteTVSubscription(sub *ContentSubscription) {
 }
 
 func (s *Service) DeleteContent(ctx context.Context, id int64) error {
-	return s.store.DeleteContent(ctx, id)
+	linkedFBZ := s.listLinkedFBZSubIDs(ctx, []int64{id})
+	if err := s.store.DeleteContent(ctx, id); err != nil {
+		return err
+	}
+	s.syncFBZDeleteOrphanedSubIDs(ctx, linkedFBZ)
+	return nil
 }
 
 func (s *Service) BatchContents(ctx context.Context, req BatchContentRequest) (*BatchContentResult, error) {
-	return s.store.BatchContents(ctx, req)
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	var linkedFBZ []string
+	if action == "delete" {
+		linkedFBZ = s.listLinkedFBZSubIDs(ctx, req.IDs)
+	}
+	res, err := s.store.BatchContents(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	switch action {
+	case "delete":
+		s.syncFBZDeleteOrphanedSubIDs(ctx, linkedFBZ)
+	case "pause", "disable", StatusWashPending, "complete":
+		s.syncFBZPauseForSubscriptionIDs(ctx, req.IDs)
+	case "enable", "resume":
+		s.syncFBZResumeForSubscriptionIDs(ctx, req.IDs)
+	case "set_status":
+		targetStatus := strings.ToLower(strings.TrimSpace(req.Status))
+		if targetStatus == StatusActive {
+			s.syncFBZResumeForSubscriptionIDs(ctx, req.IDs)
+		} else {
+			s.syncFBZPauseForSubscriptionIDs(ctx, req.IDs)
+		}
+	}
+	return res, nil
 }
 
 func (s *Service) ExportBackup(ctx context.Context) (*BackupPayload, error) {
@@ -727,7 +779,7 @@ func (s *Service) validateContentUpsert(ctx context.Context, req ContentUpsertRe
 		srcTag = "manual"
 	}
 	if !validContentSource(srcTag) {
-		return ContentSubscription{}, fmt.Errorf("%w: source_tag 仅支持 manual / popular / mp_import / request / gap_autofill", ErrInvalidArgument)
+		return ContentSubscription{}, fmt.Errorf("%w: source_tag 仅支持 manual / popular / mp_import / request / gap_autofill / fbz_subscription", ErrInvalidArgument)
 	}
 
 	status := strings.ToLower(strings.TrimSpace(req.Status))

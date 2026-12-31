@@ -195,6 +195,17 @@ func (s *Service) SetHHKanConfigProvider(fn HHKanConfigProvider) {
 	s.hhkanProviderMu.Unlock()
 }
 
+// SetHHKanMagnetCache wires shared persistent magnet cache callbacks onto the built-in hhkan client.
+func (s *Service) SetHHKanMagnetCache(
+	load func(ctx context.Context, magnetID string) (hhkan.MagnetResult, bool),
+	save func(ctx context.Context, magnetID string, res hhkan.MagnetResult),
+) {
+	if s == nil || s.hhkanNative == nil {
+		return
+	}
+	s.hhkanNative.SetMagnetCache(load, save)
+}
+
 func (s *Service) getHHKanConfigProvider() HHKanConfigProvider {
 	if s == nil {
 		return nil

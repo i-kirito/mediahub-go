@@ -5,7 +5,7 @@
 
 {% block head %}
 <link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261223-full">
-<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v13-upload115">
+<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v13-upload115-fbzsub1">
 {% endblock %}
 
 {% block content %}
@@ -184,6 +184,7 @@
                         <option value="popular">榜单</option>
                         <option value="mp_import">MP 导入</option>
                         <option value="gap_autofill">缺集补齐</option>
+                        <option value="fbz_subscription">FBZ 订阅</option>
                     </select>
                     <select id="sc-filter-sort" class="ra-select" aria-label="按排序方式排列">
                         <option value="updated_desc" selected>最新更新</option>
@@ -193,6 +194,11 @@
                         <option value="matched_desc">最近命中</option>
                         <option value="title_asc">按名称 A-Z</option>
                     </select>
+                </div>
+                <div class="sc-toolbar-actions">
+                    <button type="button" id="sc-sync-fbz-btn" class="ra-head-btn ra-btn-sm sc-fbz-sync-btn" title="同步 FBZ 资源源订阅">
+                        <i class="fa-solid fa-arrows-rotate text-xs" aria-hidden="true"></i><span>同步 FBZ 订阅</span>
+                    </button>
                 </div>
             </div>
 
@@ -1963,6 +1969,6 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v13-upload115"></script>
+<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v13-upload115-fbzsub1"></script>
 <script src="/static/js/pt-custom-rss.js?v={{ asset_version }}-crss-v1"></script>
 {% endblock %}

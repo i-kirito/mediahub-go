@@ -77,7 +77,7 @@ func (st *Store) EnsureSchema(ctx context.Context) error {
 			exclude_regex TEXT NOT NULL DEFAULT '',
 			rule_config_json TEXT NOT NULL DEFAULT '{}',
 			save_dir_override TEXT NOT NULL DEFAULT '',
-			source_tag TEXT NOT NULL DEFAULT 'manual' CHECK(source_tag IN ('manual', 'popular', 'mp_import', 'request', 'gap_autofill')),
+			source_tag TEXT NOT NULL DEFAULT 'manual' CHECK(source_tag IN ('manual', 'popular', 'mp_import', 'request', 'gap_autofill', 'fbz_subscription')),
 			external_ref TEXT NOT NULL DEFAULT '',
 			next_check_at TEXT NOT NULL DEFAULT '',
 			last_provider TEXT NOT NULL DEFAULT '',
@@ -520,6 +520,7 @@ func findDuplicateContentWithQueryer(ctx context.Context, q sqlQueryer, mediaTyp
 				c.poster_path, c.overview, c.season, c.start_episode, c.total_episodes, c.downloaded_episodes_json,
 				c.rule_template_id, COALESCE(t.name, ''), c.include_regex, c.exclude_regex, c.rule_config_json,
 				c.save_dir_override, c.source_tag, c.enabled, c.status, c.external_ref, c.next_check_at, c.last_provider, c.requester_name,
+				EXISTS (SELECT 1 FROM subscription_fbz_links WHERE subscription_id = c.id),
 				c.last_checked_at, c.last_matched_at, c.last_error, c.match_count, c.fail_count, c.created_at, c.updated_at
 			FROM content_subscriptions c
 			LEFT JOIN subscription_rule_templates t ON t.id = c.rule_template_id
@@ -545,6 +546,7 @@ func findDuplicateContentWithQueryer(ctx context.Context, q sqlQueryer, mediaTyp
 			c.poster_path, c.overview, c.season, c.start_episode, c.total_episodes, c.downloaded_episodes_json,
 			c.rule_template_id, COALESCE(t.name, ''), c.include_regex, c.exclude_regex, c.rule_config_json,
 			c.save_dir_override, c.source_tag, c.enabled, c.status, c.external_ref, c.next_check_at, c.last_provider, c.requester_name,
+			EXISTS (SELECT 1 FROM subscription_fbz_links WHERE subscription_id = c.id),
 			c.last_checked_at, c.last_matched_at, c.last_error, c.match_count, c.fail_count, c.created_at, c.updated_at
 		FROM content_subscriptions c
 		LEFT JOIN subscription_rule_templates t ON t.id = c.rule_template_id
@@ -645,6 +647,7 @@ func (st *Store) ListContents(ctx context.Context, f ContentFilter) (*ContentLis
 			c.poster_path, c.overview, c.season, c.start_episode, c.total_episodes, c.downloaded_episodes_json,
 			c.rule_template_id, COALESCE(t.name, ''), c.include_regex, c.exclude_regex, c.rule_config_json,
 			c.save_dir_override, c.source_tag, c.enabled, c.status, c.external_ref, c.next_check_at, c.last_provider, c.requester_name,
+			EXISTS (SELECT 1 FROM subscription_fbz_links WHERE subscription_id = c.id),
 			c.last_checked_at, c.last_matched_at, c.last_error, c.match_count, c.fail_count, c.created_at, c.updated_at
 		FROM content_subscriptions c
 		LEFT JOIN subscription_rule_templates t ON t.id = c.rule_template_id
@@ -682,6 +685,7 @@ func (st *Store) ListAllContents(ctx context.Context) ([]ContentSubscription, er
 			c.poster_path, c.overview, c.season, c.start_episode, c.total_episodes, c.downloaded_episodes_json,
 			c.rule_template_id, COALESCE(t.name, ''), c.include_regex, c.exclude_regex, c.rule_config_json,
 			c.save_dir_override, c.source_tag, c.enabled, c.status, c.external_ref, c.next_check_at, c.last_provider, c.requester_name,
+			EXISTS (SELECT 1 FROM subscription_fbz_links WHERE subscription_id = c.id),
 			c.last_checked_at, c.last_matched_at, c.last_error, c.match_count, c.fail_count, c.created_at, c.updated_at
 		FROM content_subscriptions c
 		LEFT JOIN subscription_rule_templates t ON t.id = c.rule_template_id
@@ -724,6 +728,7 @@ func (st *Store) GetContent(ctx context.Context, id int64) (*ContentSubscription
 			c.poster_path, c.overview, c.season, c.start_episode, c.total_episodes, c.downloaded_episodes_json,
 			c.rule_template_id, COALESCE(t.name, ''), c.include_regex, c.exclude_regex, c.rule_config_json,
 			c.save_dir_override, c.source_tag, c.enabled, c.status, c.external_ref, c.next_check_at, c.last_provider, c.requester_name,
+			EXISTS (SELECT 1 FROM subscription_fbz_links WHERE subscription_id = c.id),
 			c.last_checked_at, c.last_matched_at, c.last_error, c.match_count, c.fail_count, c.created_at, c.updated_at
 		FROM content_subscriptions c
 		LEFT JOIN subscription_rule_templates t ON t.id = c.rule_template_id
@@ -863,6 +868,7 @@ func (st *Store) DeleteContent(ctx context.Context, id int64) error {
 	if affected == 0 {
 		return ErrNotFound
 	}
+	_, _ = st.writer.ExecContext(ctx, `DELETE FROM subscription_fbz_links WHERE subscription_id = ?`, id)
 	return nil
 }
 
@@ -942,6 +948,9 @@ func (st *Store) BatchContents(ctx context.Context, req BatchContentRequest) (*B
 		res, err = st.writer.ExecContext(ctx, `UPDATE content_subscriptions SET rule_template_id = ?, updated_at = ? WHERE id IN `+inClause, args...)
 	case "delete":
 		res, err = st.writer.ExecContext(ctx, `DELETE FROM content_subscriptions WHERE id IN `+inClause, idArgs...)
+		if err == nil {
+			_, _ = st.writer.ExecContext(ctx, `DELETE FROM subscription_fbz_links WHERE subscription_id IN `+inClause, idArgs...)
+		}
 	default:
 		return nil, fmt.Errorf("%w: 不支持的批量操作 %q", ErrInvalidArgument, req.Action)
 	}
@@ -957,11 +966,13 @@ func scanContentSubscription(row rowScanner) (ContentSubscription, error) {
 	var dlJSON, rcJSON string
 	var tplID sql.NullInt64
 	var enabledInt int
+	var fbzLinkedInt int
 	err := row.Scan(
 		&sub.ID, &sub.Title, &sub.OriginalTitle, &sub.MediaType, &sub.TMDBID, &sub.IMDBID, &sub.Year,
 		&sub.PosterPath, &sub.Overview, &sub.Season, &sub.StartEpisode, &sub.TotalEpisodes, &dlJSON,
 		&tplID, &sub.RuleTemplateName, &sub.IncludeRegex, &sub.ExcludeRegex, &rcJSON,
 		&sub.SaveDirOverride, &sub.SourceTag, &enabledInt, &sub.Status, &sub.ExternalRef, &sub.NextCheckAt, &sub.LastProvider, &sub.RequesterName,
+		&fbzLinkedInt,
 		&sub.LastCheckedAt, &sub.LastMatchedAt, &sub.LastError, &sub.MatchCount, &sub.FailCount,
 		&sub.CreatedAt, &sub.UpdatedAt,
 	)
@@ -969,6 +980,7 @@ func scanContentSubscription(row rowScanner) (ContentSubscription, error) {
 		return sub, err
 	}
 	sub.Enabled = enabledInt != 0
+	sub.FBZLinked = fbzLinkedInt != 0
 	if tplID.Valid && tplID.Int64 > 0 {
 		v := tplID.Int64
 		sub.RuleTemplateID = &v
