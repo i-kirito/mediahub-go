@@ -56,6 +56,7 @@ type TVSeasonProgress struct {
 	AiredEpisodes     []int
 	HasFutureEpisodes bool
 	IsEnded           bool
+	IsLatestSeason    bool
 }
 
 // OngoingTVProvider fetches TMDB series & season air-date progress.

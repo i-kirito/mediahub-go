@@ -240,12 +240,13 @@ func ParseWebhookEvents(body []byte) ([]*Event, error) {
 	if isFBZEnvelope(raw) && fbzRawEvent(raw) == "media.library.digest" {
 		meta := nestedMapCI(raw, "metadata", "Metadata")
 		if fbzDigestKind(meta) == "episodes_digest" {
-			entries := extractFBZEpisodes(meta)
+			topTitle := firstStringCI(raw, "Title", "title", "subject")
+			entries := extractFBZEpisodes(meta, topTitle)
 			if len(entries) > 0 {
 				events := make([]*Event, 0, len(entries))
 				for _, entry := range entries {
 					expanded := *ev
-					applyFBZEpisodeEvent(&expanded, meta, firstStringCI(raw, "Title", "title"), entry)
+					applyFBZEpisodeEvent(&expanded, meta, topTitle, entry)
 					expanded.EventType = EventLibraryNew
 					expanded.EpisodeNumber = entry.episode
 					events = append(events, &expanded)
@@ -415,7 +416,7 @@ func applyFBZWebhook(raw map[string]any, ev *Event) {
 
 	case "media.episode.added":
 		ev.EventType = EventLibraryNew
-		entries := extractFBZEpisodes(meta)
+		entries := extractFBZEpisodes(meta, topTitle)
 		if len(entries) > 0 {
 			applyFBZEpisodeEvent(ev, meta, topTitle, entries[0])
 			if len(entries) > 1 {
@@ -425,7 +426,7 @@ func applyFBZWebhook(raw map[string]any, ev *Event) {
 			itemIDs := stringSliceCI(meta, "itemIds", "item_ids")
 			applyFBZEpisodeEvent(ev, meta, topTitle, fbzEpisodeEntry{
 				season: firstIntCI(meta, "seasonNumber", "season_number"),
-				itemID: stringAt(itemIDs, 0),
+				itemID: firstNonEmpty(stringAt(itemIDs, 0), firstStringCI(meta, "itemId", "item_id")),
 			})
 		}
 
@@ -433,7 +434,7 @@ func applyFBZWebhook(raw map[string]any, ev *Event) {
 		switch fbzDigestKind(meta) {
 		case "episodes_digest":
 			ev.EventType = EventLibraryNew
-			entries := extractFBZEpisodes(meta)
+			entries := extractFBZEpisodes(meta, topTitle)
 			if len(entries) > 0 {
 				applyFBZEpisodeEvent(ev, meta, topTitle, entries[0])
 			} else {
@@ -504,7 +505,10 @@ type fbzEpisodeEntry struct {
 	itemID      string
 }
 
-var fbzDedupeEpisodeRe = regexp.MustCompile(`(?i)s(\d+)e(\d+)`)
+var (
+	fbzDedupeEpisodeRe       = regexp.MustCompile(`(?i)s(\d+)e(\d+)`)
+	fbzTrailingEpisodeCodeRe = regexp.MustCompile(`(?i)\s+s\d+e\d+$`)
+)
 
 var (
 	fbzRangeWithSeasonRe = regexp.MustCompile(`^S(\d+)E(\d+)-S?(\d+)E(\d+)$`)
@@ -514,11 +518,12 @@ var (
 	fbzSingleNoSeasonRe  = regexp.MustCompile(`^E(\d+)$`)
 )
 
-func extractFBZEpisodes(meta map[string]any) []fbzEpisodeEntry {
+func extractFBZEpisodes(meta map[string]any, fallbackTexts ...string) []fbzEpisodeEntry {
 	if meta == nil {
 		return nil
 	}
 	itemIDs := stringSliceCI(meta, "itemIds", "item_ids")
+	fallbackItemID := firstNonEmpty(stringAt(itemIDs, 0), firstStringCI(meta, "itemId", "item_id"))
 	dedupeKeys := stringSliceCI(meta, "dedupeKeys", "dedupe_keys")
 	defaultSeason := firstIntCI(meta, "seasonNumber", "season_number")
 
@@ -553,10 +558,43 @@ func extractFBZEpisodes(meta map[string]any) []fbzEpisodeEntry {
 		}
 	}
 
+	if epNum := firstIntCI(meta, "episodeNumber", "episode_number"); epNum > 0 {
+		return []fbzEpisodeEntry{{
+			season:      defaultSeason,
+			seasonKnown: explicitZero(meta, "seasonNumber", "season_number") || defaultSeason > 0,
+			episode:     epNum,
+			itemID:      fallbackItemID,
+		}}
+	}
+
+	candidates := make([]string, 0, 2+len(fallbackTexts))
+	candidates = append(candidates,
+		firstStringCI(meta, "displayTitle", "display_title"),
+		firstStringCI(meta, "title"),
+	)
+	candidates = append(candidates, fallbackTexts...)
+	for _, text := range candidates {
+		m := fbzDedupeEpisodeRe.FindStringSubmatch(text)
+		if len(m) != 3 {
+			continue
+		}
+		season, _ := strconv.Atoi(m[1])
+		episode, _ := strconv.Atoi(m[2])
+		if episode <= 0 {
+			continue
+		}
+		return []fbzEpisodeEntry{{
+			season:      season,
+			seasonKnown: true,
+			episode:     episode,
+			itemID:      fallbackItemID,
+		}}
+	}
+
 	if len(itemIDs) > 0 || defaultSeason > 0 {
 		return []fbzEpisodeEntry{{
 			season: defaultSeason,
-			itemID: stringAt(itemIDs, 0),
+			itemID: fallbackItemID,
 		}}
 	}
 	return nil
@@ -613,14 +651,20 @@ func applyFBZEpisodeEvent(ev *Event, meta map[string]any, topTitle string, entry
 		firstStringCI(meta, "seriesPublicId", "series_public_id"),
 		extractUUIDFromImagePath(firstStringCI(meta, "imagePath", "image_path")),
 	)
-	ev.SeriesName = firstNonEmpty(
-		firstStringCI(meta, "seriesTitle", "series_title"),
-		firstStringCI(meta, "displayTitle", "display_title"),
-		stripBrackets(topTitle),
-	)
+	seriesTitle := firstStringCI(meta, "seriesTitle", "series_title")
+	displayTitle := firstStringCI(meta, "displayTitle", "display_title")
+	if seriesTitle != "" {
+		ev.SeriesName = seriesTitle
+	} else {
+		fallbackName := firstNonEmpty(displayTitle, stripBrackets(topTitle))
+		if stripped := strings.TrimSpace(fbzTrailingEpisodeCodeRe.ReplaceAllString(fallbackName, "")); stripped != "" {
+			fallbackName = stripped
+		}
+		ev.SeriesName = fallbackName
+	}
 	ev.ItemName = firstNonEmpty(
-		firstStringCI(meta, "displayTitle", "display_title"),
-		firstStringCI(meta, "seriesTitle", "series_title"),
+		displayTitle,
+		seriesTitle,
 		stripBrackets(topTitle),
 	)
 	ev.SeasonNumber = entry.season

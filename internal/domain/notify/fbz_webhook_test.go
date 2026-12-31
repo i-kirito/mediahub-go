@@ -442,3 +442,140 @@ func TestFBZWebhookHostingRequestDispatchesWithoutChannelNoise(t *testing.T) {
 		t.Fatalf("expected zero TG channel spam for hosting.request webhook, got msgs=%d photos=%d", len(tg.messages), len(tg.photos))
 	}
 }
+
+func TestFBZGraceFallbackEpisodeAddedParsesCleanSeriesAndNoDuplicateCode(t *testing.T) {
+	body := fbZPayload("media.episode.added", map[string]any{
+		"kind":           "episode_added",
+		"seriesPublicId": fbzSeriesUUID,
+		"displayTitle":   "凡人修仙传 S03E02",
+		"overview":       "",
+		"imageUrl":       "https://image.tmdb.org/t/p/w1280/fanren.jpg",
+		"libraryName":    "动漫",
+	})
+
+	ev, err := ParseWebhookPayload(body)
+	if err != nil {
+		t.Fatalf("parse grace fallback episode webhook: %v", err)
+	}
+	if ev.EventType != EventLibraryNew || ev.ItemType != "Episode" {
+		t.Fatalf("unexpected event/item: event=%q type=%q", ev.EventType, ev.ItemType)
+	}
+	if ev.SeriesName != "凡人修仙传" {
+		t.Fatalf("SeriesName = %q, want %q", ev.SeriesName, "凡人修仙传")
+	}
+	if ev.SeasonNumber != 3 || !ev.SeasonKnown || ev.EpisodeNumber != 2 {
+		t.Fatalf("unexpected S/E: season=%d known=%v ep=%d", ev.SeasonNumber, ev.SeasonKnown, ev.EpisodeNumber)
+	}
+	if ev.SeriesID != fbzSeriesUUID {
+		t.Fatalf("SeriesID = %q, want %q", ev.SeriesID, fbzSeriesUUID)
+	}
+
+	// Single immediate dispatch (OutcomeSent)
+	svc, tg := newFBZTestService(t, -1)
+	res := svc.HandleEvent(context.Background(), ev)
+	if res.Outcome != OutcomeSent {
+		t.Fatalf("expected OutcomeSent, got %+v", res)
+	}
+	if len(tg.photos) != 1 {
+		t.Fatalf("expected 1 photo, got %d (msgs=%d)", len(tg.photos), len(tg.messages))
+	}
+	if !strings.Contains(tg.photos[0].Caption, "凡人修仙传") {
+		t.Fatalf("caption missing series name: %q", tg.photos[0].Caption)
+	}
+	if count := strings.Count(tg.photos[0].Caption, "S03E02"); count != 1 {
+		t.Fatalf("expected S03E02 once in single caption, got count=%d caption=%q", count, tg.photos[0].Caption)
+	}
+	wantURL := "https://fbz.example.net/tv/" + fbzSeriesUUID
+	if got := inlineButtonURL(t, tg.photos[0].ReplyMarkup); got != wantURL {
+		t.Fatalf("button url = %q, want %q", got, wantURL)
+	}
+
+	// Debounced episode batch dispatch must also avoid duplicating S03E02
+	svcBatch, tgBatch := newFBZTestService(t, 30*time.Millisecond)
+	batchRes := svcBatch.HandleEvent(context.Background(), ev)
+	if batchRes.Outcome != OutcomeAggregated {
+		t.Fatalf("expected OutcomeAggregated, got %+v", batchRes)
+	}
+	waitForFBZBatchPhoto(t, tgBatch)
+	if !strings.Contains(tgBatch.photos[0].Caption, "凡人修仙传") {
+		t.Fatalf("batch caption missing series name: %q", tgBatch.photos[0].Caption)
+	}
+	if count := strings.Count(tgBatch.photos[0].Caption, "S03E02"); count != 1 {
+		t.Fatalf("expected S03E02 once in batch caption, got count=%d caption=%q", count, tgBatch.photos[0].Caption)
+	}
+}
+
+func TestFBZGraceFallbackEpisodesDigestExpandsAndTriggersLibraryAdded(t *testing.T) {
+	body := fbZPayload("media.library.digest", map[string]any{
+		"kind":           "episodes_digest",
+		"seriesPublicId": fbzSeriesUUID,
+		"dedupeKeys":     []string{"series:abc:s03e02"},
+		"seriesTitle":    "凡人修仙传",
+		"displayTitle":   "凡人修仙传 S03E02",
+		"overview":       "",
+		"imageUrl":       "https://image.tmdb.org/t/p/w1280/fanren.jpg",
+		"libraryName":    "动漫",
+	})
+
+	events, err := ParseWebhookEvents(body)
+	if err != nil {
+		t.Fatalf("parse fallback episodes_digest: %v", err)
+	}
+	if len(events) != 1 {
+		t.Fatalf("expected 1 expanded event, got %d", len(events))
+	}
+	if events[0].SeriesName != "凡人修仙传" || events[0].SeasonNumber != 3 || events[0].EpisodeNumber != 2 {
+		t.Fatalf("unexpected expanded fallback event: %+v", events[0])
+	}
+
+	svc, tg := newFBZTestService(t, 30*time.Millisecond)
+	var arrivals []string
+	svc.AttachFBZRequestLibraryAdded(func(mediaType string, _ int64, title string) {
+		arrivals = append(arrivals, mediaType+":"+title)
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/webhook", strings.NewReader(string(body)))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	svc.handleWebhookHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected HTTP 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if len(arrivals) != 1 || arrivals[0] != "tv:凡人修仙传" {
+		t.Fatalf("unexpected AttachFBZRequestLibraryAdded calls: %v", arrivals)
+	}
+
+	waitForFBZBatchPhoto(t, tg)
+	if !strings.Contains(tg.photos[0].Caption, "凡人修仙传") {
+		t.Fatalf("digest caption missing series name: %q", tg.photos[0].Caption)
+	}
+	if count := strings.Count(tg.photos[0].Caption, "S03E02"); count != 1 {
+		t.Fatalf("expected S03E02 once in digest caption, got count=%d caption=%q", count, tg.photos[0].Caption)
+	}
+}
+
+func TestFBZEpisodeExplicitSeasonAndEpisodeNumberFallback(t *testing.T) {
+	body := fbZPayload("media.episode.added", map[string]any{
+		"kind":           "episode_added",
+		"seriesPublicId": fbzSeriesUUID,
+		"itemId":         fbzEpisodeUUID,
+		"seriesTitle":    "凡人修仙传",
+		"displayTitle":   "凡人修仙传",
+		"seasonNumber":   3,
+		"episodeNumber":  2,
+		"libraryName":    "动漫",
+	})
+
+	ev, err := ParseWebhookPayload(body)
+	if err != nil {
+		t.Fatalf("parse explicit seasonNumber/episodeNumber webhook: %v", err)
+	}
+	if ev.EventType != EventLibraryNew || ev.ItemType != "Episode" {
+		t.Fatalf("unexpected event/item: event=%q type=%q", ev.EventType, ev.ItemType)
+	}
+	if ev.SeriesName != "凡人修仙传" || ev.SeasonNumber != 3 || !ev.SeasonKnown || ev.EpisodeNumber != 2 {
+		t.Fatalf("unexpected episode fields: %+v", ev)
+	}
+	if ev.ItemID != fbzEpisodeUUID {
+		t.Fatalf("ItemID = %q, want %q", ev.ItemID, fbzEpisodeUUID)
+	}
+}

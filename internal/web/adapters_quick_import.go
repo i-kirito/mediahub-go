@@ -188,17 +188,21 @@ func (a *TMDBSeasonCounterAdapter) tvSeasonProgress(ctx context.Context, tmdbID 
 	status := strings.TrimSpace(detail.Status)
 	isEnded := strings.EqualFold(status, "Ended") || strings.EqualFold(status, "Canceled") || strings.EqualFold(status, "Cancelled")
 	planned := 0
+	maxSeason := 0
 	for _, s := range detail.Seasons {
-		if s.SeasonNumber == season && s.EpisodeCount > 0 {
+		if s.SeasonNumber > maxSeason {
+			maxSeason = s.SeasonNumber
+		}
+		if planned == 0 && s.SeasonNumber == season && s.EpisodeCount > 0 {
 			planned = s.EpisodeCount
-			break
 		}
 	}
 	out := &community.TVSeasonProgress{
-		SeriesStatus:  status,
-		SeasonNumber:  season,
-		TotalEpisodes: planned,
-		IsEnded:       isEnded,
+		SeriesStatus:   status,
+		SeasonNumber:   season,
+		TotalEpisodes:  planned,
+		IsEnded:        isEnded,
+		IsLatestSeason: maxSeason == 0 || season >= maxSeason,
 	}
 	sd, sErr := a.client.GetTVSeason(ctx, int(tmdbID), season)
 	if strict {
