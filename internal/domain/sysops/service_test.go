@@ -472,6 +472,21 @@ func TestDBToolsBackupAndRestoreSecurity(t *testing.T) {
 	if !strings.EqualFold(health.MediaHub.JournalMode, "wal") {
 		t.Fatalf("expected WAL mode, got %q", health.MediaHub.JournalMode)
 	}
+	if health.MediaHub.TableCount <= 0 || health.Telemetry.TableCount <= 0 {
+		t.Fatalf("expected positive table_count for both DBs, got mh=%d tel=%d", health.MediaHub.TableCount, health.Telemetry.TableCount)
+	}
+	if health.SystemDB == nil || !health.SystemDB.Exists || !health.SystemDB.Healthy || health.SystemDB.TableCount != health.MediaHub.TableCount {
+		t.Fatalf("expected valid system_db compat summary, got %+v", health.SystemDB)
+	}
+	if health.TelemetryDB == nil || !health.TelemetryDB.Exists || !health.TelemetryDB.Healthy || health.TelemetryDB.TableCount != health.Telemetry.TableCount {
+		t.Fatalf("expected valid telemetry_db compat summary, got %+v", health.TelemetryDB)
+	}
+	if health.TableCheck == nil || !health.TableCheck.Healthy || health.TableCheck.TotalTables != health.MediaHub.TableCount+health.Telemetry.TableCount || health.TableCheck.MissingTables == nil || len(health.TableCheck.MissingTables) != 0 {
+		t.Fatalf("expected valid table_check with non-nil empty missing_tables, got %+v", health.TableCheck)
+	}
+	if strings.Contains(rrHealth.Body.String(), `"missing_tables":null`) {
+		t.Fatalf("missing_tables must serialize as [] not null: %s", rrHealth.Body.String())
+	}
 
 	rrTables := doReq(t, router, http.MethodGet, "/api/db/tables?db=mediahub", nil)
 	if rrTables.Code != http.StatusOK {
@@ -487,10 +502,43 @@ func TestDBToolsBackupAndRestoreSecurity(t *testing.T) {
 	if rrBackup.Code != http.StatusOK {
 		t.Fatalf("POST /api/db/backup status=%d body=%s", rrBackup.Code, rrBackup.Body.String())
 	}
+	var backupResp struct {
+		Status    string         `json:"status"`
+		Success   bool           `json:"success"`
+		Items     []DBBackupInfo `json:"items"`
+		Backups   []DBBackupInfo `json:"backups"`
+		BackupDir string         `json:"backup_dir"`
+	}
+	if err := json.Unmarshal(rrBackup.Body.Bytes(), &backupResp); err != nil {
+		t.Fatalf("decode backup response: %v", err)
+	}
+	if backupResp.Status != "success" || !backupResp.Success || backupResp.BackupDir != backupDir || len(backupResp.Items) != 1 || len(backupResp.Backups) != 1 {
+		t.Fatalf("unexpected POST /api/db/backup payload: %+v", backupResp)
+	}
+	if backupResp.Items[0].CreatedAt == "" || backupResp.Items[0].CreatedAt != backupResp.Items[0].ModifiedAt || backupResp.Items[0].SizeBytes <= 0 {
+		t.Fatalf("expected created_at/modified_at/size fields on backup item, got %+v", backupResp.Items[0])
+	}
 
 	rrList := doReq(t, router, http.MethodGet, "/api/db/backups", nil)
 	if rrList.Code != http.StatusOK || !strings.Contains(rrList.Body.String(), "mh_good.db") {
 		t.Fatalf("expected mh_good.db in backup list, got code=%d body=%s", rrList.Code, rrList.Body.String())
+	}
+	var listBackupsResp struct {
+		Status    string         `json:"status"`
+		Success   bool           `json:"success"`
+		Total     int            `json:"total"`
+		Items     []DBBackupInfo `json:"items"`
+		Backups   []DBBackupInfo `json:"backups"`
+		BackupDir string         `json:"backup_dir"`
+	}
+	if err := json.Unmarshal(rrList.Body.Bytes(), &listBackupsResp); err != nil {
+		t.Fatalf("decode backups list response: %v", err)
+	}
+	if !listBackupsResp.Success || listBackupsResp.Total != 1 || len(listBackupsResp.Items) != 1 || len(listBackupsResp.Backups) != 1 || listBackupsResp.BackupDir != backupDir {
+		t.Fatalf("unexpected GET /api/db/backups payload: %+v", listBackupsResp)
+	}
+	if listBackupsResp.Backups[0].CreatedAt == "" || listBackupsResp.Backups[0].CreatedAt != listBackupsResp.Backups[0].ModifiedAt {
+		t.Fatalf("expected created_at == modified_at in list item, got %+v", listBackupsResp.Backups[0])
 	}
 
 	// 3. Block path traversal & symlink escape & corrupt files on /api/db/restore
@@ -545,8 +593,8 @@ func TestDBToolsBackupAndRestoreSecurity(t *testing.T) {
 	}
 	var dryRes DBRestoreResponse
 	_ = json.Unmarshal(rrDryRestore.Body.Bytes(), &dryRes)
-	if !dryRes.DryRun || dryRes.Restored {
-		t.Fatalf("expected DryRun=true Restored=false, got %+v", dryRes)
+	if !dryRes.DryRun || dryRes.Restored || dryRes.Success {
+		t.Fatalf("expected DryRun=true Restored=false Success=false, got %+v", dryRes)
 	}
 
 	// 6. Live restore onto standalone target path and verify restored content!
@@ -568,8 +616,8 @@ func TestDBToolsBackupAndRestoreSecurity(t *testing.T) {
 	}
 	var liveRes DBRestoreResponse
 	_ = json.Unmarshal(rrLiveRestore.Body.Bytes(), &liveRes)
-	if !liveRes.Restored || liveRes.QuickCheck != "ok" {
-		t.Fatalf("expected Restored=true quick_check=ok, got %+v", liveRes)
+	if !liveRes.Restored || !liveRes.Success || liveRes.QuickCheck != "ok" {
+		t.Fatalf("expected Restored=true Success=true quick_check=ok, got %+v", liveRes)
 	}
 	restoredConn, err := sql.Open("sqlite", restoreTarget)
 	if err != nil {

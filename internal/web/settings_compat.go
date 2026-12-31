@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -105,6 +107,23 @@ func maskSecretField(v string) string {
 	return "****"
 }
 
+func (h *settingsCompatHandler) effectiveWebhookToken() string {
+	if h.deps.WebhookTokenStore != nil {
+		return strings.TrimSpace(h.deps.WebhookTokenStore.Get())
+	}
+	if h.deps.Config != nil {
+		return strings.TrimSpace(h.deps.Config.WebhookToken)
+	}
+	return ""
+}
+
+func (h *settingsCompatHandler) isWebhookTokenEnvLocked() bool {
+	if h.deps.WebhookTokenStore != nil {
+		return h.deps.WebhookTokenStore.EnvLocked()
+	}
+	return strings.TrimSpace(os.Getenv("EP_WEBHOOK_TOKEN")) != ""
+}
+
 func (h *settingsCompatHandler) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	data := map[string]any{
 		"server_type":                    "emby",
@@ -130,7 +149,11 @@ func (h *settingsCompatHandler) handleGetSettings(w http.ResponseWriter, r *http
 		"weather_qweather_host":          "",
 		"weather_amap_key":               "",
 		"webhook_token":                  "",
+		"webhook_token_configured":       false,
+		"webhook_token_readonly":         false,
 		"webhook_token_source":           "config",
+		"webhook_allow_query_token":      false,
+		"webhook_bridge_enabled":         false,
 		"emby_routes":                    []any{},
 	}
 
@@ -145,7 +168,8 @@ func (h *settingsCompatHandler) handleGetSettings(w http.ResponseWriter, r *http
 		data["moviepilot_url"] = cfg.MoviePilotURL
 		data["moviepilot_token"] = maskSecretField(cfg.MoviePilotToken)
 		data["pulse_url"] = cfg.PulseURL
-		data["webhook_token"] = maskSecretField(cfg.WebhookToken)
+		data["webhook_allow_query_token"] = cfg.WebhookAllowQueryToken
+		data["webhook_bridge_enabled"] = strings.TrimSpace(cfg.WebhookBridgeListen) != ""
 	}
 	var (
 		serverName  string
@@ -163,7 +187,9 @@ func (h *settingsCompatHandler) handleGetSettings(w http.ResponseWriter, r *http
 	for k, v := range h.overrides {
 		// Never leak secret fields even if present in overrides.
 		switch k {
-		case "emby_api_key", "tmdb_api_key", "moviepilot_token", "webhook_token", "weather_qweather_key", "weather_amap_key":
+		case "webhook_token", "webhook_token_configured", "webhook_token_readonly", "webhook_token_source", "webhook_allow_query_token", "webhook_bridge_enabled":
+			continue
+		case "emby_api_key", "tmdb_api_key", "moviepilot_token", "weather_qweather_key", "weather_amap_key":
 			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
 				data[k] = "****"
 			}
@@ -172,6 +198,17 @@ func (h *settingsCompatHandler) handleGetSettings(w http.ResponseWriter, r *http
 		}
 	}
 	h.mu.RUnlock()
+
+	webhookToken := h.effectiveWebhookToken()
+	webhookEnvLocked := h.isWebhookTokenEnvLocked()
+	webhookSource := "config"
+	if webhookEnvLocked {
+		webhookSource = "env"
+	}
+	data["webhook_token"] = maskSecretField(webhookToken)
+	data["webhook_token_configured"] = webhookToken != ""
+	data["webhook_token_readonly"] = webhookEnvLocked
+	data["webhook_token_source"] = webhookSource
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "success",
@@ -233,6 +270,37 @@ func (h *settingsCompatHandler) handleUpdateSettings(w http.ResponseWriter, r *h
 		}
 	}
 
+	var pendingWebhookToken string
+	if rawToken, ok := payload["webhook_token"]; ok {
+		if strToken, isStr := rawToken.(string); isStr {
+			trimmed := strings.TrimSpace(strToken)
+			if trimmed != "" && !strings.HasPrefix(trimmed, "****") {
+				if h.isWebhookTokenEnvLocked() {
+					writeJSON(w, http.StatusBadRequest, map[string]any{
+						"status":  "error",
+						"message": "Webhook Token 由环境变量 EP_WEBHOOK_TOKEN 控制，无法在界面修改",
+					})
+					return
+				}
+				if err := ValidateWebhookToken(trimmed); err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]any{
+						"status":  "error",
+						"message": "Webhook Token 格式不合法：长度需为 8-256 个字符，且禁止包含空白字符或控制字符",
+					})
+					return
+				}
+				if h.deps.WebhookTokenStore == nil {
+					writeJSON(w, http.StatusInternalServerError, map[string]any{
+						"status":  "error",
+						"message": "Webhook Token 持久化路径未配置",
+					})
+					return
+				}
+				pendingWebhookToken = trimmed
+			}
+		}
+	}
+
 	allowedKeys := map[string]bool{
 		"server_type":                    true,
 		"emby_link_style":                true,
@@ -286,6 +354,31 @@ func (h *settingsCompatHandler) handleUpdateSettings(w http.ResponseWriter, r *h
 		default:
 			merged["server_type"] = "emby"
 			merged["emby_link_style"] = "emby"
+		}
+	}
+
+	delete(merged, "webhook_token")
+
+	if pendingWebhookToken != "" {
+		if err := h.deps.WebhookTokenStore.Update(pendingWebhookToken); err != nil {
+			switch {
+			case errors.Is(err, ErrWebhookTokenEnvLocked):
+				writeJSON(w, http.StatusBadRequest, map[string]any{
+					"status":  "error",
+					"message": "Webhook Token 由环境变量 EP_WEBHOOK_TOKEN 控制，无法在界面修改",
+				})
+			case errors.Is(err, ErrInvalidWebhookToken):
+				writeJSON(w, http.StatusBadRequest, map[string]any{
+					"status":  "error",
+					"message": "Webhook Token 格式不合法：长度需为 8-256 个字符，且禁止包含空白字符或控制字符",
+				})
+			default:
+				writeJSON(w, http.StatusInternalServerError, map[string]any{
+					"status":  "error",
+					"message": "保存 Webhook Token 失败",
+				})
+			}
+			return
 		}
 	}
 
