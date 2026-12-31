@@ -757,8 +757,8 @@ document.addEventListener('keydown', event => {
             rejectModal: { open: false, items: [], reasonType: '未找到可用资源', customReason: '' },
             predefinedReasons: ['影片未上映', '剧集未开播', '未找到可用资源', '质量太差等待洗版', '其他原因...'],
 
-            // 多源资源搜索弹窗状态（影巢 / 爱影 / 好好看 / TG）
-            hdhiveModal: { open: false, isLoading: false, isSubmitting: false, targetItem: null, targetTitle: '', targetTmdbId: null, targetSeason: 0, targetMediaType: 'tv', providerFilter: 'all', providerCounts: {}, providerReasons: {}, results: [], selectedItems: [], pendingSlug: null },
+            // 多源资源搜索弹窗状态（动态同步订阅中心已开启的所有资源源）
+            hdhiveModal: { open: false, isLoading: false, isSubmitting: false, targetItem: null, targetTitle: '', targetTmdbId: null, targetSeason: 0, targetMediaType: 'tv', providerFilter: 'all', attemptedProviders: [], providerLabels: {}, providerCounts: {}, providerReasons: {}, results: [], selectedItems: [], pendingSlug: null },
             folderModal: { open: false, folders: [], pendingSlug: null },
             hdhiveLinkAttempts: {},
             hdhiveLinkJobs: {},
@@ -2233,6 +2233,8 @@ document.addEventListener('keydown', event => {
                     targetSeason: targetSeason,
                     targetMediaType: mediaType,
                     providerFilter: 'all',
+                    attemptedProviders: [],
+                    providerLabels: {},
                     providerCounts: {},
                     providerReasons: {},
                     results: [],
@@ -2248,6 +2250,8 @@ document.addEventListener('keydown', event => {
                 modal.isLoading = true;
                 modal.results = [];
                 modal.selectedItems = [];
+                modal.attemptedProviders = [];
+                modal.providerLabels = {};
                 modal.providerCounts = {};
                 modal.providerReasons = {};
                 await this._runMultiSourceSearch(modal.targetItem, modal);
@@ -2289,7 +2293,6 @@ document.addEventListener('keydown', event => {
                         signal: controller.signal,
                         body: JSON.stringify({
                             mode: 'all',
-                            providers: ['hdhive', 'aiying', 'hhkan', 'tg_monitor'],
                             title: item.title || '',
                             tmdb_id: Number(item.tmdb_id || 0),
                             media_type: mediaType,
@@ -2308,19 +2311,22 @@ document.addEventListener('keydown', event => {
                     }
 
                     const resources = this.unwrapHDHiveResults(data);
+                    modal.attemptedProviders = Array.isArray(data.attempted_providers) ? data.attempted_providers : [];
+                    modal.providerLabels = data.provider_labels && typeof data.provider_labels === 'object' ? data.provider_labels : {};
                     modal.providerCounts = data.provider_counts && typeof data.provider_counts === 'object' ? data.provider_counts : {};
                     modal.providerReasons = data.provider_reasons && typeof data.provider_reasons === 'object' ? data.provider_reasons : {};
 
                     modal.results = resources.map((r, index) => {
                         const provider = String(r.provider || r.matched_provider || 'hdhive').trim().toLowerCase();
+                        const provStyle = this._providerStyleMeta(provider, r.provider_label || modal.providerLabels[provider]);
                         const rawWebsite = r && typeof r.website === 'object' && r.website
                             ? (r.website.slug || r.website.code || r.website.name || '')
                             : (r?.website || '');
                         const rawPan = String(r.pan_type || r.panType || rawWebsite || r.drive_type || r.cloud_type || '').trim().toLowerCase();
                         const customPanLabel = String(r.pan_label || r.panLabel || '').trim();
                         const isQuark = rawPan === 'quark' || rawPan.includes('夸克') || rawPan.includes('quark');
-                        const isEd2k = rawPan === 'ed2k' || rawPan.startsWith('ed2k:') || rawPan.includes('电驴') || r.resource_kind === 'ed2k';
-                        const isMagnetPan = rawPan === 'magnet' || rawPan.startsWith('magnet:') || r.resource_kind === 'magnet';
+                        const isEd2k = rawPan === 'ed2k' || rawPan.startsWith('ed2k:') || rawPan.includes('电驴') || r.resource_kind === 'ed2k' || String(r.magnet || '').trim().toLowerCase().startsWith('ed2k:');
+                        const isMagnetPan = (rawPan === 'magnet' || rawPan.startsWith('magnet:') || r.resource_kind === 'magnet' || Boolean(r.magnet && !r.share_url)) && !isEd2k;
                         const is123 = rawPan === '123' || rawPan === '123pan' || rawPan.includes('123');
                         const isGuangYa = rawPan === 'guangya' || rawPan.includes('光鸭');
                         const isHHKan = provider === 'hhkan';
@@ -2332,27 +2338,21 @@ document.addEventListener('keydown', event => {
                         let panTag = '115';
                         let panToneClass = 'text-emerald-600 dark:text-emerald-400';
                         let panIconClass = 'fa-cloud';
-                        let sourceBadge = '影巢';
-                        let sourceBadgeClass = 'ra-source-badge ra-source-badge--hdhive';
+                        let sourceBadge = provStyle.label;
+                        let sourceBadgeClass = provStyle.badgeClass;
 
                         if (isAiying) {
-                            sourceBadge = '爱影';
-                            sourceBadgeClass = 'ra-source-badge ra-source-badge--aiying';
                             panType = isEd2k ? 'ed2k' : '115';
                             panLabel = isEd2k ? '爱影 ED2K' : '爱影 115';
                             panTag = isEd2k ? 'ED2K' : '115';
                             panToneClass = 'text-violet-600 dark:text-violet-400';
                         } else if (isHHKan) {
-                            sourceBadge = '好好看';
-                            sourceBadgeClass = 'ra-source-badge ra-source-badge--hhkan';
-                            panType = 'magnet';
-                            panLabel = '磁力 → 115 离线';
-                            panTag = '磁力';
+                            panType = isEd2k ? 'ed2k' : 'magnet';
+                            panLabel = isEd2k ? 'ED2K → 115 离线' : '磁力 → 115 离线';
+                            panTag = isEd2k ? 'ED2K' : '磁力';
                             panToneClass = 'text-amber-600 dark:text-amber-400';
                             panIconClass = 'fa-magnet';
                         } else if (isTG) {
-                            sourceBadge = 'TG';
-                            sourceBadgeClass = 'ra-source-badge ra-source-badge--tg';
                             panType = isQuark ? 'quark' : '115';
                             panLabel = isQuark ? 'TG 夸克分享' : 'TG 115分享';
                             panTag = isQuark ? '夸克' : '115';
@@ -2399,8 +2399,13 @@ document.addEventListener('keydown', event => {
                             if (r.is_unlocked) labels.push('已解锁');
                             else if (r.unlock_points === 0 || r.unlock_points === null || r.unlock_points === undefined) labels.push('免费');
                             else labels.push(`${r.unlock_points}积分`);
+                        } else if (r.locked) {
+                            if (Number(r.unlock_points || 0) > 0) labels.push(`${r.unlock_points}积分`);
+                            else labels.push('需解锁');
                         } else if (isTG && r.passcode) {
                             labels.push('含提取码');
+                        } else if (r.check_115_status === 'valid') {
+                            labels.push('有效');
                         }
                         if (Array.isArray(r.video_resolution)) labels.push(...r.video_resolution);
                         if (Array.isArray(r.source)) labels.push(...r.source);
@@ -2412,6 +2417,7 @@ document.addEventListener('keydown', event => {
                             ui_size: r.share_size || r.shareSize || '未知大小',
                             ui_site: sourceBadge,
                             provider: provider,
+                            provider_label: sourceBadge,
                             source_badge: sourceBadge,
                             source_badge_class: sourceBadgeClass,
                             pan_type: panType,
@@ -2435,11 +2441,16 @@ document.addEventListener('keydown', event => {
                             },
                             ui_labels: dedupedLabels,
                             slug: r.slug,
+                            magnet: r.magnet || '',
                             magnet_id: r.magnet_id || '',
                             idx: r.idx,
                             j: r.j,
                             share_url: r.share_url || '',
                             passcode: r.passcode || '',
+                            locked: Boolean(r.locked),
+                            unlock_meta: r.unlock_meta && typeof r.unlock_meta === 'object' ? r.unlock_meta : null,
+                            detail_url: r.detail_url || '',
+                            check_115_status: r.check_115_status || '',
                             is_pack: false,
                             extracted_tags: [panTag],
                             is_hdhive: provider === 'hdhive',
@@ -2474,36 +2485,83 @@ document.addEventListener('keydown', event => {
                 }
             },
 
+            _providerStyleMeta(providerKey, customLabel = '') {
+                const key = String(providerKey || '').trim().toLowerCase();
+                const map = {
+                    hdhive:     { label: '影巢',     badgeClass: 'ra-source-badge ra-source-badge--hdhive', activeClass: 'ra-act-btn--solid-emerald' },
+                    aiying:     { label: '爱影',     badgeClass: 'ra-source-badge ra-source-badge--aiying', activeClass: 'ra-act-btn--solid-indigo' },
+                    hhkan:      { label: '好好看',   badgeClass: 'ra-source-badge ra-source-badge--hhkan',  activeClass: 'ra-act-btn--solid-amber' },
+                    tg_monitor: { label: 'TG',       badgeClass: 'ra-source-badge ra-source-badge--tg',     activeClass: 'ra-act-btn--solid-blue' },
+                    sidhub:     { label: 'SidHub',   badgeClass: 'ra-source-badge ra-source-badge--hdhive', activeClass: 'ra-act-btn--solid-emerald' },
+                    mikan:      { label: '蜜柑计划', badgeClass: 'ra-source-badge ra-source-badge--hhkan',  activeClass: 'ra-act-btn--solid-amber' },
+                    dian115:    { label: '点115',    badgeClass: 'ra-source-badge ra-source-badge--tg',     activeClass: 'ra-act-btn--solid-blue' },
+                    guanying:   { label: '观影',     badgeClass: 'ra-source-badge ra-source-badge--aiying', activeClass: 'ra-act-btn--solid-indigo' },
+                    wn4k:       { label: '万能4K',   badgeClass: 'ra-source-badge ra-source-badge--hdhive', activeClass: 'ra-act-btn--solid-emerald' },
+                    framehdr:   { label: 'FrameHDR', badgeClass: 'ra-source-badge ra-source-badge--aiying', activeClass: 'ra-act-btn--solid-indigo' },
+                    quanyibao:  { label: '全易宝',   badgeClass: 'ra-source-badge ra-source-badge--hhkan',  activeClass: 'ra-act-btn--solid-amber' },
+                    juying:     { label: '聚影',     badgeClass: 'ra-source-badge ra-source-badge--tg',     activeClass: 'ra-act-btn--solid-blue' },
+                    gimy:       { label: '剧迷',     badgeClass: 'ra-source-badge ra-source-badge--aiying', activeClass: 'ra-act-btn--solid-indigo' },
+                };
+                const base = map[key] || {
+                    label: key || '未知来源',
+                    badgeClass: 'ra-source-badge bg-gray-100 dark:bg-white/10 text-gray-700 dark:text-gray-200',
+                    activeClass: 'ra-act-btn--solid-indigo',
+                };
+                const label = String(customLabel || '').trim() || base.label;
+                return { ...base, key, label };
+            },
+
             hdhiveProviderTabs() {
                 const reasonText = {
                     disabled: '未启用',
                     unauthorized: '未授权',
+                    auth_required: '未授权',
+                    blocked: '站点拦截',
+                    region_blocked: '地区受限',
                     rate_limited: '限流',
                     quota_exhausted: '额度耗尽',
                     monthly_quota_exhausted: '月度额度耗尽',
                     points_exceeded: '超积分',
+                    insufficient_points: '积分不足',
                     no_match: '无匹配',
                     timeout: '超时',
                     search_failed: '检索异常',
+                    error: '检索异常',
+                    skipped: '已跳过',
                 };
                 const counts = this.hdhiveModal.providerCounts || {};
                 const reasons = this.hdhiveModal.providerReasons || {};
-                const defs = [
-                    { key: 'hdhive', label: '影巢', activeClass: 'ra-act-btn--solid-emerald' },
-                    { key: 'aiying', label: '爱影', activeClass: 'ra-act-btn--solid-indigo' },
-                    { key: 'hhkan', label: '好好看', activeClass: 'ra-act-btn--solid-amber' },
-                    { key: 'tg_monitor', label: 'TG', activeClass: 'ra-act-btn--solid-blue' },
-                ];
-                return defs.map(d => {
-                    const count = typeof counts[d.key] === 'number'
-                        ? counts[d.key]
-                        : this.hdhiveModal.results.filter(r => r.provider === d.key).length;
-                    const shortReason = reasonText[reasons[d.key]] || '';
+                const labels = this.hdhiveModal.providerLabels || {};
+                const attempted = Array.isArray(this.hdhiveModal.attemptedProviders) ? this.hdhiveModal.attemptedProviders : [];
+                const orderedKeys = [];
+                const seen = new Set();
+                const pushKey = (k) => {
+                    const key = String(k || '').trim().toLowerCase();
+                    if (!key || seen.has(key)) return;
+                    seen.add(key);
+                    orderedKeys.push(key);
+                };
+                if (attempted.length > 0) {
+                    attempted.forEach(pushKey);
+                } else {
+                    Object.keys(labels).forEach(pushKey);
+                    Object.keys(counts).forEach(pushKey);
+                    Object.keys(reasons).forEach(pushKey);
+                    (this.hdhiveModal.results || []).forEach(r => pushKey(r?.provider));
+                }
+                return orderedKeys.map(key => {
+                    const meta = this._providerStyleMeta(key, labels[key]);
+                    const count = typeof counts[key] === 'number'
+                        ? counts[key]
+                        : (this.hdhiveModal.results || []).filter(r => r.provider === key).length;
+                    const shortReason = reasonText[reasons[key]] || '';
                     return {
-                        ...d,
+                        key,
+                        label: meta.label,
+                        activeClass: meta.activeClass,
                         count,
                         shortReason,
-                        hint: shortReason ? `${d.label}：${shortReason}` : `${d.label}：找到 ${count} 条资源`,
+                        hint: shortReason ? `${meta.label}：${shortReason}` : `${meta.label}：找到 ${count} 条资源`,
                     };
                 });
             },
@@ -2628,6 +2686,11 @@ document.addEventListener('keydown', event => {
                 if (resource.provider === 'hhkan') return '提交 115 离线下载';
                 if (resource.provider === 'tg_monitor') return resource.pan_type === 'quark' ? '提交夸克转存 115' : '一键转存至 115';
                 if (resource.provider === 'aiying') return '提交爱影转存';
+                if (resource.provider && resource.provider !== 'hdhive') {
+                    if (resource.locked) return '一键解锁并转存';
+                    if (resource.pan_type === 'ed2k' || resource.pan_type === 'magnet') return '提交 115 离线下载';
+                    return resource.pan_type === 'quark' ? '提交夸克转存 115' : '一键转存至 115';
+                }
                 if (resource.pan_type === 'ed2k' || resource.pan_type === 'magnet') return '一键解锁并 115 离线';
                 return resource.pan_type === 'quark' ? '一键解锁并夸克转存' : '一键解锁并转存';
             },
@@ -2705,11 +2768,16 @@ document.addEventListener('keydown', event => {
                         slug: resource.slug,
                         source: resource.provider,
                         pan_type: resource.pan_type || resource.resource_kind || '',
+                        magnet: resource.magnet || '',
                         magnet_id: resource.magnet_id || '',
                         idx: resource.idx,
                         j: resource.j,
                         share_url: resource.share_url || '',
                         passcode: resource.passcode || '',
+                        locked: Boolean(resource.locked),
+                        unlock_points: Number(resource.hdhive_info?.unlock_points || 0),
+                        unlock_meta: resource.unlock_meta || null,
+                        detail_url: resource.detail_url || '',
                         series_name: modal.targetTitle || '',
                         title: resource.ui_title || resource.title || modal.targetTitle || '',
                         media_type: modal.targetMediaType || 'tv',
@@ -2724,7 +2792,7 @@ document.addEventListener('keydown', event => {
                     });
                     const body = await response.json();
                     const data = body.data && typeof body.data === 'object' ? body.data : {};
-                    if (['aiying', 'hhkan', 'tg_monitor'].includes(resource.provider)) {
+                    if (resource.provider && resource.provider !== 'hdhive') {
                         const ok = response.ok && body.status === 'success';
                         const liveOK = ok && !body.dry_run;
                         this.hdhiveResourceStates[key] = {

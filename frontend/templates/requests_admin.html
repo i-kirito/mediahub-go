@@ -567,7 +567,7 @@
                                 </button>
                             </template>
 
-                            <button type="button" @click="openHDHiveSearch(item)" title="同时搜索影巢 / 爱影 / 好好看 / TG 资源；自动下载中的工单会先停止自动接单" aria-label="资源搜索" class="ra-act-btn ra-act-btn--emerald">
+                            <button type="button" @click="openHDHiveSearch(item)" title="并发搜索订阅中心已开启的资源源；自动下载中的工单会先停止自动接单" aria-label="资源搜索" class="ra-act-btn ra-act-btn--emerald">
                                 <i class="fa-solid fa-magnifying-glass text-[10px]"></i><span>资源搜索</span>
                             </button>
 
@@ -918,7 +918,7 @@
         </div>
     </template>
 
-    <!-- 11. 多源资源搜索弹窗（影巢 / 爱影 / 好好看 / TG） -->
+    <!-- 11. 多源资源搜索弹窗（订阅中心已开启资源源） -->
     <div x-show="hdhiveModal.open" class="fixed inset-0 z-[100] flex items-end md:items-center justify-center p-0 md:p-4" x-cloak>
         <div x-show="hdhiveModal.open" x-transition.opacity @click="closeHDHiveModal()" class="ra-modal-backdrop"></div>
         <div x-show="hdhiveModal.open" x-transition class="ra-modal-panel ra-modal-panel--multisource request-sheet w-full md:max-w-3xl">
@@ -930,7 +930,7 @@
                     </h3>
                     <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5 truncate">
                         目标：<strong class="text-gray-800 dark:text-gray-200" x-text="hdhiveModal.targetTitle"></strong>
-                        <span class="ml-1.5 text-[11px] opacity-75">· 影巢 / 爱影 / 好好看 / TG 并发搜索</span>
+                        <span class="ml-1.5 text-[11px] opacity-75">· 订阅中心已开启资源源并发搜索</span>
                     </p>
                 </div>
                 <div class="flex items-center gap-1.5 shrink-0">
@@ -965,7 +965,7 @@
                 <div x-show="hdhiveModal.isLoading" class="space-y-3">
                     <div class="flex items-center gap-2 text-xs font-semibold text-gray-500 dark:text-gray-400">
                         <i class="fa-solid fa-spinner fa-spin text-emerald-500"></i>
-                        <span>正在并发检索影巢、爱影、好好看、TG 频道资源…</span>
+                        <span>正在并发检索订阅中心已开启的资源源…</span>
                     </div>
                     <div class="h-20 w-full rounded-2xl animate-pulse bg-gray-100 dark:bg-white/5"></div>
                     <div class="h-20 w-full rounded-2xl animate-pulse bg-gray-100 dark:bg-white/5"></div>
@@ -1057,8 +1057,8 @@
                 </div>
                 <div x-show="!hdhiveModal.isLoading && filteredHDHiveResults().length === 0" class="text-center py-12 text-gray-400 space-y-3">
                     <i class="fa-solid fa-magnifying-glass text-3xl block opacity-40"></i>
-                    <p class="text-xs font-bold" x-text="hdhiveModal.providerFilter === 'all' ? '四大来源均未检索到匹配资源' : '当前来源下暂无匹配资源'"></p>
-                    <div x-show="hdhiveModal.providerFilter === 'all'" class="flex flex-wrap items-center justify-center gap-2 text-[11px]">
+                    <p class="text-xs font-bold" x-text="hdhiveModal.providerFilter === 'all' ? (hdhiveProviderTabs().length === 0 ? '订阅中心暂未开启任何资源源' : '已开启的订阅源均未检索到匹配资源') : '当前来源下暂无匹配资源'"></p>
+                    <div x-show="hdhiveModal.providerFilter === 'all' && hdhiveProviderTabs().length > 0" class="flex flex-wrap items-center justify-center gap-2 text-[11px]">
                         <template x-for="tab in hdhiveProviderTabs()" :key="'empty-' + tab.key">
                             <span class="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-white/5 text-gray-500 dark:text-gray-400" x-text="tab.label + '：' + (tab.shortReason || '无结果')"></span>
                         </template>
@@ -1446,5 +1446,5 @@
 
 {% block scripts %}
 <script src="/static/js/alpine.min.js?v=3.14.9" defer></script>
-<script src="/static/js/requests-admin.js?v={{ asset_version }}-20261231-fbz0270"></script>
+<script src="/static/js/requests-admin.js?v={{ asset_version }}-20261231-fbz0270-unified1"></script>
 {% endblock %}

@@ -390,3 +390,49 @@ func TestBatchAutoDispatchAtomicEnqueueAndSQLiteRecovery(t *testing.T) {
 		t.Fatalf("expected newly submitted 2003 auto-enqueued, got ok=%v job=%+v", ok, job3)
 	}
 }
+
+func TestAutoDispatchUnifiedSiteFallback(t *testing.T) {
+	ctx := context.Background()
+	svc := NewService(WithPrincipalResolver(func(*http.Request) (*auth.Principal, bool) { return adminPrincipal(), true }))
+	req, _, err := svc.SubmitRequest(ctx, SubmitRequestInput{TMDBID: 77701, MediaType: "movie", Title: "站点兜底测试", Year: "2026"}, "u1", "alice")
+	if err != nil {
+		t.Fatalf("SubmitRequest: %v", err)
+	}
+	unifiedCalled := false
+	mpCalled := false
+	svc.AttachResourceRouter(&resources.MultiSourceRouter{}, nil)
+	svc.AttachAutoDispatcher(AutoDispatchDeps{
+		SearchAndTransferUnified: func(_ context.Context, tmdbID int64, mediaType, title, year string, season int, blocked []string, dryRun bool) (*AutoDispatchCloudHit, error) {
+			unifiedCalled = true
+			return &AutoDispatchCloudHit{
+				Provider:  "sidhub",
+				Slug:      "sidhub:fallback-1",
+				Title:     title + " 4K",
+				TargetCID: "10001",
+				Category:  "电影",
+				Score:     80,
+				Detail:    "SidHub 资源已提交 115",
+			}, nil
+		},
+		PushMoviePilot: func(context.Context, string, int64, string, string, int) (string, error) {
+			mpCalled = true
+			return "", nil
+		},
+	})
+	if _, created, err := svc.enqueueAutoDispatchRequest(ctx, *req, "batch_auto_dispatch", autoDispatchModeCloudFirst, true); err != nil || !created {
+		t.Fatalf("enqueue failed: created=%v err=%v", created, err)
+	}
+	if !svc.RunAutoDispatcherOnce(ctx) {
+		t.Fatal("expected dispatcher to process 1 job")
+	}
+	if !unifiedCalled {
+		t.Fatal("expected SearchAndTransferUnified fallback to be called")
+	}
+	if mpCalled {
+		t.Fatal("MoviePilot should not be called after unified site source hit")
+	}
+	updated, found := svc.findRequestByTMDBSeason(ctx, 77701, 0)
+	if !found || updated.Status != 7 {
+		t.Fatalf("expected status=7 waiting_library, got found=%v status=%d", found, updated.Status)
+	}
+}

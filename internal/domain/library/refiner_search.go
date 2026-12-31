@@ -30,24 +30,28 @@ type RefinerSearcher interface {
 }
 
 // RefinerNativeTransferRequest carries full context for native 115 categorized
-// + TMDB-anchored wash transfers across all 4 providers (hdhive / aiying / hhkan / tg_monitor).
+// + TMDB-anchored wash transfers across all enabled providers (legacy + resourcehub sites).
 type RefinerNativeTransferRequest struct {
-	Provider        string `json:"provider"`
-	ResourceID      string `json:"resource_id"`
-	Slug            string `json:"slug"`
-	Title           string `json:"title"`
-	Year            string `json:"year"`
-	MediaType       string `json:"media_type"`
-	TMDBID          int64  `json:"tmdb_id"`
-	ShareURL        string `json:"share_url"`
-	Passcode        string `json:"passcode"`
-	Magnet          string `json:"magnet"`
-	MagnetID        string `json:"magnet_id"`
-	TargetCID       string `json:"target_cid"`
-	ExactTargetCID  bool   `json:"exact_target_cid,omitempty"`
-	PanType         string `json:"pan_type"`
-	SkipSTRMRebuild bool   `json:"skip_strm_rebuild"`
-	DryRun          bool   `json:"dry_run"`
+	Provider        string         `json:"provider"`
+	ResourceID      string         `json:"resource_id"`
+	Slug            string         `json:"slug"`
+	Title           string         `json:"title"`
+	Year            string         `json:"year"`
+	MediaType       string         `json:"media_type"`
+	TMDBID          int64          `json:"tmdb_id"`
+	ShareURL        string         `json:"share_url"`
+	Passcode        string         `json:"passcode"`
+	Magnet          string         `json:"magnet"`
+	MagnetID        string         `json:"magnet_id"`
+	Locked          bool           `json:"locked,omitempty"`
+	UnlockPoints    int            `json:"unlock_points,omitempty"`
+	UnlockMeta      map[string]any `json:"unlock_meta,omitempty"`
+	DetailURL       string         `json:"detail_url,omitempty"`
+	TargetCID       string         `json:"target_cid"`
+	ExactTargetCID  bool           `json:"exact_target_cid,omitempty"`
+	PanType         string         `json:"pan_type"`
+	SkipSTRMRebuild bool           `json:"skip_strm_rebuild"`
+	DryRun          bool           `json:"dry_run"`
 }
 
 // RefinerTransferResult summarises an executed upgrade transfer.

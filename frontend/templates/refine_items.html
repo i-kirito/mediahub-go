@@ -21,7 +21,7 @@
           <span id="headerTotalBadge" class="ra-status-pill ra-status-pill--auto font-mono">已索引 - 部</span>
           <span id="headerModeBadge" class="ra-status-pill font-mono">STRM 兜底</span>
         </div>
-        <p id="refineHeaderSubtitle" class="text-xs text-gray-500 dark:text-gray-400 mt-0.5 font-medium truncate">全景画质盘点矩阵 · 四源搜片与 115 原生洗版升级（STRM 兜底）</p>
+        <p id="refineHeaderSubtitle" class="text-xs text-gray-500 dark:text-gray-400 mt-0.5 font-medium truncate">全景画质盘点矩阵 · 多源搜片与 115 原生洗版升级（STRM 兜底）</p>
       </div>
     </div>
 
@@ -475,8 +475,8 @@
     }
     if (subtitle) {
       subtitle.textContent = _fbzNativeActive
-        ? '直连 FBZ 115 云媒体库评估画质 · 四源搜片与 115 原生洗版（免 STRM，.strm 条目自动兜底）'
-        : '全景评估媒体画质规格 · 四源搜片与 115 原生洗版（STRM 兜底）';
+        ? '直连 FBZ 115 云媒体库评估画质 · 多源搜片与 115 原生洗版（免 STRM，.strm 条目自动兜底）'
+        : '全景评估媒体画质规格 · 多源搜片与 115 原生洗版（STRM 兜底）';
     }
     if (scanLabel) {
       scanLabel.textContent = _fbzNativeActive ? '同步 FBZ 媒体库' : '重新扫描';
@@ -514,7 +514,9 @@
   let _allResults = [];
   let _currentEmbyId = '';
   let _currentItem = null;
-  let _providerFilter = 'all'; // 'all' | 'hdhive' | 'aiying' | 'hhkan' | 'tg_monitor'
+  let _providerFilter = 'all';
+  let _attemptedProviders = [];
+  let _providerLabels = {};
   let _providerCounts = {};
   let _providerReasons = {};
   let _probePollTimer = null;
@@ -1493,6 +1495,8 @@
     _currentEmbyId = itemId;
     _currentItem = item;
     _providerFilter = 'all';
+    _attemptedProviders = [];
+    _providerLabels = {};
     _providerCounts = {};
     _providerReasons = {};
 
@@ -1502,8 +1506,8 @@
     const itemMeta = extractItemMeta(item);
     document.getElementById('search-modal-title').textContent = `${isSeasonItem ? '整季洗版搜片' : '洗版搜片'} · ${suggestedKeyword || rawName}${seasonSuffix}`;
     document.getElementById('search-modal-subtitle').textContent = itemUsesFBZDirect
-      ? '四源并发检索 · 115 原生分类 + TMDB 锚点直转（FBZ 原生接管 · 免 STRM）'
-      : '四源并发检索 · 115 原生分类 + TMDB 锚点转存（STRM 兜底重建）';
+      ? '多源并发检索 · 115 原生分类 + TMDB 锚点直转（FBZ 原生接管 · 免 STRM）'
+      : '多源并发检索 · 115 原生分类 + TMDB 锚点转存（STRM 兜底重建）';
 
     const cached = _searchCache.get(itemId);
     const now = Date.now();
@@ -1552,18 +1556,18 @@
           </select>
           <button type="button" onclick="doSearch('${escapeHtml(itemId)}', true)"
                   class="ra-act-btn ra-act-btn--solid-indigo h-9 px-4">
-            <i class="fa-solid fa-magnifying-glass text-[11px]"></i>四源搜索
+            <i class="fa-solid fa-magnifying-glass text-[11px]"></i>多源搜片
           </button>
         </div>
       </div>
 
       ${useCache ? `<div class="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/60 dark:border-emerald-500/20 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
-        <span><i class="fa-solid fa-bolt mr-1.5"></i>已命中四源缓存结果（${Math.max(1, Math.round((now - cached.timestamp) / 60000))} 分钟前）</span>
+        <span><i class="fa-solid fa-bolt mr-1.5"></i>已命中多源缓存结果（${Math.max(1, Math.round((now - cached.timestamp) / 60000))} 分钟前）</span>
         <button type="button" onclick="doSearch('${escapeHtml(itemId)}', true)" class="underline hover:opacity-80">强制刷新</button>
       </div>` : ''}
 
       <div id="searchResults" class="${useCache ? '' : 'text-center py-10 text-gray-400'}">
-        ${useCache ? '' : '<i class="fa-solid fa-circle-notch fa-spin text-2xl mb-2.5 text-indigo-500"></i><p class="text-xs font-bold">正在并发检索 影巢 / 爱影 / 好好看 / TG 高清片源...</p>'}
+        ${useCache ? '' : '<i class="fa-solid fa-circle-notch fa-spin text-2xl mb-2.5 text-indigo-500"></i><p class="text-xs font-bold">正在并发检索订阅中心已开启的高清片源...</p>'}
       </div>
     `;
 
@@ -1575,6 +1579,8 @@
 
     if (useCache) {
       _allResults = cached.results;
+      _attemptedProviders = cached.attemptedProviders || [];
+      _providerLabels = cached.providerLabels || {};
       _providerCounts = cached.providerCounts || {};
       _providerReasons = cached.providerReasons || {};
       renderSearchResults();
@@ -1596,7 +1602,7 @@
     if (!keyword) { showToast('warning', '请输入搜索关键词'); return; }
     if (forceRefresh && embyId) _searchCache.delete(embyId);
 
-    resultsDiv.innerHTML = '<div class="py-10 text-center text-gray-400"><i class="fa-solid fa-circle-notch fa-spin text-2xl mb-2.5 text-indigo-500"></i><p class="text-xs font-bold">正在并发检索 影巢 / 爱影 / 好好看 / TG 高清片源...</p></div>';
+    resultsDiv.innerHTML = '<div class="py-10 text-center text-gray-400"><i class="fa-solid fa-circle-notch fa-spin text-2xl mb-2.5 text-indigo-500"></i><p class="text-xs font-bold">正在并发检索订阅中心已开启的高清片源...</p></div>';
 
     try {
       const qs = new URLSearchParams({ keyword });
@@ -1607,19 +1613,42 @@
       const resp = await fetch(`/api/refiner/search/all?${qs.toString()}`);
       const json = await parseJsonResp(resp);
       const list = Array.isArray(json.data) ? json.data : (Array.isArray(json.results) ? json.results : []);
+      _attemptedProviders = Array.isArray(json.attempted_providers) ? json.attempted_providers : [];
+      _providerLabels = (json.provider_labels && typeof json.provider_labels === 'object') ? json.provider_labels : {};
       _providerCounts = json.provider_counts || {};
       _providerReasons = json.provider_reasons || json.errors || {};
 
       if (!list.length) {
-        const reasonText = Object.entries(_providerReasons)
-          .filter(([, v]) => v)
-          .map(([k, v]) => `${providerMeta(k).label}: ${v}`)
-          .join(' · ');
+        const reasonMap = {
+          disabled: '未启用',
+          unauthorized: '未授权',
+          auth_required: '未授权',
+          blocked: '站点拦截',
+          region_blocked: '地区受限',
+          rate_limited: '限流',
+          quota_exhausted: '额度耗尽',
+          monthly_quota_exhausted: '月度额度耗尽',
+          points_exceeded: '超积分',
+          insufficient_points: '积分不足',
+          no_match: '无匹配',
+          timeout: '超时',
+          search_failed: '检索异常',
+          error: '检索异常',
+          skipped: '已跳过',
+        };
+        const keys = _attemptedProviders.length > 0 ? _attemptedProviders : Object.keys(_providerReasons);
+        const chipsHtml = keys.map(k => {
+          const pm = providerMeta(k);
+          const rawReason = _providerReasons[k];
+          const text = reasonMap[rawReason] || rawReason || '无匹配';
+          return `<span class="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-white/5 text-gray-500 dark:text-gray-400 text-[11px] font-bold">${escapeHtml(pm.label)}：${escapeHtml(text)}</span>`;
+        }).join('');
+        const emptyHeading = keys.length === 0 ? '订阅中心暂未开启任何资源源' : '已开启的订阅源均未找到匹配的高清片源';
         resultsDiv.innerHTML = `
-          <div class="py-10 text-center">
-            ${reasonText ? `<div class="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200/70 dark:border-amber-500/20 text-xs font-bold text-amber-700 dark:text-amber-300 mb-4"><i class="fa-solid fa-circle-info"></i>${escapeHtml(reasonText)}</div>` : ''}
-            <p class="text-sm font-bold text-gray-500 dark:text-gray-400">四源均未找到匹配的高清片源</p>
-            <p class="text-xs text-gray-400 mt-1">可尝试修改上方关键词为标准中文/英文片名后再点搜索</p>
+          <div class="py-10 text-center space-y-3">
+            <p class="text-sm font-bold text-gray-500 dark:text-gray-400">${emptyHeading}</p>
+            ${chipsHtml ? `<div class="flex flex-wrap items-center justify-center gap-2">${chipsHtml}</div>` : ''}
+            <p class="text-xs text-gray-400">可尝试修改上方关键词为标准中文/英文片名后再点搜索</p>
           </div>`;
         return;
       }
@@ -1627,6 +1656,8 @@
       if (embyId) {
         _searchCache.set(embyId, {
           results: list,
+          attemptedProviders: _attemptedProviders,
+          providerLabels: _providerLabels,
           providerCounts: _providerCounts,
           providerReasons: _providerReasons,
           timestamp: Date.now(),
@@ -1661,15 +1692,31 @@
     return Number(r.size || 0);
   }
 
-  function providerMeta(prov) {
+  function providerMeta(prov, customLabel) {
     const p = String(prov || '').trim().toLowerCase();
-    switch (p) {
-      case 'hdhive':     return { key: 'hdhive',     label: '影巢',   cls: 'ra-source-badge--hdhive', action: '115 原生转存' };
-      case 'aiying':     return { key: 'aiying',     label: '爱影',   cls: 'ra-source-badge--aiying', action: '115 原生转存' };
-      case 'hhkan':      return { key: 'hhkan',      label: '好好看', cls: 'ra-source-badge--hhkan',  action: '115 原生离线' };
-      case 'tg_monitor': return { key: 'tg_monitor', label: 'TG 频道', cls: 'ra-source-badge--tg',    action: '115 原生转存' };
-      default:           return { key: p || 'hdhive', label: p ? p.toUpperCase() : '影巢', cls: 'ra-source-badge--hdhive', action: '115 原生转存' };
-    }
+    const map = {
+      hdhive:     { key: 'hdhive',     label: '影巢',     cls: 'ra-source-badge--hdhive', action: '115 原生转存' },
+      aiying:     { key: 'aiying',     label: '爱影',     cls: 'ra-source-badge--aiying', action: '115 原生转存' },
+      hhkan:      { key: 'hhkan',      label: '好好看',   cls: 'ra-source-badge--hhkan',  action: '115 原生离线' },
+      tg_monitor: { key: 'tg_monitor', label: 'TG 频道',  cls: 'ra-source-badge--tg',     action: '115 原生转存' },
+      sidhub:     { key: 'sidhub',     label: 'SidHub',   cls: 'ra-source-badge--hdhive', action: '115 原生转存' },
+      mikan:      { key: 'mikan',      label: '蜜柑计划', cls: 'ra-source-badge--hhkan',  action: '115 原生离线' },
+      dian115:    { key: 'dian115',    label: '点115',    cls: 'ra-source-badge--tg',     action: '115 原生转存' },
+      guanying:   { key: 'guanying',   label: '观影',     cls: 'ra-source-badge--aiying', action: '115 原生转存' },
+      wn4k:       { key: 'wn4k',       label: '万能4K',   cls: 'ra-source-badge--hdhive', action: '115 原生转存' },
+      framehdr:   { key: 'framehdr',   label: 'FrameHDR', cls: 'ra-source-badge--aiying', action: '115 原生转存' },
+      quanyibao:  { key: 'quanyibao',  label: '全易宝',   cls: 'ra-source-badge--hhkan',  action: '115 原生转存' },
+      juying:     { key: 'juying',     label: '聚影',     cls: 'ra-source-badge--tg',     action: '115 原生转存' },
+      gimy:       { key: 'gimy',       label: '剧迷',     cls: 'ra-source-badge--aiying', action: '115 原生转存' },
+    };
+    const base = map[p] || { key: p || 'hdhive', label: p ? p.toUpperCase() : '影巢', cls: 'ra-source-badge--hdhive', action: '115 原生转存' };
+    const dynLabel = String(customLabel || _providerLabels[p] || '').trim();
+    return { ...base, label: dynLabel || base.label };
+  }
+
+  function safeHttpUrl(u) {
+    const s = String(u || '').trim();
+    return /^https?:\/\//i.test(s) ? s : '';
   }
 
   function panMeta(item) {
@@ -1700,9 +1747,26 @@
       return getSizeBytes(b) - getSizeBytes(a);
     });
 
-    const provKeys = ['hdhive', 'aiying', 'hhkan', 'tg_monitor'];
+    const provKeys = [];
+    const seenProv = new Set();
+    const addProv = k => {
+      const key = String(k || '').trim().toLowerCase();
+      if (!key || seenProv.has(key)) return;
+      seenProv.add(key);
+      provKeys.push(key);
+    };
+    if (Array.isArray(_attemptedProviders) && _attemptedProviders.length > 0) {
+      _attemptedProviders.forEach(addProv);
+    } else {
+      Object.keys(_providerLabels || {}).forEach(addProv);
+      Object.keys(_providerCounts || {}).forEach(addProv);
+      sorted.forEach(r => addProv(r.provider || 'hdhive'));
+    }
     const counts = {};
     provKeys.forEach(k => { counts[k] = sorted.filter(r => String(r.provider || 'hdhive').toLowerCase() === k).length; });
+    if (_providerFilter !== 'all' && !provKeys.includes(_providerFilter)) {
+      _providerFilter = 'all';
+    }
     const shown = _providerFilter === 'all'
       ? sorted
       : sorted.filter(r => String(r.provider || 'hdhive').toLowerCase() === _providerFilter);
@@ -1711,7 +1775,7 @@
       const pm = providerMeta(k);
       const cnt = counts[k] || 0;
       const active = _providerFilter === k ? 'is-active-request' : '';
-      return `<button type="button" onclick="setProviderFilter('${k}')" class="ra-mode-btn h-7 px-2.5 text-[11px] ${active}">${pm.label} (${cnt})</button>`;
+      return `<button type="button" data-provider="${escapeHtml(k)}" onclick="setProviderFilter(this.dataset.provider)" class="ra-mode-btn h-7 px-2.5 text-[11px] ${active}">${escapeHtml(pm.label)} (${cnt})</button>`;
     }).join('');
 
     const itemUsesFBZDirect = _fbzNativeActive && !(_currentItem && _currentItem.is_strm);
@@ -1730,9 +1794,12 @@
     }
 
     const cards = shown.map(r => {
-      const prov = providerMeta(r.provider);
+      const prov = providerMeta(r.provider, r.provider_label);
       const pm = panMeta(r);
+      const safeUrl = safeHttpUrl(r.page_url);
+      const safeDetailUrl = safeHttpUrl(r.detail_url);
       const resourceUrl = r.resource_url || r.slug || r.share_url || r.magnet || '';
+      const actionLabel = (pm.key === 'magnet' || pm.key === 'ed2k') ? '115 原生离线' : prov.action;
       const ridx = window._resultData.length;
       window._resultData.push({
         provider: prov.key,
@@ -1742,12 +1809,16 @@
         passcode: r.passcode || '',
         magnet: r.magnet || '',
         magnetId: r.magnet_id || '',
+        locked: Boolean(r.locked),
+        unlockPoints: Number(r.unlock_points || 0),
+        unlockMeta: r.unlock_meta && typeof r.unlock_meta === 'object' ? r.unlock_meta : null,
+        detailUrl: safeDetailUrl,
         panType: pm.key,
         mediaType: r.media_type || _currentItem?.media_type || '',
         tmdbId: r.tmdb_id || _currentItem?.tmdb_id || '',
         title: r.title || _currentItem?.name || '未知',
         is115: pm.is115,
-        pageUrl: r.page_url || '',
+        pageUrl: safeUrl || safeDetailUrl,
       });
 
       const resBadges = (Array.isArray(r.video_resolution) && r.video_resolution.length ? r.video_resolution : (r.resolution ? [r.resolution] : []))
@@ -1767,8 +1838,8 @@
         <article class="rf-search-card">
           <div class="rf-search-top">
             <div class="rf-search-badges">
-              <span class="ra-source-badge ${prov.cls}">${prov.label}</span>
-              <span class="rf-badge rf-badge--neutral">${pm.label}</span>
+              <span class="ra-source-badge ${prov.cls}">${escapeHtml(prov.label)}</span>
+              <span class="rf-badge rf-badge--neutral">${escapeHtml(pm.label)}</span>
               ${resBadges}${sourceTags}
             </div>
             ${unlockBadge}
@@ -1780,10 +1851,10 @@
               ${r.remark ? `<span class="truncate max-w-[320px]" title="${escapeHtml(r.remark)}"><i class="fa-regular fa-note-sticky mr-1 opacity-60"></i>${escapeHtml(r.remark)}</span>` : '<span class="text-gray-400">命中片源，可直接提交 115 原生洗版</span>'}
             </div>
             <div class="flex items-center gap-2 shrink-0 justify-end">
-              ${r.page_url ? `<a href="${escapeHtml(r.page_url)}" target="_blank" rel="noopener" class="ra-act-btn ra-act-btn--slate" title="查看原页面"><i class="fa-solid fa-arrow-up-right-from-square text-[10px]"></i>详情</a>` : ''}
+              ${safeUrl ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" class="ra-act-btn ra-act-btn--slate" title="查看原页面"><i class="fa-solid fa-arrow-up-right-from-square text-[10px]"></i>详情</a>` : ''}
               <button type="button" id="transfer-btn-${ridx}" onclick="startTransferByIndex(${ridx})"
                       class="ra-act-btn ${pm.is115 ? 'ra-act-btn--solid-indigo' : 'ra-act-btn--slate'}">
-                <i class="fa-solid fa-cloud-arrow-up text-[11px]"></i>${prov.action}
+                <i class="fa-solid fa-cloud-arrow-up text-[11px]"></i>${actionLabel}
               </button>
             </div>
           </div>
@@ -1812,6 +1883,10 @@
         passcode: d.passcode,
         magnet: d.magnet,
         magnet_id: d.magnetId,
+        locked: Boolean(d.locked),
+        unlock_points: Number(d.unlockPoints || 0),
+        unlock_meta: d.unlockMeta || null,
+        detail_url: d.detailUrl || '',
         pan_type: d.panType,
         media_type: d.mediaType,
         tmdb_id: d.tmdbId,

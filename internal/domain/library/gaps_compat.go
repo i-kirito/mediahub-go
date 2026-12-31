@@ -1135,20 +1135,30 @@ func (s *Service) handleGapSearchHDHive(w http.ResponseWriter, r *http.Request) 
 		Type            string     `json:"type"`
 		MediaType       string     `json:"media_type"`
 		Source          string     `json:"source"`
+		Mode            string     `json:"mode"`
+		Providers       []string   `json:"providers"`
 		MaxUnlockPoints *int       `json:"max_unlock_points"`
 	}
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body)
 	q := strings.TrimSpace(firstNonEmptyString(body.Query, body.Keyword, body.Title, body.SeriesName))
+	src := strings.ToLower(strings.TrimSpace(body.Source))
+	mode := strings.ToLower(strings.TrimSpace(body.Mode))
 	tmdbID, _ := strconv.Atoi(string(body.TMDBID))
-	if tmdbID <= 0 && body.Source != "hhkan" && s.resourceRouter != nil && s.nativeGaps(r.Context()) {
+	if tmdbID <= 0 && src != "hhkan" && s.resourceRouter != nil && s.nativeGaps(r.Context()) {
 		tmdbID = s.fbzSeriesTMDBID(r.Context(), string(body.SeriesID))
 	}
 	if q == "" && tmdbID <= 0 {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "success", "data": []any{}, "results": []any{}})
 		return
 	}
+	useUnifiedAll := s.resourceRouter != nil && src != "hhkan" &&
+		(s.resourceRouter.DynamicSearchAll != nil || mode == "all" || src == "all" || len(body.Providers) > 0)
 	if body.Limit <= 0 || body.Limit > 50 {
-		body.Limit = 20
+		if useUnifiedAll {
+			body.Limit = 40
+		} else {
+			body.Limit = 20
+		}
 	}
 	type providerOut struct {
 		name  string
@@ -1156,7 +1166,7 @@ func (s *Service) handleGapSearchHDHive(w http.ResponseWriter, r *http.Request) 
 		err   string
 	}
 	aux := s.gapResources
-	if body.Source == "aiying" || body.Source == "hdhive" {
+	if src == "aiying" || src == "hdhive" || useUnifiedAll {
 		aux = nil
 	}
 	ch := make(chan providerOut, len(aux))
@@ -1218,11 +1228,27 @@ func (s *Service) handleGapSearchHDHive(w http.ResponseWriter, r *http.Request) 
 	data := make([]any, 0)
 	providers := make([]map[string]any, 0)
 	var routed resources.Result
-	if s.resourceRouter != nil && body.Source != "hhkan" {
-		routed = s.resourceRouter.Search(r.Context(), resources.Query{
-			Title: q, TMDBID: tmdbID, SeriesID: string(body.SeriesID), Season: body.Season, Episodes: body.Episodes,
-			MediaType: firstNonEmptyString(body.MediaType, body.Type), Limit: body.Limit, MaxUnlockPoints: body.MaxUnlockPoints,
-		})
+	if s.resourceRouter != nil && src != "hhkan" {
+		mediaType := firstNonEmptyString(body.MediaType, body.Type)
+		if useUnifiedAll {
+			if mediaType == "" {
+				mediaType = "tv"
+			}
+			reqProviders := body.Providers
+			if len(reqProviders) == 0 && src != "" && src != "all" && src != "hdhive" {
+				reqProviders = []string{src}
+			}
+			routed = s.resourceRouter.SearchAll(r.Context(), resources.Query{
+				AllowPack: true, Mode: "all", Providers: reqProviders,
+				Title: q, TMDBID: tmdbID, SeriesID: string(body.SeriesID), Season: body.Season, Episodes: body.Episodes,
+				MediaType: mediaType, Limit: body.Limit, MaxUnlockPoints: body.MaxUnlockPoints,
+			})
+		} else {
+			routed = s.resourceRouter.Search(r.Context(), resources.Query{
+				Title: q, TMDBID: tmdbID, SeriesID: string(body.SeriesID), Season: body.Season, Episodes: body.Episodes,
+				MediaType: mediaType, Limit: body.Limit, MaxUnlockPoints: body.MaxUnlockPoints,
+			})
+		}
 		for _, item := range routed.Items {
 			data = append(data, item)
 		}
@@ -1237,14 +1263,18 @@ func (s *Service) handleGapSearchHDHive(w http.ResponseWriter, r *http.Request) 
 		providers = append(providers, entry)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":           "success",
-		"data":             data,
-		"results":          data,
-		"providers":        providers,
-		"query":            q,
-		"matched_provider": routed.MatchedProvider, "fallback_used": routed.FallbackUsed,
-		"fallback_reason": routed.FallbackReason, "attempted_providers": routed.AttemptedProviders,
-		"provider_reasons": routed.Reasons,
+		"status":              "success",
+		"data":                data,
+		"results":             data,
+		"providers":           providers,
+		"query":               q,
+		"matched_provider":    routed.MatchedProvider,
+		"fallback_used":       routed.FallbackUsed,
+		"fallback_reason":     routed.FallbackReason,
+		"attempted_providers": routed.AttemptedProviders,
+		"provider_labels":     routed.ProviderLabels,
+		"provider_counts":     routed.ProviderCounts,
+		"provider_reasons":    routed.Reasons,
 	})
 }
 
@@ -1420,13 +1450,20 @@ func (s *Service) handleGapDownloadHDHive(w http.ResponseWriter, r *http.Request
 		MagnetID           string         `json:"magnet_id"`
 		ShareURL           string         `json:"share_url"`
 		Passcode           string         `json:"passcode"`
+		Locked             bool           `json:"locked"`
+		UnlockPoints       int            `json:"unlock_points"`
+		UnlockMeta         map[string]any `json:"unlock_meta"`
+		DetailURL          string         `json:"detail_url"`
 		Result             map[string]any `json:"result"`
 		TargetCID          string         `json:"target_cid"`
 		FolderCID          string         `json:"folder_cid"`
 		FolderID           string         `json:"folder_id"`
+		ExactTargetCID     bool           `json:"exact_target_cid"`
 		DryRun             bool           `json:"dry_run"`
 		TMDBID             int64          `json:"tmdb_id"`
+		Year               int            `json:"year"`
 		Season             int            `json:"season"`
+		Episodes           []int          `json:"episodes"`
 		MarkRequestPending bool           `json:"mark_request_pending"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -1451,8 +1488,11 @@ func (s *Service) handleGapDownloadHDHive(w http.ResponseWriter, r *http.Request
 		hintPanType = firstNonEmptyString(extractNestedString(body.Result, "pan_type"), extractNestedString(body.Result, "resource_kind"))
 	}
 	// hhkan 资源：slug = "hhkan:<idx>:<j>"
-	source := strings.TrimSpace(body.Source)
+	source := strings.ToLower(strings.TrimSpace(body.Source))
 	slug := strings.TrimSpace(body.Slug)
+	if source == "" && body.Result != nil {
+		source = strings.ToLower(extractNestedString(body.Result, "provider"))
+	}
 	if strings.EqualFold(source, "aiying") || strings.HasPrefix(slug, "aiying:") {
 		s.handleAiyingGapDownload(w, r, slug, displayTitle, searchKeyword, hintPanType, body.DryRun, body.TMDBID, body.Season, allowMarkPending)
 		return
@@ -1496,8 +1536,96 @@ func (s *Service) handleGapDownloadHDHive(w http.ResponseWriter, r *http.Request
 				}
 			}
 		}
+		magnet := strings.TrimSpace(body.Magnet)
+		if magnet == "" && body.Result != nil {
+			magnet = extractNestedString(body.Result, "magnet")
+			if magnet == "" {
+				if raw, ok := body.Result["_raw"].(map[string]any); ok {
+					magnet = extractNestedString(raw, "magnet")
+				}
+			}
+		}
 		target := firstNonEmptyString(body.TargetCID, body.FolderCID, body.FolderID)
-		s.handleGapDownloadHHKan(w, r, slug, body.Magnet, magnetID, body.Idx, body.J, target, mediaType, displayTitle, searchKeyword, body.DryRun, body.TMDBID, body.Season, allowMarkPending)
+		s.handleGapDownloadHHKan(w, r, slug, magnet, magnetID, body.Idx, body.J, target, mediaType, displayTitle, searchKeyword, body.DryRun, body.TMDBID, body.Season, allowMarkPending)
+		return
+	}
+	if source == "" {
+		if prefix, _, ok := strings.Cut(slug, ":"); ok && isResourceHubSiteSource(prefix) {
+			source = strings.ToLower(strings.TrimSpace(prefix))
+		}
+	}
+	if source != "" && source != "hdhive" {
+		shareURL := strings.TrimSpace(body.ShareURL)
+		magnet := strings.TrimSpace(body.Magnet)
+		passcode := strings.TrimSpace(body.Passcode)
+		detailURL := strings.TrimSpace(body.DetailURL)
+		locked := body.Locked
+		unlockPoints := body.UnlockPoints
+		unlockMeta := body.UnlockMeta
+		if body.Result != nil {
+			raw, _ := body.Result["_raw"].(map[string]any)
+			if shareURL == "" {
+				shareURL = firstNonEmptyString(extractNestedString(body.Result, "share_url"), extractNestedString(raw, "share_url"))
+			}
+			if magnet == "" {
+				magnet = firstNonEmptyString(extractNestedString(body.Result, "magnet"), extractNestedString(raw, "magnet"))
+			}
+			if passcode == "" {
+				passcode = firstNonEmptyString(extractNestedString(body.Result, "passcode"), extractNestedString(raw, "passcode"))
+			}
+			if detailURL == "" {
+				detailURL = firstNonEmptyString(extractNestedString(body.Result, "detail_url"), extractNestedString(raw, "detail_url"))
+			}
+			if !locked {
+				if v, ok := body.Result["locked"].(bool); ok {
+					locked = v
+				} else if v, ok := raw["locked"].(bool); ok {
+					locked = v
+				}
+			}
+			if unlockPoints == 0 {
+				if v, ok := body.Result["unlock_points"].(float64); ok {
+					unlockPoints = int(v)
+				} else if v, ok := raw["unlock_points"].(float64); ok {
+					unlockPoints = int(v)
+				}
+			}
+			if unlockMeta == nil {
+				if m, ok := body.Result["unlock_meta"].(map[string]any); ok {
+					unlockMeta = m
+				} else if m, ok := raw["unlock_meta"].(map[string]any); ok {
+					unlockMeta = m
+				}
+			}
+		}
+		target := firstNonEmptyString(body.TargetCID, body.FolderCID, body.FolderID)
+		sourceTag := "gap"
+		if allowMarkPending {
+			sourceTag = "request"
+		}
+		s.handleGapDownloadUnified(w, r, UnifiedManualTransferRequest{
+			Provider:       source,
+			Slug:           slug,
+			Title:          displayTitle,
+			MediaType:      mediaType,
+			TMDBID:         body.TMDBID,
+			Year:           body.Year,
+			Season:         body.Season,
+			Episodes:       body.Episodes,
+			ShareURL:       shareURL,
+			Passcode:       passcode,
+			Magnet:         magnet,
+			MagnetID:       strings.TrimSpace(body.MagnetID),
+			PanType:        hintPanType,
+			Locked:         locked,
+			UnlockPoints:   unlockPoints,
+			UnlockMeta:     unlockMeta,
+			DetailURL:      detailURL,
+			TargetCID:      target,
+			ExactTargetCID: body.ExactTargetCID,
+			DryRun:         body.DryRun || s.dryRun,
+			SourceTag:      sourceTag,
+		}, searchKeyword, allowMarkPending)
 		return
 	}
 	if s.manualHDHiveTransferV2 != nil || s.manualHDHiveTransfer != nil {
@@ -1592,6 +1720,70 @@ func (s *Service) handleGapDownloadHDHive(w http.ResponseWriter, r *http.Request
 	})
 }
 
+func isResourceHubSiteSource(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "sidhub", "mikan", "dian115", "guanying", "wn4k", "framehdr", "quanyibao", "juying", "gimy":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Service) handleGapDownloadUnified(
+	w http.ResponseWriter,
+	r *http.Request,
+	req UnifiedManualTransferRequest,
+	searchKeyword string,
+	markRequestPending bool,
+) {
+	if s.unifiedManualTransfer == nil {
+		msg := "多源统一转存服务未就绪"
+		if !req.DryRun {
+			panType := normalizeTransferPanType(req.PanType, req.Provider, req.ShareURL, msg)
+			s.sendTransferNoticeForRequest(r, req.Provider, panType, req.Title, searchKeyword, req.Season, false, msg)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "error", "provider": req.Provider, "message": msg})
+		return
+	}
+	res, err := s.unifiedManualTransfer(r.Context(), req)
+	if err != nil {
+		if !req.DryRun {
+			panType := normalizeTransferPanType(req.PanType, req.Provider, req.ShareURL, err.Error())
+			s.sendTransferNoticeForRequest(r, req.Provider, panType, req.Title, searchKeyword, req.Season, false, err.Error())
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":   "error",
+			"provider": req.Provider,
+			"message":  err.Error(),
+		})
+		return
+	}
+	if res == nil {
+		res = map[string]any{}
+	}
+	if _, ok := res["status"]; !ok {
+		res["status"] = "success"
+	}
+	if _, ok := res["provider"]; !ok {
+		res["provider"] = req.Provider
+	}
+	providerLabel := firstNonEmptyString(extractNestedString(res, "provider_label"), req.Provider)
+	res["provider_label"] = providerLabel
+	if res["dry_run"] != true {
+		if markRequestPending && req.TMDBID > 0 && s.markRequestPending != nil {
+			persistCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+			if mErr := s.markRequestPending(persistCtx, req.TMDBID, req.Season); mErr == nil {
+				res["request_marked_waiting"] = true
+			}
+			cancel()
+		}
+		detail, _ := res["message"].(string)
+		panType := normalizeTransferPanType(req.PanType, providerLabel, req.ShareURL, detail)
+		s.sendTransferNoticeForRequest(r, providerLabel, panType, req.Title, searchKeyword, req.Season, true, detail)
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func extractNestedString(m map[string]any, key string) string {
 	if m == nil {
 		return ""
@@ -1610,6 +1802,9 @@ func normalizedTGResourceKey(slug, shareURL string) string {
 }
 
 func isValidMagnetURI(raw string) bool {
+	if resources.HHKanOfflineKey(raw) != "" {
+		return true
+	}
 	s := strings.ToLower(strings.TrimSpace(raw))
 	return strings.HasPrefix(s, "magnet:?xt=urn:btih:") || strings.HasPrefix(s, "magnet:?xt=urn:btmh:")
 }

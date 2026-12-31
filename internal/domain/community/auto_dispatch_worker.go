@@ -63,6 +63,7 @@ type AutoDispatchDeps struct {
 	SearchAndOfflineHHKanFollow func(ctx context.Context, title, year string, season int, blocked []string, opts FollowDispatchOptions, dryRun bool) (*AutoDispatchCloudHit, error)
 	SearchAndTransferTG         func(ctx context.Context, tmdbID int64, mediaType, title, year string, season int, dryRun bool) (*AutoDispatchCloudHit, error)
 	SearchAndTransferTGFollow   func(ctx context.Context, tmdbID int64, title, year string, season int, opts FollowDispatchOptions, dryRun bool) (*AutoDispatchCloudHit, error)
+	SearchAndTransferUnified    func(ctx context.Context, tmdbID int64, mediaType, title, year string, season int, blocked []string, dryRun bool) (*AutoDispatchCloudHit, error)
 	PushMoviePilot              func(ctx context.Context, mediaType string, tmdbID int64, title, year string, season int) (string, error)
 	SendTransferNotice          func(ctx context.Context, providerLabel, displayTitle, searchTitle string, season int, ok bool, detail string)
 }
@@ -84,6 +85,17 @@ func (s *Service) AttachAutoDispatcher(deps AutoDispatchDeps) {
 	}
 	s.autoDisp.mu.Lock()
 	s.autoDisp.deps = deps
+	s.autoDisp.mu.Unlock()
+}
+
+// AttachUnifiedAutoDispatchFallback wires the optional subscription-center resourcehub
+// site-source fallback onto an already-configured auto-dispatcher.
+func (s *Service) AttachUnifiedAutoDispatchFallback(fn func(ctx context.Context, tmdbID int64, mediaType, title, year string, season int, blocked []string, dryRun bool) (*AutoDispatchCloudHit, error)) {
+	if s == nil {
+		return
+	}
+	s.autoDisp.mu.Lock()
+	s.autoDisp.deps.SearchAndTransferUnified = fn
 	s.autoDisp.mu.Unlock()
 }
 
@@ -755,6 +767,18 @@ func (s *Service) tryAutoDispatchCloud(ctx context.Context, job *AutoRequestJob,
 		hit, err := deps.SearchAndTransferTG(ctx, job.TMDBID, job.MediaType, job.Title, job.Year, searchSeason, dryRun)
 		if err != nil {
 			notes = append(notes, "TG监控: "+err.Error())
+		} else if hit != nil {
+			return hit, notes
+		}
+	}
+
+	// 4. 订阅中心已开启的其他站点源兜底寻源与合规转存
+	if deps.SearchAndTransferUnified != nil {
+		job.Details["current_stage"] = "正在检索订阅中心已开启的其他资源源..."
+		s.updateAutoJobFull(ctx, job)
+		hit, err := deps.SearchAndTransferUnified(ctx, job.TMDBID, job.MediaType, job.Title, job.Year, searchSeason, blockedTokens, dryRun)
+		if err != nil {
+			notes = append(notes, "订阅中心资源源: "+err.Error())
 		} else if hit != nil {
 			return hit, notes
 		}
