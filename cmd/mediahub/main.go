@@ -710,7 +710,6 @@ func run() error {
 	communitySvc := community.NewService(
 		community.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer),
 		community.WithTMDBSearcher(web.NewTMDBCommunityAdapter(tmdbClient)),
-		community.WithPortalExploreProvider(web.NewPortalExploreAdapter(analyticsSvc, embyClient)),
 		community.WithEmbyChecker(embyCommunityChecker),
 		community.WithEmbyUserLister(embyCommunityUserLister),
 		community.WithEmbyUserAdmin(embyClient),

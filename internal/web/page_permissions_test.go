@@ -470,12 +470,15 @@ func TestPortalUserBlockedFromAllBackendSSRPages(t *testing.T) {
 		}
 	}
 
-	// Portal user can still open /login to switch to an admin account, and /request portal page.
+	// Portal user can still open /login to switch to an admin account and /invite, while removed /request returns 404.
 	if rec := doPageRequest(r, http.MethodGet, "/login", portalViewer); rec.Code != http.StatusOK {
 		t.Fatalf("portal user GET /login = %d want 200", rec.Code)
 	}
-	if rec := doPageRequest(r, http.MethodGet, "/request", portalViewer); rec.Code != http.StatusOK {
-		t.Fatalf("portal user GET /request = %d want 200", rec.Code)
+	if rec := doPageRequest(r, http.MethodGet, "/invite", portalViewer); rec.Code != http.StatusOK {
+		t.Fatalf("portal user GET /invite = %d want 200", rec.Code)
+	}
+	if rec := doPageRequest(r, http.MethodGet, "/request", portalViewer); rec.Code != http.StatusNotFound {
+		t.Fatalf("portal user GET /request = %d want 404", rec.Code)
 	}
 
 	// Direct unit check: subAdminPageAllowed fails closed for unknown non-admin roles.
@@ -578,14 +581,23 @@ func TestMainHandlerPortalCookieBlockedFromAdminSSRPagesEndToEnd(t *testing.T) {
 		}
 	}
 
-	// 3. Portal page /request and /login remain 200 OK with the portal cookie.
-	for _, path := range []string{"/request", "/login"} {
+	// 3. Retained /invite and /login remain 200 OK with the portal cookie; removed /request & /request_login return 404.
+	for _, path := range []string{"/invite", "/login"} {
 		req := httptest.NewRequest(http.MethodGet, "http://mediahub.local"+path, nil)
 		req.AddCookie(sessionCookie)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("portal cookie GET %s = %d want 200", path, rec.Code)
+		}
+	}
+	for _, path := range []string{"/request", "/request_login"} {
+		req := httptest.NewRequest(http.MethodGet, "http://mediahub.local"+path, nil)
+		req.AddCookie(sessionCookie)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("portal cookie GET %s = %d want 404", path, rec.Code)
 		}
 	}
 }

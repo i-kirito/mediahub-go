@@ -2571,8 +2571,8 @@ async function generateInvite(e) {
                         <button onclick="copyToClipboard('${c}')" class="text-emerald-500 font-bold px-2 py-1 text-[10px] border-l border-gray-100 dark:border-white/10 hover:text-emerald-600"><i class="fa-regular fa-copy mr-0.5"></i>复制码</button>
                     </div>`;
                 } else {
-                    // 优先使用后端返回的链接（配置了用户社区URL时），否则使用当前域名
-                    const link = (json.links && json.links[idx]) || (json.portal_url ? json.portal_url + '/request?code=' + encodeURIComponent(c) : window.location.origin + '/invite/' + c);
+                    // 优先使用后端返回的链接（配置了公网入口URL时），否则使用当前域名
+                    const link = (json.links && json.links[idx]) || (json.portal_url ? json.portal_url.replace(/\/+$/, '') + '/invite/' + encodeURIComponent(c) : window.location.origin + '/invite/' + c);
                     container.innerHTML += `
                     <div class="bg-white dark:bg-[#2C2C2E] p-2.5 rounded-xl border border-gray-100 dark:border-white/5 shadow-sm">
                         <div class="flex items-center gap-2 mb-1.5">
@@ -2610,7 +2610,7 @@ function copyAllInvites(type) {
             // 复制链接（仅注册码有链接）
             if (selectedCodeType === 'register') {
                 // 优先使用后端返回的链接
-                const link = (generatedInviteLinks && generatedInviteLinks[idx]) || (generatedPortalUrl ? generatedPortalUrl + '/request?code=' + encodeURIComponent(c) : window.location.origin + '/invite/' + c);
+                const link = (generatedInviteLinks && generatedInviteLinks[idx]) || (generatedPortalUrl ? generatedPortalUrl.replace(/\/+$/, '') + '/invite/' + encodeURIComponent(c) : window.location.origin + '/invite/' + c);
                 allContent += link + "\n";
             } else {
                 // 续费码没有链接，复制码

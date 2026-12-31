@@ -859,9 +859,6 @@ document.addEventListener('keydown', event => {
                     clearTimeout(this.searchTimer);
                     this.searchTimer = setTimeout(() => this.loadData(), 300);
                 });
-
-                // 🔥 设置用户前台链接
-                this.setupUserPortalLink();
             },
 
             destroy() {
@@ -879,46 +876,6 @@ document.addEventListener('keydown', event => {
                 if (this._autoSettingsHandler) window.removeEventListener('request-auto-settings-changed', this._autoSettingsHandler);
                 clearTimeout(this._toastTimer);
                 document.body.classList.remove('selection-mode');
-            },
-
-            // 🔥 设置用户前台链接
-            async setupUserPortalLink() {
-                const link = document.getElementById('user-portal-link');
-                if (!link) return;
-
-                try {
-                    // 公开只读设置子集：没有 settings 权限的子账号也能读取用户门户地址
-                    const res = await ApiCache.fetch('/api/settings/public');
-                    const result = await res.json();
-                    const data = result.data || result;  // 兼容两种返回格式
-
-                    // 优先级1: 用户社区公网域名
-                    if (data.user_portal_url) {
-                        link.href = data.user_portal_url;
-                        return;
-                    }
-
-                    // 优先级2: 判断当前访问地址
-                    const hostname = window.location.hostname;
-                    const isPrivateIP = /^(localhost|127\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|::1|\[::1\])/i.test(hostname);
-
-                    if (isPrivateIP) {
-                        // 内网IP: 跳转到 10308 端口
-                        link.href = `${window.location.protocol}//${hostname}:10308`;
-                    } else {
-                        // 公网地址: 跳转到当前地址的 /request
-                        link.href = `${window.location.protocol}//${hostname}:${window.location.port || (window.location.protocol === 'https:' ? '443' : '80')}/request`;
-                    }
-                } catch (e) {
-                    // 失败时使用默认逻辑
-                    const hostname = window.location.hostname;
-                    const isPrivateIP = /^(localhost|127\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|::1|\[::1\])/i.test(hostname);
-                    if (isPrivateIP) {
-                        link.href = `${window.location.protocol}//${hostname}:10308`;
-                    } else {
-                        link.href = `${window.location.protocol}//${hostname}:${window.location.port || (window.location.protocol === 'https:' ? '443' : '80')}/request`;
-                    }
-                }
             },
 
             setSelectionMode(enabled) {

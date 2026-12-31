@@ -18,39 +18,24 @@ import (
 func (s *Service) MountPortalRoutes(r chi.Router) {
 	// Public read-only endpoints.
 	r.Get("/api/announcements", s.handlePortalAnnouncements)
-	r.Get("/api/requests/list", s.handlePortalRequestList)
+	// Retained for admin/frontend search callers (content.html, subscriptions.js, global-search-local.js).
 	r.Get("/api/requests/search", s.handlePortalRequestSearch)
-	r.Get("/api/requests/code-search", s.handleCodeSearch)
 
 	// Authenticated user endpoints (strictly bound to Principal.UserID).
-	r.Post("/api/requests/submit", s.handleSubmitRequest)
-	r.Post("/api/requests/{id}/vote", s.handleVoteRequest)
-	r.Post("/api/requests/ai-assist", s.handleAIAssist)
-
 	r.Get("/api/messages/inbox", s.handleMessagesInbox)
 	r.Post("/api/messages/{id}/read", s.handleMarkMessageRead)
 	r.Post("/api/feedback/submit", s.handleSubmitFeedback)
-	// Portal-allowlist (/api/user/) aliases so :10308 portal users can access inbox & feedback
-	// without widening the 23-prefix PortalAllowlistMiddleware contract.
+	// Portal-allowlist (/api/user/) aliases so :10308 portal users can access inbox & feedback.
 	r.Get("/api/user/messages/inbox", s.handleMessagesInbox)
 	r.Post("/api/user/messages/{id}/read", s.handleMarkMessageRead)
 	r.Post("/api/user/feedback/submit", s.handleSubmitFeedback)
 
-	r.Get("/api/requests/code-search/unlock-state", s.handleCodeSearchUnlockState)
-	r.Post("/api/requests/code-search/unlock", s.handleCodeSearchUnlock)
-	r.Post("/api/requests/code-search/push", s.handleCodeSearchPush)
-
-	// Points & lottery routes (strictly 404 when PrivateMode=true).
+	// Points routes (strictly 404 when PrivateMode=true).
 	r.Group(func(pts chi.Router) {
 		pts.Use(s.privateModeNotFoundMiddleware())
 		pts.Get("/api/points/balance", s.handlePointsBalance)
 		pts.Post("/api/points/checkin", s.handlePointsCheckin)
 		pts.HandleFunc("/api/points/*", s.handlePointsOrLotteryFallback)
-		pts.HandleFunc("/api/lottery/*", s.handlePointsOrLotteryFallback)
-		pts.HandleFunc("/api/wheel/*", s.handlePointsOrLotteryFallback)
-		pts.HandleFunc("/api/scratch/*", s.handlePointsOrLotteryFallback)
-		pts.HandleFunc("/api/slot/*", s.handlePointsOrLotteryFallback)
-		pts.HandleFunc("/api/guess/*", s.handlePointsOrLotteryFallback)
 	})
 
 	// Phase 2C Portal / User compatibility endpoints (strictly isolated from Admin routes).
@@ -97,43 +82,6 @@ func (s *Service) handlePortalAnnouncements(w http.ResponseWriter, r *http.Reque
 	})
 }
 
-func (s *Service) handlePortalRequestList(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	var viewerID string
-	if p, ok := s.resolvePrincipal(r); ok && p != nil {
-		viewerID = strings.TrimSpace(p.UserID)
-	}
-
-	var requestedBy string
-	if parseBoolQuery(r, "mine") {
-		if viewerID == "" {
-			writeUnauthorized(w)
-			return
-		}
-		requestedBy = viewerID
-	}
-
-	f := RequestFilter{
-		Status:      parseOptionalIntQuery(q.Get("status")),
-		MediaType:   strings.TrimSpace(q.Get("media_type")),
-		Query:       firstNonEmptyStr(q.Get("q"), q.Get("search")),
-		RequestedBy: requestedBy,
-		ViewerID:    viewerID,
-		Limit:       parseIntQuery(r, "limit", defaultPageLimit),
-		Offset:      parseIntQuery(r, "offset", 0),
-	}
-	items, total, err := s.ListRequests(r.Context(), f)
-	if err != nil {
-		writeDomainError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status": "success",
-		"items":  items,
-		"total":  total,
-	})
-}
-
 func (s *Service) handlePortalRequestSearch(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	query := firstNonEmptyStr(q.Get("q"), q.Get("query"), q.Get("keyword"))
@@ -152,91 +100,6 @@ func (s *Service) handlePortalRequestSearch(w http.ResponseWriter, r *http.Reque
 		"page":   page,
 		"total":  total,
 	})
-}
-
-func (s *Service) handleCodeSearch(w http.ResponseWriter, r *http.Request) {
-	code := firstNonEmptyStr(r.URL.Query().Get("code"), r.URL.Query().Get("q"))
-	var viewerID string
-	if p, ok := s.resolvePrincipal(r); ok && p != nil {
-		viewerID = strings.TrimSpace(p.UserID)
-	}
-	res, err := s.SearchMomoCode(r.Context(), code, viewerID)
-	if err != nil {
-		writeDomainError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
-}
-
-func (s *Service) handleSubmitRequest(w http.ResponseWriter, r *http.Request) {
-	p, ok := s.requirePrincipal(w, r)
-	if !ok {
-		return
-	}
-	var input SubmitRequestInput
-	if err := decodeRequiredJSON(r, &input); err != nil {
-		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
-		return
-	}
-	item, created, err := s.SubmitRequest(r.Context(), input, p.UserID, p.Username)
-	if err != nil {
-		writeDomainError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":  "success",
-		"created": created,
-		"item":    item,
-	})
-}
-
-func (s *Service) handleVoteRequest(w http.ResponseWriter, r *http.Request) {
-	p, ok := s.requirePrincipal(w, r)
-	if !ok {
-		return
-	}
-	rawID := chi.URLParam(r, "id")
-	res, err := s.VoteRequest(r.Context(), rawID, p.UserID, p.Username)
-	if err != nil {
-		if errors.Is(err, ErrAlreadyVoted) && res != nil {
-			writeJSON(w, http.StatusConflict, map[string]any{
-				"status":        "error",
-				"error":         "already_voted",
-				"message":       "you have already voted for this request",
-				"already_voted": true,
-				"request_id":    res.RequestID,
-				"vote_count":    res.VoteCount,
-			})
-			return
-		}
-		writeDomainError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":     "success",
-		"request_id": res.RequestID,
-		"tmdb_id":    res.TMDBID,
-		"season":     res.Season,
-		"vote_count": res.VoteCount,
-		"voted":      res.Voted,
-	})
-}
-
-func (s *Service) handleAIAssist(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requirePrincipal(w, r); !ok {
-		return
-	}
-	var req AIAssistRequest
-	if err := decodeRequiredJSON(r, &req); err != nil {
-		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
-		return
-	}
-	resp, err := s.AIAssist(r.Context(), req)
-	if err != nil {
-		writeDomainError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Service) handleMessagesInbox(w http.ResponseWriter, r *http.Request) {
@@ -301,56 +164,6 @@ func (s *Service) handleSubmitFeedback(w http.ResponseWriter, r *http.Request) {
 		"status": "success",
 		"item":   fb,
 	})
-}
-
-func (s *Service) handleCodeSearchUnlockState(w http.ResponseWriter, r *http.Request) {
-	p, ok := s.requirePrincipal(w, r)
-	if !ok {
-		return
-	}
-	code := firstNonEmptyStr(r.URL.Query().Get("code"), r.URL.Query().Get("q"))
-	res, err := s.GetMomoUnlockState(r.Context(), code, p.UserID, p.Username)
-	if err != nil {
-		writeDomainError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
-}
-
-func (s *Service) handleCodeSearchUnlock(w http.ResponseWriter, r *http.Request) {
-	p, ok := s.requirePrincipal(w, r)
-	if !ok {
-		return
-	}
-	var req MomoUnlockRequest
-	if err := decodeRequiredJSON(r, &req); err != nil {
-		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
-		return
-	}
-	res, err := s.UnlockMomoCode(r.Context(), req.Code, p.UserID, p.Username)
-	if err != nil {
-		writeDomainError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
-}
-
-func (s *Service) handleCodeSearchPush(w http.ResponseWriter, r *http.Request) {
-	p, ok := s.requirePrincipal(w, r)
-	if !ok {
-		return
-	}
-	var req MomoPushInput
-	if err := decodeRequiredJSON(r, &req); err != nil {
-		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
-		return
-	}
-	res, err := s.PushMomoCode(r.Context(), p.UserID, req)
-	if err != nil {
-		writeDomainError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Service) handlePointsBalance(w http.ResponseWriter, r *http.Request) {

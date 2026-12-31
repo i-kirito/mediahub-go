@@ -321,7 +321,7 @@ func TestPhase2ARemainingP0EndpointsAndSSRFGuards(t *testing.T) {
 	// PWA endpoints + icon upload/get/delete + path traversal guard
 	rec = httptest.NewRecorder()
 	portalHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/pwa/manifest.json", nil))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"start_url":"/request"`) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"start_url":"/invite"`) {
 		t.Fatalf("Portal GET /api/pwa/manifest.json failed: %d %s", rec.Code, rec.Body.String())
 	}
 	rec = doAdmin(http.MethodPost, "/api/pwa/set_app_name", `{"app_name":"影迹门户","app_short_name":"影迹"}`)

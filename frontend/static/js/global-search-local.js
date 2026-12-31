@@ -393,7 +393,7 @@
             const disabledAttr = subscribedForSeason ? ' disabled aria-disabled="true"' : '';
             actionHtml = `<div class="ep-gs-card-actions">${seasonSelectHtml}<button type="button" class="${btnClass}" data-gs-sub-btn="${escapeHtml(item.key)}" data-gs-season="${selectedSeason}"${disabledAttr}>${btnLabel}</button></div>`;
         } else {
-            actionHtml = `<div class="ep-gs-card-actions"><a href="/request" class="ep-gs-readonly-link" title="前往求片大厅"><i class="fa-solid fa-paper-plane text-[10px]"></i><span>去求片</span></a></div>`;
+            actionHtml = `<div class="ep-gs-card-actions"><span class="ep-gs-readonly-link" title="仅管理员可订阅"><i class="fa-solid fa-lock text-[10px]"></i><span>仅管理员可订阅</span></span></div>`;
         }
 
         return `<div class="ep-gs-tmdb-card" data-gs-tmdb-card="${escapeHtml(item.key)}" data-gs-tmdb-id="${item.tmdb_id}" data-gs-media-type="${escapeHtml(item.media_type)}">

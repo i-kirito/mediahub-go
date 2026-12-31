@@ -66,13 +66,6 @@ func WithTMDBSearcher(t TMDBSearcher) Option {
 	}
 }
 
-// WithPortalExploreProvider injects Emby/playback-backed shelves for the portal home page.
-func WithPortalExploreProvider(p PortalExploreProvider) Option {
-	return func(s *Service) {
-		s.portalExplore = p
-	}
-}
-
 // WithEmbyChecker injects an Emby library existence/link checker.
 func WithEmbyChecker(e EmbyLibraryChecker) Option {
 	return func(s *Service) {
@@ -279,10 +272,9 @@ type Service struct {
 	logger            *logx.Logger
 	nowFn             func() time.Time
 
-	tmdb          TMDBSearcher
-	tmdbSeasons   TMDBSeasonCounter
-	portalExplore PortalExploreProvider
-	emby          EmbyLibraryChecker
+	tmdb        TMDBSearcher
+	tmdbSeasons TMDBSeasonCounter
+	emby        EmbyLibraryChecker
 	embyUsers     EmbyUserLister
 	embyAdmin     EmbyUserAdmin
 	momo          MomoCodeSearcher

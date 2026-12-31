@@ -646,7 +646,7 @@ func TestPortalHandlerEnforcesHTTPSOnLoopbackWithoutTrustedHeader(t *testing.T) 
 
 	// Plain HTTP from loopback without X-Forwarded-Proto: https must redirect (TrustLoopbackAsLocal=false).
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:10308/request", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:10308/invite", nil)
 	req.RemoteAddr = "127.0.0.1:51234"
 	portal.ServeHTTP(rec, req)
 	if rec.Code != http.StatusPermanentRedirect {
@@ -655,7 +655,7 @@ func TestPortalHandlerEnforcesHTTPSOnLoopbackWithoutTrustedHeader(t *testing.T) 
 
 	// Same loopback request with X-Forwarded-Proto: https must succeed (TrustedProxyMode=true).
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:10308/request", nil)
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:10308/invite", nil)
 	req.RemoteAddr = "127.0.0.1:51234"
 	req.Header.Set("X-Forwarded-Proto", "https")
 	portal.ServeHTTP(rec, req)
