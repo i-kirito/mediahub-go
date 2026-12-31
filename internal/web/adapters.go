@@ -2573,9 +2573,15 @@ func (a *TransferTesterAdapter) TestBackend(ctx context.Context, backend string,
 
 // ---------------- Stage 2: Ops Adapters ----------------
 
+type fbzBridge115Provider interface {
+	Configured() bool
+	ListUser115Bindings(ctx context.Context) ([]emby.FBZUser115BindingRecord, error)
+}
+
 // EmbyUsersAdapter adapts emby.Client to ops.EmbyUserProvider.
 type EmbyUsersAdapter struct {
-	client emby.Client
+	client    emby.Client
+	fbzBridge fbzBridge115Provider
 }
 
 var _ ops.EmbyUserProvider = (*EmbyUsersAdapter)(nil)
@@ -2583,6 +2589,27 @@ var _ ops.EmbyUserProvider = (*EmbyUsersAdapter)(nil)
 // NewEmbyUsersAdapter constructs an EmbyUsersAdapter.
 func NewEmbyUsersAdapter(client emby.Client) *EmbyUsersAdapter {
 	return &EmbyUsersAdapter{client: client}
+}
+
+// WithFBZBridge attaches the optional read-only FBZ bridge client for personal + assigned 115 sync.
+func (a *EmbyUsersAdapter) WithFBZBridge(b fbzBridge115Provider) *EmbyUsersAdapter {
+	if a != nil {
+		a.fbzBridge = b
+	}
+	return a
+}
+
+func isCloud115ReadyStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "ready", "active", "connected":
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeBindingUUID(id string) string {
+	return strings.ToLower(strings.ReplaceAll(strings.TrimSpace(id), "-", ""))
 }
 
 func (a *EmbyUsersAdapter) ListUsers(ctx context.Context) ([]ops.EmbyUserSummary, error) {
@@ -2605,25 +2632,213 @@ func (a *EmbyUsersAdapter) ListUsers(ctx context.Context) ([]ops.EmbyUserSummary
 	return out, nil
 }
 
-// ListUser115Bindings reads the 115 playback binding from FBZ's admin user API,
-// where it is stored per user as preferredCloud115AccountId. Servers without the
-// admin route simply return no rows so the local table stays authoritative.
+// ListUser115Bindings reads dual-track (personal + admin-assigned) 115 binding
+// statuses from FBZ's /api/admin/users, /api/admin/storage, and optional
+// read-only nono-fbz-bridge sidecar.
 func (a *EmbyUsersAdapter) ListUser115Bindings(ctx context.Context) (map[string]ops.User115Binding, error) {
-	if a == nil || a.client == nil || !a.client.Configured() {
+	if a == nil {
 		return nil, nil
 	}
-	lister, ok := a.client.(interface {
-		GetAdminUsers(ctx context.Context) ([]emby.AdminUser, error)
-	})
-	if !ok {
+
+	var adminUsers []emby.AdminUser
+	var adminErr error
+	hasAdminLister := false
+	if a.client != nil && a.client.Configured() {
+		if lister, ok := a.client.(interface {
+			GetAdminUsers(ctx context.Context) ([]emby.AdminUser, error)
+		}); ok {
+			hasAdminLister = true
+			adminUsers, adminErr = lister.GetAdminUsers(ctx)
+		}
+	}
+
+	storageByID := make(map[string]emby.FBZStorageAccount)
+	personalStorageByOwner := make(map[string]emby.FBZStorageAccount)
+	personalStorageByName := make(map[string]emby.FBZStorageAccount)
+	if a.client != nil && a.client.Configured() {
+		if storageLister, ok := a.client.(interface {
+			GetAdminStorageAccounts(ctx context.Context) ([]emby.FBZStorageAccount, error)
+		}); ok {
+			if accounts, sErr := storageLister.GetAdminStorageAccounts(ctx); sErr == nil {
+				for _, acc := range accounts {
+					if acc.Provider != "" && !strings.EqualFold(strings.TrimSpace(acc.Provider), "cloud115") {
+						continue
+					}
+					if accID := strings.ToLower(strings.TrimSpace(acc.ID)); accID != "" {
+						storageByID[accID] = acc
+					}
+					if acc.OwnerUserID != nil {
+						if ownerKey := normalizeBindingUUID(*acc.OwnerUserID); ownerKey != "" {
+							if prev, exists := personalStorageByOwner[ownerKey]; !exists || (!isCloud115ReadyStatus(prev.Status) && isCloud115ReadyStatus(acc.Status)) {
+								personalStorageByOwner[ownerKey] = acc
+							}
+						}
+					}
+					if acc.OwnerUsername != nil {
+						if nameKey := strings.ToLower(strings.TrimSpace(*acc.OwnerUsername)); nameKey != "" {
+							if prev, exists := personalStorageByName[nameKey]; !exists || (!isCloud115ReadyStatus(prev.Status) && isCloud115ReadyStatus(acc.Status)) {
+								personalStorageByName[nameKey] = acc
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	var bridgeRecords []emby.FBZUser115BindingRecord
+	bridgeOK := false
+	bridgeByID := make(map[string]*emby.FBZUser115BindingRecord)
+	bridgeByName := make(map[string]*emby.FBZUser115BindingRecord)
+	if a.fbzBridge != nil && a.fbzBridge.Configured() {
+		if rows, bErr := a.fbzBridge.ListUser115Bindings(ctx); bErr == nil {
+			bridgeOK = true
+			bridgeRecords = rows
+			for i := range bridgeRecords {
+				rec := &bridgeRecords[i]
+				if cid := normalizeBindingUUID(rec.UserID); cid != "" {
+					bridgeByID[cid] = rec
+				}
+				if uname := strings.ToLower(strings.TrimSpace(rec.Username)); uname != "" {
+					bridgeByName[uname] = rec
+				}
+			}
+		}
+	}
+
+	buildCombined := func(
+		userID, username string,
+		isAdmin, requirePersonal bool,
+		hasPersonal, personalBoundFlag, personalExplicitFalse bool,
+		personalStatus, personalCloudUID, personalAccountName, personalAuthMode string,
+		hasPreferred bool,
+		preferredID, preferredName, preferredStatus, preferredCloudUID, preferredAuthMode string,
+	) ops.User115Binding {
+		personalReady := false
+		if hasPersonal && !personalExplicitFalse {
+			if personalStatus != "" {
+				personalReady = isCloud115ReadyStatus(personalStatus)
+			} else {
+				personalReady = personalBoundFlag || personalCloudUID != ""
+			}
+		}
+		assignedReady := hasPreferred && (preferredStatus == "" || isCloud115ReadyStatus(preferredStatus))
+		bound := personalReady || assignedReady
+
+		bindingMode := ""
+		switch {
+		case personalReady && assignedReady:
+			bindingMode = "both"
+		case personalReady:
+			bindingMode = "personal"
+		case assignedReady:
+			bindingMode = "assigned"
+		}
+
+		accountStatus := "unbound"
+		switch {
+		case bound:
+			accountStatus = "ready"
+		case strings.EqualFold(personalStatus, "expired") || strings.EqualFold(preferredStatus, "expired"):
+			accountStatus = "expired"
+		case strings.EqualFold(personalStatus, "pending"):
+			accountStatus = "pending"
+		}
+
+		uid115 := ""
+		switch {
+		case personalReady && personalCloudUID != "":
+			uid115 = personalCloudUID
+		case assignedReady && preferredCloudUID != "":
+			uid115 = preferredCloudUID
+		case personalReady && personalAccountName != "":
+			uid115 = personalAccountName
+		case assignedReady && preferredName != "":
+			uid115 = preferredName
+		case assignedReady && preferredID != "":
+			uid115 = preferredID
+		}
+
+		authMode := ""
+		switch {
+		case personalReady && personalAuthMode != "":
+			authMode = personalAuthMode
+		case assignedReady && preferredAuthMode != "":
+			authMode = preferredAuthMode
+		case personalAuthMode != "":
+			authMode = personalAuthMode
+		case preferredAuthMode != "":
+			authMode = preferredAuthMode
+		}
+
+		return ops.User115Binding{
+			UserID:              userID,
+			Username:            username,
+			IsAdmin:             isAdmin,
+			Bound:               bound,
+			UID115:              uid115,
+			RequirePersonal115:  requirePersonal,
+			BindingMode:         bindingMode,
+			AccountStatus:       accountStatus,
+			PersonalAccountName: personalAccountName,
+			AssignedAccountName: preferredName,
+			AuthMode:            authMode,
+		}
+	}
+
+	if !hasAdminLister || adminErr != nil {
+		if bridgeOK {
+			out := make(map[string]ops.User115Binding, len(bridgeRecords))
+			for _, br := range bridgeRecords {
+				id := strings.TrimSpace(br.UserID)
+				if id == "" {
+					continue
+				}
+				name := strings.TrimSpace(br.DisplayName)
+				if name == "" {
+					name = strings.TrimSpace(br.Username)
+				}
+				preferredID := strings.TrimSpace(br.PreferredAccountID)
+				preferredName := strings.TrimSpace(br.PreferredAccountName)
+				preferredStatus := strings.TrimSpace(br.PreferredStatus)
+				preferredCloudUID := strings.TrimSpace(br.PreferredCloudUserID)
+				preferredAuthMode := ""
+				if preferredID != "" {
+					if acc, ok := storageByID[strings.ToLower(preferredID)]; ok {
+						if preferredStatus == "" {
+							preferredStatus = strings.TrimSpace(acc.Status)
+						}
+						if preferredCloudUID == "" {
+							preferredCloudUID = strings.TrimSpace(acc.CloudUserID)
+						}
+						if preferredName == "" {
+							preferredName = strings.TrimSpace(acc.Name)
+						}
+						preferredAuthMode = strings.TrimSpace(acc.AuthMode)
+					}
+				}
+				hasPreferred := br.HasPreferred || preferredID != ""
+				out[id] = buildCombined(
+					id, name, false, false,
+					br.HasPersonal, false, false,
+					strings.TrimSpace(br.PersonalStatus),
+					strings.TrimSpace(br.PersonalCloudUserID),
+					strings.TrimSpace(br.PersonalAccountName),
+					strings.TrimSpace(br.PersonalAuthMode),
+					hasPreferred,
+					preferredID, preferredName, preferredStatus, preferredCloudUID, preferredAuthMode,
+				)
+			}
+			return out, nil
+		}
+		if adminErr != nil {
+			return nil, adminErr
+		}
 		return nil, nil
 	}
-	users, err := lister.GetAdminUsers(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[string]ops.User115Binding, len(users))
-	for _, u := range users {
+
+	out := make(map[string]ops.User115Binding, len(adminUsers))
+	for _, u := range adminUsers {
 		id := strings.TrimSpace(u.ID)
 		if id == "" {
 			continue
@@ -2632,22 +2847,120 @@ func (a *EmbyUsersAdapter) ListUser115Bindings(ctx context.Context) (map[string]
 		if name == "" {
 			name = strings.TrimSpace(u.Username)
 		}
-		binding := ops.User115Binding{
-			UserID:             id,
-			Username:           name,
-			IsAdmin:            strings.EqualFold(u.RoleName, "Administrator"),
-			RequirePersonal115: u.RequirePersonalCloud115,
+		compactID := normalizeBindingUUID(id)
+		lowerUsername := strings.ToLower(strings.TrimSpace(u.Username))
+
+		var br *emby.FBZUser115BindingRecord
+		if compactID != "" {
+			br = bridgeByID[compactID]
 		}
-		if u.PreferredCloud115AccountID != nil && strings.TrimSpace(*u.PreferredCloud115AccountID) != "" {
-			binding.Bound = true
-			switch {
-			case u.PreferredCloud115AccountName != nil && strings.TrimSpace(*u.PreferredCloud115AccountName) != "":
-				binding.UID115 = strings.TrimSpace(*u.PreferredCloud115AccountName)
-			default:
-				binding.UID115 = strings.TrimSpace(*u.PreferredCloud115AccountID)
+		if br == nil && lowerUsername != "" {
+			br = bridgeByName[lowerUsername]
+		}
+
+		// Personal track: bridge -> native AdminUser fields -> storage accounts owner match.
+		hasPersonal := false
+		personalBoundFlag := false
+		personalExplicitFalse := false
+		personalStatus := ""
+		personalCloudUID := ""
+		personalAccountName := ""
+		personalAuthMode := ""
+
+		if br != nil && br.HasPersonal {
+			hasPersonal = true
+			personalStatus = strings.TrimSpace(br.PersonalStatus)
+			personalCloudUID = strings.TrimSpace(br.PersonalCloudUserID)
+			personalAccountName = strings.TrimSpace(br.PersonalAccountName)
+			personalAuthMode = strings.TrimSpace(br.PersonalAuthMode)
+		} else {
+			nativeBound := u.PersonalCloud115Bound != nil && *u.PersonalCloud115Bound
+			nativeHas := u.HasPersonalCloud115 != nil && *u.HasPersonalCloud115
+			nativeStatus := strings.TrimSpace(fbzDeref(u.PersonalCloud115Status))
+			nativeAccID := strings.TrimSpace(fbzDeref(u.PersonalCloud115AccountID))
+			nativeAccName := strings.TrimSpace(fbzDeref(u.PersonalCloud115AccountName))
+			nativeUID := strings.TrimSpace(fbzDeref(u.PersonalCloud115UserID))
+			if u.PersonalCloud115Bound != nil && !*u.PersonalCloud115Bound {
+				personalExplicitFalse = true
+			}
+			if nativeBound || nativeHas || nativeStatus != "" || nativeAccID != "" || nativeUID != "" {
+				hasPersonal = true
+				personalBoundFlag = nativeBound || nativeHas
+				personalStatus = nativeStatus
+				personalCloudUID = nativeUID
+				personalAccountName = nativeAccName
+			} else {
+				var ownerAcc emby.FBZStorageAccount
+				foundOwnerAcc := false
+				if compactID != "" {
+					ownerAcc, foundOwnerAcc = personalStorageByOwner[compactID]
+				}
+				if !foundOwnerAcc && lowerUsername != "" {
+					ownerAcc, foundOwnerAcc = personalStorageByName[lowerUsername]
+				}
+				if foundOwnerAcc {
+					hasPersonal = true
+					personalStatus = strings.TrimSpace(ownerAcc.Status)
+					personalCloudUID = strings.TrimSpace(ownerAcc.CloudUserID)
+					personalAccountName = strings.TrimSpace(ownerAcc.Name)
+					personalAuthMode = strings.TrimSpace(ownerAcc.AuthMode)
+				}
 			}
 		}
-		out[id] = binding
+
+		// Assigned (preferred) track: AdminUser + bridge + /api/admin/storage health lookup.
+		preferredID := strings.TrimSpace(fbzDeref(u.PreferredCloud115AccountID))
+		preferredName := strings.TrimSpace(fbzDeref(u.PreferredCloud115AccountName))
+		hasPreferred := preferredID != ""
+		preferredStatus := ""
+		preferredCloudUID := ""
+		preferredAuthMode := ""
+
+		if br != nil && br.HasPreferred {
+			hasPreferred = true
+			if preferredID == "" {
+				preferredID = strings.TrimSpace(br.PreferredAccountID)
+			}
+			if preferredName == "" {
+				preferredName = strings.TrimSpace(br.PreferredAccountName)
+			}
+			preferredStatus = strings.TrimSpace(br.PreferredStatus)
+			preferredCloudUID = strings.TrimSpace(br.PreferredCloudUserID)
+		}
+		if preferredID != "" {
+			if acc, ok := storageByID[strings.ToLower(preferredID)]; ok {
+				if preferredStatus == "" {
+					preferredStatus = strings.TrimSpace(acc.Status)
+				}
+				if preferredCloudUID == "" {
+					preferredCloudUID = strings.TrimSpace(acc.CloudUserID)
+				}
+				if preferredName == "" {
+					preferredName = strings.TrimSpace(acc.Name)
+				}
+				preferredAuthMode = strings.TrimSpace(acc.AuthMode)
+			}
+		}
+
+		out[id] = buildCombined(
+			id,
+			name,
+			strings.EqualFold(u.RoleName, "Administrator"),
+			u.RequirePersonalCloud115,
+			hasPersonal,
+			personalBoundFlag,
+			personalExplicitFalse,
+			personalStatus,
+			personalCloudUID,
+			personalAccountName,
+			personalAuthMode,
+			hasPreferred,
+			preferredID,
+			preferredName,
+			preferredStatus,
+			preferredCloudUID,
+			preferredAuthMode,
+		)
 	}
 	return out, nil
 }

@@ -350,10 +350,19 @@ func (s *Service) EvaluatePlaybackGuard(ctx context.Context, userID string, call
 	}
 
 	isAdmin := callerIsAdmin || rec.IsAdmin
-	if !isAdmin && s.embyUsers != nil {
+	username := rec.Username
+	if s.embyUsers != nil && (!isAdmin || username == "") {
 		if eu, euErr := s.embyUsers.GetUser(ctx, uid); euErr == nil && eu != nil {
-			isAdmin = eu.IsAdmin
+			if !isAdmin {
+				isAdmin = eu.IsAdmin
+			}
+			if username == "" {
+				username = eu.Name
+			}
 		}
+	}
+	if bind, ok := s.lookupRemoteUser115Binding(ctx, uid, username); ok {
+		overlayRemoteBinding(&rec, bind)
 	}
 
 	resp.Bound = rec.Bound
@@ -650,6 +659,9 @@ func (s *Service) GetUser115Status(ctx context.Context, p *auth.Principal) (User
 		if p.IsAdmin() {
 			rec.IsAdmin = true
 		}
+	}
+	if bind, ok := s.lookupRemoteUser115Binding(ctx, p.UserID, rec.Username); ok {
+		overlayRemoteBinding(&rec, bind)
 	}
 	rec = s.applyGateEvaluation(rec, cfg, now)
 	return User115StatusResponse{
@@ -1997,25 +2009,40 @@ func (s *Service) collectMergedUsers(ctx context.Context, cfg BindingGateConfig,
 		}
 	}
 
-	// FBZ owns the real 115 binding (preferredCloud115AccountId = 仅使用小号播放).
+	// FBZ owns the real 115 binding (personal storage accounts + preferredCloud115AccountId).
 	// When available it overrides the local table, which is only a cache now.
-	if provider, ok := s.embyUsers.(User115BindingProvider); ok {
+	if provider, ok := s.embyUsers.(User115BindingProvider); ok && provider != nil {
 		remote, rErr := provider.ListUser115Bindings(ctx)
 		if rErr != nil {
 			warnings = append(warnings, "emby_115_bindings: "+sanitizeErrorMessage(rErr))
 		} else {
+			compactToKey := make(map[string]string, len(byID))
+			nameToKey := make(map[string]string, len(byID))
+			for key, rec := range byID {
+				if cid := normalizeCompactUUID(key); cid != "" {
+					compactToKey[cid] = key
+				}
+				if uname := strings.ToLower(strings.TrimSpace(rec.Username)); uname != "" {
+					nameToKey[uname] = key
+				}
+			}
 			for id, bind := range remote {
-				rec, exists := byID[id]
-				if !exists {
+				targetKey := ""
+				if _, exists := byID[id]; exists {
+					targetKey = id
+				} else if cid := normalizeCompactUUID(id); cid != "" && compactToKey[cid] != "" {
+					targetKey = compactToKey[cid]
+				} else if cid := normalizeCompactUUID(bind.UserID); cid != "" && compactToKey[cid] != "" {
+					targetKey = compactToKey[cid]
+				} else if uname := strings.ToLower(strings.TrimSpace(bind.Username)); uname != "" && nameToKey[uname] != "" {
+					targetKey = nameToKey[uname]
+				}
+				if targetKey == "" {
 					continue
 				}
-				rec.Bound = bind.Bound
-				rec.RequirePersonal115 = bind.RequirePersonal115
-				rec.UID115 = bind.UID115
-				if rec.Username == "" {
-					rec.Username = bind.Username
-				}
-				byID[id] = rec
+				rec := byID[targetKey]
+				overlayRemoteBinding(&rec, bind)
+				byID[targetKey] = rec
 			}
 		}
 	}
@@ -2031,6 +2058,64 @@ func (s *Service) collectMergedUsers(ctx context.Context, cfg BindingGateConfig,
 		return out[i].UserID < out[j].UserID
 	})
 	return out, warnings, nil
+}
+
+func normalizeCompactUUID(id string) string {
+	return strings.ToLower(strings.ReplaceAll(strings.TrimSpace(id), "-", ""))
+}
+
+func overlayRemoteBinding(rec *User115Binding, bind User115Binding) {
+	if rec == nil {
+		return
+	}
+	rec.Bound = bind.Bound
+	rec.RequirePersonal115 = bind.RequirePersonal115
+	rec.UID115 = bind.UID115
+	rec.BindingMode = bind.BindingMode
+	rec.AccountStatus = bind.AccountStatus
+	rec.PersonalAccountName = bind.PersonalAccountName
+	rec.AssignedAccountName = bind.AssignedAccountName
+	rec.AuthMode = bind.AuthMode
+	if rec.Username == "" && strings.TrimSpace(bind.Username) != "" {
+		rec.Username = strings.TrimSpace(bind.Username)
+	}
+}
+
+func (s *Service) lookupRemoteUser115Binding(ctx context.Context, userID, username string) (User115Binding, bool) {
+	if s == nil || s.embyUsers == nil {
+		return User115Binding{}, false
+	}
+	provider, ok := s.embyUsers.(User115BindingProvider)
+	if !ok || provider == nil {
+		return User115Binding{}, false
+	}
+	remote, err := provider.ListUser115Bindings(ctx)
+	if err != nil || len(remote) == 0 {
+		return User115Binding{}, false
+	}
+	uid := strings.TrimSpace(userID)
+	if uid != "" {
+		if bind, exists := remote[uid]; exists {
+			return bind, true
+		}
+	}
+	wantCompact := normalizeCompactUUID(uid)
+	wantName := strings.ToLower(strings.TrimSpace(username))
+	if wantCompact != "" {
+		for k, bind := range remote {
+			if normalizeCompactUUID(k) == wantCompact || normalizeCompactUUID(bind.UserID) == wantCompact {
+				return bind, true
+			}
+		}
+	}
+	if wantName != "" {
+		for _, bind := range remote {
+			if strings.ToLower(strings.TrimSpace(bind.Username)) == wantName {
+				return bind, true
+			}
+		}
+	}
+	return User115Binding{}, false
 }
 
 func (s *Service) applyGateEvaluation(rec User115Binding, cfg BindingGateConfig, now time.Time) User115Binding {

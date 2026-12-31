@@ -147,7 +147,12 @@ type User115Binding struct {
 	Blocked        bool   `json:"blocked"`
 	UpdatedAt      string `json:"updated_at,omitempty"`
 	// RequirePersonal115 mirrors FBZ requirePersonalCloud115 (user must bind own 115).
-	RequirePersonal115 bool `json:"require_personal_115,omitempty"`
+	RequirePersonal115  bool   `json:"require_personal_115,omitempty"`
+	BindingMode         string `json:"binding_mode,omitempty"`
+	AccountStatus       string `json:"account_status,omitempty"`
+	PersonalAccountName string `json:"personal_account_name,omitempty"`
+	AssignedAccountName string `json:"assigned_account_name,omitempty"`
+	AuthMode            string `json:"auth_mode,omitempty"`
 }
 
 // PlaybackGuardResponse is returned by GET /api/115-playback-guard.

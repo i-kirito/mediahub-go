@@ -151,8 +151,15 @@ type AdminUser struct {
 	// the user; non-nil means the user plays through that 115 account.
 	PreferredCloud115AccountID   *string `json:"preferredCloud115AccountId"`
 	PreferredCloud115AccountName *string `json:"preferredCloud115AccountName"`
-	PreferredGuangyaAccountID    *string `json:"preferredGuangyaAccountId"`
-	PreferredGuangyaAccountName  *string `json:"preferredGuangyaAccountName"`
+	// Forward-compatible personal 115 fields for future FBZ admin API versions.
+	PersonalCloud115Bound       *bool   `json:"personalCloud115Bound,omitempty"`
+	HasPersonalCloud115         *bool   `json:"hasPersonalCloud115,omitempty"`
+	PersonalCloud115Status      *string `json:"personalCloud115Status,omitempty"`
+	PersonalCloud115AccountID   *string `json:"personalCloud115AccountId,omitempty"`
+	PersonalCloud115AccountName *string `json:"personalCloud115AccountName,omitempty"`
+	PersonalCloud115UserID      *string `json:"personalCloud115UserId,omitempty"`
+	PreferredGuangyaAccountID   *string `json:"preferredGuangyaAccountId"`
+	PreferredGuangyaAccountName *string `json:"preferredGuangyaAccountName"`
 	MaxDevices                   int     `json:"maxDevices"`
 	MaxConcurrentStreams         int     `json:"maxConcurrentStreams"`
 }

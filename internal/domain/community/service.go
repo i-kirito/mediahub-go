@@ -99,6 +99,13 @@ func WithEmbyUserAdmin(c EmbyUserAdmin) Option {
 	}
 }
 
+// WithFBZBridge injects the optional read-only FBZ bridge client for personal 115 status sync.
+func WithFBZBridge(b FBZBridge115Provider) Option {
+	return func(s *Service) {
+		s.fbzBridge = b
+	}
+}
+
 // WithMomoSearcher injects a MOMO code search provider.
 func WithMomoSearcher(m MomoCodeSearcher) Option {
 	return func(s *Service) {
@@ -274,9 +281,10 @@ type Service struct {
 
 	tmdb        TMDBSearcher
 	tmdbSeasons TMDBSeasonCounter
-	emby        EmbyLibraryChecker
+	emby          EmbyLibraryChecker
 	embyUsers     EmbyUserLister
 	embyAdmin     EmbyUserAdmin
+	fbzBridge     FBZBridge115Provider
 	momo          MomoCodeSearcher
 	cd2           CD2Pusher
 	autoStatus    AutoStatusProvider

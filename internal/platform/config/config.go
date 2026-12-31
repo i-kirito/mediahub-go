@@ -136,11 +136,13 @@ type Config struct {
 	Cloud115CircuitBreak  time.Duration
 
 	// Legacy MediaHub / Emby-Pulse compatible fields (read-only compatible with config.json)
-	EmbyHost      string
-	EmbyAPIKey    string
-	FBZHost       string
-	FBZAPIKey     string
-	EmbyPublicURL string
+	EmbyHost       string
+	EmbyAPIKey     string
+	FBZHost        string
+	FBZAPIKey      string
+	FBZBridgeURL   string
+	FBZBridgeToken string
+	EmbyPublicURL  string
 	// EmbyLinkStyle selects the media-server web UI that generated item/library
 	// links target: "emby" (4.x hash router), "fbz" (history-mode SPA), or
 	// "auto" (detect from /System/Info). Default "auto".
@@ -307,6 +309,8 @@ func (c *Config) loadLegacyJSON(path string) error {
 	c.EmbyAPIKey = firstString(raw, "emby_api_key", "EMBY_API_KEY")
 	c.FBZHost = firstString(raw, "fbz_host", "fbz_url", "FBZ_HOST")
 	c.FBZAPIKey = firstString(raw, "fbz_api_key", "FBZ_API_KEY")
+	c.FBZBridgeURL = firstString(raw, "fbz_bridge_url", "FBZ_BRIDGE_URL")
+	c.FBZBridgeToken = firstString(raw, "fbz_bridge_token", "FBZ_BRIDGE_TOKEN")
 	c.EmbyPublicURL = extractEmbyPublicURL(firstString(raw, "emby_public_url", "emby_public_host", "public_url"))
 	c.EmbyLinkStyle = firstString(raw, "emby_link_style", "EP_EMBY_LINK_STYLE")
 	c.LegacyEmbyUsersDB = firstString(raw, "legacy_emby_users_db", "EP_LEGACY_EMBY_USERS_DB")
@@ -663,6 +667,12 @@ func (c *Config) applyEnvOverrides(lookup func(string) (string, bool)) error {
 	if v, ok := lookupNonEmpty(lookup, "FBZ_API_KEY"); ok {
 		c.FBZAPIKey = v
 	}
+	if v, ok := lookupNonEmpty(lookup, "FBZ_BRIDGE_URL"); ok {
+		c.FBZBridgeURL = v
+	}
+	if v, ok := lookupNonEmpty(lookup, "FBZ_BRIDGE_TOKEN"); ok {
+		c.FBZBridgeToken = v
+	}
 	if v, ok := lookupNonEmpty(lookup, "EP_EMBY_LINK_STYLE"); ok {
 		c.EmbyLinkStyle = v
 	}
@@ -878,6 +888,7 @@ func (c *Config) RedactedSummary() map[string]any {
 		"timezone":                           c.Timezone,
 		"emby_host":                          sanitizeURL(c.EmbyHost),
 		"emby_public_url":                    sanitizeURL(c.EmbyPublicURL),
+		"fbz_bridge_configured":              strings.TrimSpace(c.FBZBridgeURL) != "",
 		"moviepilot_url":                     sanitizeURL(c.MoviePilotURL),
 		"cms_url":                            sanitizeURL(c.CMSURL),
 		"local_auth_enabled":                 c.LocalAuthEnabled,
@@ -885,6 +896,7 @@ func (c *Config) RedactedSummary() map[string]any {
 		"excluded_libraries_count":           len(c.ExcludedLibraries),
 		"secrets_present": map[string]bool{
 			"emby_api_key":         c.EmbyAPIKey != "",
+			"fbz_bridge_token":     c.FBZBridgeToken != "",
 			"tmdb_api_key":         c.TMDBAPIKey != "",
 			"moviepilot_token":     c.MoviePilotToken != "",
 			"cms_token":            c.CMSToken != "",

@@ -184,8 +184,6 @@
         position: absolute;
         inset: -8px -4px 0 -4px;
         background: var(--users-sticky-mask);
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
         z-index: -1;
         pointer-events: none;
         border-radius: 0 0 20px 20px;
@@ -357,8 +355,6 @@
         top: var(--users-sticky-thead-top, 136px);
         z-index: 20;
         background-color: var(--users-thead-bg) !important;
-        backdrop-filter: blur(16px) saturate(150%);
-        -webkit-backdrop-filter: blur(16px) saturate(150%);
         box-shadow: inset 0 -1px 0 var(--users-thead-border);
         color: var(--ra-text-3);
         font-size: 11.5px;
@@ -835,6 +831,26 @@
         color: #fcd34d;
         box-shadow: inset 0 0 0 1px rgba(251, 191, 36, 0.24);
     }
+    .u-badge--sky {
+        background-color: #f0f9ff;
+        color: #0369a1;
+        box-shadow: inset 0 0 0 1px rgba(14, 165, 233, 0.20);
+    }
+    html.dark .u-badge--sky {
+        background-color: rgba(14, 165, 233, 0.16);
+        color: #7dd3fc;
+        box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.24);
+    }
+    .u-badge--rose {
+        background-color: #fff1f2;
+        color: #be123c;
+        box-shadow: inset 0 0 0 1px rgba(244, 63, 94, 0.20);
+    }
+    html.dark .u-badge--rose {
+        background-color: rgba(244, 63, 94, 0.16);
+        color: #fda4af;
+        box-shadow: inset 0 0 0 1px rgba(251, 113, 133, 0.24);
+    }
     .u-badge--teal {
         background-color: #f0fdfa;
         color: #0f766e;
@@ -1247,7 +1263,7 @@
     input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:focus, input:-webkit-autofill:active{ -webkit-box-shadow: 0 0 0 30px white inset !important; }
     .dark input:-webkit-autofill, .dark input:-webkit-autofill:hover, .dark input:-webkit-autofill:focus, .dark input:-webkit-autofill:active{ -webkit-box-shadow: 0 0 0 30px #1f2937 inset !important; -webkit-text-fill-color: white !important; }
 
-    /* 🔥 排序下拉框 */
+    /* 排序下拉框 */
     .sort-dropdown { position: relative; }
     .sort-trigger {
         display: flex;
@@ -1314,13 +1330,12 @@
     .sort-menu-item-icon { font-size: 13px; width: 18px; text-align: center; opacity: 0.6; }
     .sort-menu-item.active .sort-menu-item-icon { opacity: 1; }
 
-    /* 🔥 确认对话框 */
+    /* 确认对话框 */
     .confirm-dialog-overlay {
         position: fixed;
         inset: 0;
         z-index: 200;
         background: rgba(0, 0, 0, 0.5);
-        backdrop-filter: blur(4px);
         display: none;
         align-items: center;
         justify-content: center;
@@ -1377,7 +1392,7 @@
         to { opacity: 1; transform: translateY(0); }
     }
 
-    /* 🔥 自定义下拉菜单 */
+    /* 自定义下拉菜单 */
     .custom-select { position: relative; z-index: 100; }
     .custom-select.open { z-index: 9999; }
     .custom-select-trigger {
@@ -1457,9 +1472,9 @@
     }
     .custom-select-option-icon { font-size: 12px; width: 16px; text-align: center; }
 
-    /* === 🔔 Toast 通知样式 === */
+    /* === Toast 通知样式 === */
     .users-toast-container { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); z-index: 99999; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
-    .users-toast-item { padding: 12px 20px; border-radius: 50px; font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 8px; animation: toastIn 0.3s cubic-bezier(0.34, 1.56, 0.64, 1); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); box-shadow: 0 8px 24px -8px rgba(0,0,0,0.2); pointer-events: auto; white-space: nowrap; }
+    .users-toast-item { padding: 12px 20px; border-radius: 50px; font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 8px; animation: toastIn 0.3s cubic-bezier(0.34, 1.56, 0.64, 1); box-shadow: 0 8px 24px -8px rgba(0,0,0,0.2); pointer-events: auto; white-space: nowrap; }
     .users-toast-item.success { background: rgba(255,255,255,0.98); border: 1px solid rgba(16,185,129,0.2); color: #059669; }
     .users-toast-item.error { background: rgba(255,255,255,0.98); border: 1px solid rgba(239,68,68,0.2); color: #dc2626; }
     .users-toast-item.warning { background: rgba(255,255,255,0.98); border: 1px solid rgba(245,158,11,0.2); color: #d97706; }
@@ -1471,9 +1486,9 @@
     @keyframes toastIn { from { opacity: 0; transform: translateY(-10px) scale(0.95); } to { opacity: 1; transform: translateY(0) scale(1); } }
     @keyframes toastOut { from { opacity: 1; transform: translateY(0) scale(1); } to { opacity: 0; transform: translateY(-10px) scale(0.95); } }
 
-    /* === 🔔 Confirm 确认框样式 === */
-    .users-confirm-overlay { position: fixed; inset: 0; z-index: 99998; background: rgba(0,0,0,0.5); backdrop-filter: blur(4px); animation: confirmFade 0.2s ease; }
-    .users-confirm-modal { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 99999; width: 90%; max-width: 400px; padding: 24px; border-radius: 24px; background: rgba(255,255,255,0.98); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); box-shadow: 0 24px 48px -12px rgba(0,0,0,0.2); border: 1px solid rgba(0,0,0,0.04); animation: confirmIn 0.3s cubic-bezier(0.34, 1.56, 0.64, 1); }
+    /* === Confirm 确认框样式 === */
+    .users-confirm-overlay { position: fixed; inset: 0; z-index: 99998; background: rgba(0,0,0,0.5); animation: confirmFade 0.2s ease; }
+    .users-confirm-modal { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 99999; width: 90%; max-width: 400px; padding: 24px; border-radius: 24px; background: rgba(255,255,255,0.98); box-shadow: 0 24px 48px -12px rgba(0,0,0,0.2); border: 1px solid rgba(0,0,0,0.04); animation: confirmIn 0.3s cubic-bezier(0.34, 1.56, 0.64, 1); }
     html.dark .users-confirm-modal { background: rgba(44,44,46,0.98); border-color: rgba(255,255,255,0.08); box-shadow: 0 24px 48px -12px rgba(0,0,0,0.6); }
     @keyframes confirmFade { from { opacity: 0; } to { opacity: 1; } }
     @keyframes confirmIn { from { opacity: 0; transform: translate(-50%, -50%) scale(0.9); } to { opacity: 1; transform: translate(-50%, -50%) scale(1); } }

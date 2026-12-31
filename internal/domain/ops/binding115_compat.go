@@ -9,21 +9,26 @@ import (
 // Binding115OverviewRow matches each item in GET /api/manage/115-binding/overview
 // consumed by static/js/users.js and the 115-binding UI helper script.
 type Binding115OverviewRow struct {
-	EmbyID        string  `json:"emby_id"`
-	UserID        string  `json:"user_id"`
-	Username      string  `json:"username"`
-	Bound         bool    `json:"bound"`
-	UserName115   *string `json:"115_user_name"`
-	CID           *string `json:"cid"`
-	SID           *string `json:"sid"`
-	HasCID        bool    `json:"has_cid"`
-	HasSID        bool    `json:"has_sid"`
-	ClientLabel   *string `json:"client_label"`
-	AccountStatus string  `json:"account_status"`
-	AccountOK     *bool   `json:"account_ok"`
-	IsPlaceholder bool    `json:"is_placeholder"`
-	Exempt        bool    `json:"exempt"`
-	GateState     string  `json:"gate_state"`
+	EmbyID              string  `json:"emby_id"`
+	UserID              string  `json:"user_id"`
+	Username            string  `json:"username"`
+	Bound               bool    `json:"bound"`
+	BindingMode         string  `json:"binding_mode"`
+	RequirePersonal115  bool    `json:"require_personal_115"`
+	UserName115         *string `json:"115_user_name"`
+	PersonalAccountName *string `json:"personal_account_name"`
+	AssignedAccountName *string `json:"assigned_account_name"`
+	AuthMode            *string `json:"auth_mode"`
+	CID                 *string `json:"cid"`
+	SID                 *string `json:"sid"`
+	HasCID              bool    `json:"has_cid"`
+	HasSID              bool    `json:"has_sid"`
+	ClientLabel         *string `json:"client_label"`
+	AccountStatus       string  `json:"account_status"`
+	AccountOK           *bool   `json:"account_ok"`
+	IsPlaceholder       bool    `json:"is_placeholder"`
+	Exempt              bool    `json:"exempt"`
+	GateState           string  `json:"gate_state"`
 }
 
 // Binding115OverviewSummary holds aggregated counts for GET /api/manage/115-binding/overview.
@@ -73,11 +78,24 @@ func (s *Service) GetManage115Overview(ctx context.Context) (Manage115OverviewRe
 		}
 
 		var masked115 *string
+		var personalNamePtr *string
+		var assignedNamePtr *string
+		var authModePtr *string
 		var cidPtr *string
 		var sidPtr *string
 		hasCID := false
 		accountStatus := "unbound"
 		var accountOK *bool
+
+		if pName := strings.TrimSpace(u.PersonalAccountName); pName != "" {
+			personalNamePtr = &pName
+		}
+		if aName := strings.TrimSpace(u.AssignedAccountName); aName != "" {
+			assignedNamePtr = &aName
+		}
+		if aMode := strings.TrimSpace(u.AuthMode); aMode != "" {
+			authModePtr = &aMode
+		}
 
 		if u.Bound {
 			accountStatus = "bound"
@@ -93,26 +111,39 @@ func (s *Service) GetManage115Overview(ctx context.Context) (Manage115OverviewRe
 				sidPtr = &sidCopy
 				hasCID = true
 			}
+		} else if strings.EqualFold(strings.TrimSpace(u.AccountStatus), "expired") {
+			accountStatus = "expired"
+			okVal := false
+			accountOK = &okVal
+		} else if strings.EqualFold(strings.TrimSpace(u.AccountStatus), "pending") {
+			accountStatus = "pending"
+			okVal := false
+			accountOK = &okVal
 		} else if u.Exempt {
 			accountStatus = "exempt"
 		}
 
 		rows = append(rows, Binding115OverviewRow{
-			EmbyID:        u.UserID,
-			UserID:        u.UserID,
-			Username:      u.Username,
-			Bound:         u.Bound,
-			UserName115:   masked115,
-			CID:           cidPtr,
-			SID:           sidPtr,
-			HasCID:        hasCID,
-			HasSID:        hasCID,
-			ClientLabel:   nil,
-			AccountStatus: accountStatus,
-			AccountOK:     accountOK,
-			IsPlaceholder: false,
-			Exempt:        u.Exempt,
-			GateState:     u.GateState,
+			EmbyID:              u.UserID,
+			UserID:              u.UserID,
+			Username:            u.Username,
+			Bound:               u.Bound,
+			BindingMode:         strings.TrimSpace(u.BindingMode),
+			RequirePersonal115:  u.RequirePersonal115,
+			UserName115:         masked115,
+			PersonalAccountName: personalNamePtr,
+			AssignedAccountName: assignedNamePtr,
+			AuthMode:            authModePtr,
+			CID:                 cidPtr,
+			SID:                 sidPtr,
+			HasCID:              hasCID,
+			HasSID:              hasCID,
+			ClientLabel:         nil,
+			AccountStatus:       accountStatus,
+			AccountOK:           accountOK,
+			IsPlaceholder:       false,
+			Exempt:              u.Exempt,
+			GateState:           u.GateState,
 		})
 	}
 

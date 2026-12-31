@@ -202,3 +202,178 @@ func TestManage115OverviewPrefersMediaServerBindings(t *testing.T) {
 		}
 	}
 }
+
+func TestManage115OverviewDualTrackMetadataAndUUIDNormalization(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	svc := NewService(
+		WithClock(func() time.Time { return fixedNow }),
+		WithEmbyUsers(&fakeEmbyUsersWith115{
+			fakeEmbyUsers: &fakeEmbyUsers{users: []EmbyUserSummary{
+				{ID: "e1fb3f0adc6b486a9eead6e0cc47d8c4", Name: "MaMba"},
+				{ID: "11112222333344445555666677778888", Name: "PendingUser"},
+				{ID: "aaaa222233334444555566667777bbbb", Name: "ExpiredUser"},
+			}},
+			bindings: map[string]User115Binding{
+				// Dashed UUID must match 32-hex Emby user ID
+				"e1fb3f0a-dc6b-486a-9eea-d6e0cc47d8c4": {
+					UserID:              "e1fb3f0a-dc6b-486a-9eea-d6e0cc47d8c4",
+					Username:            "MaMba",
+					Bound:               true,
+					UID115:              "37496456",
+					RequirePersonal115:  true,
+					BindingMode:         "both",
+					AccountStatus:       "ready",
+					PersonalAccountName: "mamba个人",
+					AssignedAccountName: "mamba小号",
+					AuthMode:            "cookie",
+				},
+				"11112222-3333-4444-5555-666677778888": {
+					UserID:             "11112222-3333-4444-5555-666677778888",
+					Username:           "PendingUser",
+					Bound:              false,
+					RequirePersonal115: true,
+					AccountStatus:      "pending",
+				},
+				"aaaa2222-3333-4444-5555-66667777bbbb": {
+					UserID:              "aaaa2222-3333-4444-5555-66667777bbbb",
+					Username:            "ExpiredUser",
+					Bound:               false,
+					AccountStatus:       "expired",
+					AssignedAccountName: "expired-acct",
+				},
+			},
+		}),
+	)
+
+	resp, err := svc.GetManage115Overview(context.Background())
+	if err != nil {
+		t.Fatalf("GetManage115Overview: %v", err)
+	}
+	if resp.Summary.Total != 3 || resp.Summary.Bound != 1 || resp.Summary.Unbound != 2 {
+		t.Fatalf("unexpected summary: %+v", resp.Summary)
+	}
+
+	raw, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatalf("marshal overview: %v", err)
+	}
+	var decoded struct {
+		Data []map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal overview: %v", err)
+	}
+
+	byUser := map[string]Binding115OverviewRow{}
+	for _, r := range resp.Data {
+		byUser[r.Username] = r
+	}
+
+	mamba := byUser["MaMba"]
+	if !mamba.Bound || mamba.BindingMode != "both" || !mamba.RequirePersonal115 || mamba.AccountStatus != "bound" || mamba.AccountOK == nil || !*mamba.AccountOK {
+		t.Fatalf("unexpected MaMba row: %+v", mamba)
+	}
+	if mamba.PersonalAccountName == nil || *mamba.PersonalAccountName != "mamba个人" ||
+		mamba.AssignedAccountName == nil || *mamba.AssignedAccountName != "mamba小号" ||
+		mamba.AuthMode == nil || *mamba.AuthMode != "cookie" {
+		t.Fatalf("expected personal/assigned/auth_mode populated for MaMba: %+v", mamba)
+	}
+
+	pend := byUser["PendingUser"]
+	if pend.Bound || pend.AccountStatus != "pending" || pend.AccountOK == nil || *pend.AccountOK || !pend.RequirePersonal115 {
+		t.Fatalf("unexpected PendingUser row: %+v", pend)
+	}
+
+	exp := byUser["ExpiredUser"]
+	if exp.Bound || exp.AccountStatus != "expired" || exp.AccountOK == nil || *exp.AccountOK {
+		t.Fatalf("unexpected ExpiredUser row: %+v", exp)
+	}
+	if exp.AssignedAccountName == nil || *exp.AssignedAccountName != "expired-acct" {
+		t.Fatalf("expected assigned_account_name on expired row: %+v", exp)
+	}
+
+	// Ensure all legacy JSON keys remain present
+	for _, key := range []string{"emby_id", "user_id", "username", "bound", "115_user_name", "cid", "sid", "has_cid", "has_sid", "client_label", "account_status", "account_ok", "is_placeholder", "exempt", "gate_state", "binding_mode", "require_personal_115", "personal_account_name", "assigned_account_name", "auth_mode"} {
+		if _, ok := decoded.Data[0][key]; !ok {
+			t.Fatalf("missing expected JSON key %q in row: %+v", key, decoded.Data[0])
+		}
+	}
+}
+
+func TestUser115StatusAndPlaybackGuardOverlayLiveBindingsPreservingExempt(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	enabled := true
+	svc := NewService(
+		WithClock(func() time.Time { return fixedNow }),
+		WithEmbyUsers(&fakeEmbyUsersWith115{
+			fakeEmbyUsers: &fakeEmbyUsers{users: []EmbyUserSummary{
+				{ID: "a1b2c3d4111122223333444455556666", Name: "Alice"},
+				{ID: "b1b2c3d4111122223333444455556666", Name: "Bob"},
+			}},
+			bindings: map[string]User115Binding{
+				"a1b2c3d4-1111-2222-3333-444455556666": {
+					UserID:        "a1b2c3d4-1111-2222-3333-444455556666",
+					Username:      "Alice",
+					Bound:         true,
+					UID115:        "88776655",
+					BindingMode:   "personal",
+					AccountStatus: "ready",
+				},
+				"b1b2c3d4-1111-2222-3333-444455556666": {
+					UserID:        "b1b2c3d4-1111-2222-3333-444455556666",
+					Username:      "Bob",
+					Bound:         false,
+					AccountStatus: "unbound",
+				},
+			},
+		}),
+	)
+	if _, err := svc.UpdateBindingGateConfig(context.Background(), BindingGateConfigUpdate{Enabled: &enabled}, "admin"); err != nil {
+		t.Fatalf("enable gate: %v", err)
+	}
+	// Mark Bob as locally exempt even though FBZ reports unbound
+	if _, err := svc.SetUserExempt(context.Background(), "b1b2c3d4111122223333444455556666", true, "vip-exempt", "admin"); err != nil {
+		t.Fatalf("set exempt: %v", err)
+	}
+
+	// 1. Alice (32-hex ID) gets live bound=true from dashed FBZ binding
+	alicePrincipal := &auth.Principal{UserID: "a1b2c3d4111122223333444455556666", Username: "Alice", Role: "user"}
+	stAlice, err := svc.GetUser115Status(context.Background(), alicePrincipal)
+	if err != nil {
+		t.Fatalf("GetUser115Status(Alice): %v", err)
+	}
+	if !stAlice.Bound || !stAlice.Allowed || stAlice.Blocked || stAlice.UID115 != "88776655" {
+		t.Fatalf("expected Alice bound via live overlay, got %+v", stAlice)
+	}
+	remAlice, err := svc.GetUserLoginReminder(context.Background(), alicePrincipal)
+	if err != nil {
+		t.Fatalf("GetUserLoginReminder(Alice): %v", err)
+	}
+	if remAlice.ShowReminder || !remAlice.Bound {
+		t.Fatalf("bound user must not see login reminder: %+v", remAlice)
+	}
+	guardAlice, err := svc.EvaluatePlaybackGuard(context.Background(), "a1b2c3d4111122223333444455556666", false)
+	if err != nil {
+		t.Fatalf("EvaluatePlaybackGuard(Alice): %v", err)
+	}
+	if !guardAlice.Bound || !guardAlice.Allowed || guardAlice.Blocked {
+		t.Fatalf("expected Alice playback guard allowed via live binding: %+v", guardAlice)
+	}
+
+	// 2. Bob preserves local Exempt=true even when live FBZ says Bound=false
+	bobPrincipal := &auth.Principal{UserID: "b1b2c3d4111122223333444455556666", Username: "Bob", Role: "user"}
+	stBob, err := svc.GetUser115Status(context.Background(), bobPrincipal)
+	if err != nil {
+		t.Fatalf("GetUser115Status(Bob): %v", err)
+	}
+	if stBob.Bound || !stBob.Exempt || !stBob.Allowed || stBob.Blocked {
+		t.Fatalf("expected Bob exempt preserved over live unbound: %+v", stBob)
+	}
+	guardBob, err := svc.EvaluatePlaybackGuard(context.Background(), "b1b2c3d4111122223333444455556666", false)
+	if err != nil {
+		t.Fatalf("EvaluatePlaybackGuard(Bob): %v", err)
+	}
+	if guardBob.Bound || !guardBob.Exempt || !guardBob.Allowed || guardBob.Blocked {
+		t.Fatalf("expected Bob guard exempt preserved: %+v", guardBob)
+	}
+}

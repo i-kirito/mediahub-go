@@ -18,6 +18,33 @@ type miniAppCloud115Gateway interface {
 	FBZUserCloud115Call(ctx context.Context, username, password, method, subPath string, payload any) (int, []byte, error)
 }
 
+// FBZBridge115Provider exposes read-only FBZ user 115 binding statuses from nono-fbz-bridge.
+type FBZBridge115Provider interface {
+	Configured() bool
+	ListUser115Bindings(ctx context.Context) ([]emby.FBZUser115BindingRecord, error)
+}
+
+func isMiniAppCloud115ReadyStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "ready", "active", "connected":
+		return true
+	default:
+		return false
+	}
+}
+
+func formatMiniAppCloud115AuthLabel(authMode string) string {
+	mode := strings.TrimSpace(authMode)
+	switch strings.ToLower(mode) {
+	case "cookie":
+		return "Cookie"
+	case "openapi":
+		return "OpenAPI"
+	default:
+		return mode
+	}
+}
+
 const miniAppCloud115SummaryKeyPrefix = "miniapp_cloud115_summary:"
 
 // miniAppCloud115Summary persists ONLY non-sensitive personal 115 status
@@ -195,11 +222,12 @@ func (s *Service) buildAdminCloud115Status(ctx context.Context, gw miniAppCloud1
 	}
 
 	adminAssigned := false
+	assignedConnected := false
+	wantID := normalizeCompactUUID(ident.EmbyUserID)
+	wantName := strings.ToLower(strings.TrimSpace(ident.EmbyUsername))
+
 	if gw != nil {
 		if users, err := gw.GetAdminUsers(ctx); err == nil {
-			wantID := normalizeCompactUUID(ident.EmbyUserID)
-			wantName := strings.ToLower(strings.TrimSpace(ident.EmbyUsername))
-
 			var matched *emby.AdminUser
 			for i := range users {
 				u := &users[i]
@@ -214,6 +242,7 @@ func (s *Service) buildAdminCloud115Status(ctx context.Context, gw miniAppCloud1
 				if matched.PreferredCloud115AccountID != nil && strings.TrimSpace(*matched.PreferredCloud115AccountID) != "" {
 					accID := strings.TrimSpace(*matched.PreferredCloud115AccountID)
 					adminAssigned = true
+					assignedConnected = true
 					out["bound"] = true
 					out["connected"] = true
 					out["adminAssigned"] = true
@@ -226,7 +255,8 @@ func (s *Service) buildAdminCloud115Status(ctx context.Context, gw miniAppCloud1
 								out["cloudUserId"] = strings.TrimSpace(a.CloudUserID)
 								out["authLabel"] = strings.TrimSpace(a.AuthLabel)
 								if st := strings.ToLower(strings.TrimSpace(a.Status)); st != "" {
-									out["connected"] = st == "ready" || st == "active" || st == "connected"
+									assignedConnected = isMiniAppCloud115ReadyStatus(st)
+									out["connected"] = assignedConnected
 								}
 								break
 							}
@@ -237,9 +267,80 @@ func (s *Service) buildAdminCloud115Status(ctx context.Context, gw miniAppCloud1
 		}
 	}
 
-	// If not admin-assigned, merge non-sensitive personal 115 summary persisted
-	// in kv_state so cold-start without password still shows accurate UID/status.
-	if !adminAssigned {
+	bridgeMatched := false
+	if s.fbzBridge != nil && s.fbzBridge.Configured() {
+		if rows, bErr := s.fbzBridge.ListUser115Bindings(ctx); bErr == nil {
+			var bridgeRec *emby.FBZUser115BindingRecord
+			for i := range rows {
+				r := &rows[i]
+				if (wantID != "" && normalizeCompactUUID(r.UserID) == wantID) ||
+					(wantName != "" && strings.ToLower(strings.TrimSpace(r.Username)) == wantName) {
+					bridgeRec = r
+					break
+				}
+			}
+			if bridgeRec != nil {
+				bridgeMatched = true
+				if bridgeRec.HasPersonal {
+					personalStatus := strings.ToLower(strings.TrimSpace(bridgeRec.PersonalStatus))
+					personalReady := isMiniAppCloud115ReadyStatus(personalStatus)
+					personalExpired := personalStatus == "expired"
+					if !adminAssigned {
+						out["source"] = "admin_api_bridge"
+						if personalReady {
+							out["bound"] = true
+							out["connected"] = true
+						} else if personalExpired {
+							out["bound"] = true
+							out["connected"] = false
+						} else {
+							// pending or unknown non-ready state is not yet bound
+							out["bound"] = false
+							out["connected"] = false
+						}
+						if uid := strings.TrimSpace(bridgeRec.PersonalCloudUserID); uid != "" {
+							out["cloudUserId"] = uid
+						}
+						if lbl := formatMiniAppCloud115AuthLabel(bridgeRec.PersonalAuthMode); lbl != "" {
+							out["authLabel"] = lbl
+						}
+						if personalReady {
+							if sum, ok := s.loadMiniAppCloud115Summary(ctx, ident); ok {
+								if sum.CookieApp != "" {
+									out["cookieApp"] = sum.CookieApp
+								}
+								out["cachedFilesCount"] = sum.CachedFilesCount
+								out["cachedTotalBytes"] = sum.CachedTotalBytes
+							}
+						}
+					} else if !assignedConnected && personalReady {
+						// Assigned account is unhealthy, but user's personal 115 is ready.
+						out["bound"] = true
+						out["connected"] = true
+						if uid := strings.TrimSpace(bridgeRec.PersonalCloudUserID); uid != "" {
+							out["cloudUserId"] = uid
+						}
+						if lbl := formatMiniAppCloud115AuthLabel(bridgeRec.PersonalAuthMode); lbl != "" {
+							out["authLabel"] = lbl
+						}
+					}
+				} else if !adminAssigned {
+					// Bridge authoritatively confirms no personal or assigned 115 binding:
+					// do not fall back to stale kv_state or local gate cache.
+					out["source"] = "admin_api_bridge"
+					out["bound"] = false
+					out["connected"] = false
+					out["cloudUserId"] = ""
+					out["authLabel"] = ""
+				}
+			}
+		}
+	}
+
+	// If not admin-assigned and bridge did not authoritatively answer, merge
+	// non-sensitive personal 115 summary persisted in kv_state so cold-start
+	// without password still shows accurate UID/status.
+	if !adminAssigned && !bridgeMatched {
 		if sum, ok := s.loadMiniAppCloud115Summary(ctx, ident); ok {
 			out["bound"] = sum.Bound
 			out["connected"] = sum.Connected

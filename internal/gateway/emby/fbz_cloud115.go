@@ -27,13 +27,15 @@ const (
 
 // FBZStorageAccount mirrors one entry of FBZ's GET /api/admin/storage accounts list.
 type FBZStorageAccount struct {
-	ID          string `json:"id"`
-	Provider    string `json:"provider"`
-	Name        string `json:"name"`
-	Status      string `json:"status"`
-	CloudUserID string `json:"cloudUserId"`
-	AuthMode    string `json:"authMode"`
-	AuthLabel   string `json:"authLabel"`
+	ID            string  `json:"id"`
+	Provider      string  `json:"provider"`
+	Name          string  `json:"name"`
+	Status        string  `json:"status"`
+	CloudUserID   string  `json:"cloudUserId"`
+	AuthMode      string  `json:"authMode"`
+	AuthLabel     string  `json:"authLabel"`
+	OwnerUserID   *string `json:"ownerUserId,omitempty"`
+	OwnerUsername *string `json:"ownerUsername,omitempty"`
 }
 
 // normalizeFBZUUID converts a 32-character hex Emby ID into a canonical dashed

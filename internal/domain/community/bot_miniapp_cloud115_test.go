@@ -334,3 +334,186 @@ func TestMiniAppBotFBZRequestsZeroFootprintProxy(t *testing.T) {
 		t.Fatalf("expected 400 on wrong password, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
+
+type fakeCommunityFBZBridge struct {
+	configured bool
+	records    []emby.FBZUser115BindingRecord
+	err        error
+}
+
+func (f *fakeCommunityFBZBridge) Configured() bool {
+	return f != nil && f.configured
+}
+
+func (f *fakeCommunityFBZBridge) ListUser115Bindings(_ context.Context) ([]emby.FBZUser115BindingRecord, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.records, nil
+}
+
+func TestMiniAppBotCloud115StatusBridgePersonalAndFallback(t *testing.T) {
+	t.Run("bridge_personal_ready", func(t *testing.T) {
+		svc, _, baseEmby, _, _ := newBotTestEnv(t, nil)
+		fakeEmby := &fakeCloud115BotEmby{
+			fakeBotEmby: baseEmby,
+			adminUsers: []emby.AdminUser{
+				{ID: "11111111-2222-3333-4444-555555555555", Username: "webbinder", RequirePersonalCloud115: true},
+			},
+		}
+		svc.botEmby = fakeEmby
+		svc.fbzBridge = &fakeCommunityFBZBridge{
+			configured: true,
+			records: []emby.FBZUser115BindingRecord{
+				{
+					UserID:              "11111111-2222-3333-4444-555555555555",
+					Username:            "webbinder",
+					HasPersonal:         true,
+					PersonalStatus:      "ready",
+					PersonalCloudUserID: "55443322",
+					PersonalAuthMode:    "cookie",
+				},
+			},
+		}
+		router := chi.NewRouter()
+		svc.MountPortalRoutes(router)
+
+		principal := &auth.Principal{UserID: "11111111222233334444555555555555", Username: "webbinder", Role: "user", AuthSource: "emby"}
+		rec := miniAppDoJSON(t, router, http.MethodGet, "/api/user/bot/cloud115/status", nil, principal)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var body map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &body)
+		if body["bound"] != true || body["connected"] != true || body["cloudUserId"] != "55443322" || body["authLabel"] != "Cookie" || body["source"] != "admin_api_bridge" {
+			t.Fatalf("unexpected personal ready body: %+v", body)
+		}
+	})
+
+	t.Run("bridge_personal_expired", func(t *testing.T) {
+		svc, _, baseEmby, _, _ := newBotTestEnv(t, nil)
+		fakeEmby := &fakeCloud115BotEmby{
+			fakeBotEmby: baseEmby,
+			adminUsers:  []emby.AdminUser{{ID: "22222222-2222-3333-4444-555555555555", Username: "expuser"}},
+		}
+		svc.botEmby = fakeEmby
+		svc.fbzBridge = &fakeCommunityFBZBridge{
+			configured: true,
+			records: []emby.FBZUser115BindingRecord{
+				{
+					UserID:              "22222222-2222-3333-4444-555555555555",
+					Username:            "expuser",
+					HasPersonal:         true,
+					PersonalStatus:      "expired",
+					PersonalCloudUserID: "66554433",
+					PersonalAuthMode:    "openapi",
+				},
+			},
+		}
+		router := chi.NewRouter()
+		svc.MountPortalRoutes(router)
+
+		principal := &auth.Principal{UserID: "22222222222233334444555555555555", Username: "expuser", Role: "user", AuthSource: "emby"}
+		rec := miniAppDoJSON(t, router, http.MethodGet, "/api/user/bot/cloud115/status", nil, principal)
+		var body map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &body)
+		if body["bound"] != true || body["connected"] != false || body["authLabel"] != "OpenAPI" {
+			t.Fatalf("expected bound=true connected=false for expired personal 115, got %+v", body)
+		}
+	})
+
+	t.Run("bridge_personal_pending", func(t *testing.T) {
+		svc, _, baseEmby, _, _ := newBotTestEnv(t, nil)
+		fakeEmby := &fakeCloud115BotEmby{
+			fakeBotEmby: baseEmby,
+			adminUsers:  []emby.AdminUser{{ID: "33333333-2222-3333-4444-555555555555", Username: "penduser"}},
+		}
+		svc.botEmby = fakeEmby
+		svc.fbzBridge = &fakeCommunityFBZBridge{
+			configured: true,
+			records: []emby.FBZUser115BindingRecord{
+				{
+					UserID:         "33333333-2222-3333-4444-555555555555",
+					Username:       "penduser",
+					HasPersonal:    true,
+					PersonalStatus: "pending",
+				},
+			},
+		}
+		router := chi.NewRouter()
+		svc.MountPortalRoutes(router)
+
+		principal := &auth.Principal{UserID: "33333333222233334444555555555555", Username: "penduser", Role: "user", AuthSource: "emby"}
+		rec := miniAppDoJSON(t, router, http.MethodGet, "/api/user/bot/cloud115/status", nil, principal)
+		var body map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &body)
+		if body["bound"] != false || body["connected"] != false {
+			t.Fatalf("expected bound=false connected=false for pending personal 115, got %+v", body)
+		}
+	})
+
+	t.Run("bridge_confirms_unbound_over_stale_kv_state", func(t *testing.T) {
+		svc, _, baseEmby, _, _ := newBotTestEnv(t, nil)
+		fakeEmby := &fakeCloud115BotEmby{
+			fakeBotEmby: baseEmby,
+			adminUsers:  []emby.AdminUser{{ID: "44444444-2222-3333-4444-555555555555", Username: "staleuser"}},
+		}
+		svc.botEmby = fakeEmby
+		ident := miniAppBindingInfo{EmbyUserID: "44444444222233334444555555555555", EmbyUsername: "staleuser"}
+		svc.saveMiniAppCloud115Summary(context.Background(), ident, miniAppCloud115Summary{
+			Bound:       true,
+			Connected:   true,
+			CloudUserID: "stale-uid",
+		})
+		svc.fbzBridge = &fakeCommunityFBZBridge{
+			configured: true,
+			records: []emby.FBZUser115BindingRecord{
+				{
+					UserID:      "44444444-2222-3333-4444-555555555555",
+					Username:    "staleuser",
+					HasPersonal: false,
+				},
+			},
+		}
+		router := chi.NewRouter()
+		svc.MountPortalRoutes(router)
+
+		principal := &auth.Principal{UserID: "44444444222233334444555555555555", Username: "staleuser", Role: "user", AuthSource: "emby"}
+		rec := miniAppDoJSON(t, router, http.MethodGet, "/api/user/bot/cloud115/status", nil, principal)
+		var body map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &body)
+		if body["bound"] != false || body["connected"] != false || body["cloudUserId"] != "" {
+			t.Fatalf("bridge unbound must override stale kv_state, got %+v", body)
+		}
+	})
+
+	t.Run("bridge_unavailable_falls_back_to_kv_state", func(t *testing.T) {
+		svc, _, baseEmby, _, _ := newBotTestEnv(t, nil)
+		fakeEmby := &fakeCloud115BotEmby{
+			fakeBotEmby: baseEmby,
+			adminUsers:  []emby.AdminUser{{ID: "55555555-2222-3333-4444-555555555555", Username: "fallbackuser"}},
+		}
+		svc.botEmby = fakeEmby
+		ident := miniAppBindingInfo{EmbyUserID: "55555555222233334444555555555555", EmbyUsername: "fallbackuser"}
+		svc.saveMiniAppCloud115Summary(context.Background(), ident, miniAppCloud115Summary{
+			Bound:       true,
+			Connected:   true,
+			CloudUserID: "cached-uid",
+			AuthLabel:   "Cookie · 支付宝小程序",
+		})
+		svc.fbzBridge = &fakeCommunityFBZBridge{
+			configured: true,
+			err:        context.DeadlineExceeded,
+		}
+		router := chi.NewRouter()
+		svc.MountPortalRoutes(router)
+
+		principal := &auth.Principal{UserID: "55555555222233334444555555555555", Username: "fallbackuser", Role: "user", AuthSource: "emby"}
+		rec := miniAppDoJSON(t, router, http.MethodGet, "/api/user/bot/cloud115/status", nil, principal)
+		var body map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &body)
+		if body["bound"] != true || body["connected"] != true || body["cloudUserId"] != "cached-uid" {
+			t.Fatalf("expected fallback to kv_state when bridge fails, got %+v", body)
+		}
+	})
+}
