@@ -528,21 +528,24 @@ test('Codex P2 regression: PT search subscription selector loads all pages beyon
   assert.ok(toasts.some(t => t.type === 'warning' && String(t.msg).includes('请至少选择一个 PT 站点')));
 });
 
-test('Subscription Center template, CSS and layout sidebar entry exist with 6 tabs and zero retired automation surface', () => {
+test('Subscription Center template, CSS and layout sidebar entry exist with 5 tabs and zero retired automation/popular surface', () => {
   const tpl = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
   const js = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
   const css = fs.readFileSync(path.join(__dirname, '../static/css/subscriptions.css'), 'utf8');
   const layout = fs.readFileSync(path.join(__dirname, '../templates/layout.html'), 'utf8');
 
-  const expectedTabs = ['contents', 'templates', 'popular', 'pt', 'pt-sites', 'providers'];
+  const expectedTabs = ['contents', 'templates', 'pt', 'pt-sites', 'providers'];
   const actualTabs = [...tpl.matchAll(/data-sc-tab="([^"]+)"/g)].map(m => m[1]);
-  assert.deepEqual(actualTabs, expectedTabs, 'Subscription Center must render exactly the 6 active tabs');
+  assert.deepEqual(actualTabs, expectedTabs, 'Subscription Center must render exactly the 5 active tabs');
   assert.doesNotMatch(tpl, /id="sc-panel-mp-import"/, 'standalone mp-import panel must be merged into sc-panel-templates');
+  assert.doesNotMatch(tpl, /data-sc-tab="popular"/, 'retired popular tab button must be absent from template');
+  assert.doesNotMatch(tpl, /id="sc-panel-popular"/, 'retired popular panel must be absent from template');
+  assert.doesNotMatch(tpl, /id="sc-pop-run-modal"/, 'retired popular run modal must be absent from template');
 
   // Merged 规则与导入 panel must contain adaptive rule templates card & MP import without rule sandbox or literal backticks
   const tplStart = tpl.indexOf('id="sc-panel-templates"');
-  const popStart = tpl.indexOf('id="sc-panel-popular"');
-  const mergedPanel = tpl.slice(tplStart, popStart);
+  const ptSectionStart = tpl.indexOf('id="sc-panel-pt"');
+  const mergedPanel = tpl.slice(tplStart, ptSectionStart);
   assert.match(mergedPanel, /id="sc-templates-card"/);
   assert.match(mergedPanel, /规则模板库/);
   assert.match(mergedPanel, /id="sc-templates-count"/);
@@ -719,12 +722,11 @@ test('Apple Bento rewrite regression: CSS load order, zero missing CSS classes, 
   // 3. Strict .hidden { display: none !important; } rule present
   assert.match(subCss, /\.sc-modal-root\.hidden[\s\S]*?display:\s*none\s*!important/);
 
-  // 4. All 9 dialogs (Phase 1A/1B) have [data-app-modal], [data-app-modal-surface], [data-modal-actions], .ra-modal-backdrop, .ra-modal-panel, .ra-modal-head, .ra-modal-close, .ra-modal-foot
+  // 4. All 8 dialogs (Phase 1A/1B) have [data-app-modal], [data-app-modal-surface], [data-modal-actions], .ra-modal-backdrop, .ra-modal-panel, .ra-modal-head, .ra-modal-close, .ra-modal-foot
   const modalIds = [
     'sc-content-modal',
     'sc-backup-import-modal',
     'sc-template-modal',
-    'sc-pop-run-modal',
     'sc-search-drawer',
     'sc-pt-site-modal',
     'sc-pt-mp-import-modal',
@@ -751,7 +753,7 @@ test('Apple Bento rewrite regression: CSS load order, zero missing CSS classes, 
   // 5. All tables wrapped with data-app-table-scroll & root container does not trap fixed modals
   const tableCount = (tpl.match(/<table\b/g) || []).length;
   const scrollWrapCount = (tpl.match(/\bdata-app-table-scroll\b/g) || []).length;
-  assert.ok(tableCount >= 8 && scrollWrapCount >= tableCount, 'Every table must be wrapped in [data-app-table-scroll]');
+  assert.ok(tableCount >= 6 && scrollWrapCount >= tableCount, 'Every table must be wrapped in [data-app-table-scroll]');
   assert.doesNotMatch(subCss, /\.sc-page\s*\{[^}]*container-type/, '#sc-root/.sc-page must never set container-type');
 
   // 6. No raw global.confirm() calls outside confirmAction
@@ -977,9 +979,9 @@ test('Phase 1B 资源站 tab: provider cards, masked modal + explicit clear, imm
   assert.equal(btn.disabled, false);
 });
 
-test('Subscription Center 6-tab switching regression: all 6 tabs toggle cleanly, mp-import aliases to templates, and no retired automation exports remain', async () => {
+test('Subscription Center 5-tab switching regression: all 5 tabs toggle cleanly, mp-import aliases to templates, popular falls back to contents, and no retired exports remain', async () => {
   const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
-  const tabs = ['contents', 'templates', 'popular', 'pt', 'pt-sites', 'providers'];
+  const tabs = ['contents', 'templates', 'pt', 'pt-sites', 'providers'];
   const elements = { 'sc-root': makeElement('sc-root') };
   tabs.forEach(t => {
     elements['sc-panel-' + t] = makeElement('sc-panel-' + t, { classes: t === 'contents' ? [] : ['hidden'] });
@@ -1009,6 +1011,10 @@ test('Subscription Center 6-tab switching regression: all 6 tabs toggle cleanly,
   assert.equal(sc.saveAutoTGConfig, undefined);
   assert.equal(sc.saveAutoWeComConfig, undefined);
   assert.equal(sc.switchAutoSubTab, undefined);
+  assert.equal(sc.loadPopularTab, undefined);
+  assert.equal(sc.collectPopularConfig, undefined);
+  assert.equal(sc.triggerPopularRun, undefined);
+  assert.equal(sc.openPopularRunDetail, undefined);
 
   for (const tab of tabs) {
     sc.switchTab(tab);
@@ -1023,6 +1029,12 @@ test('Subscription Center 6-tab switching regression: all 6 tabs toggle cleanly,
   assert.equal(sc.state.activeTab, 'templates');
   assert.equal(elements['sc-panel-templates'].classList.contains('hidden'), false);
   assert.equal(elements['sc-panel-contents'].classList.contains('hidden'), true);
+
+  // Legacy 'popular' tab MUST safely fall back to 'contents' tab
+  sc.switchTab('popular');
+  assert.equal(sc.state.activeTab, 'contents');
+  assert.equal(elements['sc-panel-contents'].classList.contains('hidden'), false);
+  assert.equal(elements['sc-panel-templates'].classList.contains('hidden'), true);
 });
 
 test('MP-Style UX overhaul: full-bleed poster cards, card-click modal with quick actions, and single-site PT search with filter/sort index fidelity', async () => {
@@ -1259,11 +1271,9 @@ test('Poster Wall view toggle persistence, poster_path normalization, and comple
   assert.equal(sc.normalizePosterPath('/../secret.jpg'), '');
   assert.equal(sc.normalizePosterPath('/bad.svg'), '');
 
-  // Popular config & run always default dry_run to false
-  const popCfg = sc.collectPopularConfig();
-  assert.equal(popCfg.dry_run_default, false);
-  await sc.triggerPopularRun();
-  assert.ok(popularRunBody && popularRunBody.dry_run === false);
+  // Popular tab exports removed cleanly
+  assert.equal(sc.collectPopularConfig, undefined);
+  assert.equal(sc.triggerPopularRun, undefined);
 
   // Compact poster wall priority & pageSize=36: first 6 eager+high, index 6+ lazy, all w185 + is-loaded
   assert.equal(sc.state.pageSize, 36);
@@ -1861,11 +1871,11 @@ test('Subscription Center action buttons moved to Tab 2 (规则与导入) and Ta
 
   const contentsStart = tpl.indexOf('id="sc-panel-contents"');
   const templatesStart = tpl.indexOf('id="sc-panel-templates"');
-  const popularStart = tpl.indexOf('id="sc-panel-popular"');
-  assert.ok(contentsStart !== -1 && templatesStart > contentsStart && popularStart > templatesStart);
+  const ptStart = tpl.indexOf('id="sc-panel-pt"');
+  assert.ok(contentsStart !== -1 && templatesStart > contentsStart && ptStart > templatesStart);
 
   const contentsPanel = tpl.slice(contentsStart, templatesStart);
-  const templatesPanel = tpl.slice(templatesStart, popularStart);
+  const templatesPanel = tpl.slice(templatesStart, ptStart);
 
   const movedButtonIds = [
     'sc-btn-refresh-contents',
@@ -2081,17 +2091,11 @@ test('Apple Bento Tabs 2-5 polish regression: header glow, lowered Bento breakpo
   vm.runInNewContext(jsSource, rhCtx);
   await new Promise(r => setImmediate(r));
   await new Promise(r => setImmediate(r));
-  await rhCtx.SubscriptionCenter.loadPopularTab();
-  rhCtx.SubscriptionCenter.setPopularFilter('all');
   await rhCtx.SubscriptionCenter.loadPTSites();
   await rhCtx.SubscriptionCenter.loadRHProviders();
 
   assert.match(elements['sc-templates-list'].innerHTML, /sc-tpl-card sc-tpl-item is-default/);
   assert.match(elements['sc-templates-list'].innerHTML, /sc-chip-indigo/);
-  assert.match(elements['sc-pop-sources-grid'].innerHTML, /sc-source-card/);
-  assert.match(elements['sc-pop-sources-grid'].innerHTML, /sc-kind-pill--movie/);
-  assert.match(elements['sc-pop-sources-grid'].innerHTML, /sc-kind-pill--tv/);
-  assert.match(elements['sc-pop-sources-grid'].innerHTML, /sc-kind-pill--mixed/);
   assert.match(elements['sc-pt-sites-grid'].innerHTML, /pt-mp-card/);
   assert.match(elements['sc-pt-sites-grid'].innerHTML, /pt-mp-proxy-btn/);
   assert.match(elements['sc-rh-providers-grid'].innerHTML, /sc-rh-monogram sc-rh-monogram--0/);
@@ -2339,11 +2343,11 @@ test('115 auto patrol moved from #sc-panel-contents to #sc-panel-templates with 
 
   const contentsStart = tpl.indexOf('id="sc-panel-contents"');
   const templatesStart = tpl.indexOf('id="sc-panel-templates"');
-  const popularStart = tpl.indexOf('id="sc-panel-popular"');
-  assert.ok(contentsStart !== -1 && templatesStart > contentsStart && popularStart > templatesStart);
+  const ptStart = tpl.indexOf('id="sc-panel-pt"');
+  assert.ok(contentsStart !== -1 && templatesStart > contentsStart && ptStart > templatesStart);
 
   const contentsPanel = tpl.slice(contentsStart, templatesStart);
-  const templatesPanel = tpl.slice(templatesStart, popularStart);
+  const templatesPanel = tpl.slice(templatesStart, ptStart);
 
   const patrolIds = [
     'sc-auto-enabled',
@@ -3527,17 +3531,17 @@ test('Standalone /gaps & /requests_admin restored: merged gaps and requests tabs
 
   const makeEnv = (opts) => {
     const ids = [
-      'sc-root', 'sc-panel-contents', 'sc-panel-templates', 'sc-panel-popular', 'sc-panel-pt', 'sc-panel-providers',
+      'sc-root', 'sc-panel-contents', 'sc-panel-templates', 'sc-panel-pt', 'sc-panel-pt-sites', 'sc-panel-providers',
       'sc-contents-grid', 'sc-contents-tbody', 'sc-contents-page-info', 'sc-contents-count-pill',
       'sc-batch-bar', 'sc-batch-count',
     ];
     const elements = {};
     ids.forEach(id => { elements[id] = makeElement(id); });
-    ['sc-panel-templates', 'sc-panel-popular', 'sc-panel-pt', 'sc-panel-providers'].forEach(id => {
+    ['sc-panel-templates', 'sc-panel-pt', 'sc-panel-pt-sites', 'sc-panel-providers'].forEach(id => {
       elements[id].classList.add('hidden');
     });
 
-    const tabBtns = ['contents', 'templates', 'popular', 'pt', 'providers'].map(t => {
+    const tabBtns = ['contents', 'templates', 'pt', 'pt-sites', 'providers'].map(t => {
       const el = makeElement('tab-' + t);
       el.getAttribute = a => (a === 'data-sc-tab' ? t : '');
       return el;
@@ -3594,7 +3598,7 @@ test('Standalone /gaps & /requests_admin restored: merged gaps and requests tabs
     await new Promise(r => setImmediate(r));
     await new Promise(r => setImmediate(r));
     assert.equal(subEnv.calls.length, 0, `sub_admin(${perms.join(',')}) must issue zero fetches on /subscriptions`);
-    for (const hiddenTab of ['contents', 'templates', 'popular', 'pt', 'providers']) {
+    for (const hiddenTab of ['contents', 'templates', 'pt', 'pt-sites', 'providers']) {
       assert.equal(subEnv.tabBtns.find(b => b.id === 'tab-' + hiddenTab).classList.contains('hidden'), true);
     }
   }
@@ -3823,9 +3827,9 @@ test('Tab 2 adaptive rule templates Bento grid & rule sandbox removal regression
 
   // 1. Card order in #sc-panel-templates: .sc-quick-actions-card < .sc-auto-patrol-card < id="sc-templates-card" < MoviePilot 订阅导入
   const tplStart = tpl.indexOf('id="sc-panel-templates"');
-  const popStart = tpl.indexOf('id="sc-panel-popular"');
-  assert.ok(tplStart !== -1 && popStart > tplStart);
-  const tab2Html = tpl.slice(tplStart, popStart);
+  const ptStart = tpl.indexOf('id="sc-panel-pt"');
+  assert.ok(tplStart !== -1 && ptStart > tplStart);
+  const tab2Html = tpl.slice(tplStart, ptStart);
   const quickIdx = tab2Html.indexOf('sc-quick-actions-card');
   const patrolIdx = tab2Html.indexOf('sc-auto-patrol-card');
   const templatesIdx = tab2Html.indexOf('id="sc-templates-card"');
@@ -3837,7 +3841,7 @@ test('Tab 2 adaptive rule templates Bento grid & rule sandbox removal regression
   assert.match(tab2Html, /class="sc-tpl-empty py-8 text-center sc-muted text-xs"/, 'Initial loading placeholder must include .sc-tpl-empty');
 
   // 2. Header copy updated & zero sandbox leftovers in subscriptions.html and subscriptions.js
-  assert.match(tpl, /内容追更订阅 · 规则模板与导入 · 榜单自动订阅 · PT 订阅与站点 · 资源源总控/);
+  assert.match(tpl, /内容追更订阅 · 规则模板与导入 · PT 订阅与站点 · 资源源总控/);
   const forbidden = ['sc-sandbox-', '规则测试沙盒', '沙盒试跑', '规则沙盒与导入', 'data-sc-tpl-action="sandbox"'];
   for (const token of forbidden) {
     assert.equal(tpl.includes(token), false, `subscriptions.html must not contain ${token}`);
@@ -4050,427 +4054,6 @@ test('External poster whitelist (Douban & Bangumi) & proxy URL routing in subscr
   assert.ok(tbodyHTML.includes('/api/proxy/external_poster?url=' + encodeURIComponent(bgmJpg)));
   assert.ok(tbodyHTML.includes('/api/proxy/tmdb_poster?path=%2FtmdbPoster99.jpg&amp;size=w185'));
   assert.equal(tbodyHTML.includes('evil.example'), false);
-});
-
-test('FBZ dynamic popular rankings: renders live charts without hardcoded defaults, filters/searches, instant toggle auto-enables scheduler with CSRF, and degrades gracefully', async () => {
-  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
-  const tplHtml = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
-  const cssSource = fs.readFileSync(path.join(__dirname, '../static/css/subscriptions.css'), 'utf8');
-
-  // 1. No hardcoded legacy popular chart copy or POPULAR_SOURCES_META remains
-  assert.doesNotMatch(tplHtml, /支持 TMDB、豆瓣热门、Bangumi 放送表/);
-  assert.match(tplHtml, /id="sc-pop-catalog-meta"/);
-  assert.doesNotMatch(jsSource, /POPULAR_SOURCES_META/);
-
-  // 2. Zero active backdrop-filter declarations in subscriptions.css
-  const activeBackdrop = [...cssSource.matchAll(/backdrop-filter\s*:\s*([^;]+);/gi)]
-    .map(m => m[1].trim())
-    .filter(v => v.toLowerCase() !== 'none');
-  assert.deepEqual(activeBackdrop, [], 'subscriptions.css must have zero active backdrop-filter');
-
-  const ids = [
-    'sc-pop-enabled', 'sc-pop-skip-lib', 'sc-pop-skip-exist',
-    'sc-pop-cron', 'sc-pop-interval', 'sc-pop-max-add',
-    'sc-pop-movie-tpl', 'sc-pop-tv-tpl',
-    'sc-pop-catalog-meta', 'sc-pop-filter-pills', 'sc-pop-chart-search',
-    'sc-pop-sources-grid', 'sc-pop-runs-tbody', 'sc-btn-popular-sync-charts',
-  ];
-  const elements = {};
-  ids.forEach(id => { elements[id] = makeElement(id); });
-
-  const calls = [];
-  const toasts = [];
-  let fbzAvailable = true;
-
-  const ctx = {
-    URLSearchParams,
-    console,
-    setTimeout,
-    clearTimeout,
-    showToast(type, title, msg) { toasts.push({ type, title, msg }); },
-    document: {
-      readyState: 'complete',
-      cookie: 'ep_csrf=test-csrf-token-7788',
-      getElementById: id => elements[id] || null,
-      querySelectorAll: () => [],
-      addEventListener() {},
-    },
-    async fetch(url, opts) {
-      calls.push({ url, method: (opts && opts.method) || 'GET', headers: (opts && opts.headers) || {}, body: opts && opts.body });
-      if (url.includes('/popular/charts') && (!opts || !opts.method || opts.method === 'GET')) {
-        if (!fbzAvailable) {
-          return {
-            ok: true,
-            json: async () => ({
-              status: 'success',
-              data: {
-                fbz_configured: true,
-                fbz_available: false,
-                fbz_error: '连接 FBZ 超时',
-                limit_max: 100,
-                charts: [],
-                config: { enabled: false, cron_expr: '0 */6 * * *', interval_minutes: 360, max_add_per_run: 10, skip_in_library: true, skip_existing_subscription: true, sources: {} },
-              },
-            }),
-          };
-        }
-        return {
-          ok: true,
-          json: async () => ({
-            status: 'success',
-            data: {
-              fbz_configured: true,
-              fbz_available: true,
-              cached: false,
-              fetched_at: '2026-12-29T10:00:00Z',
-              limit_max: 100,
-              charts: [
-                {
-                  chart_key: 'fbz_hot_movies',
-                  name: '热门电影榜 <script>alert(1)</script>',
-                  source_plugin: 'tmdb_plugin',
-                  description: '本周热映电影',
-                  kind: 'movie',
-                  item_count: 50,
-                  synced_at: '2026-12-29T09:30:00Z',
-                  config: { enabled: false, min_rating: 0, min_year: 0, max_items: 20 },
-                },
-                {
-                  chart_key: 'bangumi_today',
-                  name: 'Bangumi 今日放送',
-                  source_plugin: 'bangumi_plugin',
-                  description: '每日新番',
-                  kind: 'tv',
-                  item_count: 24,
-                  synced_at: '2026-12-29T09:30:00Z',
-                  config: { enabled: false, min_rating: 7.5, min_year: 2024, max_items: 30 },
-                },
-                {
-                  chart_key: 'fbz_all_mix',
-                  name: '全站热播综合',
-                  source_plugin: 'mix_plugin',
-                  description: '影剧综合榜单',
-                  kind: 'mixed',
-                  item_count: 80,
-                  synced_at: '2026-12-29T09:30:00Z',
-                  config: { enabled: false, min_rating: 0, min_year: 0, max_items: 20 },
-                },
-              ],
-              config: {
-                enabled: false,
-                cron_expr: '0 */6 * * *',
-                interval_minutes: 360,
-                max_add_per_run: 10,
-                skip_in_library: true,
-                skip_existing_subscription: true,
-                sources: {},
-              },
-            },
-          }),
-        };
-      }
-      if (url.endsWith('/popular/charts/toggle')) {
-        const parsed = JSON.parse(opts.body);
-        const autoEnabled = parsed.enabled && parsed.auto_enable_scheduler;
-        return {
-          ok: true,
-          json: async () => ({
-            status: 'success',
-            data: {
-              chart_key: parsed.chart_key,
-              auto_enabled_scheduler: Boolean(autoEnabled),
-              source: {
-                enabled: parsed.enabled,
-                min_rating: parsed.min_rating || 0,
-                min_year: parsed.min_year || 0,
-                max_items: parsed.max_items || 20,
-              },
-              config: {
-                enabled: parsed.enabled ? true : true,
-                cron_expr: '0 */6 * * *',
-                interval_minutes: 360,
-                max_add_per_run: 10,
-                skip_in_library: true,
-                skip_existing_subscription: true,
-                sources: {
-                  [parsed.chart_key]: {
-                    enabled: parsed.enabled,
-                    min_rating: parsed.min_rating || 0,
-                    min_year: parsed.min_year || 0,
-                    max_items: parsed.max_items || 20,
-                  },
-                },
-              },
-            },
-          }),
-        };
-      }
-      if (url.endsWith('/popular/config') && opts && opts.method === 'PUT') {
-        const parsed = JSON.parse(opts.body);
-        return { ok: true, json: async () => ({ status: 'success', data: parsed }) };
-      }
-      if (url.includes('/popular/runs')) {
-        return { ok: true, json: async () => ({ status: 'success', data: [] }) };
-      }
-      return { ok: true, json: async () => ({ status: 'success', data: {} }) };
-    },
-  };
-  ctx.window = ctx;
-  vm.runInNewContext(jsSource, ctx);
-
-  const sc = ctx.SubscriptionCenter;
-
-  // Poster proxy must map FBZ relative primary paths without leaking api_key
-  assert.equal(sc.posterProxyURL('/Items/abc-123/Images/Primary?api_key=secret', 'w185'), '/api/proxy/image/abc-123/primary');
-  assert.equal(sc.posterProxyURL('/api/proxy/image/abc-123/primary', 'w185'), '/api/proxy/image/abc-123/primary');
-
-  // Load dynamic FBZ charts: defaults to 'enabled' filter with guided empty state when 0 enabled
-  await sc.loadPopularTab(false);
-  assert.equal(sc.state.popularFilter, 'enabled');
-  assert.match(elements['sc-pop-sources-grid'].innerHTML, /暂未开启自动订阅榜单/);
-  assert.match(elements['sc-pop-sources-grid'].innerHTML, /浏览全部榜单 \(3\)/);
-
-  // Switch to 'all' to verify all dynamic FBZ charts (0 exposed number inputs by default; gear expands inline drawer with max="100")
-  sc.setPopularFilter('all');
-  const gridHTML = elements['sc-pop-sources-grid'].innerHTML;
-  assert.match(gridHTML, /data-sc-source-card="fbz_hot_movies"/);
-  assert.match(gridHTML, /data-sc-source-card="bangumi_today"/);
-  assert.doesNotMatch(gridHTML, /<input[^>]+type="number"/, 'popular chart cards must hide threshold inputs by default');
-  sc.togglePopularChartParams('bangumi_today');
-  assert.match(elements['sc-pop-sources-grid'].innerHTML, /max="100"/);
-  sc.togglePopularChartParams('bangumi_today');
-  assert.doesNotMatch(gridHTML, /<script>/, 'chart names must be XSS-escaped');
-  assert.match(gridHTML, /&lt;script&gt;/);
-  assert.doesNotMatch(gridHTML, /tmdb_trending_movie/, 'legacy hardcoded default charts must not appear');
-
-  // Filter & search
-  sc.setPopularFilter('tv');
-  assert.match(elements['sc-pop-sources-grid'].innerHTML, /bangumi_today/);
-  assert.doesNotMatch(elements['sc-pop-sources-grid'].innerHTML, /fbz_hot_movies/);
-  sc.setPopularFilter('all');
-  sc.setPopularSearch('综合');
-  assert.match(elements['sc-pop-sources-grid'].innerHTML, /fbz_all_mix/);
-  assert.doesNotMatch(elements['sc-pop-sources-grid'].innerHTML, /bangumi_today/);
-  sc.setPopularSearch('');
-
-  // Turning ON a chart switch persists immediately with X-CSRF-Token and auto-enables #sc-pop-enabled
-  const mockSwitch = { checked: true, disabled: false };
-  await sc.togglePopularChart('bangumi_today', true, mockSwitch);
-  const toggleCall = calls.find(c => c.url.endsWith('/popular/charts/toggle') && c.method === 'POST');
-  assert.ok(toggleCall, 'togglePopularChart must POST /popular/charts/toggle');
-  assert.equal(toggleCall.headers['X-CSRF-Token'], 'test-csrf-token-7788', 'write request must include X-CSRF-Token');
-  assert.equal(elements['sc-pop-enabled'].checked, true, 'enabling first chart must sync #sc-pop-enabled to checked');
-  assert.ok(toasts.some(t => t.type === 'success' && String(t.msg).includes('并已自动启用定时订阅')));
-
-  // Turning OFF a chart switch persists immediately with clear toast
-  await sc.togglePopularChart('bangumi_today', false, mockSwitch);
-  assert.ok(toasts.some(t => t.type === 'info' && String(t.msg).includes('已关闭')));
-
-  // Turning OFF top #sc-pop-enabled persists via PUT /popular/config with X-CSRF-Token
-  elements['sc-pop-enabled'].checked = false;
-  await sc.togglePopularGlobalEnabled(false, elements['sc-pop-enabled']);
-  const putCall = calls.find(c => c.url.endsWith('/popular/config') && c.method === 'PUT');
-  assert.ok(putCall && putCall.headers['X-CSRF-Token'] === 'test-csrf-token-7788');
-
-  // FBZ unavailable degrades gracefully with retry button and NO fallback to hardcoded default charts
-  fbzAvailable = false;
-  await sc.loadPopularTab(true);
-  const degradedHTML = elements['sc-pop-sources-grid'].innerHTML;
-  assert.match(degradedHTML, /连接 FBZ 超时/);
-  assert.match(degradedHTML, /data-sc-pop-retry-charts/);
-  assert.doesNotMatch(degradedHTML, /tmdb_trending_movie/);
-});
-
-test('PR #94 P1 regression: concurrent togglePopularChart out-of-order responses and in-flight rerender checkbox recovery', async () => {
-  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
-  const ids = [
-    'sc-pop-enabled', 'sc-pop-skip-lib', 'sc-pop-skip-exist',
-    'sc-pop-cron', 'sc-pop-interval', 'sc-pop-max-add',
-    'sc-pop-movie-tpl', 'sc-pop-tv-tpl',
-    'sc-pop-catalog-meta', 'sc-pop-filter-pills', 'sc-pop-chart-search',
-    'sc-pop-sources-grid', 'sc-pop-runs-tbody', 'sc-btn-popular-sync-charts',
-  ];
-  const elements = {};
-  ids.forEach(id => { elements[id] = makeElement(id); });
-
-  // Track active card/checkbox nodes rebuilt whenever sc-pop-sources-grid.innerHTML is updated.
-  let activeCards = [];
-  let activeCheckboxes = [];
-  const gridEl = elements['sc-pop-sources-grid'];
-  let rawGridHTML = '';
-  Object.defineProperty(gridEl, 'innerHTML', {
-    get() { return rawGridHTML; },
-    set(html) {
-      rawGridHTML = String(html || '');
-      activeCards = [];
-      activeCheckboxes = [];
-      const cardRe = /<div class="sc-source-card" data-sc-source-card="([^"]+)">([\s\S]*?)<\/div><\/div>/g;
-      let m;
-      while ((m = cardRe.exec(rawGridHTML)) !== null) {
-        const key = m[1];
-        const body = m[2];
-        const inputMatch = body.match(/<input type="checkbox" data-sc-src-field="enabled"[^>]*>/);
-        const inputTag = inputMatch ? inputMatch[0] : '';
-        const cb = {
-          checked: /\bchecked\b/.test(inputTag),
-          disabled: /\bdisabled\b/.test(inputTag),
-          getAttribute(attr) { return attr === 'data-sc-chart-key' ? key : ''; },
-        };
-        activeCheckboxes.push(cb);
-        activeCards.push({
-          getAttribute(attr) { return attr === 'data-sc-source-card' ? key : ''; },
-          querySelector(sel) {
-            if (sel === '[data-sc-src-field="enabled"]') return cb;
-            return null;
-          },
-        });
-      }
-    },
-  });
-
-  const pendingToggles = new Map();
-  const makeDeferred = () => {
-    let resolve, reject;
-    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
-    return { promise, resolve, reject };
-  };
-
-  const ctx = {
-    URLSearchParams,
-    console,
-    setTimeout,
-    clearTimeout,
-    showToast() {},
-    document: {
-      readyState: 'complete',
-      cookie: 'ep_csrf=test-csrf-token',
-      getElementById: id => elements[id] || null,
-      querySelectorAll(sel) {
-        if (sel === '[data-sc-source-card]') return activeCards;
-        if (sel === '[data-sc-source-card] input[data-sc-src-field="enabled"]') return activeCheckboxes;
-        return [];
-      },
-      addEventListener() {},
-    },
-    async fetch(url, opts) {
-      if (url.endsWith('/popular/charts/toggle')) {
-        const parsed = JSON.parse(opts.body);
-        const d = makeDeferred();
-        pendingToggles.set(parsed.chart_key, { deferred: d, parsed });
-        return d.promise;
-      }
-      return { ok: true, json: async () => ({ status: 'success', data: {} }) };
-    },
-  };
-  ctx.window = ctx;
-  vm.runInNewContext(jsSource, ctx);
-
-  const sc = ctx.SubscriptionCenter;
-  sc.state.popularCatalog = { fbz_configured: true, fbz_available: true, limit_max: 100 };
-  sc.state.popularCharts = [
-    { chart_key: 'chart_a', name: '榜单 A', kind: 'movie', item_count: 20, config: { enabled: false, min_rating: 0, min_year: 0, max_items: 20 } },
-    { chart_key: 'chart_b', name: '榜单 B', kind: 'tv', item_count: 20, config: { enabled: false, min_rating: 0, min_year: 0, max_items: 20 } },
-    { chart_key: 'chart_c', name: '榜单 C', kind: 'mixed', item_count: 20, config: { enabled: false, min_rating: 0, min_year: 0, max_items: 20 } },
-  ];
-  sc.state.popularConfig = {
-    enabled: false,
-    cron_expr: '0 */6 * * *',
-    interval_minutes: 360,
-    max_add_per_run: 10,
-    skip_in_library: true,
-    skip_existing_subscription: true,
-    sources: {},
-  };
-  sc.state.popularFilter = 'all';
-  sc.renderPopularConfig();
-
-  // 1. Concurrent toggles: chart_b resolves first, chart_a resolves later with a stale config snapshot lacking chart_b.
-  const cbA1 = activeCheckboxes.find(c => c.getAttribute('data-sc-chart-key') === 'chart_a');
-  const cbB1 = activeCheckboxes.find(c => c.getAttribute('data-sc-chart-key') === 'chart_b');
-  cbA1.checked = true;
-  cbB1.checked = true;
-  const pA = sc.togglePopularChart('chart_a', true, cbA1);
-  const pB = sc.togglePopularChart('chart_b', true, cbB1);
-
-  assert.ok(pendingToggles.has('chart_a') && pendingToggles.has('chart_b'));
-
-  // Trigger in-flight rerender producing brand-new checkbox DOM instances (initially disabled: true).
-  sc.renderPopularChartsGrid();
-  const cbA2 = activeCheckboxes.find(c => c.getAttribute('data-sc-chart-key') === 'chart_a');
-  const cbB2 = activeCheckboxes.find(c => c.getAttribute('data-sc-chart-key') === 'chart_b');
-  assert.notEqual(cbA2, cbA1, 'rerender must produce a new checkbox instance for chart_a');
-  assert.equal(cbA2.disabled, true, 'in-flight rerendered checkbox for chart_a must start disabled');
-  assert.equal(cbB2.disabled, true, 'in-flight rerendered checkbox for chart_b must start disabled');
-
-  // Resolve chart_b FIRST
-  pendingToggles.get('chart_b').deferred.resolve({
-    ok: true,
-    json: async () => ({
-      status: 'success',
-      data: {
-        chart_key: 'chart_b',
-        auto_enabled_scheduler: true,
-        source: { enabled: true, min_rating: 0, min_year: 0, max_items: 20 },
-        config: {
-          enabled: true,
-          sources: { chart_b: { enabled: true, min_rating: 0, min_year: 0, max_items: 20 } },
-        },
-      },
-    }),
-  });
-  await pB;
-
-  // Resolve chart_a SECOND with stale config snapshot that does NOT contain chart_b
-  pendingToggles.get('chart_a').deferred.resolve({
-    ok: true,
-    json: async () => ({
-      status: 'success',
-      data: {
-        chart_key: 'chart_a',
-        auto_enabled_scheduler: true,
-        source: { enabled: true, min_rating: 0, min_year: 0, max_items: 20 },
-        config: {
-          enabled: false,
-          sources: { chart_a: { enabled: true, min_rating: 0, min_year: 0, max_items: 20 } },
-        },
-      },
-    }),
-  });
-  await pA;
-
-  // Both chart_a and chart_b must remain enabled in state AND collectPopularConfig(),
-  // and rerendered checkboxes must be unlocked (disabled === false) and checked === true.
-  assert.equal(sc.state.popularConfig.sources.chart_a.enabled, true);
-  assert.equal(sc.state.popularConfig.sources.chart_b.enabled, true);
-  assert.equal(sc.state.popularConfig.enabled, true, 'stale response must not regress top-level enabled');
-  assert.equal(cbA2.disabled, false, 'rerendered chart_a checkbox must be re-enabled on settle');
-  assert.equal(cbA2.checked, true, 'rerendered chart_a checkbox must be checked on success');
-  assert.equal(cbB2.disabled, false, 'rerendered chart_b checkbox must be re-enabled on settle');
-  assert.equal(cbB2.checked, true, 'rerendered chart_b checkbox must be checked on success');
-
-  const collected = sc.collectPopularConfig();
-  assert.equal(collected.sources.chart_a.enabled, true);
-  assert.equal(collected.sources.chart_b.enabled, true);
-
-  // 2. Failure path with in-flight rerender: new checkbox must roll back to checked === false and disabled === false.
-  const cbC1 = activeCheckboxes.find(c => c.getAttribute('data-sc-chart-key') === 'chart_c');
-  cbC1.checked = true;
-  const pC = sc.togglePopularChart('chart_c', true, cbC1);
-  sc.renderPopularChartsGrid();
-  const cbC2 = activeCheckboxes.find(c => c.getAttribute('data-sc-chart-key') === 'chart_c');
-  assert.equal(cbC2.disabled, true);
-
-  pendingToggles.get('chart_c').deferred.resolve({
-    ok: false,
-    status: 500,
-    json: async () => ({ status: 'error', message: '服务器保存失败' }),
-  });
-  await pC;
-
-  assert.equal(cbC2.disabled, false, 'rerendered chart_c checkbox must be re-enabled on failure');
-  assert.equal(cbC2.checked, false, 'rerendered chart_c checkbox must roll back to unchecked on failure');
-  assert.equal(cbC1.disabled, false);
-  assert.equal(cbC1.checked, false);
 });
 
 test('MoviePilot-style PT Site Card Wall: card anatomy, icon fallback, traffic formatting & log-scale math, proxy quick toggle, filter/sort, sync popover, and detail/edit modal', async () => {
@@ -5483,7 +5066,7 @@ test('Subscriptions Center full simplification: clean Chinese options, default-c
 
   // 2. All .sc-advanced-fold elements across all 5 tabs & modals MUST be closed by default (no open attribute)
   const foldTags = [...tpl.matchAll(/<details\b[^>]*class="[^"]*\bsc-advanced-fold\b[^"]*"[^>]*>/g)].map(m => m[0]);
-  assert.ok(foldTags.length >= 10, `expected at least 10 .sc-advanced-fold blocks across tabs & modals, got ${foldTags.length}`);
+  assert.ok(foldTags.length >= 9, `expected at least 9 .sc-advanced-fold blocks across tabs & modals, got ${foldTags.length}`);
   for (const tag of foldTags) {
     assert.doesNotMatch(tag, /\bopen\b/i, `advanced fold must be closed by default: ${tag}`);
   }
@@ -5513,15 +5096,10 @@ test('Subscriptions Center full simplification: clean Chinese options, default-c
   assert.equal(tab1.includes('id="sc-wash-max-per-run"'), false, 'Tab 1 must remove #sc-wash-max-per-run');
   assert.equal(tab1.includes('id="sc-wash-dryrun-btn"'), false, 'Tab 1 must remove #sc-wash-dryrun-btn');
 
-  // 5. Tab 3 puts FBZ sources shell above advanced scheduling fold while retaining all 7 IDs
-  const tab3 = tpl.slice(tpl.indexOf('id="sc-panel-popular"'), tpl.indexOf('id="sc-panel-pt"'));
-  const sourcesIdx = tab3.indexOf('class="sc-sources-shell');
-  const tab3FoldIdx = tab3.indexOf('class="sc-advanced-fold"');
-  assert.ok(sourcesIdx !== -1 && tab3FoldIdx > sourcesIdx, 'Tab 3 must place FBZ charts above advanced scheduling fold');
-  const tab3Fold = tab3.slice(tab3FoldIdx);
-  for (const id of ['sc-pop-skip-lib', 'sc-pop-skip-exist', 'sc-pop-cron', 'sc-pop-interval', 'sc-pop-max-add', 'sc-pop-movie-tpl', 'sc-pop-tv-tpl']) {
-    assert.ok(tab3Fold.includes(`id="${id}"`), `Tab 3 advanced fold must contain #${id}`);
-  }
+  // 5. Tab 3 popular panel & modal removed; Tab 1 retains legacy source_tag="popular" filter option
+  assert.doesNotMatch(tpl, /id="sc-panel-popular"/);
+  assert.doesNotMatch(tpl, /id="sc-pop-run-modal"/);
+  assert.match(tab1, /<option value="popular">榜单<\/option>/);
 
   // 6. Tab 4 engine folds 5 advanced params & preserves all IDs, and push override fold avoids .sc-pt-push-opts double padding
   const tab4 = tpl.slice(tpl.indexOf('id="sc-panel-pt"'), tpl.indexOf('id="sc-panel-providers"'));

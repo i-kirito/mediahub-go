@@ -41,16 +41,6 @@ func (s *Service) MountRoutes(r chi.Router) {
 		sc.Put("/rule-templates/{id}", s.handleUpdateRuleTemplate)
 		sc.Delete("/rule-templates/{id}", s.handleDeleteRuleTemplate)
 
-		// Popular chart auto-subscription engine (dynamic FBZ external rankings)
-		sc.Get("/popular/config", s.handleGetPopularConfig)
-		sc.Put("/popular/config", s.handleUpdatePopularConfig)
-		sc.Get("/popular/charts", s.handleListPopularCharts)
-		sc.Post("/popular/charts/toggle", s.handleTogglePopularChart)
-		sc.Post("/popular/charts/sync", s.handleSyncPopularCharts)
-		sc.Post("/popular/run", s.handleRunPopular)
-		sc.Get("/popular/runs", s.handleListPopularRuns)
-		sc.Get("/popular/runs/{id}", s.handleGetPopularRun)
-
 		// MoviePilot read-only preview & selective batch import
 		sc.Post("/mp-import/preview", s.handleMPImportPreview)
 		sc.Post("/mp-import/execute", s.handleMPImportExecute)
@@ -394,127 +384,6 @@ func (s *Service) handleTestRuleSandbox(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
-func (s *Service) handleGetPopularConfig(w http.ResponseWriter, r *http.Request) {
-	cfg, err := s.GetPopularConfig(r.Context())
-	if err != nil {
-		writeSubError(w, err)
-		return
-	}
-	writeSubJSON(w, http.StatusOK, map[string]any{
-		"status": "success",
-		"data":   cfg,
-	})
-}
-
-func (s *Service) handleUpdatePopularConfig(w http.ResponseWriter, r *http.Request) {
-	var cfg PopularConfig
-	if err := decodeJSONBody(r, &cfg); err != nil {
-		writeSubError(w, err)
-		return
-	}
-	updated, err := s.UpdatePopularConfig(r.Context(), cfg)
-	if err != nil {
-		writeSubError(w, err)
-		return
-	}
-	writeSubJSON(w, http.StatusOK, map[string]any{
-		"status":  "success",
-		"data":    updated,
-		"message": "榜单自动订阅配置已保存",
-	})
-}
-
-func (s *Service) handleListPopularCharts(w http.ResponseWriter, r *http.Request) {
-	rawRefresh := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("refresh")))
-	forceRefresh := rawRefresh == "1" || rawRefresh == "true" || rawRefresh == "yes"
-	catalog, err := s.ListPopularCharts(r.Context(), forceRefresh)
-	if err != nil {
-		writeSubError(w, err)
-		return
-	}
-	writeSubJSON(w, http.StatusOK, map[string]any{
-		"status": "success",
-		"data":   catalog,
-	})
-}
-
-func (s *Service) handleTogglePopularChart(w http.ResponseWriter, r *http.Request) {
-	var req PopularChartToggleRequest
-	if err := decodeJSONBody(r, &req); err != nil {
-		writeSubError(w, err)
-		return
-	}
-	res, err := s.TogglePopularChart(r.Context(), req)
-	if err != nil {
-		writeSubError(w, err)
-		return
-	}
-	writeSubJSON(w, http.StatusOK, map[string]any{
-		"status": "success",
-		"data":   res,
-	})
-}
-
-func (s *Service) handleSyncPopularCharts(w http.ResponseWriter, r *http.Request) {
-	res, err := s.SyncFBZPopularCharts(r.Context())
-	if err != nil {
-		writeSubError(w, err)
-		return
-	}
-	writeSubJSON(w, http.StatusOK, map[string]any{
-		"status":  "success",
-		"data":    res,
-		"message": "已触发 FBZ 外部榜单同步",
-	})
-}
-
-func (s *Service) handleRunPopular(w http.ResponseWriter, r *http.Request) {
-	var req PopularRunRequest
-	if err := decodeOptionalJSONBody(r, &req); err != nil {
-		writeSubError(w, err)
-		return
-	}
-	run, err := s.RunPopularOnce(r.Context(), req)
-	if err != nil {
-		writeSubError(w, err)
-		return
-	}
-	writeSubJSON(w, http.StatusOK, map[string]any{
-		"status": "success",
-		"data":   run,
-	})
-}
-
-func (s *Service) handleListPopularRuns(w http.ResponseWriter, r *http.Request) {
-	limit, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("limit")))
-	runs, err := s.ListPopularRuns(r.Context(), limit)
-	if err != nil {
-		writeSubError(w, err)
-		return
-	}
-	writeSubJSON(w, http.StatusOK, map[string]any{
-		"status": "success",
-		"data":   runs,
-		"items":  runs,
-	})
-}
-
-func (s *Service) handleGetPopularRun(w http.ResponseWriter, r *http.Request) {
-	id, ok := parseIDParam(w, r, "id")
-	if !ok {
-		return
-	}
-	run, err := s.GetPopularRun(r.Context(), id)
-	if err != nil {
-		writeSubError(w, err)
-		return
-	}
-	writeSubJSON(w, http.StatusOK, map[string]any{
-		"status": "success",
-		"data":   run,
-	})
-}
-
 func (s *Service) handleMPImportPreview(w http.ResponseWriter, r *http.Request) {
 	var req MPImportPreviewRequest
 	if err := decodeJSONBody(r, &req); err != nil {
@@ -610,9 +479,6 @@ func writeSubError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrDuplicate):
 		code = http.StatusConflict
 		errKey = "duplicate"
-	case errors.Is(err, ErrPopularRunInProgress):
-		code = http.StatusConflict
-		errKey = "popular_run_in_progress"
 	case errors.Is(err, ErrAutoRunInProgress):
 		code = http.StatusConflict
 		errKey = "auto_run_in_progress"
@@ -622,9 +488,6 @@ func writeSubError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrFBZNotConfigured):
 		code = http.StatusBadRequest
 		errKey = "fbz_not_configured"
-	case errors.Is(err, ErrFBZUnavailable):
-		code = http.StatusBadGateway
-		errKey = "fbz_unavailable"
 	case errors.Is(err, ErrFBZSubscriptionsUnsupported):
 		code = http.StatusNotImplemented
 		errKey = "fbz_subscriptions_unsupported"

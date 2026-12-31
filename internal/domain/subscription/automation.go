@@ -68,17 +68,22 @@ func (s *Service) UpdateAutoRunnerConfig(ctx context.Context, cfg AutoRunnerConf
 
 // StartContentAutoScheduler owns the bounded polling and webhook wake lifecycle.
 func (s *Service) StartContentAutoScheduler(ctx context.Context, handlers AutoRunnerHandlers) {
+	s.autoMu.Lock()
 	if s.autoCancel != nil {
+		s.autoMu.Unlock()
 		return
 	}
 	s.autoHandlers = handlers
-	ctx, s.autoCancel = context.WithCancel(ctx)
-	s.autoDone = make(chan struct{})
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	s.autoCancel = cancel
+	s.autoDone = done
+	s.autoMu.Unlock()
 	go func() {
 		var fbzWG sync.WaitGroup
 		defer func() {
 			fbzWG.Wait()
-			close(s.autoDone)
+			close(done)
 		}()
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
@@ -94,12 +99,12 @@ func (s *Service) StartContentAutoScheduler(ctx context.Context, handlers AutoRu
 			fbzWG.Add(1)
 			go func() {
 				defer fbzWG.Done()
-				s.syncFBZSubscriptionsBestEffort(ctx)
+				s.syncFBZSubscriptionsBestEffort(runCtx)
 			}()
 		}
 		for {
 			select {
-			case <-ctx.Done():
+			case <-runCtx.Done():
 				return
 			case <-startupFBZTimer.C:
 				lastFBZSync = s.nowFn()
@@ -110,26 +115,26 @@ func (s *Service) StartContentAutoScheduler(ctx context.Context, handlers AutoRu
 					lastFBZSync = now
 					triggerFBZSync()
 				}
-				cfg, err := s.GetAutoRunnerConfig(ctx)
+				cfg, err := s.GetAutoRunnerConfig(runCtx)
 				if err == nil && now.Sub(last) >= time.Duration(cfg.IntervalMinutes)*time.Minute {
 					last = now
-					s.withAutoRunSlot(ctx, func(runCtx context.Context) { s.runScheduledContentCheck(runCtx, cfg) })
+					s.withAutoRunSlot(runCtx, func(slotCtx context.Context) { s.runScheduledContentCheck(slotCtx, cfg) })
 				}
-				washCfg, wErr := s.GetWashConfig(ctx)
+				washCfg, wErr := s.GetWashConfig(runCtx)
 				if wErr == nil && washCfg.Enabled && now.Sub(lastWash) >= time.Duration(washCfg.IntervalMinutes)*time.Minute {
 					lastWash = now
-					s.withAutoRunSlot(ctx, func(runCtx context.Context) {
-						if _, runErr := s.RunWash(runCtx, WashRunRequest{automatic: true}); runErr != nil && runCtx.Err() == nil && s.logger != nil {
+					s.withAutoRunSlot(runCtx, func(slotCtx context.Context) {
+						if _, runErr := s.RunWash(slotCtx, WashRunRequest{automatic: true}); runErr != nil && slotCtx.Err() == nil && s.logger != nil {
 							s.logger.Warn("自动洗版巡检失败", "error", runErr)
 						}
 					})
 				}
 			case <-s.libraryWake:
-				s.withAutoRunSlot(ctx, func(runCtx context.Context) { s.reconcileOnWake(runCtx, false) })
+				s.withAutoRunSlot(runCtx, func(slotCtx context.Context) { s.reconcileOnWake(slotCtx, false) })
 			case <-s.requestWake:
-				s.withAutoRunSlot(ctx, func(runCtx context.Context) { s.runOnWake(runCtx, true) })
+				s.withAutoRunSlot(runCtx, func(slotCtx context.Context) { s.runOnWake(slotCtx, true) })
 			case <-s.autoManualWake:
-				s.withAutoRunSlot(ctx, func(runCtx context.Context) { s.runOnWake(runCtx, false) })
+				s.withAutoRunSlot(runCtx, func(slotCtx context.Context) { s.runOnWake(slotCtx, false) })
 			}
 		}
 	}()
@@ -146,10 +151,17 @@ func (s *Service) withAutoRunSlot(ctx context.Context, run func(context.Context)
 }
 
 func (s *Service) StopContentAutoScheduler() {
-	if s.autoCancel != nil {
-		s.autoCancel()
-		<-s.autoDone
-		s.autoCancel = nil
+	s.autoMu.Lock()
+	cancel := s.autoCancel
+	done := s.autoDone
+	s.autoCancel = nil
+	s.autoDone = nil
+	s.autoMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
 	}
 }
 

@@ -110,24 +110,15 @@ const (
 )
 
 var (
-	ErrNotFound             = errors.New("subscription: record not found")
-	ErrDuplicate            = errors.New("subscription: duplicate record")
-	ErrInvalidArgument      = errors.New("subscription: invalid argument")
-	ErrInvalidRule          = errors.New("subscription: invalid rule")
-	ErrPopularRunInProgress = errors.New("subscription: popular run already in progress")
-	ErrAutoRunInProgress    = errors.New("115 巡检正在运行")
-	ErrWashRunInProgress    = errors.New("洗版任务正在运行")
+	ErrNotFound                    = errors.New("subscription: record not found")
+	ErrDuplicate                   = errors.New("subscription: duplicate record")
+	ErrInvalidArgument             = errors.New("subscription: invalid argument")
+	ErrInvalidRule                 = errors.New("subscription: invalid rule")
+	ErrAutoRunInProgress           = errors.New("115 巡检正在运行")
+	ErrWashRunInProgress           = errors.New("洗版任务正在运行")
 	ErrFBZNotConfigured            = errors.New("FBZ 尚未配置，请先在系统设置中配置媒体服地址与 API Key")
-	ErrFBZUnavailable              = errors.New("FBZ 排行榜服务暂不可用")
 	ErrFBZSubscriptionsUnsupported = errors.New("当前 FBZ 版本暂不支持资源源订阅接口")
 	ErrFBZSubscriptionNotFound     = errors.New("FBZ 侧订阅不存在或已移除")
-)
-
-const (
-	// PopularMaxFetchLimit matches FBZ /api/rankings hard upper bound (1..100).
-	PopularMaxFetchLimit = 100
-	// DefaultPopularChartMaxItems is the default per-chart fetch count when unspecified.
-	DefaultPopularChartMaxItems = 20
 )
 
 // FlexInt parses either JSON numbers or numeric strings (e.g. "2024" or 2024) into an int.
@@ -496,160 +487,6 @@ type SearchContentResponse struct {
 	Transfer           *TransferOutcome  `json:"transfer,omitempty"`
 }
 
-// PopularSourceConfig defines per-chart source thresholds and enablement.
-type PopularSourceConfig struct {
-	Enabled   bool    `json:"enabled"`
-	MinRating float64 `json:"min_rating"`
-	MinYear   int     `json:"min_year"`
-	MaxItems  int     `json:"max_items"`
-}
-
-// PopularSourcesConfig maps dynamic FBZ chartKey -> per-chart thresholds & enablement.
-type PopularSourcesConfig map[string]PopularSourceConfig
-
-// FBZRankingChart represents one dynamically discovered external ranking chart from FBZ.
-type FBZRankingChart struct {
-	ChartKey     string `json:"chart_key"`
-	Name         string `json:"name"`
-	SourcePlugin string `json:"source_plugin"`
-	Description  string `json:"description"`
-	Kind         string `json:"kind"` // movie | tv | mixed
-	RawKind      string `json:"raw_kind,omitempty"`
-	Icon         string `json:"icon"`
-	ItemCount    int    `json:"item_count"`
-	SyncedAt     string `json:"synced_at"`
-}
-
-// FBZRankingItem represents a single entry fetched from an FBZ external ranking chart.
-type FBZRankingItem struct {
-	Rank           int
-	ChartRank      int
-	ID             string
-	LibraryID      string
-	ItemType       string
-	DetailType     string
-	Title          string
-	OriginalTitle  string
-	Year           int
-	Rating         float64
-	OfficialRating string
-	Poster         string
-	Backdrop       string
-	Genres         []string
-	IsAdult        bool
-	InLibrary      bool
-	TMDBID         int64
-	DoubanID       string
-}
-
-// FBZRankingSyncResult mirrors FBZ POST /api/rankings/charts/sync.
-type FBZRankingSyncResult struct {
-	ChartsUpdated  int `json:"charts_updated"`
-	EntriesWritten int `json:"entries_written"`
-}
-
-// PopularChartEntry merges live FBZ chart metadata with saved MediaHub auto-subscription settings.
-type PopularChartEntry struct {
-	FBZRankingChart
-	Config PopularSourceConfig `json:"config"`
-}
-
-// PopularChartsCatalog is returned by GET /api/subscription-center/popular/charts.
-type PopularChartsCatalog struct {
-	FBZConfigured bool                `json:"fbz_configured"`
-	FBZAvailable  bool                `json:"fbz_available"`
-	FBZError      string              `json:"fbz_error,omitempty"`
-	Cached        bool                `json:"cached"`
-	FetchedAt     string              `json:"fetched_at,omitempty"`
-	LimitMax      int                 `json:"limit_max"`
-	Charts        []PopularChartEntry `json:"charts"`
-	Config        *PopularConfig      `json:"config"`
-}
-
-// PopularChartToggleRequest persists a single FBZ chart toggle and optional thresholds.
-type PopularChartToggleRequest struct {
-	ChartKey            string   `json:"chart_key"`
-	Enabled             bool     `json:"enabled"`
-	MinRating           *float64 `json:"min_rating,omitempty"`
-	MinYear             *int     `json:"min_year,omitempty"`
-	MaxItems            *int     `json:"max_items,omitempty"`
-	AutoEnableScheduler *bool    `json:"auto_enable_scheduler,omitempty"`
-}
-
-// PopularChartToggleResponse reports the persisted chart toggle and updated global config.
-type PopularChartToggleResponse struct {
-	ChartKey             string              `json:"chart_key"`
-	Source               PopularSourceConfig `json:"source"`
-	Config               *PopularConfig      `json:"config"`
-	AutoEnabledScheduler bool                `json:"auto_enabled_scheduler"`
-}
-
-// PopularChartsSyncResponse returns upstream FBZ sync counts along with the refreshed catalog.
-type PopularChartsSyncResponse struct {
-	Sync    *FBZRankingSyncResult `json:"sync"`
-	Catalog *PopularChartsCatalog `json:"catalog"`
-}
-
-// PopularConfig represents the singleton popular_subscription_configs row.
-type PopularConfig struct {
-	Enabled                  bool                 `json:"enabled"`
-	CronExpr                 string               `json:"cron_expr"`
-	IntervalMinutes          int                  `json:"interval_minutes"`
-	DryRunDefault            bool                 `json:"dry_run_default"`
-	MaxAddPerRun             int                  `json:"max_add_per_run"`
-	DefaultMovieTemplateID   *int64               `json:"default_movie_template_id"`
-	DefaultTVTemplateID      *int64               `json:"default_tv_template_id"`
-	SkipInLibrary            bool                 `json:"skip_in_library"`
-	SkipExistingSubscription bool                 `json:"skip_existing_subscription"`
-	Sources                  PopularSourcesConfig `json:"sources"`
-	UpdatedAt                string               `json:"updated_at"`
-}
-
-// PopularRunRequest triggers an immediate popular chart evaluation run.
-type PopularRunRequest struct {
-	DryRun      *bool  `json:"dry_run,omitempty"`
-	TriggerMode string `json:"trigger_mode,omitempty"`
-}
-
-// PopularRun represents one execution in popular_subscription_runs.
-type PopularRun struct {
-	ID                   int64         `json:"id"`
-	TriggerMode          string        `json:"trigger_mode"`
-	DryRun               bool          `json:"dry_run"`
-	Status               string        `json:"status"` // running | completed | partial | failed
-	FetchedCount         int           `json:"fetched_count"`
-	AddedCount           int           `json:"added_count"`
-	WouldAddCount        int           `json:"would_add_count"`
-	SkippedLibraryCount  int           `json:"skipped_library_count"`
-	SkippedExistingCount int           `json:"skipped_existing_count"`
-	FilteredCount        int           `json:"filtered_count"`
-	FailedCount          int           `json:"failed_count"`
-	ErrorMessage         string        `json:"error_message,omitempty"`
-	Warnings             []string      `json:"warnings,omitempty"`
-	SourceKeys           []string      `json:"source_keys,omitempty"`
-	SourceNames          []string      `json:"source_names,omitempty"`
-	StartedAt            string        `json:"started_at"`
-	FinishedAt           string        `json:"finished_at"`
-	Items                []PopularItem `json:"items,omitempty"`
-}
-
-// PopularItem represents a single chart item decision in popular_subscription_items.
-type PopularItem struct {
-	ID             int64   `json:"id"`
-	RunID          int64   `json:"run_id"`
-	Source         string  `json:"source"`
-	MediaType      string  `json:"media_type"`
-	TMDBID         int64   `json:"tmdb_id"`
-	Title          string  `json:"title"`
-	Year           int     `json:"year"`
-	Rating         float64 `json:"rating"`
-	Season         int     `json:"season"`
-	Decision       string  `json:"decision"` // added | would_add | skipped_in_library | skipped_existing | filtered | failed
-	Reason         string  `json:"reason"`
-	SubscriptionID *int64  `json:"subscription_id,omitempty"`
-	CreatedAt      string  `json:"created_at"`
-}
-
 // MPImportPreviewRequest supports offline JSON parsing or live read-only MoviePilot query.
 type MPImportPreviewRequest struct {
 	Mode          string            `json:"mode,omitempty"` // json | api
@@ -721,11 +558,6 @@ func EffectiveSaveDirForMediaType(mediaType, override string) string {
 		return DefaultTVSaveDir
 	}
 	return DefaultMovieSaveDir
-}
-
-// DefaultPopularSourcesConfig returns an empty map; charts are loaded dynamically from FBZ.
-func DefaultPopularSourcesConfig() PopularSourcesConfig {
-	return PopularSourcesConfig{}
 }
 
 // WashConfig holds the singleton wash-upgrade strategy stored in subscription_wash_config.

@@ -123,14 +123,6 @@ func TestSubscriptionCenterAuthAndPortalIsolation(t *testing.T) {
 		{http.MethodDelete, "/api/subscription-center/rule-templates/1"},
 		{http.MethodPost, "/api/subscription-center/rule-templates/compile"},
 		{http.MethodPost, "/api/subscription-center/rule-templates/test"},
-		{http.MethodGet, "/api/subscription-center/popular/config"},
-		{http.MethodPut, "/api/subscription-center/popular/config"},
-		{http.MethodGet, "/api/subscription-center/popular/charts"},
-		{http.MethodPost, "/api/subscription-center/popular/charts/toggle"},
-		{http.MethodPost, "/api/subscription-center/popular/charts/sync"},
-		{http.MethodPost, "/api/subscription-center/popular/run"},
-		{http.MethodGet, "/api/subscription-center/popular/runs"},
-		{http.MethodGet, "/api/subscription-center/popular/runs/1"},
 		{http.MethodPost, "/api/subscription-center/mp-import/preview"},
 		{http.MethodPost, "/api/subscription-center/mp-import/execute"},
 		{http.MethodPost, "/api/subscription-center/gaps/series-1/promote"},
@@ -177,7 +169,7 @@ func TestSubscriptionCenterAuthAndPortalIsolation(t *testing.T) {
 	}
 
 	// 2. Portal listener MUST NEVER expose /api/subscription-center/* or /subscriptions (404).
-	for _, path := range []string{"/subscriptions", "/api/subscription-center/contents", "/api/subscription-center/wash/config", "/api/subscription-center/wash/run", "/api/subscription-center/gaps/series-1/promote", "/api/subscription-center/rule-templates", "/api/subscription-center/popular/charts", "/api/subscription-center/popular/charts/toggle", "/api/subscription-center/popular/charts/sync", "/api/subscription-center/pt/config", "/api/subscription-center/pt/sites", "/api/subscription-center/pt/sites/1/icon", "/api/subscription-center/pt/history", "/api/subscription-center/providers", "/api/subscription-center/providers/snapshots"} {
+	for _, path := range []string{"/subscriptions", "/api/subscription-center/contents", "/api/subscription-center/wash/config", "/api/subscription-center/wash/run", "/api/subscription-center/gaps/series-1/promote", "/api/subscription-center/rule-templates", "/api/subscription-center/pt/config", "/api/subscription-center/pt/sites", "/api/subscription-center/pt/sites/1/icon", "/api/subscription-center/pt/history", "/api/subscription-center/providers", "/api/subscription-center/providers/snapshots"} {
 		req := httptest.NewRequest(http.MethodGet, "http://portal.local"+path, nil)
 		rec := httptest.NewRecorder()
 		portalHandler.ServeHTTP(rec, req)
@@ -238,10 +230,18 @@ func TestSubscriptionCenterAuthAndPortalIsolation(t *testing.T) {
 		t.Fatalf("admin GET /api/subscription-center/providers = %d: %s", rhRec.Code, rhRec.Body.String())
 	}
 
-	// Retired Phase 2 endpoints MUST cleanly return 404 on both main (even as admin) and portal listeners.
+	// Retired Phase 2 & popular chart endpoints MUST cleanly return 404 on both main (even as admin) and portal listeners.
 	retiredPrefix := "/api/subscription-center/" + "automation"
-	for _, suffix := range []string{"/tg/config", "/tg-tasks/config", "/tg-keywords/rules", "/wecom-ip/config"} {
-		retiredPath := retiredPrefix + suffix
+	retiredPaths := []string{
+		retiredPrefix + "/tg/config",
+		retiredPrefix + "/tg-tasks/config",
+		retiredPrefix + "/tg-keywords/rules",
+		retiredPrefix + "/wecom-ip/config",
+		"/api/subscription-center/popular/config",
+		"/api/subscription-center/popular/charts",
+		"/api/subscription-center/popular/runs",
+	}
+	for _, retiredPath := range retiredPaths {
 		mainRetiredReq := httptest.NewRequest(http.MethodGet, "http://mediahub.local"+retiredPath, nil)
 		mainRetiredReq.AddCookie(cookie)
 		mainRetiredRec := httptest.NewRecorder()
