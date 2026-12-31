@@ -1802,6 +1802,9 @@ func normalizedTGResourceKey(slug, shareURL string) string {
 }
 
 func isValidMagnetURI(raw string) bool {
+	if resources.HHKanOfflineKey(raw) != "" {
+		return true
+	}
 	s := strings.ToLower(strings.TrimSpace(raw))
 	return strings.HasPrefix(s, "magnet:?xt=urn:btih:") || strings.HasPrefix(s, "magnet:?xt=urn:btmh:")
 }

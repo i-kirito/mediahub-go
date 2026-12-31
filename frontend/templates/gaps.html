@@ -1291,13 +1291,16 @@
                     </div>
                     <div x-show="!resolver.isLoading && filteredResolverResults().length === 0" class="text-center py-12 apple-card !shadow-none !border-dashed space-y-3">
                         <i class="fa-solid fa-satellite text-5xl text-gray-200 dark:text-gray-700 mb-2 block"></i>
-                        <p class="text-[13px] font-bold text-gray-400 tracking-wide"
-                           x-text="resolver.multiSourceMode
-                               ? (resolver.providerFilter === 'all'
-                                   ? (resolverProviderTabs().length === 0 ? '订阅中心暂未开启任何资源源' : '已开启的订阅源均未检索到匹配资源')
-                                   : '当前来源下暂无匹配资源')
-                               : (resolver.mediaType === 'movie' ? '未捕获到符合该电影的资源星尘' : '未捕获到符合该集的资源星尘')"></p>
-                        <div x-show="resolver.multiSourceMode && resolver.providerFilter === 'all' && resolverProviderTabs().length > 0" class="flex flex-wrap items-center justify-center gap-2 text-[11px]">
+                        <p class="text-[13px] font-bold tracking-wide"
+                           :class="resolver.searchError ? 'text-rose-500' : 'text-gray-400'"
+                           x-text="resolver.searchError
+                               ? resolver.searchError
+                               : (resolver.multiSourceMode
+                                   ? (resolver.providerFilter === 'all'
+                                       ? (resolverProviderTabs().length === 0 ? '订阅中心暂未开启任何资源源' : '已开启的订阅源均未检索到匹配资源')
+                                       : '当前来源下暂无匹配资源')
+                                   : (resolver.mediaType === 'movie' ? '未捕获到符合该电影的资源星尘' : '未捕获到符合该集的资源星尘'))"></p>
+                        <div x-show="!resolver.searchError && resolver.multiSourceMode && resolver.providerFilter === 'all' && resolverProviderTabs().length > 0" class="flex flex-wrap items-center justify-center gap-2 text-[11px]">
                             <template x-for="tab in resolverProviderTabs()" :key="'gap-empty-' + tab.key">
                                 <span class="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-white/5 text-gray-500 dark:text-gray-400" x-text="tab.label + '：' + (tab.shortReason || '无结果')"></span>
                             </template>
@@ -1657,7 +1660,7 @@ document.addEventListener('alpine:init', () => {
         ignoreSearchQuery: '', // 🔥 回收站搜索关键词
         
         configModal: { open: false, downloadClients: [], downloadClientsLoading: false, libraries: [], excludedLibraries: [], gap_data_source: "self_scan", resource_source_order: "hdhive_then_aiying", cache_interval_hours: '6' },
-        resolver: { open: false, isLoading: false, isSubmitting: false, multiSourceMode: false, providerFilter: 'all', attemptedProviders: [], providerLabels: {}, providerCounts: {}, providerReasons: {}, tmdbId: null, seriesId: '', seriesName: '', season: 0, episodes: [], targets: [], targetDesc: '', targetType: 'single', mediaType: 'tv', genes: [], results: [], selectedItems: [], cacheHit: false, cacheAt: '', sourceEpObj: null, sourceEpsArray: [] },
+        resolver: { open: false, isLoading: false, isSubmitting: false, multiSourceMode: false, providerFilter: 'all', attemptedProviders: [], providerLabels: {}, providerCounts: {}, providerReasons: {}, searchError: '', tmdbId: null, seriesId: '', seriesName: '', season: 0, episodes: [], targets: [], targetDesc: '', targetType: 'single', mediaType: 'tv', genes: [], results: [], selectedItems: [], cacheHit: false, cacheAt: '', sourceEpObj: null, sourceEpsArray: [] },
         _resolverMPCache: {},
         movieBatch: { active: false, busy: false, franchiseId: '', franchiseName: '', franchise: null, source: '', queue: [], index: 0, succeeded: 0, skipped: 0, refreshNeeded: false, currentError: '', retryRequiresConfirm: false, bundleSuggested: false, bundleStrong: false, bundleHint: '', bundleCoverageCount: 0, previewOpened: false, finishAfterCurrent: false, bundleFinished: false },
 
@@ -4797,7 +4800,7 @@ document.addEventListener('alpine:init', () => {
             const targetYear = mediaType === 'movie' ? movieTarget.year || '' : p.series.year || '';
             const targetLibrary = p.series.library_name || '';
 
-            this.resolver.open = true; this.resolver.isLoading = true; this.resolver.multiSourceMode = false; this.resolver.providerFilter = 'all'; this.resolver.attemptedProviders = []; this.resolver.providerLabels = {}; this.resolver.providerCounts = {}; this.resolver.providerReasons = {}; this.resolver.targetType = p.type; this.resolver.mediaType = mediaType;
+            this.resolver.open = true; this.resolver.isLoading = true; this.resolver.multiSourceMode = false; this.resolver.providerFilter = 'all'; this.resolver.attemptedProviders = []; this.resolver.providerLabels = {}; this.resolver.providerCounts = {}; this.resolver.providerReasons = {}; this.resolver.searchError = ''; this.resolver.targetType = p.type; this.resolver.mediaType = mediaType;
             this.resolver.tmdbId = targetTmdbId;
             this.resolver.seriesId = targetId; this.resolver.seriesName = targetName; this.resolver.season = p.season;
             this.resolver.episodes = p.episodes;
@@ -4893,6 +4896,7 @@ document.addEventListener('alpine:init', () => {
             this.resolver.providerLabels = {};
             this.resolver.providerCounts = {};
             this.resolver.providerReasons = {};
+            this.resolver.searchError = '';
             this.resolver.targetType = p.type;
             this.resolver.mediaType = mediaType;
             this.resolver.tmdbId = targetTmdbId;
@@ -4995,6 +4999,7 @@ document.addEventListener('alpine:init', () => {
             this.resolver.providerLabels = {};
             this.resolver.providerCounts = {};
             this.resolver.providerReasons = {};
+            this.resolver.searchError = '';
             this.resolver.targetType = p.type;
             this.resolver.mediaType = mediaType;
             this.resolver.tmdbId = targetTmdbId;
@@ -5028,10 +5033,16 @@ document.addEventListener('alpine:init', () => {
                         limit: 40
                     })
                 });
-                const searchData = await searchRes.json();
+                let searchData = {};
+                try {
+                    searchData = await searchRes.json();
+                } catch (_) {
+                    searchData = {};
+                }
 
-                if (searchData.status !== 'success') {
-                    const message = searchData.message || '未知错误';
+                if (!searchRes.ok || searchData.status !== 'success') {
+                    const message = (searchData && searchData.message) || (!searchRes.ok ? `搜索请求失败 (HTTP ${searchRes.status})` : '未知错误');
+                    this.resolver.searchError = message;
                     this.markMovieBatchError(message);
                     this.showToast('error', '资源搜索失败', message);
                     this.resolver.isLoading = false;
@@ -5061,12 +5072,17 @@ document.addEventListener('alpine:init', () => {
                     const isAiying = provider === 'aiying';
                     const isHDHive = provider === 'hdhive';
                     const isHHKan = provider === 'hhkan';
-                    let panType = isAiying ? (r.resource_kind || '115') : this.resolverPanType(r);
-                    if (!panType || panType === '115') {
-                        const rawPan = String(r.pan_type || r.resource_kind || '').trim().toLowerCase();
-                        if (rawPan === 'magnet' || (r.magnet && !r.share_url)) panType = 'magnet';
-                        else if (rawPan === 'ed2k') panType = 'ed2k';
-                        else if (rawPan === 'quark') panType = 'quark';
+                    const rawPan = String(r.pan_type || r.resource_kind || '').trim().toLowerCase();
+                    const rawOffline = String(r.magnet || '').trim().toLowerCase();
+                    let panType;
+                    if (rawPan === 'magnet' || rawOffline.startsWith('magnet:')) panType = 'magnet';
+                    else if (rawPan === 'ed2k' || rawOffline.startsWith('ed2k:')) panType = 'ed2k';
+                    else {
+                        panType = isAiying ? (r.resource_kind || '115') : this.resolverPanType(r);
+                        if (!panType || panType === '115') {
+                            if (rawPan === 'quark') panType = 'quark';
+                            else if (rawOffline && !r.share_url) panType = 'magnet';
+                        }
                     }
                     const panLabel = panType === 'quark' ? '夸克分享' : (panType === 'ed2k' ? 'ED2K' : (panType === 'magnet' ? '磁力离线' : '115网盘'));
                     return {
@@ -5145,8 +5161,10 @@ document.addEventListener('alpine:init', () => {
                     this.syncMovieBatchBundleChoice(defaultIndex);
                 }
             } catch(e) {
+                const message = (e && e.message) ? `搜索请求失败：${e.message}` : '多源查询失败，可重新搜索或跳过此片';
+                this.resolver.searchError = message;
                 this.markMovieBatchError('多源查询失败，可重新搜索或跳过此片');
-                this.showToast('error', '操作失败', e.message);
+                this.showToast('error', '操作失败', e?.message || '网络请求异常');
             }
             this.resolver.isLoading = false;
         },

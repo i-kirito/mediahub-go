@@ -71,7 +71,7 @@ document.addEventListener('alpine:init', () => {
             open: false, loading: false, saving: false, series: null,
             source: 'standard', selectedId: '', groups: [], preview: null
         },
-        resolver: { open: false, isLoading: false, isSubmitting: false, multiSourceMode: false, providerFilter: 'all', attemptedProviders: [], providerLabels: {}, providerCounts: {}, providerReasons: {}, tmdbId: null, seriesId: '', seriesName: '', season: 0, episodes: [], targetDesc: '', targetType: 'single', genes: [], results: [], selectedItems: [], sourceEpObj: null, sourceEpsArray: [] },
+        resolver: { open: false, isLoading: false, isSubmitting: false, multiSourceMode: false, providerFilter: 'all', attemptedProviders: [], providerLabels: {}, providerCounts: {}, providerReasons: {}, searchError: '', tmdbId: null, seriesId: '', seriesName: '', season: 0, episodes: [], targetDesc: '', targetType: 'single', genes: [], results: [], selectedItems: [], sourceEpObj: null, sourceEpsArray: [] },
 
         // 影巢相关
         showSourceModal: false,
@@ -693,7 +693,7 @@ document.addEventListener('alpine:init', () => {
             const p = this.pendingSearch;
             if (!p.series) return;
 
-            this.resolver.open = true; this.resolver.isLoading = true; this.resolver.multiSourceMode = false; this.resolver.providerFilter = 'all'; this.resolver.attemptedProviders = []; this.resolver.providerLabels = {}; this.resolver.providerCounts = {}; this.resolver.providerReasons = {}; this.resolver.targetType = p.type;
+            this.resolver.open = true; this.resolver.isLoading = true; this.resolver.multiSourceMode = false; this.resolver.providerFilter = 'all'; this.resolver.attemptedProviders = []; this.resolver.providerLabels = {}; this.resolver.providerCounts = {}; this.resolver.providerReasons = {}; this.resolver.searchError = ''; this.resolver.targetType = p.type;
             this.resolver.tmdbId = p.series.tmdb_id;
             this.resolver.seriesId = p.series.series_id; this.resolver.seriesName = p.series.series_name; this.resolver.season = p.season;
             this.resolver.episodes = p.episodes;
@@ -827,6 +827,7 @@ document.addEventListener('alpine:init', () => {
             this.resolver.providerLabels = {};
             this.resolver.providerCounts = {};
             this.resolver.providerReasons = {};
+            this.resolver.searchError = '';
             this.resolver.tmdbId = p.series.tmdb_id;
             this.resolver.seriesId = p.series.series_id;
             this.resolver.seriesName = p.series.series_name;
@@ -851,10 +852,17 @@ document.addEventListener('alpine:init', () => {
                         limit: 40
                     })
                 });
-                const searchData = await searchRes.json();
+                let searchData = {};
+                try {
+                    searchData = await searchRes.json();
+                } catch (_) {
+                    searchData = {};
+                }
 
-                if (searchData.status !== 'success') {
-                    this.showToast('error', '多源搜索失败', searchData.message || '未知错误');
+                if (!searchRes.ok || searchData.status !== 'success') {
+                    const message = (searchData && searchData.message) || (!searchRes.ok ? `搜索请求失败 (HTTP ${searchRes.status})` : '未知错误');
+                    this.resolver.searchError = message;
+                    this.showToast('error', '多源搜索失败', message);
                     this.resolver.isLoading = false;
                     return;
                 }
@@ -873,7 +881,9 @@ document.addEventListener('alpine:init', () => {
                 this.resolver.results = resources.map((r, index) => {
                     const provider = String(r.provider || r.matched_provider || 'hdhive').trim().toLowerCase();
                     const provMeta = this._gapProviderStyleMeta(provider, r.provider_label || this.resolver.providerLabels[provider]);
-                    const panType = String(r.pan_type || r.resource_kind || (r.magnet && !r.share_url ? 'magnet' : '115')).trim().toLowerCase();
+                    const rawPan = String(r.pan_type || r.resource_kind || '').trim().toLowerCase();
+                    const rawOffline = String(r.magnet || '').trim().toLowerCase();
+                    const panType = rawPan || (rawOffline.startsWith('ed2k:') ? 'ed2k' : ((rawOffline.startsWith('magnet:') || (rawOffline && !r.share_url)) ? 'magnet' : '115'));
                     return {
                         index: index,
                         ui_title: r.title || '未知资源',
@@ -929,7 +939,9 @@ document.addEventListener('alpine:init', () => {
                 }
 
             } catch(e) {
-                this.showToast('error', '操作失败', e.message);
+                const message = (e && e.message) ? `搜索请求失败：${e.message}` : '多源搜索失败，请稍后重试';
+                this.resolver.searchError = message;
+                this.showToast('error', '操作失败', e?.message || '网络请求异常');
             }
             this.resolver.isLoading = false;
         },

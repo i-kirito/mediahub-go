@@ -2368,8 +2368,8 @@ document.addEventListener('keydown', event => {
                         const rawPan = String(r.pan_type || r.panType || rawWebsite || r.drive_type || r.cloud_type || '').trim().toLowerCase();
                         const customPanLabel = String(r.pan_label || r.panLabel || '').trim();
                         const isQuark = rawPan === 'quark' || rawPan.includes('夸克') || rawPan.includes('quark');
-                        const isEd2k = rawPan === 'ed2k' || rawPan.startsWith('ed2k:') || rawPan.includes('电驴') || r.resource_kind === 'ed2k';
-                        const isMagnetPan = rawPan === 'magnet' || rawPan.startsWith('magnet:') || r.resource_kind === 'magnet' || Boolean(r.magnet && !r.share_url);
+                        const isEd2k = rawPan === 'ed2k' || rawPan.startsWith('ed2k:') || rawPan.includes('电驴') || r.resource_kind === 'ed2k' || String(r.magnet || '').trim().toLowerCase().startsWith('ed2k:');
+                        const isMagnetPan = (rawPan === 'magnet' || rawPan.startsWith('magnet:') || r.resource_kind === 'magnet' || Boolean(r.magnet && !r.share_url)) && !isEd2k;
                         const is123 = rawPan === '123' || rawPan === '123pan' || rawPan.includes('123');
                         const isGuangYa = rawPan === 'guangya' || rawPan.includes('光鸭');
                         const isHHKan = provider === 'hhkan';
@@ -2390,9 +2390,9 @@ document.addEventListener('keydown', event => {
                             panTag = isEd2k ? 'ED2K' : '115';
                             panToneClass = 'text-violet-600 dark:text-violet-400';
                         } else if (isHHKan) {
-                            panType = 'magnet';
-                            panLabel = '磁力 → 115 离线';
-                            panTag = '磁力';
+                            panType = isEd2k ? 'ed2k' : 'magnet';
+                            panLabel = isEd2k ? 'ED2K → 115 离线' : '磁力 → 115 离线';
+                            panTag = isEd2k ? 'ED2K' : '磁力';
                             panToneClass = 'text-amber-600 dark:text-amber-400';
                             panIconClass = 'fa-magnet';
                         } else if (isTG) {

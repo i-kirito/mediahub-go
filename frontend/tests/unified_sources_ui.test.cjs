@@ -106,7 +106,8 @@ function loadGapsJsManager({ fetchImpl } = {}) {
     async fetch(url, options) {
       calls.push({ url, options });
       if (typeof fetchImpl === 'function') {
-        const res = fetchImpl(url, options);
+        const res = await fetchImpl(url, options);
+        if (res && typeof res.json === 'function') return res;
         if (res) return { ok: true, status: 200, json: async () => res };
       }
       return { ok: true, status: 200, json: async () => ({ status: 'success', data: [] }) };
@@ -311,4 +312,283 @@ test('Zero active backdrop-filter and all introduced Tailwind utility classes ex
     const escaped = cls.replace(/[.:/[\]]/g, '\\$&');
     assert.ok(tw.includes('.' + escaped), `Tailwind utility .${cls} must exist in tailwind.min.css`);
   }
+});
+
+function loadGapsHtmlManager({ fetchImpl } = {}) {
+  const html = fs.readFileSync(gapsHtmlPath, 'utf8');
+  const scriptMatch = html.match(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/i);
+  assert.ok(scriptMatch, 'gaps.html must contain inline script');
+  const listeners = new Map();
+  const alpineFactories = new Map();
+  const ctx = {
+    console,
+    ColorThief: class ColorThief { getColor() { return [0, 0, 0]; } },
+    officialGapGroups: () => ({}),
+    gapsQuickImport: () => ({}),
+    URL,
+    URLSearchParams,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    navigator: { clipboard: { writeText: async () => {} } },
+    document: {
+      hidden: false,
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { add() {}, remove() {}, toggle() {} } },
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener(type, fn) {
+        if (!listeners.has(`doc:${type}`)) listeners.set(`doc:${type}`, []);
+        listeners.get(`doc:${type}`).push(fn);
+      },
+    },
+    Alpine: { data(name, factory) { alpineFactories.set(name, factory); } },
+    AppRuntime: { every() { return () => {}; } },
+    async fetch(url, options) {
+      if (typeof fetchImpl === 'function') {
+        const res = await fetchImpl(url, options);
+        if (res && typeof res.json === 'function') return res;
+        if (res) return { ok: true, status: 200, json: async () => res };
+      }
+      return { ok: true, status: 200, json: async () => ({ status: 'success', data: [] }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(scriptMatch[1], ctx);
+  for (const fn of listeners.get('doc:alpine:init') || []) fn();
+  const mgr = alpineFactories.get('gapManager')();
+  mgr.$watch = () => {};
+  return mgr;
+}
+
+function loadRefineHtmlRuntime() {
+  const html = fs.readFileSync(refineHtmlPath, 'utf8');
+  const scripts = [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)].map(m => m[1]);
+  assert.ok(scripts.length >= 2, 'refine_items.html must contain inline scripts');
+  const elements = new Map();
+  const getEl = (id) => {
+    if (!elements.has(id)) {
+      elements.set(id, {
+        id,
+        innerHTML: '',
+        textContent: '',
+        className: '',
+        value: 'quality',
+        disabled: false,
+        dataset: {},
+        classList: { add() {}, remove() {}, toggle() {} },
+      });
+    }
+    return elements.get(id);
+  };
+  const ctx = {
+    console,
+    URL,
+    URLSearchParams,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    localStorage: { getItem: () => null, setItem() {} },
+    escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    },
+    showToast() {},
+    document: {
+      addEventListener() {},
+      getElementById: (id) => getEl(id),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    },
+    addEventListener() {},
+    innerWidth: 1440,
+    innerHeight: 900,
+    location: { search: '' },
+    ScanManager: { init() {} },
+  };
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(scripts[1], ctx);
+  return { ctx, getEl };
+}
+
+test('gaps.html, gaps.js, and requests-admin.js classify magnet vs ed2k without cross-contamination', async () => {
+  const sampleItems = [
+    {
+      provider: 'hhkan',
+      provider_label: '好好看',
+      slug: 'hhkan:ed2k-1',
+      title: '三体 S01E01 ED2K',
+      magnet: 'ed2k://|file|Three.Body.S01E01.mkv|1000|0123456789ABCDEF0123456789ABCDEF|/',
+    },
+    {
+      provider: 'mikan',
+      provider_label: '蜜柑计划',
+      slug: 'mikan:ed2k-2',
+      title: '三体 S01E02 ED2K',
+      pan_type: 'ed2k',
+      magnet: 'ed2k://|file|Three.Body.S01E02.mkv|1000|ABCDEF0123456789ABCDEF0123456789|/',
+    },
+    {
+      provider: 'mikan',
+      provider_label: '蜜柑计划',
+      slug: 'mikan:mag-1',
+      title: '三体 S01E03 Magnet',
+      magnet: 'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567',
+    },
+  ];
+
+  // 1. gaps.html
+  const htmlMgr = loadGapsHtmlManager({
+    fetchImpl(url) {
+      if (url === '/api/gaps/search_hdhive') {
+        return {
+          status: 'success',
+          attempted_providers: ['hhkan', 'mikan'],
+          provider_labels: { hhkan: '好好看', mikan: '蜜柑计划' },
+          provider_counts: { hhkan: 1, mikan: 2 },
+          provider_reasons: {},
+          data: sampleItems,
+        };
+      }
+      return { status: 'success', data: [] };
+    },
+  });
+  htmlMgr.pendingSearch = { series: { series_id: 's1', series_name: '三体', tmdb_id: 108545 }, season: 1, episodes: [1], targets: [], type: 'single', mediaType: 'tv' };
+  await htmlMgr.doHDHiveSearch();
+  assert.equal(htmlMgr.resolver.results[0].pan_type, 'ed2k');
+  assert.equal(htmlMgr.resolver.results[0].is_ed2k, true);
+  assert.equal(htmlMgr.resolver.results[1].pan_type, 'ed2k');
+  assert.equal(htmlMgr.resolver.results[2].pan_type, 'magnet');
+  assert.equal(htmlMgr.resolver.results[2].is_ed2k, false);
+
+  // 2. gaps.js
+  const { mgr: jsMgr } = loadGapsJsManager({
+    fetchImpl(url) {
+      if (url === '/api/gaps/search_hdhive') {
+        return {
+          status: 'success',
+          attempted_providers: ['hhkan', 'mikan'],
+          provider_labels: { hhkan: '好好看', mikan: '蜜柑计划' },
+          provider_counts: { hhkan: 1, mikan: 2 },
+          provider_reasons: {},
+          data: sampleItems,
+        };
+      }
+      return { status: 'success', data: [] };
+    },
+  });
+  jsMgr.pendingSearch = { series: { series_id: 's1', series_name: '三体', tmdb_id: 108545 }, season: 1, episodes: [1], type: 'single' };
+  await jsMgr.doHDHiveSearch();
+  assert.equal(jsMgr.resolver.results[0].pan_type, 'ed2k');
+  assert.equal(jsMgr.resolver.results[1].pan_type, 'ed2k');
+  assert.equal(jsMgr.resolver.results[2].pan_type, 'magnet');
+
+  // 3. requests-admin.js
+  const { app } = loadRequestsAdminApp({
+    apiResponses(url) {
+      if (url === '/api/manage/requests/resources/search') {
+        return {
+          status: 'success',
+          attempted_providers: ['hhkan', 'mikan'],
+          provider_labels: { hhkan: '好好看', mikan: '蜜柑计划' },
+          provider_counts: { hhkan: 1, mikan: 2 },
+          provider_reasons: {},
+          data: sampleItems,
+        };
+      }
+      return { status: 'success', data: [] };
+    },
+  });
+  await app.openHDHiveSearch({ tmdb_id: 108545, season: 1, title: '三体', media_type: 'tv', status: 0 });
+  assert.equal(app.hdhiveModal.results[0].pan_type, 'ed2k');
+  assert.equal(app.hdhiveModal.results[1].pan_type, 'ed2k');
+  assert.equal(app.hdhiveModal.results[2].pan_type, 'magnet');
+});
+
+test('refine_items.html escapes prov.label/pm.label, uses dataset provider filter, and blocks javascript: URLs', () => {
+  const { ctx, getEl } = loadRefineHtmlRuntime();
+  vm.runInContext(`
+    _attemptedProviders = ["bad'key"];
+    _providerLabels = { "bad'key": '<img src=x onerror=alert(1)>' };
+    _allResults = [
+      {
+        provider: "bad'key",
+        provider_label: '<img src=x onerror=alert(1)>',
+        pan_type: '<svg onload=alert(2)>',
+        title: '三体 4K',
+        page_url: 'javascript:alert(3)',
+        detail_url: 'javascript:alert(4)',
+      },
+      {
+        provider: 'sidhub',
+        provider_label: 'SidHub',
+        pan_type: '115',
+        title: '三体 4K Safe',
+        page_url: 'https://sidhub.example/item/1',
+        detail_url: 'https://sidhub.example/item/1',
+      }
+    ];
+    renderSearchResults();
+  `, ctx);
+
+  const rendered = getEl('searchResults').innerHTML;
+  assert.doesNotMatch(rendered, /<img src=x onerror=alert\(1\)>/, 'prov.label must be HTML-escaped');
+  assert.doesNotMatch(rendered, /<svg onload=alert\(2\)>/, 'pm.label must be HTML-escaped');
+  assert.match(rendered, /&lt;img src=x onerror=alert\(1\)&gt;/);
+  assert.match(rendered, /data-provider="bad&#39;key"\s+onclick="setProviderFilter\(this\.dataset\.provider\)"/);
+  assert.doesNotMatch(rendered, /javascript:alert/i, 'javascript: URLs must be blocked');
+  assert.match(rendered, /href="https:\/\/sidhub\.example\/item\/1"[^>]*rel="noopener noreferrer"/);
+  assert.equal(ctx.window._resultData[0].detailUrl, '');
+  assert.equal(ctx.window._resultData[0].pageUrl, '');
+});
+
+test('gaps.js records resolver.searchError on API error, non-OK HTTP status, and network exception', async () => {
+  // 1. status !== 'success'
+  const { mgr: errMgr } = loadGapsJsManager({
+    fetchImpl() {
+      return { status: 'error', message: '后端服务繁忙' };
+    },
+  });
+  errMgr.pendingSearch = { series: { series_id: 's1', series_name: '三体', tmdb_id: 108545 }, season: 1, episodes: [1], type: 'single' };
+  await errMgr.doHDHiveSearch();
+  assert.equal(errMgr.resolver.searchError, '后端服务繁忙');
+
+  // 2. Non-OK HTTP status (e.g. 502) in both gaps.js and gaps.html
+  const { mgr: httpErrJsMgr } = loadGapsJsManager({
+    async fetchImpl() {
+      return { ok: false, status: 503, json: async () => { throw new Error('invalid json'); } };
+    },
+  });
+  httpErrJsMgr.pendingSearch = { series: { series_id: 's1', series_name: '三体', tmdb_id: 108545 }, season: 1, episodes: [1], type: 'single' };
+  await httpErrJsMgr.doHDHiveSearch();
+  assert.match(httpErrJsMgr.resolver.searchError, /HTTP 503/);
+
+  const htmlMgr = loadGapsHtmlManager({
+    async fetchImpl() {
+      return { ok: false, status: 502, json: async () => { throw new Error('invalid json'); } };
+    },
+  });
+  htmlMgr.pendingSearch = { series: { series_id: 's1', series_name: '三体', tmdb_id: 108545 }, season: 1, episodes: [1], targets: [], type: 'single', mediaType: 'tv' };
+  await htmlMgr.doHDHiveSearch();
+  assert.match(htmlMgr.resolver.searchError, /HTTP 502/);
+
+  // 3. Network throw
+  const { mgr: netMgr } = loadGapsJsManager({
+    fetchImpl() {
+      throw new Error('ECONNRESET');
+    },
+  });
+  netMgr.pendingSearch = { series: { series_id: 's1', series_name: '三体', tmdb_id: 108545 }, season: 1, episodes: [1], type: 'single' };
+  await netMgr.doHDHiveSearch();
+  assert.match(netMgr.resolver.searchError, /ECONNRESET/);
+
+  // 4. gaps.html template prioritizes resolver.searchError over "订阅中心暂未开启任何资源源"
+  const gapsHtml = fs.readFileSync(gapsHtmlPath, 'utf8');
+  assert.match(gapsHtml, /x-text="resolver\.searchError\s*\?\s*resolver\.searchError/);
 });

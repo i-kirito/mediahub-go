@@ -1714,6 +1714,11 @@
     return { ...base, label: dynLabel || base.label };
   }
 
+  function safeHttpUrl(u) {
+    const s = String(u || '').trim();
+    return /^https?:\/\//i.test(s) ? s : '';
+  }
+
   function panMeta(item) {
     const p = String(item?.pan_type || '').trim().toLowerCase();
     if (p === '115' || p.includes('115')) return { key: '115', label: '115', is115: true };
@@ -1770,7 +1775,7 @@
       const pm = providerMeta(k);
       const cnt = counts[k] || 0;
       const active = _providerFilter === k ? 'is-active-request' : '';
-      return `<button type="button" onclick="setProviderFilter('${escapeHtml(k)}')" class="ra-mode-btn h-7 px-2.5 text-[11px] ${active}">${escapeHtml(pm.label)} (${cnt})</button>`;
+      return `<button type="button" data-provider="${escapeHtml(k)}" onclick="setProviderFilter(this.dataset.provider)" class="ra-mode-btn h-7 px-2.5 text-[11px] ${active}">${escapeHtml(pm.label)} (${cnt})</button>`;
     }).join('');
 
     const itemUsesFBZDirect = _fbzNativeActive && !(_currentItem && _currentItem.is_strm);
@@ -1791,6 +1796,8 @@
     const cards = shown.map(r => {
       const prov = providerMeta(r.provider, r.provider_label);
       const pm = panMeta(r);
+      const safeUrl = safeHttpUrl(r.page_url);
+      const safeDetailUrl = safeHttpUrl(r.detail_url);
       const resourceUrl = r.resource_url || r.slug || r.share_url || r.magnet || '';
       const actionLabel = (pm.key === 'magnet' || pm.key === 'ed2k') ? '115 原生离线' : prov.action;
       const ridx = window._resultData.length;
@@ -1805,13 +1812,13 @@
         locked: Boolean(r.locked),
         unlockPoints: Number(r.unlock_points || 0),
         unlockMeta: r.unlock_meta && typeof r.unlock_meta === 'object' ? r.unlock_meta : null,
-        detailUrl: r.detail_url || '',
+        detailUrl: safeDetailUrl,
         panType: pm.key,
         mediaType: r.media_type || _currentItem?.media_type || '',
         tmdbId: r.tmdb_id || _currentItem?.tmdb_id || '',
         title: r.title || _currentItem?.name || '未知',
         is115: pm.is115,
-        pageUrl: r.page_url || r.detail_url || '',
+        pageUrl: safeUrl || safeDetailUrl,
       });
 
       const resBadges = (Array.isArray(r.video_resolution) && r.video_resolution.length ? r.video_resolution : (r.resolution ? [r.resolution] : []))
@@ -1831,8 +1838,8 @@
         <article class="rf-search-card">
           <div class="rf-search-top">
             <div class="rf-search-badges">
-              <span class="ra-source-badge ${prov.cls}">${prov.label}</span>
-              <span class="rf-badge rf-badge--neutral">${pm.label}</span>
+              <span class="ra-source-badge ${prov.cls}">${escapeHtml(prov.label)}</span>
+              <span class="rf-badge rf-badge--neutral">${escapeHtml(pm.label)}</span>
               ${resBadges}${sourceTags}
             </div>
             ${unlockBadge}
@@ -1844,7 +1851,7 @@
               ${r.remark ? `<span class="truncate max-w-[320px]" title="${escapeHtml(r.remark)}"><i class="fa-regular fa-note-sticky mr-1 opacity-60"></i>${escapeHtml(r.remark)}</span>` : '<span class="text-gray-400">命中片源，可直接提交 115 原生洗版</span>'}
             </div>
             <div class="flex items-center gap-2 shrink-0 justify-end">
-              ${r.page_url ? `<a href="${escapeHtml(r.page_url)}" target="_blank" rel="noopener" class="ra-act-btn ra-act-btn--slate" title="查看原页面"><i class="fa-solid fa-arrow-up-right-from-square text-[10px]"></i>详情</a>` : ''}
+              ${safeUrl ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" class="ra-act-btn ra-act-btn--slate" title="查看原页面"><i class="fa-solid fa-arrow-up-right-from-square text-[10px]"></i>详情</a>` : ''}
               <button type="button" id="transfer-btn-${ridx}" onclick="startTransferByIndex(${ridx})"
                       class="ra-act-btn ${pm.is115 ? 'ra-act-btn--solid-indigo' : 'ra-act-btn--slate'}">
                 <i class="fa-solid fa-cloud-arrow-up text-[11px]"></i>${actionLabel}

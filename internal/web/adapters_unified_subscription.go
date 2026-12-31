@@ -198,7 +198,7 @@ func NewDynamicMultiSourceSearchAll(
 				defer cancel()
 
 				pq := q
-				if pl.key == resources.HDHive && pq.MaxUnlockPoints == nil && (pq.Automatic || pl.src.MaxCredit > 0) {
+				if pl.key == resources.HDHive && pq.Automatic && pq.MaxUnlockPoints == nil {
 					mc := pl.src.MaxCredit
 					pq.MaxUnlockPoints = &mc
 				}
@@ -430,6 +430,9 @@ func NewUnifiedAutoDispatchFallback(
 			for _, row := range rows {
 				rowTitle := strVal(row["title"])
 				rowRemark := strVal(row["remark"])
+				if !gapCandidateMatchesTarget(q, row, rowTitle, rowRemark) {
+					continue
+				}
 				if containsBlockedKeyword(rowTitle+" "+rowRemark, blocked) {
 					continue
 				}
@@ -458,7 +461,10 @@ func NewUnifiedAutoDispatchFallback(
 					Automatic:    true,
 				})
 				if tErr != nil {
-					if errors.Is(tErr, resources.ErrTransferNotStarted) {
+					if errors.Is(tErr, resources.ErrTransferNotStarted) ||
+						errors.Is(tErr, library.ErrSubscriptionTransferReserved) ||
+						errors.Is(tErr, resources.PointsExceeded) ||
+						errors.Is(tErr, resources.Disabled) {
 						continue
 					}
 					return nil, tErr

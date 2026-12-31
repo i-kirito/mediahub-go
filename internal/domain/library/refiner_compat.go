@@ -657,8 +657,12 @@ func normalizeMultiSourceRefinerRow(row map[string]any, fallbackTMDB int, fallba
 	if mt == "" {
 		mt = fallbackMediaType
 	}
-	detailURL := strings.TrimSpace(asString(row["detail_url"]))
-	pageURL := strings.TrimSpace(firstNonEmpty(asString(row["page_url"]), asString(row["media_url"]), detailURL))
+	detailURL := safeHTTPDetailURL(asString(row["detail_url"]))
+	pageURL := firstNonEmpty(
+		safeHTTPDetailURL(asString(row["page_url"])),
+		safeHTTPDetailURL(asString(row["media_url"])),
+		detailURL,
+	)
 	out := map[string]any{
 		"provider":          provider,
 		"provider_label":    strings.TrimSpace(asString(row["provider_label"])),
@@ -690,6 +694,18 @@ func normalizeMultiSourceRefinerRow(row map[string]any, fallbackTMDB int, fallba
 		out["unlock_meta"] = um
 	}
 	return out
+}
+
+func safeHTTPDetailURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	lower := strings.ToLower(s)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		return s
+	}
+	return ""
 }
 
 func (s *Service) handleRefinerSearchAll(w http.ResponseWriter, r *http.Request) {

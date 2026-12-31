@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -26,6 +27,7 @@ type stubUnifiedSiteProvider struct {
 	displayName string
 	candidates  []resourcehub.Candidate
 	searchCalls int
+	onSearch    func()
 }
 
 func (s *stubUnifiedSiteProvider) Key() string         { return s.key }
@@ -35,6 +37,9 @@ func (s *stubUnifiedSiteProvider) Capabilities() resourcehub.Capabilities {
 }
 func (s *stubUnifiedSiteProvider) Search(_ context.Context, _ resourcehub.ProviderConfig, _ resourcehub.SearchQuery) (*resourcehub.SearchResult, error) {
 	s.searchCalls++
+	if s.onSearch != nil {
+		s.onSearch()
+	}
 	return &resourcehub.SearchResult{Provider: s.key, Candidates: s.candidates}, nil
 }
 func (s *stubUnifiedSiteProvider) Ping(context.Context, resourcehub.ProviderConfig) (*resourcehub.PingResult, error) {
@@ -81,6 +86,22 @@ func setupUnifiedSourcesHarness(t *testing.T) (
 	*stubUnifiedCloud115,
 	*stubUnifiedSiteProvider,
 	*stubUnifiedSiteProvider,
+) {
+	t.Helper()
+	hubSvc, pluginsSvc, libSvc, commSvc, router, drive, sidhubProv, mikanProv, _ := setupUnifiedSourcesHarnessWithDB(t)
+	return hubSvc, pluginsSvc, libSvc, commSvc, router, drive, sidhubProv, mikanProv
+}
+
+func setupUnifiedSourcesHarnessWithDB(t *testing.T) (
+	*resourcehub.Service,
+	*plugins.Service,
+	*library.Service,
+	*community.Service,
+	*resources.MultiSourceRouter,
+	*stubUnifiedCloud115,
+	*stubUnifiedSiteProvider,
+	*stubUnifiedSiteProvider,
+	*sql.DB,
 ) {
 	t.Helper()
 	ctx := context.Background()
@@ -203,7 +224,7 @@ func setupUnifiedSourcesHarness(t *testing.T) (
 	libSvc.AttachRequestPendingMarker(commSvc.MarkRequestWaitingLibrary)
 	commSvc.AttachResourceRouter(router, libSvc.TransferAiyingResource)
 
-	return hubSvc, pluginsSvc, libSvc, commSvc, router, drive, sidhubProv, mikanProv
+	return hubSvc, pluginsSvc, libSvc, commSvc, router, drive, sidhubProv, mikanProv, mgr.MediaHub.Writer
 }
 
 func TestDynamicMultiSourceSearchAllOnlyEnabledSourcesAndPriorityOrder(t *testing.T) {
@@ -377,5 +398,227 @@ func TestUnifiedGapsAndRefinerSearchAndTransferRoutes(t *testing.T) {
 	}
 	if drive.lastShareCID != "999001" {
 		t.Fatalf("expected refiner sidhub exact_target_cid=999001, got %q", drive.lastShareCID)
+	}
+}
+
+func TestDynamicSearchAllHDHiveMaxCreditOnlyAppliesToAutomatic(t *testing.T) {
+	ctx := context.Background()
+	_, _, _, _, router, _, _, _, db := setupUnifiedSourcesHarnessWithDB(t)
+
+	if _, err := db.ExecContext(ctx, `UPDATE subscription_legacy_sources SET max_credit = 5 WHERE source_key = 'hdhive'`); err != nil {
+		t.Fatalf("set hdhive max_credit: %v", err)
+	}
+
+	var observed []*int
+	router.HDHive = func(_ context.Context, q resources.Query) ([]map[string]any, error) {
+		if q.MaxUnlockPoints != nil {
+			v := *q.MaxUnlockPoints
+			observed = append(observed, &v)
+		} else {
+			observed = append(observed, nil)
+		}
+		return []map[string]any{{"slug": "hd-1", "title": "三体 影巢 4K", "pan_type": "115", "is_unlocked": true}}, nil
+	}
+
+	// Manual search (Automatic: false, MaxUnlockPoints: nil) must NOT clamp HDHive MaxUnlockPoints.
+	_ = router.SearchAll(ctx, resources.Query{
+		Title:     "三体",
+		MediaType: "tv",
+		Season:    1,
+		Mode:      "all",
+		Automatic: false,
+	})
+	if len(observed) != 1 || observed[0] != nil {
+		t.Fatalf("manual SearchAll passed MaxUnlockPoints=%v, want nil", observed)
+	}
+
+	// Automatic search (Automatic: true, MaxUnlockPoints: nil) MUST pass configured max_credit=5.
+	_ = router.SearchAll(ctx, resources.Query{
+		Title:     "三体",
+		MediaType: "tv",
+		Season:    1,
+		Mode:      "all",
+		Automatic: true,
+	})
+	if len(observed) != 2 || observed[1] == nil || *observed[1] != 5 {
+		var got any
+		if len(observed) >= 2 && observed[1] != nil {
+			got = *observed[1]
+		}
+		t.Fatalf("automatic SearchAll passed MaxUnlockPoints=%v, want 5", got)
+	}
+}
+
+func TestUnifiedAutoDispatchFallbackSkipsMismatchReservedAndPointsExceeded(t *testing.T) {
+	ctx := context.Background()
+	hubSvc, pluginsSvc, libSvc, _, router, drive, sidhubProv, _, db := setupUnifiedSourcesHarnessWithDB(t)
+
+	// Allow sidhub locked candidates up to 5 during search, then lower max_credit to 2 before transfer
+	// so the high-credit candidate hits resources.PointsExceeded inside transfer() and is skipped.
+	if _, err := db.ExecContext(ctx, `UPDATE resource_provider_configs SET max_credit = 5 WHERE provider_key = 'sidhub'`); err != nil {
+		t.Fatalf("set sidhub max_credit: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE resource_provider_configs SET enabled = 0 WHERE provider_key = 'mikan'`); err != nil {
+		t.Fatalf("disable mikan: %v", err)
+	}
+
+	// Pre-reserve one valid candidate's 115 share so transfer() returns ErrSubscriptionTransferReserved.
+	reservedShare := "https://115.com/s/reservedcode1"
+	sidhubProv.candidates = []resourcehub.Candidate{
+		{
+			ID:           "pre-reserve",
+			Provider:     "sidhub",
+			Title:        "三体 S01 4K 预占",
+			LinkType:     "115",
+			ShareURL:     reservedShare,
+			Passcode:     "1111",
+			Transferable: true,
+		},
+	}
+	fallback := NewUnifiedAutoDispatchFallback(router, hubSvc, pluginsSvc, libSvc, db)
+	preHit, err := fallback(ctx, 108545, "tv", "三体", "2024", 1, nil, false)
+	if err != nil || preHit == nil {
+		t.Fatalf("pre-reserve fallback failed: hit=%+v err=%v", preHit, err)
+	}
+
+	validShare := "https://115.com/s/validmatch99"
+	sidhubProv.candidates = []resourcehub.Candidate{
+		{
+			ID:           "wrong-title",
+			Provider:     "sidhub",
+			Title:        "流浪地球 2023 4K",
+			LinkType:     "115",
+			ShareURL:     "https://115.com/s/wrongtitle1",
+			Transferable: true,
+		},
+		{
+			ID:           "wrong-tmdb",
+			Provider:     "sidhub",
+			Title:        "三体 S01 4K",
+			LinkType:     "115",
+			ShareURL:     "https://115.com/s/wrongtmdb2",
+			UnlockMeta:   map[string]any{"tmdb_id": 999999},
+			Transferable: true,
+		},
+		{
+			ID:           "already-reserved",
+			Provider:     "sidhub",
+			Title:        "三体 S01 4K 预占",
+			LinkType:     "115",
+			ShareURL:     reservedShare,
+			Passcode:     "1111",
+			Transferable: true,
+		},
+		{
+			ID:           "points-exceeded",
+			Provider:     "sidhub",
+			Title:        "三体 S01 4K 高积分",
+			LinkType:     "115",
+			Locked:       true,
+			CreditCost:   5,
+			Transferable: false,
+		},
+		{
+			ID:           "valid-match",
+			Provider:     "sidhub",
+			Title:        "三体 S01 4K HDR",
+			LinkType:     "115",
+			ShareURL:     validShare,
+			Passcode:     "9999",
+			Transferable: true,
+		},
+	}
+	sidhubProv.onSearch = func() {
+		_, _ = db.ExecContext(ctx, `UPDATE resource_provider_configs SET max_credit = 2 WHERE provider_key = 'sidhub'`)
+	}
+
+	hit, err := fallback(ctx, 108545, "tv", "三体", "2024", 1, nil, false)
+	if err != nil {
+		t.Fatalf("fallback returned unexpected error: %v", err)
+	}
+	if hit == nil {
+		t.Fatalf("expected fallback to hit valid-match candidate, got nil")
+	}
+	if hit.Provider != "sidhub" || hit.Slug != "sidhub:valid-match" {
+		t.Fatalf("unexpected fallback hit: %+v", hit)
+	}
+	if drive.lastShareURL != validShare {
+		t.Fatalf("expected drive share URL %q, got %q", validShare, drive.lastShareURL)
+	}
+}
+
+func TestGapsDownloadHHKanAcceptsED2KAndRefinerFiltersUnsafeDetailURL(t *testing.T) {
+	_, _, libSvc, _, _, _, sidhubProv, _, _ := setupUnifiedSourcesHarnessWithDB(t)
+
+	var submittedOfflineURL string
+	libSvc.AttachGapOfflineSubmitter(func(_ context.Context, rawURL, targetCID, mediaType string) (map[string]any, error) {
+		submittedOfflineURL = rawURL
+		return map[string]any{
+			"status":     "success",
+			"submitted":  true,
+			"target_cid": targetCID,
+			"media_type": mediaType,
+		}, nil
+	})
+
+	httpRouter := chi.NewRouter()
+	libSvc.MountRoutes(httpRouter)
+
+	ed2kURI := "ed2k://|file|Three.Body.S01E01.1080p.mkv|1234567890|0123456789ABCDEF0123456789ABCDEF|/"
+	body, _ := json.Marshal(map[string]any{
+		"source":      "hhkan",
+		"slug":        "hhkan:ed2k-1",
+		"title":       "三体 S01E01",
+		"series_name": "三体",
+		"media_type":  "tv",
+		"tmdb_id":     108545,
+		"season":      1,
+		"magnet":      ed2kURI,
+		"target_cid":  "555666",
+	})
+	rec := httptest.NewRecorder()
+	httpRouter.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/gaps/download_hdhive", bytes.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("gaps download_hdhive hhkan ed2k = %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp["status"] != "success" || resp["provider"] != "hhkan" {
+		t.Fatalf("unexpected hhkan ed2k response: %+v", resp)
+	}
+	if submittedOfflineURL != ed2kURI {
+		t.Fatalf("expected offline URL %q, got %q", ed2kURI, submittedOfflineURL)
+	}
+
+	// Verify refiner search strips non-http(s) detail_url / page_url (e.g. javascript: URI).
+	sidhubProv.candidates = []resourcehub.Candidate{
+		{
+			ID:           "xss-1",
+			Provider:     "sidhub",
+			Title:        "三体 4K",
+			LinkType:     "115",
+			ShareURL:     "https://115.com/s/shcode123",
+			DetailURL:    "javascript:alert(1)",
+			Transferable: true,
+		},
+	}
+	refRec := httptest.NewRecorder()
+	httpRouter.ServeHTTP(refRec, httptest.NewRequest(http.MethodGet, "/api/refiner/search/sidhub?keyword=%E4%B8%89%E4%BD%93", nil))
+	if refRec.Code != http.StatusOK {
+		t.Fatalf("refiner search sidhub = %d: %s", refRec.Code, refRec.Body.String())
+	}
+	var refResp map[string]any
+	if err := json.Unmarshal(refRec.Body.Bytes(), &refResp); err != nil {
+		t.Fatal(err)
+	}
+	dataArr, _ := refResp["data"].([]any)
+	if len(dataArr) != 1 {
+		t.Fatalf("expected 1 refiner item, got %d: %s", len(dataArr), refRec.Body.String())
+	}
+	firstItem, _ := dataArr[0].(map[string]any)
+	if firstItem["detail_url"] != "" || firstItem["page_url"] != "" {
+		t.Fatalf("expected unsafe javascript: detail_url/page_url stripped, got detail_url=%q page_url=%q", firstItem["detail_url"], firstItem["page_url"])
 	}
 }
