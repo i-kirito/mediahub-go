@@ -13,9 +13,9 @@ test('Subscriptions poster wall fullscreen responsive breakpoints, ultrawide cap
   const css = read('static/css/subscriptions.css');
   const tpl = read('templates/subscriptions.html');
 
-  // 1. Cache-busting version bumped to bento-v15
-  assert.match(tpl, /subscriptions\.css\?v=\{\{\s*asset_version\s*\}\}-bento-v15/);
-  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v15/);
+  // 1. Cache-busting version bumped to bento-v16
+  assert.match(tpl, /subscriptions\.css\?v=\{\{\s*asset_version\s*\}\}-bento-v16/);
+  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v16/);
 
   // 2. Container-query shell remains intact and .sc-page never sets container-type
   assert.match(css, /\.sc-poster-wall-shell\s*\{[^}]*container-type\s*:\s*inline-size;[^}]*container-name\s*:\s*sc-wall;/);

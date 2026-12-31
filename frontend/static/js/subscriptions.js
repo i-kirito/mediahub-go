@@ -4,7 +4,7 @@
     const API_BASE = '/api/subscription-center';
     const VIEW_MODE_STORAGE_KEY = 'mh_subs_view_mode_v1';
     const ACTIVE_TAB_STORAGE_KEY = 'mh_subs_active_tab_v1';
-    const VALID_TABS = new Set(['contents', 'templates', 'popular', 'pt', 'providers']);
+    const VALID_TABS = new Set(['contents', 'templates', 'popular', 'pt', 'pt-sites', 'providers']);
     const DEFAULT_CONTENT_STATUS = 'active';
     const DEFAULT_CONTENT_SORT = 'updated_desc';
     const VALID_CONTENT_STATUSES = new Set(['active', 'paused', 'wash_pending', 'completed']);
@@ -13,7 +13,6 @@
     const PT_LAST_SEARCH_TTL_MS = 24 * 60 * 60 * 1000;
     const PT_LAST_SEARCH_MAX_CANDIDATES = 500;
     const PT_LAST_SEARCH_MAX_BYTES = 400 * 1024;
-    const RH_PREFS_STORAGE_KEY = 'mh_subs_rh_prefs_v1';
     const CONTENT_SOURCE_LABELS = { request: '求片', manual: '手动', popular: '榜单', mp_import: 'MP 导入', gap_autofill: '缺集补齐', fbz_subscription: 'FBZ 订阅' };
     const RESOURCE_SOURCE_LABELS = { aiying: '爱影', hdhive: '影巢', tg_monitor: 'TG', hhkan: '好好看' };
     const WASH_SOURCE_LABELS = { cloud: '仅网盘', pt: '仅 PT', cloud_first: '网盘优先', pt_first: 'PT 优先' };
@@ -106,6 +105,8 @@
         transferringSlug: '',
         editingContent: null,
         ptLoaded: false,
+        ptSitesLoaded: false,
+        ptSnapshotsLoaded: false,
         ptLoadPromise: null,
         ptConfig: null,
         ptClients: [],
@@ -155,10 +156,6 @@
         ptMPMode: 'json',
         rhLoaded: false,
         rhProviders: [],
-        rhDraftSelectedKeys: new Set(),
-        rhDraftInitialized: false,
-        rhVerifyResults: {},
-        rhVerifyInFlight: 0,
         rhDisabledFoldOpen: false,
         rhModalLegacy: false,
         sources: [],
@@ -167,9 +164,6 @@
         washDraftSource: '',
         washPanelOpen: false,
         washRunning: false,
-        rhCandidates: [],
-        rhSnapshots: [],
-        rhActiveSnapshot: null,
         openModalStack: [],
         contentsLoaded: false,
     };
@@ -563,7 +557,7 @@
         if (access.hasSubscriptions || !global.document || typeof global.document.querySelectorAll !== 'function') {
             return;
         }
-        const adminTabs = new Set(['contents', 'templates', 'popular', 'pt', 'providers']);
+        const adminTabs = new Set(['contents', 'templates', 'popular', 'pt', 'pt-sites', 'providers']);
         global.document.querySelectorAll('[data-sc-tab]').forEach(btn => {
             const tab = btn.getAttribute('data-sc-tab');
             if (adminTabs.has(tab)) btn.classList.add('hidden');
@@ -584,7 +578,7 @@
                 global.sessionStorage.setItem(ACTIVE_TAB_STORAGE_KEY, resolvedTab);
             }
         } catch (_) {}
-        const panels = ['contents', 'templates', 'popular', 'pt', 'providers'];
+        const panels = ['contents', 'templates', 'popular', 'pt', 'pt-sites', 'providers'];
         panels.forEach(name => {
             const p = byId('sc-panel-' + name);
             if (p) p.classList.toggle('hidden', name !== resolvedTab);
@@ -610,6 +604,11 @@
             if (!state.ptLoaded) {
                 loadPTTab();
             } else {
+                if (!state.ptSitesLoaded) {
+                    loadPTSites();
+                } else {
+                    renderPTSearchSiteChips();
+                }
                 loadPTSubscriptionOptions();
                 loadUpload115History({ silent: true });
             }
@@ -617,12 +616,12 @@
         } else {
             stopUpload115Polling();
         }
+        if (resolvedTab === 'pt-sites') {
+            loadPTSitesTab();
+        }
         if (resolvedTab === 'providers') {
-            populateRHSearchSubscriptions();
             if (!state.rhLoaded) {
                 loadProvidersTab();
-            } else {
-                loadPTSubscriptionOptions();
             }
         }
     }
@@ -1651,6 +1650,23 @@
                     triggerBtn.disabled = false;
                 }
             }
+        }
+    }
+
+    function render115StatusBadge(status, msg) {
+        if (!status) return '';
+        const title = msg ? (' title="' + escapeHTML(msg) + '"') : '';
+        switch (status) {
+            case 'valid':
+                return '<span class="sc-chip sc-chip-success"' + title + '>115 有效</span>';
+            case 'invalid':
+                return '<span class="sc-chip sc-chip-danger"' + title + '>115 失效</span>';
+            case 'unknown':
+                return '<span class="sc-chip sc-chip-warning"' + title + '>115 未知</span>';
+            case 'unsupported':
+                return '<span class="sc-chip sc-chip-neutral"' + title + '>非115分享</span>';
+            default:
+                return '<span class="sc-chip sc-chip-neutral"' + title + '>' + escapeHTML(status) + '</span>';
         }
     }
 
@@ -3278,19 +3294,6 @@
                 return;
             }
 
-            const rhPresetBtn = ev.target.closest ? ev.target.closest('[data-sc-rh-preset]') : null;
-            if (rhPresetBtn) {
-                applyRHSelectionPreset(rhPresetBtn.getAttribute('data-sc-rh-preset') || '');
-                return;
-            }
-
-            const rhChipPingBtn = ev.target.closest ? ev.target.closest('[data-sc-rh-chip-ping]') : null;
-            if (rhChipPingBtn) {
-                const key = rhChipPingBtn.getAttribute('data-sc-rh-chip-ping') || '';
-                if (key) verifySelectedRHProviders([key]);
-                return;
-            }
-
             const rhEmbeddedPanelBtn = ev.target.closest ? ev.target.closest('[data-sc-rh-embedded-panel]') : null;
             if (rhEmbeddedPanelBtn) {
                 const panelId = rhEmbeddedPanelBtn.getAttribute('data-sc-rh-embedded-panel') || '';
@@ -3330,25 +3333,6 @@
                 if (action === 'toggle' && source) saveSourceSettings(rhProvAct, { key, enabled: !source.enabled });
                 if (action === 'ping' && prov) pingRHProvider(prov);
                 if (action === 'checkin' && prov) checkinRHProvider(prov);
-                return;
-            }
-
-            const rhUnlockBtn = ev.target.closest ? ev.target.closest('[data-sc-rh-unlock-idx]') : null;
-            if (rhUnlockBtn) {
-                unlockRHCandidate(Number(rhUnlockBtn.getAttribute('data-sc-rh-unlock-idx')));
-                return;
-            }
-
-            const rhTransferBtn = ev.target.closest ? ev.target.closest('[data-sc-rh-transfer-idx]') : null;
-            if (rhTransferBtn) {
-                const idx = Number(rhTransferBtn.getAttribute('data-sc-rh-transfer-idx'));
-                transferRHCandidate(idx, false);
-                return;
-            }
-
-            const rhSnapBtn = ev.target.closest ? ev.target.closest('[data-sc-rh-snapshot-id]') : null;
-            if (rhSnapBtn) {
-                viewRHSnapshotDetail(Number(rhSnapBtn.getAttribute('data-sc-rh-snapshot-id')));
                 return;
             }
 
@@ -3543,24 +3527,6 @@
                 }
                 return;
             }
-            if (t.hasAttribute && t.hasAttribute('data-sc-rh-search-provider')) {
-                const key = t.getAttribute('data-sc-rh-search-provider') || '';
-                if (key) {
-                    if (t.checked) state.rhDraftSelectedKeys.add(key);
-                    else state.rhDraftSelectedKeys.delete(key);
-                    syncRHSelectionUI();
-                }
-                return;
-            }
-            if (t.id === 'sc-rh-search-sub') {
-                const subId = Number(t.value || 0);
-                const pool = state.ptAllSubscriptions.length ? state.ptAllSubscriptions : state.contents;
-                const sub = pool.find(c => c.id === subId);
-                if (sub && byId('sc-rh-search-keyword') && !byId('sc-rh-search-keyword').value.trim()) {
-                    byId('sc-rh-search-keyword').value = sub.title || '';
-                }
-                return;
-            }
         });
 
         if (typeof global.addEventListener === 'function') {
@@ -3704,16 +3670,7 @@
         const autoSwitch = byId('sc-auto-enabled');
         if (autoSwitch) autoSwitch.addEventListener('change', () => saveAutoRunner(true));
         onClick('sc-btn-rh-refresh', loadRHProviders);
-        onClick('sc-btn-rh-verify-selected', () => verifySelectedRHProviders());
-        onClick('sc-btn-rh-save-selection', saveRHProviderSelection);
         onClick('sc-btn-rh-save-provider', saveRHProviderFromModal);
-        onClick('sc-btn-rh-search', runRHSearch);
-        onClick('sc-btn-rh-check115', check115ForCurrentResults);
-        onClick('sc-btn-rh-refresh-snapshots', ev => {
-            if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
-            if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
-            loadRHSnapshots();
-        });
 
         const contentForm = byId('sc-content-form');
         if (contentForm) {
@@ -3848,22 +3805,21 @@
                 state.ptAllSubscriptions = collected;
             }
             populatePTSearchSubscriptions();
-            populateRHSearchSubscriptions();
         } catch (_) {
             populatePTSearchSubscriptions();
-            populateRHSearchSubscriptions();
         }
     }
 
     async function loadPTTab() {
         state.ptLoaded = true;
-        const sitesPromise = loadPTSites();
+        const sitesPromise = state.ptSitesLoaded
+            ? Promise.resolve().then(() => { renderPTSearchSiteChips(); })
+            : loadPTSites();
         const subsPromise = loadPTSubscriptionOptions();
         const p = Promise.all([
             loadPTConfig(),
             sitesPromise,
             subsPromise,
-            loadPTSnapshots(),
             loadPTHistory(),
             loadUpload115History({ silent: true }),
         ]).then(() => {
@@ -3876,6 +3832,22 @@
         });
         state.ptLoadPromise = p;
         return p;
+    }
+
+    async function loadPTSitesTab() {
+        const tasks = [];
+        if (!state.ptSitesLoaded) {
+            tasks.push(loadPTSites());
+        } else {
+            renderPTSitesSummary();
+            renderPTSitesGrid();
+        }
+        if (!state.ptSnapshotsLoaded) {
+            tasks.push(loadPTSnapshots());
+        }
+        if (tasks.length) {
+            await Promise.all(tasks);
+        }
     }
 
     async function loadPTConfig() {
@@ -4208,6 +4180,7 @@
             const res = await apiFetch('/pt/sites');
             state.ptSites = Array.isArray(res.data) ? res.data : (Array.isArray(res.items) ? res.items : []);
             state.ptSitesSummary = res.summary || null;
+            state.ptSitesLoaded = true;
             renderPTSitesSummary();
             renderPTSitesGrid();
             renderPTSearchSiteChips();
@@ -4770,6 +4743,7 @@
             const res = await apiFetch('/pt/mp-snapshot');
             const d = res.data || {};
             state.ptSnapshots = Array.isArray(d.items) ? d.items : [];
+            state.ptSnapshotsLoaded = true;
             renderPTSnapshots(d);
         } catch (_) {}
     }
@@ -7141,57 +7115,9 @@
 
     // ==================== Tab 6: Resource Providers (SubX Phase 1B) ====================
 
-    function populateRHSearchSubscriptions() {
-        const sel = byId('sc-rh-search-sub');
-        if (!sel) return;
-        const prev = sel.value;
-        const list = state.ptAllSubscriptions.length ? state.ptAllSubscriptions : state.contents;
-        let html = '<option value="">不绑定订阅（按默认规则过滤）</option>';
-        list.forEach(sub => {
-            const seasonTag = sub.media_type === 'tv' && sub.season > 0 ? (' S' + String(sub.season).padStart(2, '0')) : '';
-            const tmdbTag = sub.tmdb_id > 0 ? (' · TMDB:' + sub.tmdb_id) : '';
-            html += '<option value="' + escapeHTML(sub.id) + '">' + escapeHTML(sub.title + seasonTag + (sub.year ? ' (' + sub.year + ')' : '') + tmdbTag) + '</option>';
-        });
-        sel.innerHTML = html;
-        if (prev) sel.value = prev;
-    }
-
-    function loadRHPrefs() {
-        try {
-            if (!global.localStorage || typeof global.localStorage.getItem !== 'function') return;
-            const raw = global.localStorage.getItem(RH_PREFS_STORAGE_KEY);
-            if (!raw) return;
-            const prefs = JSON.parse(raw);
-            if (prefs && typeof prefs === 'object') {
-                if (byId('sc-rh-search-verify115') && typeof prefs.verify115 === 'boolean') {
-                    byId('sc-rh-search-verify115').checked = prefs.verify115;
-                }
-                if (byId('sc-rh-search-expand') && typeof prefs.expand === 'boolean') {
-                    byId('sc-rh-search-expand').checked = prefs.expand;
-                }
-            }
-        } catch (_) {}
-    }
-
-    function saveRHPrefs() {
-        try {
-            if (!global.localStorage || typeof global.localStorage.setItem !== 'function') return;
-            const payload = {
-                verify115: Boolean(byId('sc-rh-search-verify115') && byId('sc-rh-search-verify115').checked),
-                expand: Boolean(byId('sc-rh-search-expand') && byId('sc-rh-search-expand').checked),
-            };
-            global.localStorage.setItem(RH_PREFS_STORAGE_KEY, JSON.stringify(payload));
-        } catch (_) {}
-    }
-
     async function loadProvidersTab() {
         state.rhLoaded = true;
-        loadRHPrefs();
-        await Promise.all([
-            loadRHProviders(),
-            loadPTSubscriptionOptions(),
-            loadRHSnapshots(),
-        ]);
+        await loadRHProviders();
     }
 
     const ALLOWED_EMBEDDED_PANELS = Object.freeze({
@@ -7222,12 +7148,12 @@
                     const v = u.searchParams.get('v') || '';
                     if (v) {
                         const base = v.split('-bento-')[0];
-                        return (base ? (base + '-bento-v15') : 'bento-v15');
+                        return (base ? (base + '-bento-v16') : 'bento-v16');
                     }
                 }
             }
         } catch (_) {}
-        return 'bento-v15';
+        return 'bento-v16';
     }
 
     function ensureSubscriptionsPluginPanelLoader() {
@@ -7439,64 +7365,12 @@
         return openEmbeddedPluginPanel('aiying', triggerBtn);
     }
 
-    function getRHSelectableProviders() {
-        const list = (Array.isArray(state.rhProviders) ? state.rhProviders : [])
-            .filter(p => p && p.provider_key)
-            .map(p => p);
-        const sourcesArr = Array.isArray(state.sources) ? state.sources : [];
-        const embeddedMeta = [
-            { key: 'aiying', displayName: '爱影 (Aiying)', defaultPriority: 10, flag: 'is_aiying' },
-            { key: 'hdhive', displayName: '影巢 (HDHive)', defaultPriority: 20, flag: 'is_hdhive' },
-        ];
-        embeddedMeta.forEach(meta => {
-            const src = sourcesArr.find(s => s && s.key === meta.key);
-            if (src && !list.some(p => p.provider_key === meta.key)) {
-                const cachedVerify = state.rhVerifyResults[meta.key] || null;
-                const entry = {
-                    provider_key: meta.key,
-                    display_name: meta.displayName,
-                    enabled: Boolean(src.enabled),
-                    priority: Number.isFinite(Number(src.priority)) ? Number(src.priority) : meta.defaultPriority,
-                    max_credit: Number(src.max_credit || 0),
-                    last_status: (cachedVerify && cachedVerify.status) || '',
-                    last_error: (cachedVerify && cachedVerify.message) || '',
-                };
-                entry[meta.flag] = true;
-                list.push(entry);
-            }
-        });
-        list.sort((a, b) => {
-            const pa = Number.isFinite(Number(a.priority)) ? Number(a.priority) : 100;
-            const pb = Number.isFinite(Number(b.priority)) ? Number(b.priority) : 100;
-            if (pa !== pb) return pa - pb;
-            return String(a.provider_key || '').localeCompare(String(b.provider_key || ''));
-        });
-        return list;
-    }
-
-    async function loadRHProviders(options) {
-        const opts = options && typeof options === 'object' ? options : {};
+    async function loadRHProviders() {
         try {
             const [res, settings] = await Promise.all([apiFetch('/providers'), apiFetch('/sources')]);
             state.rhProviders = Array.isArray(res.data) ? res.data : (Array.isArray(res.items) ? res.items : []);
             state.sources = Array.isArray(settings.items) ? settings.items : [];
-            const selectable = getRHSelectableProviders();
-            if (!opts.preserveSelection || !state.rhDraftInitialized) {
-                state.rhDraftSelectedKeys = new Set(
-                    selectable.filter(p => p && p.enabled).map(p => p.provider_key)
-                );
-                state.rhDraftInitialized = true;
-            } else {
-                const validKeys = new Set(selectable.map(p => p.provider_key));
-                state.rhDraftSelectedKeys = new Set(
-                    Array.from(state.rhDraftSelectedKeys).filter(k => validKeys.has(k))
-                );
-            }
             renderRHProviders();
-            renderRHProviderChips();
-            if (Object.keys(state.rhVerifyResults).length > 0) {
-                renderRHVerifySummary();
-            }
         } catch (err) {
             notify('error', '加载资源站列表失败', err.message);
         }
@@ -7705,322 +7579,6 @@
         grid.innerHTML = enabledHTML + disabledHTML;
     }
 
-    function getRHProviderEffectiveStatus(prov) {
-        if (!prov) return { status: '', message: '', latency_ms: 0 };
-        const v = state.rhVerifyResults[prov.provider_key];
-        if (v && v.status) {
-            return {
-                status: v.status,
-                message: v.message || prov.last_error || '',
-                latency_ms: Number(v.latency_ms || 0),
-            };
-        }
-        return {
-            status: prov.last_status || '',
-            message: prov.last_error || '',
-            latency_ms: 0,
-        };
-    }
-
-    function rhChipStatusMeta(status) {
-        switch (status) {
-            case 'ok':
-            case 'already_checked':
-                return { dotCls: 'is-ok', label: '可用', chipCls: 'sc-chip-success' };
-            case 'blocked':
-                return { dotCls: 'is-danger', label: 'CF拦截', chipCls: 'sc-chip-danger' };
-            case 'auth_required':
-                return { dotCls: 'is-warn', label: '需Cookie', chipCls: 'sc-chip-warning' };
-            case 'region_blocked':
-                return { dotCls: 'is-warn', label: '地区受限', chipCls: 'sc-chip-warning' };
-            case 'rate_limited':
-                return { dotCls: 'is-warn', label: '限流退避', chipCls: 'sc-chip-warning' };
-            case 'disabled':
-                return { dotCls: 'is-unknown', label: '已停用', chipCls: 'sc-chip-neutral' };
-            case 'error':
-                return { dotCls: 'is-danger', label: '异常', chipCls: 'sc-chip-danger' };
-            default:
-                return { dotCls: 'is-unknown', label: '未验证', chipCls: 'sc-chip-neutral' };
-        }
-    }
-
-    function isRHSelectionDirty() {
-        const selectable = getRHSelectableProviders();
-        const savedKeys = new Set(selectable.filter(p => p && p.enabled).map(p => p.provider_key));
-        if (savedKeys.size !== state.rhDraftSelectedKeys.size) return true;
-        for (const k of state.rhDraftSelectedKeys) {
-            if (!savedKeys.has(k)) return true;
-        }
-        return false;
-    }
-
-    function syncRHSelectionUI() {
-        const selectable = getRHSelectableProviders();
-        const total = selectable.length;
-        let selected = 0;
-        let usable = 0;
-        selectable.forEach(p => {
-            if (state.rhDraftSelectedKeys.has(p.provider_key)) selected++;
-            const st = getRHProviderEffectiveStatus(p).status;
-            if (st === 'ok' || st === 'already_checked') usable++;
-        });
-        const countEl = byId('sc-rh-selected-count');
-        if (countEl) {
-            countEl.textContent = '已选 ' + selected + ' / ' + total + ' 站 · 可用 ' + usable + ' 站';
-        }
-        const unsavedEl = byId('sc-rh-unsaved-badge');
-        if (unsavedEl) {
-            unsavedEl.classList.toggle('hidden', !isRHSelectionDirty());
-        }
-        if (global.document && typeof global.document.querySelectorAll === 'function') {
-            global.document.querySelectorAll('[data-sc-rh-chip]').forEach(pill => {
-                const key = pill.getAttribute('data-sc-rh-chip') || '';
-                pill.classList.toggle('is-checked', state.rhDraftSelectedKeys.has(key));
-            });
-        }
-    }
-
-    function syncRHVerifyButtonsDisabled() {
-        const busy = state.rhVerifyInFlight > 0;
-        const batchBtn = byId('sc-btn-rh-verify-selected');
-        if (batchBtn) batchBtn.disabled = busy;
-        if (global.document && typeof global.document.querySelectorAll === 'function') {
-            global.document.querySelectorAll('[data-sc-rh-chip-ping]').forEach(btn => {
-                btn.disabled = busy;
-            });
-        }
-    }
-
-    function renderRHProviderChips() {
-        const box = byId('sc-rh-search-provider-chips');
-        const verifyBusy = state.rhVerifyInFlight > 0;
-        const selectable = getRHSelectableProviders();
-        if (box) {
-            if (!selectable.length) {
-                box.innerHTML = '';
-            } else {
-                box.innerHTML = selectable.map(p => {
-                    const checked = state.rhDraftSelectedKeys.has(p.provider_key);
-                    const eff = getRHProviderEffectiveStatus(p);
-                    const sm = rhChipStatusMeta(eff.status);
-                    const titleAttr = eff.message ? (' title="' + escapeHTML(eff.message) + '"') : '';
-                    return '<span class="sc-rh-chip-pill' + (checked ? ' is-checked' : '') + '" data-sc-rh-chip="' + escapeHTML(p.provider_key) + '">'
-                        + '<label class="sc-rh-chip-check">'
-                        + '<input type="checkbox" data-sc-rh-search-provider="' + escapeHTML(p.provider_key) + '" ' + (checked ? 'checked' : '') + '>'
-                        + '<span class="sc-rh-chip-name">' + escapeHTML(p.display_name || p.provider_key) + '</span>'
-                        + '<span class="sc-rh-chip-state ' + sm.dotCls + '"' + titleAttr + '>'
-                        + '<span class="sc-rh-chip-dot ' + sm.dotCls + '" aria-hidden="true"></span>'
-                        + '<span>' + escapeHTML(sm.label) + '</span>'
-                        + '</span>'
-                        + '</label>'
-                        + '<button type="button" class="sc-rh-chip-ping" data-sc-rh-chip-ping="' + escapeHTML(p.provider_key) + '" title="验证 ' + escapeHTML(p.display_name || p.provider_key) + ' 连通性"' + (verifyBusy ? ' disabled' : '') + '>验</button>'
-                        + '</span>';
-                }).join('');
-            }
-        }
-        syncRHSelectionUI();
-    }
-
-    function renderRHVerifySummary() {
-        const box = byId('sc-rh-verify-summary');
-        if (!box) return;
-        const selectable = getRHSelectableProviders();
-        const keys = selectable
-            .map(p => p.provider_key)
-            .filter(k => Object.prototype.hasOwnProperty.call(state.rhVerifyResults, k));
-        Object.keys(state.rhVerifyResults).forEach(k => {
-            if (keys.indexOf(k) === -1) keys.push(k);
-        });
-        if (keys.length === 0) {
-            box.classList.add('hidden');
-            box.innerHTML = '';
-            return;
-        }
-        let okCount = 0;
-        let failCount = 0;
-        const cardsHTML = keys.map(key => {
-            const v = state.rhVerifyResults[key];
-            const prov = selectable.find(p => p.provider_key === key);
-            const name = (prov && prov.display_name) || key;
-            const sm = rhChipStatusMeta(v.status);
-            if (v.ok || v.status === 'ok' || v.status === 'already_checked') okCount++;
-            else failCount++;
-            const needsConfig = v.status === 'auth_required' || v.status === 'blocked' || (key === 'aiying' && v.status === 'disabled');
-            const cfgBtnHTML = key === 'hdhive'
-                ? '<div class="sc-rh-verify-foot"><button type="button" class="sc-mini-btn sc-rh-verify-cfg-btn" data-sc-rh-embedded-panel="hdhive" data-sc-rh-hdhive-panel="1">去配置</button></div>'
-                : (key === 'aiying'
-                    ? '<div class="sc-rh-verify-foot"><button type="button" class="sc-mini-btn sc-rh-verify-cfg-btn" data-sc-rh-embedded-panel="aiying">去配置</button></div>'
-                    : '<div class="sc-rh-verify-foot"><button type="button" class="sc-mini-btn sc-rh-verify-cfg-btn" data-sc-rh-action="config" data-sc-rh-key="' + escapeHTML(key) + '">去配置</button></div>');
-            return '<div class="sc-rh-verify-item">'
-                + '<div class="sc-rh-verify-item-head">'
-                + '<span class="sc-rh-verify-name" title="' + escapeHTML(name) + '">' + escapeHTML(name) + '</span>'
-                + '<span class="sc-rh-verify-badges">'
-                + '<span class="sc-chip ' + sm.chipCls + '">' + escapeHTML(sm.label) + '</span>'
-                + (v.latency_ms > 0 ? '<span class="sc-rh-verify-latency">' + escapeHTML(v.latency_ms) + ' ms</span>' : '')
-                + '</span>'
-                + '</div>'
-                + (v.message ? '<div class="sc-rh-verify-msg">' + escapeHTML(v.message) + '</div>' : '')
-                + (needsConfig ? cfgBtnHTML : '')
-                + '</div>';
-        }).join('');
-        box.classList.remove('hidden');
-        box.innerHTML = '<div class="sc-rh-verify-head">'
-            + '<span>站点连通性实测结果</span>'
-            + '<span class="sc-rh-verify-badges">'
-            + '<span class="sc-chip sc-chip-success">可用 ' + okCount + '</span>'
-            + '<span class="sc-chip ' + (failCount > 0 ? 'sc-chip-danger' : 'sc-chip-neutral') + '">不可用 ' + failCount + '</span>'
-            + '</span>'
-            + '</div>'
-            + '<div class="sc-rh-verify-grid">' + cardsHTML + '</div>';
-    }
-
-    async function verifySelectedRHProviders(keysOptional) {
-        if (state.rhVerifyInFlight > 0) return [];
-        const selectable = getRHSelectableProviders();
-        let targetKeys = [];
-        if (Array.isArray(keysOptional) && keysOptional.length > 0) {
-            targetKeys = keysOptional.map(k => String(k || '').trim()).filter(Boolean);
-        } else if (state.rhDraftSelectedKeys.size > 0) {
-            targetKeys = selectable
-                .map(p => p.provider_key)
-                .filter(k => state.rhDraftSelectedKeys.has(k));
-        } else {
-            targetKeys = selectable.map(p => p.provider_key);
-        }
-        if (targetKeys.length === 0) return [];
-
-        const btn = byId('sc-btn-rh-verify-selected');
-        const btnLabel = btn && typeof btn.querySelector === 'function' ? btn.querySelector('span') : null;
-        state.rhVerifyInFlight++;
-        syncRHVerifyButtonsDisabled();
-        if (btnLabel) btnLabel.textContent = '验证中 0/' + targetKeys.length + '...';
-
-        const concurrency = Math.min(3, targetKeys.length);
-        let cursor = 0;
-        let completed = 0;
-        const results = new Array(targetKeys.length);
-
-        async function runWorker() {
-            while (cursor < targetKeys.length) {
-                const idx = cursor++;
-                const key = targetKeys[idx];
-                const started = Date.now();
-                try {
-                    const res = await apiFetch('/providers/' + encodeURIComponent(key) + '/ping', { method: 'POST' });
-                    const d = res.data || {};
-                    const ok = Boolean(d.ok) || d.status === 'ok';
-                    const status = d.status || (ok ? 'ok' : 'error');
-                    const rec = {
-                        provider_key: key,
-                        ok,
-                        status,
-                        message: d.message || (ok ? '连通正常' : '连通失败'),
-                        latency_ms: Number(d.latency_ms != null ? d.latency_ms : (Date.now() - started)),
-                        checkedAt: Date.now(),
-                    };
-                    state.rhVerifyResults[key] = rec;
-                    results[idx] = rec;
-                } catch (err) {
-                    const rec = {
-                        provider_key: key,
-                        ok: false,
-                        status: 'error',
-                        message: (err && err.message) || '验证请求失败',
-                        latency_ms: Date.now() - started,
-                        checkedAt: Date.now(),
-                    };
-                    state.rhVerifyResults[key] = rec;
-                    results[idx] = rec;
-                }
-                completed++;
-                if (btnLabel) btnLabel.textContent = '验证中 ' + completed + '/' + targetKeys.length + '...';
-            }
-        }
-
-        try {
-            await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
-            await loadRHProviders({ preserveSelection: true });
-            renderRHVerifySummary();
-            const okCount = results.filter(r => r && (r.ok || r.status === 'ok' || r.status === 'already_checked')).length;
-            const failCount = results.length - okCount;
-            notify(
-                failCount === 0 ? 'success' : 'warning',
-                '验证完成',
-                '验证完成：可用 ' + okCount + ' / 不可用 ' + failCount
-            );
-            return results;
-        } finally {
-            state.rhVerifyInFlight = Math.max(0, state.rhVerifyInFlight - 1);
-            if (state.rhVerifyInFlight === 0) {
-                syncRHVerifyButtonsDisabled();
-                if (btnLabel) btnLabel.textContent = '验证选中站点';
-            }
-        }
-    }
-
-    async function saveRHProviderSelection() {
-        const selectable = getRHSelectableProviders();
-        if (selectable.length === 0) {
-            notify('warning', '暂无可保存站点', '资源站列表尚未加载完成，请稍后重试');
-            return false;
-        }
-        const btn = byId('sc-btn-rh-save-selection');
-        if (btn) btn.disabled = true;
-        try {
-            const items = selectable.map(p => ({
-                key: p.provider_key,
-                enabled: state.rhDraftSelectedKeys.has(p.provider_key),
-            }));
-            await apiFetch('/sources', { method: 'PUT', body: { items } });
-            saveRHPrefs();
-            await loadRHProviders();
-            const refreshed = getRHSelectableProviders();
-            const enabledProviders = refreshed.filter(p => p && p.enabled);
-            const enabledCount = enabledProviders.length;
-            const totalCount = refreshed.length;
-            const riskyEnabled = enabledProviders.filter(p => {
-                const st = getRHProviderEffectiveStatus(p).status;
-                return st === 'blocked' || st === 'auth_required' || st === 'error';
-            });
-            let msg = '已保存资源站勾选（启用 ' + enabledCount + ' / ' + totalCount + ' 站）';
-            if (riskyEnabled.length > 0) {
-                msg += '；注意：其中 ' + riskyEnabled.length + ' 个已启用站点当前存在拦截/需配置或异常状态';
-            }
-            notify('success', '保存成功', msg);
-            return true;
-        } catch (err) {
-            notify('error', '保存勾选失败', err.message);
-            return false;
-        } finally {
-            if (btn) btn.disabled = false;
-        }
-    }
-
-    function applyRHSelectionPreset(preset) {
-        const selectable = getRHSelectableProviders();
-        if (preset === 'all') {
-            state.rhDraftSelectedKeys = new Set(selectable.map(p => p.provider_key));
-        } else if (preset === 'clear') {
-            state.rhDraftSelectedKeys = new Set();
-        } else if (preset === 'usable') {
-            const usableKeys = selectable
-                .filter(p => {
-                    const st = getRHProviderEffectiveStatus(p).status;
-                    return st === 'ok' || st === 'already_checked';
-                })
-                .map(p => p.provider_key);
-            if (usableKeys.length === 0) {
-                notify('warning', '尚无可用资源站', '尚无已验证可用的资源站，请先点击「验证选中站点」检测连通性');
-                return false;
-            }
-            state.rhDraftSelectedKeys = new Set(usableKeys);
-        } else {
-            return false;
-        }
-        renderRHProviderChips();
-        return true;
-    }
-
     function openRHProviderModal(prov) {
         if (!prov) return;
         const setVal = (id, v) => { const el = byId(id); if (el) el.value = v == null ? '' : String(v); };
@@ -8064,7 +7622,7 @@
         const isHHKan = key.toLowerCase() === 'hhkan';
 
         setText('sc-rh-modal-title', '配置资源站 · ' + displayName);
-        setText('sc-rh-f-enabled-label', '启用该资源站参与聚合搜索');
+        setText('sc-rh-f-enabled-label', '启用该资源站（默认参与搜索与入库）');
         setHidden('sc-rh-legacy-fields', true);
         setHidden('sc-rh-wrap-legacy-credit', true);
         setHidden('sc-rh-wrap-base-url', false);
@@ -8139,7 +7697,7 @@
                 await apiFetch('/sources', { method: 'PUT', body });
                 notify('success', '插件源配置已保存', key);
                 closeModal('sc-rh-provider-modal');
-                await loadRHProviders({ preserveSelection: true });
+                await loadRHProviders();
             } catch (err) {
                 notify('error', '保存插件源配置失败', err.message);
             }
@@ -8177,69 +7735,39 @@
         }
         try {
             await apiFetch('/providers/' + encodeURIComponent(key), { method: 'PUT', body: payload });
-            delete state.rhVerifyResults[key];
-            if (state.rhDraftInitialized) {
-                if (payload.enabled) state.rhDraftSelectedKeys.add(key);
-                else state.rhDraftSelectedKeys.delete(key);
-            }
             notify('success', '资源站配置已保存', key);
             closeModal('sc-rh-provider-modal');
-            await loadRHProviders({ preserveSelection: true });
-            renderRHVerifySummary();
+            await loadRHProviders();
         } catch (err) {
             notify('error', '保存资源站配置失败', err.message);
         }
     }
 
     async function saveSourceSettings(button, body) {
-        button.disabled = true;
+        if (button) button.disabled = true;
         try {
             await apiFetch('/sources', { method: 'PUT', body });
-            if (body && body.key && typeof body.enabled === 'boolean' && state.rhDraftInitialized) {
-                if (body.enabled) state.rhDraftSelectedKeys.add(body.key);
-                else state.rhDraftSelectedKeys.delete(body.key);
-            }
-            await loadRHProviders({ preserveSelection: true });
+            await loadRHProviders();
             notify('success', '资源源设置已保存', '');
         } catch (err) {
             notify('error', '保存资源源设置失败', err.message);
         } finally {
-            button.disabled = false;
+            if (button) button.disabled = false;
         }
     }
 
     async function pingRHProvider(prov) {
         if (!prov || !prov.provider_key) return;
         const key = prov.provider_key;
-        const started = Date.now();
         try {
             const res = await apiFetch('/providers/' + encodeURIComponent(key) + '/ping', { method: 'POST' });
             const d = res.data || {};
             const ok = Boolean(d.ok) || d.status === 'ok';
-            const status = d.status || (ok ? 'ok' : 'error');
-            state.rhVerifyResults[key] = {
-                provider_key: key,
-                ok,
-                status,
-                message: d.message || (ok ? '连通正常' : '连通失败'),
-                latency_ms: Number(d.latency_ms != null ? d.latency_ms : (Date.now() - started)),
-                checkedAt: Date.now(),
-            };
             notify(ok ? 'success' : 'warning', (prov.display_name || key) + ' 连通测试', d.message || (ok ? '连通正常' : '连通失败'));
-            await loadRHProviders({ preserveSelection: true });
-            renderRHVerifySummary();
+            await loadRHProviders();
         } catch (err) {
-            state.rhVerifyResults[key] = {
-                provider_key: key,
-                ok: false,
-                status: 'error',
-                message: (err && err.message) || '测试连通失败',
-                latency_ms: Date.now() - started,
-                checkedAt: Date.now(),
-            };
             notify('error', '测试连通失败', err.message);
-            await loadRHProviders({ preserveSelection: true });
-            renderRHVerifySummary();
+            await loadRHProviders();
         }
     }
 
@@ -8248,315 +7776,11 @@
             const res = await apiFetch('/providers/' + encodeURIComponent(prov.provider_key) + '/checkin', { method: 'POST' });
             const d = res.data || {};
             notify(d.ok ? 'success' : 'warning', (prov.display_name || prov.provider_key) + ' 签到结果', d.message || d.status);
-            await loadRHProviders({ preserveSelection: true });
+            await loadRHProviders();
         } catch (err) {
             notify('error', '签到失败', err.message);
-            await loadRHProviders({ preserveSelection: true });
+            await loadRHProviders();
         }
-    }
-
-    async function runRHSearch() {
-        const subID = Number((byId('sc-rh-search-sub') && byId('sc-rh-search-sub').value) || 0);
-        const keyword = (byId('sc-rh-search-keyword') && byId('sc-rh-search-keyword').value.trim()) || '';
-        const verify115 = Boolean(byId('sc-rh-search-verify115') && byId('sc-rh-search-verify115').checked);
-        const expandLinks = Boolean(byId('sc-rh-search-expand') && byId('sc-rh-search-expand').checked);
-
-        let providers = [];
-        let hasCheckboxes = false;
-        if (global.document && typeof global.document.querySelectorAll === 'function') {
-            const cbs = Array.from(global.document.querySelectorAll('[data-sc-rh-search-provider]'));
-            if (cbs.length > 0) {
-                hasCheckboxes = true;
-                cbs.forEach(cb => {
-                    if (cb.checked) providers.push(cb.getAttribute('data-sc-rh-search-provider'));
-                });
-            }
-        }
-        if (hasCheckboxes && providers.length === 0) {
-            notify('warning', '请选择资源站', '请至少勾选一个资源站');
-            return;
-        }
-        const listBox = byId('sc-rh-results-list');
-        if (listBox) listBox.innerHTML = '<div class="py-8 text-center sc-muted">正在并发检索已选资源源并按规则评分...</div>';
-
-        try {
-            const res = await apiFetch('/providers/search', {
-                method: 'POST',
-                body: {
-                    keyword,
-                    subscription_id: subID || undefined,
-                    providers: providers.length ? providers : undefined,
-                    verify_115: verify115,
-                    expand_external_links: expandLinks,
-                    save_snapshot: true,
-                },
-            });
-            const d = res.data || {};
-            state.rhCandidates = Array.isArray(d.candidates) ? d.candidates : [];
-            renderRHSearchResults(d);
-            loadRHSnapshots();
-        } catch (err) {
-            if (listBox) listBox.innerHTML = '<div class="py-6 text-center sc-danger-text font-bold">' + escapeHTML(err.message) + '</div>';
-            notify('error', '资源站检索失败', err.message);
-        }
-    }
-
-    function render115StatusBadge(status, msg) {
-        if (!status) return '';
-        const title = msg ? (' title="' + escapeHTML(msg) + '"') : '';
-        switch (status) {
-            case 'valid':
-                return '<span class="sc-chip sc-chip-success"' + title + '>115 有效</span>';
-            case 'invalid':
-                return '<span class="sc-chip sc-chip-danger"' + title + '>115 失效</span>';
-            case 'unknown':
-                return '<span class="sc-chip sc-chip-warning"' + title + '>115 未知</span>';
-            case 'unsupported':
-                return '<span class="sc-chip sc-chip-neutral"' + title + '>非115分享</span>';
-            default:
-                return '<span class="sc-chip sc-chip-neutral"' + title + '>' + escapeHTML(status) + '</span>';
-        }
-    }
-
-    function renderRHSearchResults(data) {
-        const stBox = byId('sc-rh-search-status');
-        if (stBox && data && Array.isArray(data.provider_statuses)) {
-            stBox.classList.toggle('hidden', data.provider_statuses.length === 0);
-            stBox.innerHTML = data.provider_statuses.map(st => {
-                const cls = st.status === 'ok' ? 'sc-chip-success' : (st.status === 'blocked' ? 'sc-chip-danger' : 'sc-chip-warning');
-                const label = st.status === 'ok' ? (st.count + ' 条') : (st.message || st.status);
-                return '<span class="sc-chip ' + cls + '" title="' + escapeHTML(st.message || '') + '">' + escapeHTML(st.provider + ': ' + label) + '</span>';
-            }).join('');
-        }
-        const box = byId('sc-rh-results-list');
-        if (!box) return;
-        if (!state.rhCandidates.length) {
-            box.innerHTML = '<div class="py-8 text-center sc-muted text-[13px]">未检索到匹配候选资源</div>';
-            return;
-        }
-        box.innerHTML = state.rhCandidates.map((c, idx) => {
-            const ruleBadge = c.rule_matched
-                ? '<span class="sc-chip sc-chip-success">规则通过</span>'
-                : '<span class="sc-chip sc-chip-danger" title="' + escapeHTML(c.rule_reject || '') + '">规则拦截: ' + escapeHTML(c.rule_reject || '未命中') + '</span>';
-            const linkBadge = c.locked
-                ? '<span class="sc-chip sc-chip-warning">需解锁 (' + escapeHTML(c.credit_cost || 0) + ' 积分)</span>'
-                : '<span class="sc-chip sc-chip-neutral">' + escapeHTML(c.link_type || 'other') + '</span>';
-            const tagsHTML = (c.score_tags || []).slice(0, 5).map(t => '<span class="sc-chip sc-chip-neutral">' + escapeHTML(t) + '</span>').join(' ');
-            const actionBtn = c.locked
-                ? '<button type="button" class="ra-act-btn ra-act-btn--amber" data-sc-rh-unlock-idx="' + idx + '"><i class="fa-solid fa-unlock-keyhole"></i><span>解锁 (' + escapeHTML(c.credit_cost || 0) + ' 积分)</span></button>'
-                : (c.transferable
-                    ? '<button type="button" class="ra-act-btn ra-act-btn--solid-blue" data-sc-rh-transfer-idx="' + idx + '" data-sc-rh-transfer-dry="false"><i class="fa-solid fa-cloud-arrow-up"></i><span>转存 115</span></button>'
-                    : '<button type="button" class="ra-act-btn ra-act-btn--slate" disabled title="非 115/magnet/ed2k 链接不支持直接转存">不可转存</button>');
-            const metaLine = [
-                c.subgroup ? ('字幕组: ' + c.subgroup) : '',
-                c.size_text || (c.size_gb > 0 ? (c.size_gb.toFixed(2) + ' GB') : ''),
-                c.published_at || '',
-            ].filter(Boolean).join(' · ');
-            return '<div class="sc-rh-result-card">'
-                + '<div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">'
-                + '<div class="min-w-0 space-y-1.5">'
-                + '<div class="flex flex-wrap items-center gap-1.5">'
-                + '<span class="sc-chip sc-chip-primary">评分 ' + escapeHTML(c.score || 0) + '</span>'
-                + '<span class="sc-chip sc-chip-neutral">' + escapeHTML(c.provider) + '</span>'
-                + linkBadge
-                + ruleBadge
-                + render115StatusBadge(c.check_115_status, c.check_115_message)
-                + '</div>'
-                + '<div class="font-bold text-[14px] break-all">' + escapeHTML(c.title) + '</div>'
-                + (metaLine ? '<div class="text-[11px] sc-muted">' + escapeHTML(metaLine) + '</div>' : '')
-                + (tagsHTML ? '<div class="flex flex-wrap gap-1">' + tagsHTML + '</div>' : '')
-                + '</div>'
-                + '<div class="flex flex-wrap items-center gap-1.5 shrink-0">' + actionBtn + '</div>'
-                + '</div>'
-                + '</div>';
-        }).join('');
-    }
-
-    async function check115ForCurrentResults() {
-        const urls = [];
-        const seen = new Set();
-        state.rhCandidates.forEach(c => {
-            const u = c.share_url || c.url || '';
-            if (u && !seen.has(u)) {
-                seen.add(u);
-                urls.push(u);
-            }
-        });
-        if (!urls.length) {
-            notify('warning', '无可验活链接', '请先执行多站搜索');
-            return;
-        }
-        try {
-            const res = await apiFetch('/providers/check-115', { method: 'POST', body: { urls } });
-            const list = (res.data && Array.isArray(res.data.results)) ? res.data.results : (Array.isArray(res.results) ? res.results : []);
-            const map = {};
-            list.forEach(item => { map[item.url] = item; });
-            state.rhCandidates.forEach(c => {
-                const u = c.share_url || c.url || '';
-                if (u && map[u]) {
-                    c.check_115_status = map[u].status;
-                    c.check_115_message = map[u].message || '';
-                }
-            });
-            renderRHSearchResults(null);
-            const validCount = list.filter(i => i.status === 'valid').length;
-            notify('success', '批量 115 验活完成', '有效 ' + validCount + ' / ' + list.length);
-        } catch (err) {
-            notify('error', '批量验活失败', err.message);
-        }
-    }
-
-    async function unlockRHCandidate(idx) {
-        const c = state.rhCandidates[idx];
-        if (!c || !c.locked) return;
-        const meta = c.unlock_meta || {};
-        try {
-            const res = await apiFetch('/providers/' + encodeURIComponent(c.provider) + '/unlock', {
-                method: 'POST',
-                body: {
-                    link_id: meta.link_id || meta.slug || c.id || '',
-                    detail_url: meta.detail_url || c.detail_url || '',
-                    post_id: meta.post_id || '',
-                    resource_index: Number(meta.resource_index || 0),
-                    url_index: Number(meta.url_index || 0),
-                    role_index: Number(meta.role_index || 0),
-                    expected_cost: Number(c.credit_cost || meta.cost || meta.points || 0),
-                    meta,
-                },
-            });
-            const d = res.data || {};
-            if (d.ok && (d.share_url || d.url)) {
-                c.locked = false;
-                const unlockedURL = String(d.share_url || d.url).trim();
-                c.url = unlockedURL;
-                c.share_url = unlockedURL;
-                c.passcode = d.passcode || '';
-                const lowerURL = unlockedURL.toLowerCase();
-                if (lowerURL.indexOf('magnet:') === 0) {
-                    c.link_type = 'magnet';
-                    c.transferable = true;
-                } else if (lowerURL.indexOf('ed2k:') === 0) {
-                    c.link_type = 'ed2k';
-                    c.transferable = true;
-                } else if (/^https?:\/\/(?:www\.)?(?:115\.com|115cdn\.com|anxia\.com)\/s\//i.test(unlockedURL)) {
-                    c.link_type = '115';
-                    c.transferable = true;
-                } else {
-                    c.link_type = 'other';
-                    c.transferable = false;
-                }
-                renderRHSearchResults(null);
-                notify(
-                    'success',
-                    '资源解锁成功',
-                    d.message || (c.transferable
-                        ? '现在可直接触发 115 转存'
-                        : '已获取分享链接（非 115/磁力/电驴，不支持直接转存 115）')
-                );
-            } else {
-                notify('warning', '解锁未完成', d.message || d.status || '');
-            }
-        } catch (err) {
-            notify('error', '资源解锁失败', err.message);
-        }
-    }
-
-    async function transferRHCandidate(idx, dryRun) {
-        const c = state.rhCandidates[idx];
-        if (!c) return;
-        const subID = Number((byId('sc-rh-search-sub') && byId('sc-rh-search-sub').value) || 0);
-        try {
-            const res = await apiFetch('/providers/transfer', {
-                method: 'POST',
-                body: {
-                    subscription_id: subID || undefined,
-                    title: c.title,
-                    dry_run: Boolean(dryRun),
-                    candidate: c,
-                },
-            });
-            const d = res.data || {};
-            notify('success', '已提交 115 转存', d.message || d.target_path || '');
-        } catch (err) {
-            notify('error', '115 转存失败', err.message);
-        }
-    }
-
-    async function loadRHSnapshots() {
-        try {
-            const res = await apiFetch('/providers/snapshots?limit=20');
-            state.rhSnapshots = Array.isArray(res.data) ? res.data : (Array.isArray(res.items) ? res.items : []);
-            renderRHSnapshots();
-        } catch (_) {}
-    }
-
-    function renderRHSnapshots() {
-        const countEl = byId('sc-rh-snapshots-count');
-        if (countEl) {
-            countEl.textContent = state.rhSnapshots.length + ' 条';
-        }
-        const tbody = byId('sc-rh-snapshots-tbody');
-        if (!tbody) return;
-        if (!state.rhSnapshots.length) {
-            tbody.innerHTML = '<tr><td colspan="3" class="text-center py-6 sc-muted">暂无择优决策快照</td></tr>';
-            return;
-        }
-        tbody.innerHTML = state.rhSnapshots.map(sn => {
-            const statusText = sn.status === 'ok' ? '正常' : (sn.status === 'empty' ? '无命中' : (sn.status || '正常'));
-            return '<tr>'
-                + '<td><div class="font-bold text-[12px]">#' + escapeHTML(sn.id) + (sn.subscription_id > 0 ? (' · 订阅 #' + escapeHTML(sn.subscription_id)) : '') + '</div>'
-                + '<div class="text-[11px] font-mono sc-muted">' + escapeHTML(formatBeijingDateTime(sn.created_at)) + '</div></td>'
-                + '<td><span class="sc-chip ' + (sn.status === 'ok' ? 'sc-chip-success' : 'sc-chip-neutral') + '">' + escapeHTML(statusText) + '</span>'
-                + '<div class="text-[11px] sc-muted mt-1">' + escapeHTML(sn.message || '') + '</div></td>'
-                + '<td class="text-right"><button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-rh-snapshot-id="' + escapeHTML(sn.id) + '">明细</button></td>'
-                + '</tr>';
-        }).join('');
-        if (!state.rhActiveSnapshot && state.rhSnapshots.length > 0) {
-            renderRHSnapshotDetail(state.rhSnapshots[0]);
-        }
-    }
-
-    async function viewRHSnapshotDetail(id) {
-        const local = state.rhSnapshots.find(s => s.id === id);
-        if (local && Array.isArray(local.decisions)) {
-            renderRHSnapshotDetail(local);
-            return;
-        }
-        try {
-            const res = await apiFetch('/providers/snapshots/' + id);
-            if (res.data) renderRHSnapshotDetail(res.data);
-        } catch (err) {
-            notify('error', '加载快照明细失败', err.message);
-        }
-    }
-
-    function renderRHSnapshotDetail(snap) {
-        state.rhActiveSnapshot = snap;
-        const box = byId('sc-rh-snapshot-detail');
-        if (!box) return;
-        const decisions = Array.isArray(snap.decisions) ? snap.decisions : [];
-        if (!decisions.length) {
-            box.innerHTML = '<div class="text-[12px] font-bold">快照 #' + escapeHTML(snap.id) + '</div><div class="text-[12px] sc-muted">本次检索无候选判定记录</div>';
-            return;
-        }
-        box.innerHTML = '<div class="flex flex-wrap items-center justify-between gap-2 pb-2 sc-divider-bottom">'
-            + '<div class="font-bold text-[13px]">快照 #' + escapeHTML(snap.id) + ' · ' + escapeHTML(snap.message || '') + '</div>'
-            + '<span class="sc-chip sc-chip-neutral">共 ' + decisions.length + ' 条判定</span>'
-            + '</div>'
-            + '<div class="space-y-1 max-h-72 overflow-y-auto">'
-            + decisions.map(d => {
-                const outcomeLabel = d.outcome === 'selected' ? '选中' : (d.outcome === 'skipped' ? '淘汰' : (d.outcome || ''));
-                return '<div class="sc-snap-row">'
-                    + '<div class="min-w-0 flex-1">'
-                    + '<span class="sc-chip ' + (d.outcome === 'selected' ? 'sc-chip-success' : 'sc-chip-neutral') + ' mr-1.5">' + escapeHTML(outcomeLabel) + '</span>'
-                    + '<span class="sc-chip sc-chip-primary mr-1.5">评分 ' + escapeHTML(d.score || 0) + '</span>'
-                    + '<span class="font-bold">' + escapeHTML(d.title) + '</span>'
-                    + '<span class="text-[11px] sc-muted ml-1.5">(' + escapeHTML(d.source) + ')</span>'
-                    + '</div>'
-                    + '<div class="text-[11px] sc-muted">' + escapeHTML(d.reason || '') + '</div>'
-                    + '</div>';
-            }).join('')
-            + '</div>';
     }
 
 
@@ -8594,6 +7818,14 @@
             if (searchStr) {
                 const params = new URLSearchParams(searchStr);
                 initialTab = String(params.get('tab') || '').trim().toLowerCase();
+            }
+            if (!initialTab && global.location && typeof global.location.hash === 'string' && global.location.hash) {
+                const rawHash = global.location.hash.replace(/^#/, '').trim().toLowerCase();
+                if (rawHash.startsWith('tab=')) {
+                    initialTab = rawHash.slice(4).trim();
+                } else if (VALID_TABS.has(rawHash) || rawHash === 'mp-import') {
+                    initialTab = rawHash;
+                }
             }
         } catch (_) {}
         let savedTab = '';
@@ -8661,6 +7893,7 @@
         executeMPImport,
         openSearchDrawer,
         loadPTTab,
+        loadPTSitesTab,
         loadPTConfig,
         savePTConfig,
         loadPTSites,
@@ -8736,31 +7969,12 @@
         syncPTSnapshot,
         loadProvidersTab,
         loadRHProviders,
-        loadRHPrefs,
-        saveRHPrefs,
-        getRHProviderEffectiveStatus,
-        isRHSelectionDirty,
-        syncRHSelectionUI,
         renderRHProviders,
-        renderRHProviderChips,
-        renderRHVerifySummary,
-        verifySelectedRHProviders,
-        saveRHProviderSelection,
-        applyRHSelectionPreset,
         openRHProviderModal,
         saveRHProviderFromModal,
         saveSourceSettings,
         pingRHProvider,
         checkinRHProvider,
-        runRHSearch,
-        check115ForCurrentResults,
-        unlockRHCandidate,
-        transferRHCandidate,
-        loadRHSnapshots,
-        renderRHSnapshots,
-        renderRHSnapshotDetail,
-        viewRHSnapshotDetail,
-        getRHSelectableProviders,
         openEmbeddedPluginPanel,
         openHDHiveConfigPanel,
         openAiyingConfigPanel,
