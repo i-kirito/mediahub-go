@@ -3,7 +3,7 @@
 {% block head %}
 <script defer src="/static/vendor/chart/chart.umd.js?v=4.4.0"></script>
 <script defer src="/static/vendor/sortable/Sortable.min.js?v=1.15.0"></script>
-    <link rel="stylesheet" href="/static/css/dashboard.css?v={{ asset_version }}-b2x3-p2-calposter-dlnoflicker-upload115-nouploadpt-bento2">
+    <link rel="stylesheet" href="/static/css/dashboard.css?v={{ asset_version }}-b2x3-p2-calposter-dlnoflicker-upload115-nouploadpt-bento2-dashhist1">
 {% endblock %}
 
 {% block content %}
@@ -31,11 +31,17 @@
                     <span id="subs-pt-pill" class="dash-bento-pill is-neutral">加载中</span>
                     <a id="subs-gap-pill" href="/gaps" onclick="event.stopPropagation()" class="dash-bento-pill is-amber hidden" title="查看缺失管理与自动补集"></a>
                 </div>
-                <a href="/subscriptions" onclick="event.stopPropagation()" class="dash-bento-link" title="前往订阅中心">
-                    <span>订阅中心</span><i class="fa-solid fa-arrow-up-right-from-square"></i>
-                </a>
+                <div class="dash-bento-actions">
+                    <div class="dash-bento-seg" role="tablist" aria-label="订阅概览视图切换" onclick="event.stopPropagation()">
+                        <button type="button" class="dash-bento-seg-btn is-active" data-subs-view="active" role="tab" aria-selected="true" onclick="switchSubsCardView('active', event)">追更</button>
+                        <button type="button" class="dash-bento-seg-btn" data-subs-view="history" role="tab" aria-selected="false" onclick="switchSubsCardView('history', event)">推送历史</button>
+                    </div>
+                    <a href="/subscriptions" onclick="event.stopPropagation()" class="dash-bento-link" title="前往订阅中心">
+                        <span>订阅中心</span><i class="fa-solid fa-arrow-up-right-from-square"></i>
+                    </a>
+                </div>
             </div>
-            <div class="dash-subs-kpis">
+            <div id="subs-kpis-bar" class="dash-subs-kpis">
                 <div class="dash-kpi-tile is-indigo">
                     <span class="dash-kpi-label">追更中</span>
                     <strong id="subs-kpi-active" class="dash-kpi-val is-indigo font-mono">--</strong>
@@ -56,6 +62,27 @@
             <div id="subs-overview-list" class="dash-bento-list">
                 <div class="dash-bento-empty"><i class="fa-solid fa-spinner fa-spin"></i><span>正在加载订阅概览...</span></div>
             </div>
+            <div id="subs-history-panel" class="dash-bento-subpanel hidden" onclick="event.stopPropagation()">
+                <div class="dash-subpanel-toolbar">
+                    <select id="dash-subs-hist-status" class="dash-subpanel-select" aria-label="按推送状态筛选" onchange="fetchDashboardPushHistory(true)">
+                        <option value="">全部状态</option>
+                        <option value="pushed">已推送</option>
+                        <option value="skipped_in_library">已入库跳过</option>
+                        <option value="skipped_cloud">网盘优先</option>
+                        <option value="skipped_duplicate">已跳过重复</option>
+                        <option value="failed">失败</option>
+                    </select>
+                    <div class="dash-subpanel-toolbar-actions">
+                        <button type="button" id="dash-subs-hist-refresh" class="dash-bento-refresh-btn" title="刷新推送历史" aria-label="刷新推送历史" onclick="refreshDashboardPushHistory(event)">
+                            <i id="dash-subs-hist-refresh-icon" class="fa-solid fa-arrows-rotate"></i>
+                        </button>
+                        <button type="button" class="dash-subpanel-more-btn" onclick="openDashboardDetail('subscriptions', document.querySelector('[data-id=widget-subscriptions]')); event.stopPropagation();" title="展开完整推送历史">详情</button>
+                    </div>
+                </div>
+                <div id="subs-history-list" class="dash-bento-list dash-bento-list--scroll">
+                    <div class="dash-bento-empty"><i class="fa-solid fa-clock-rotate-left"></i><span>暂无推送记录</span></div>
+                </div>
+            </div>
         </div>
 
         {# -- 下载概览 -- #}
@@ -69,6 +96,13 @@
                     <span id="dl-client-pill" class="dash-bento-pill is-neutral">检测中</span>
                 </div>
                 <div class="dash-bento-actions">
+                    <div class="dash-bento-seg" role="tablist" aria-label="下载概览视图切换" onclick="event.stopPropagation()">
+                        <button type="button" class="dash-bento-seg-btn is-active" data-dl-view="tasks" role="tab" aria-selected="true" onclick="switchDownloadsCardView('tasks', event)">下载</button>
+                        <button type="button" class="dash-bento-seg-btn" data-dl-view="upload115" role="tab" aria-selected="false" onclick="switchDownloadsCardView('upload115', event)">
+                            <span>115 上传队列</span>
+                            <span id="dl-u115-tab-badge" class="dash-bento-seg-badge hidden">0</span>
+                        </button>
+                    </div>
                     <a href="/settings#downloader-clients" onclick="event.stopPropagation()" class="dash-bento-link is-sky" title="配置下载器">
                         <span>下载器</span><i class="fa-solid fa-sliders"></i>
                     </a>
@@ -77,7 +111,7 @@
                     </button>
                 </div>
             </div>
-            <div class="dash-dl-bar">
+            <div id="dl-speed-bar" class="dash-dl-bar">
                 <div class="dash-dl-speeds">
                     <div class="dash-speed-block is-down">
                         <span class="dash-speed-label">下载</span>
@@ -97,6 +131,28 @@
             </div>
             <div id="dl-overview-list" class="dash-bento-list">
                 <div class="dash-bento-empty"><i class="fa-solid fa-spinner fa-spin"></i><span>正在加载下载状态...</span></div>
+            </div>
+            <div id="dl-u115-panel" class="dash-bento-subpanel hidden" onclick="event.stopPropagation()">
+                <div class="dash-subpanel-toolbar">
+                    <select id="dash-dl-u115-status" class="dash-subpanel-select" aria-label="按 115 上传状态筛选" onchange="fetchDashboardUpload115Queue(true)">
+                        <option value="">全部上传状态</option>
+                        <option value="uploading">上传中</option>
+                        <option value="hashing">校验秒传</option>
+                        <option value="queued">排队中</option>
+                        <option value="completed">已完成</option>
+                        <option value="failed">失败</option>
+                    </select>
+                    <div class="dash-subpanel-toolbar-actions">
+                        <span id="dash-dl-u115-live-summary" class="dash-subpanel-meta font-mono">空闲</span>
+                        <button type="button" id="dash-dl-u115-scan" class="dash-subpanel-more-btn" onclick="triggerDashboardUpload115Scan(event)" title="立即扫描 115 监控目录">扫描</button>
+                        <button type="button" id="dash-dl-u115-refresh" class="dash-bento-refresh-btn" title="刷新 115 上传队列" aria-label="刷新 115 上传队列" onclick="refreshDashboardUpload115Queue(event)">
+                            <i id="dash-dl-u115-refresh-icon" class="fa-solid fa-arrows-rotate"></i>
+                        </button>
+                    </div>
+                </div>
+                <div id="dl-u115-list" class="dash-bento-list dash-bento-list--scroll">
+                    <div class="dash-bento-empty"><i class="fa-solid fa-cloud-arrow-up"></i><span>暂无 115 本地直传任务</span></div>
+                </div>
             </div>
         </div>
 
@@ -338,9 +394,9 @@
 <script src="/static/js/dashboard/state.js?v=20261228-bento-subs-dl"></script>
 <script src="/static/js/dashboard/utils.js?v={{ asset_version }}-authfix-20261218-calposter"></script>
 <script src="/static/js/dashboard/layout.js?v={{ asset_version }}-dashboard-scale-20261209"></script>
-<script src="/static/js/dashboard/widgets.js?v={{ asset_version }}-20261225-recentv7-20261229-extposter-calposter-dlnoflicker-upload115-nouploadpt-bento2"></script>
+<script src="/static/js/dashboard/widgets.js?v={{ asset_version }}-20261225-recentv7-20261229-extposter-calposter-dlnoflicker-upload115-nouploadpt-bento2-dashhist1"></script>
 <script src="/static/js/dashboard/charts.js?v={{ asset_version }}-trendfix-20261216"></script>
-<script src="/static/js/dashboard/details.js?v={{ asset_version }}-20261229-extposter-calposter-dlnoflicker-upload115-nouploadpt-bento2-cloudfirst1"></script>
+<script src="/static/js/dashboard/details.js?v={{ asset_version }}-20261229-extposter-calposter-dlnoflicker-upload115-nouploadpt-bento2-cloudfirst1-dashhist1"></script>
 <script src="/static/js/dashboard/init.js?v={{ asset_version }}-20261228-subs-dl"></script>
 <script>setEmbyConfig(window.EmbyLinks.base, window.EmbyLinks.serverId);</script>
 {% endblock %}

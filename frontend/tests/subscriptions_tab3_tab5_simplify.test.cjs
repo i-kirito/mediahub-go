@@ -84,7 +84,9 @@ test('Tab 3 removal & Tab 5/6 simplification: nopop1 cache bump, zero active bac
   const ptPanel = tpl.slice(tpl.indexOf('id="sc-panel-pt"'), tpl.indexOf('id="sc-panel-pt-sites"'));
   const ptSitesPanel = tpl.slice(tpl.indexOf('id="sc-panel-pt-sites"'), tpl.indexOf('id="sc-panel-providers"'));
   assert.match(ptPanel, /id="sc-pt-search-card"/);
-  assert.match(ptPanel, /id="sc-u115-queue-table-wrap"/);
+  assert.doesNotMatch(ptPanel, /id="sc-u115-queue-table-wrap"/, '115 upload queue must be removed from subscriptions PT tab');
+  assert.doesNotMatch(ptPanel, /id="sc-pt-history-table-wrap"/, 'push history must be removed from subscriptions PT tab');
+  assert.doesNotMatch(ptPanel, /data-sc-pt-hist-view=/, 'push history / 115 queue sub-tabs must be removed from subscriptions');
   assert.doesNotMatch(ptPanel, /id="sc-pt-sites-card"/);
   assert.match(ptSitesPanel, /id="sc-pt-sites-card"/);
   assert.match(ptSitesPanel, /id="sc-pt-sites-grid"/);
@@ -560,19 +562,20 @@ test('Tab 5 PT Sites independent tab: switchTab(pt-sites) visibility, on-demand 
   assert.match(elements['sc-pt-sites-grid'].innerHTML, /HDHome/);
   assert.match(elements['sc-pt-snapshot-tbody'].innerHTML, /fufu/);
   assert.match(elements['sc-pt-search-site-select'].innerHTML, /HDHome/);
-  assert.equal(sc.state.upload115PollTimer, null, 'upload115 polling must stay inactive on pt-sites');
+  assert.equal(sc.state.upload115PollTimer, undefined, 'upload115 polling state must be removed from subscriptions');
 
-  // 2. Switch from pt-sites -> pt: reuses loaded sites (no duplicate /pt/sites fetch), starts upload115 polling
+  // 2. Switch from pt-sites -> pt: reuses loaded sites (no duplicate /pt/sites fetch), does not fetch removed history/upload115 endpoints
   const siteFetchesBeforePT = apiCalls.filter(u => u.endsWith('/pt/sites')).length;
   sc.switchTab('pt');
   await new Promise(r => setImmediate(r));
   await new Promise(r => setImmediate(r));
   assert.equal(apiCalls.filter(u => u.endsWith('/pt/sites')).length, siteFetchesBeforePT, 'pt tab should reuse already-loaded ptSites');
-  assert.notEqual(sc.state.upload115PollTimer, null, 'upload115 polling must start on pt tab');
+  assert.equal(apiCalls.some(u => u.includes('/upload115/history')), false, 'pt tab must not poll removed upload115 history');
+  assert.equal(apiCalls.some(u => u.includes('/pt/history')), false, 'pt tab must not fetch removed pt history');
 
-  // 3. Switch back to pt-sites: immediately stops upload115 polling
+  // 3. Switch back to pt-sites cleanly
   sc.switchTab('pt-sites');
-  assert.equal(sc.state.upload115PollTimer, null, 'upload115 polling must stop when leaving pt tab');
+  assert.equal(sc.state.activeTab, 'pt-sites');
 
   // 4. Hash #pt-sites restores pt-sites tab during init()
   ctx.location.search = '';
