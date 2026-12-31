@@ -320,6 +320,9 @@ func NewService(opts ...Option) *Service {
 		}
 	}
 	s.aiying.engine.SetLogger(s.logger)
+	if s.nowFn != nil && s.aiying.engine != nil {
+		s.aiying.engine.SetClock(s.nowFn)
+	}
 	s.cipher = newSecretCipher(s.secretKey)
 	s.store = NewStore(s.dbReader, s.dbWriter, s.nowFn)
 	if s.dbWriter != nil {
