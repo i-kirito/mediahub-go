@@ -7239,3 +7239,18 @@ html.dark .sc-u115-tag.is-media {
         justify-content: flex-start;
     }
 }
+
+/* FBZ Resource-Source Subscription Sync Button & Linked Badge */
+.sc-fbz-sync-btn {
+    white-space: nowrap;
+}
+
+.sc-fbz-link-tag {
+    color: #93c5fd;
+    font-weight: 700;
+}
+
+.sc-fbz-link-chip {
+    font-weight: 700;
+    letter-spacing: 0.02em;
+}

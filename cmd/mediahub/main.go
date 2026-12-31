@@ -1009,6 +1009,7 @@ func run() error {
 		subscription.WithLibraryChecker(web.NewSubscriptionLibraryAdapter(embyCommunityChecker)),
 		subscription.WithTMDBResolver(web.NewSubscriptionTMDBAdapter(tmdbClient)),
 		subscription.WithFBZRankingsClient(web.NewSubscriptionFBZRankingsAdapter(embyClient)),
+		subscription.WithFBZSubscriptionsClient(web.NewSubscriptionFBZSubscriptionsAdapter(embyClient)),
 		subscription.WithMoviePilotClient(moviepilotClient),
 		subscription.WithLogger(logger),
 	)

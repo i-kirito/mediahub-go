@@ -14,7 +14,7 @@
     const PT_LAST_SEARCH_MAX_CANDIDATES = 500;
     const PT_LAST_SEARCH_MAX_BYTES = 400 * 1024;
     const RH_PREFS_STORAGE_KEY = 'mh_subs_rh_prefs_v1';
-    const CONTENT_SOURCE_LABELS = { request: '求片', manual: '手动', popular: '榜单', mp_import: 'MP 导入', gap_autofill: '缺集补齐' };
+    const CONTENT_SOURCE_LABELS = { request: '求片', manual: '手动', popular: '榜单', mp_import: 'MP 导入', gap_autofill: '缺集补齐', fbz_subscription: 'FBZ 订阅' };
     const RESOURCE_SOURCE_LABELS = { aiying: '爱影', hdhive: '影巢', tg_monitor: 'TG', hhkan: '好好看' };
     const WASH_SOURCE_LABELS = { cloud: '仅网盘', pt: '仅 PT', cloud_first: '网盘优先', pt_first: 'PT 优先' };
     const WASH_QUALITY_LABELS = { '4k': '4K', '4k_remux': '4K 原盘', '1080p_remux': '1080p+', 'any_higher': '任意更高' };
@@ -79,6 +79,7 @@
         total: 0,
         contents: [],
         selectedContentIDs: new Set(),
+        fbzSyncing: false,
         templates: [],
         popularConfig: null,
         popularCatalog: null,
@@ -1030,6 +1031,42 @@
         }
     }
 
+    async function syncFBZSubscriptions() {
+        if (state.fbzSyncing) return;
+        state.fbzSyncing = true;
+        const btn = byId('sc-sync-fbz-btn');
+        const icon = btn && typeof btn.querySelector === 'function' ? btn.querySelector('i') : null;
+        if (btn) btn.disabled = true;
+        if (icon && icon.classList) icon.classList.add('fa-spin');
+        try {
+            const res = await apiFetch('/fbz-sync', { method: 'POST' });
+            const d = (res && res.data) ? res.data : {};
+            if (d.unsupported) {
+                notify('warning', 'FBZ 暂不支持订阅同步', '当前 FBZ 版本未提供资源源订阅接口');
+                return;
+            }
+            const parts = [];
+            if (d.created) parts.push('新增 ' + d.created);
+            if (d.linked) parts.push('关联 ' + d.linked);
+            if (d.resumed) parts.push('恢复 ' + d.resumed);
+            if (d.paused) parts.push('暂停 ' + d.paused);
+            if (d.unlinked) parts.push('解绑 ' + d.unlinked);
+            if (d.reconciled) parts.push('同步完成 ' + d.reconciled);
+            if (parts.length === 0) {
+                notify('info', 'FBZ 订阅已是最新', '共检查 ' + (d.fetched || 0) + ' 条，暂无变更');
+            } else {
+                notify('success', 'FBZ 订阅同步完成', parts.join('，'));
+            }
+            await loadContents();
+        } catch (err) {
+            notify('error', 'FBZ 订阅同步失败', err.message);
+        } finally {
+            state.fbzSyncing = false;
+            if (btn) btn.disabled = false;
+            if (icon && icon.classList) icon.classList.remove('fa-spin');
+        }
+    }
+
     function renderContentStats(stats) {
         const set = (id, val) => {
             const el = byId(id);
@@ -1159,7 +1196,7 @@
                 + '<label class="sc-poster-check-wrap" title="选中此订阅">'
                 + '<input type="checkbox" data-sc-select-id="' + escapeHTML(item.id) + '" ' + checked + '>'
                 + '</label>'
-                + '<span class="sc-poster-source">' + escapeHTML(CONTENT_SOURCE_LABELS[item.source_tag] || '手动') + '</span>'
+                + '<span class="sc-poster-source">' + escapeHTML(CONTENT_SOURCE_LABELS[item.source_tag] || '手动') + (item.source_tag !== 'fbz_subscription' && item.fbz_linked === true ? '<span class="sc-fbz-link-tag"> · FBZ</span>' : '') + '</span>'
                 + statusPillHTML
                 + '<div class="sc-poster-overlay' + (hasEpProgress ? ' has-progress' : '') + '">'
                 + '<div class="sc-poster-title" title="' + escapeHTML(item.title) + '">' + escapeHTML(item.title) + '</div>'
@@ -1201,7 +1238,8 @@
             const mtChip = isTV
                 ? '<span class="sc-chip sc-chip-primary">剧集' + (item.season > 0 ? ' S' + escapeHTML(item.season) : '') + '</span>'
                 : '<span class="sc-chip sc-chip-neutral">电影</span>';
-            const srcChip = '<span class="sc-chip sc-chip-neutral">' + escapeHTML(CONTENT_SOURCE_LABELS[item.source_tag] || item.source_tag) + '</span>';
+            const srcChip = '<span class="sc-chip sc-chip-neutral">' + escapeHTML(CONTENT_SOURCE_LABELS[item.source_tag] || item.source_tag) + '</span>'
+                + (item.source_tag !== 'fbz_subscription' && item.fbz_linked === true ? '<span class="sc-chip sc-chip-primary sc-fbz-link-chip">FBZ</span>' : '');
             const statusChip = item.status === 'wash_pending'
                 ? '<span class="sc-chip sc-chip-wash">待洗版</span>'
                 : (item.status === 'completed'
@@ -1287,6 +1325,7 @@
             + (isTV && totalEps > 0 ? '<span class="sc-chip sc-chip-success">已入库 ' + escapeHTML(dlEps) + '/' + escapeHTML(totalEps) + ' 集</span>' : '')
             + '<span class="sc-chip sc-chip-neutral">命中 ' + escapeHTML(item.match_count || 0) + '</span>'
             + '<span class="sc-chip sc-chip-neutral">' + escapeHTML(srcLabel) + '</span>'
+            + (item.source_tag !== 'fbz_subscription' && item.fbz_linked === true ? '<span class="sc-chip sc-chip-primary sc-fbz-link-chip">FBZ</span>' : '')
             + '</div>'
             + (isTV && totalEps > 0 ? '<progress class="sc-library-progress" aria-label="已入库集数" value="' + escapeHTML(dlEps) + '" max="' + escapeHTML(totalEps) + '"></progress>' : '')
             + (item.requester_name ? '<div class="text-[11px] sc-muted">申请人 ' + escapeHTML(item.requester_name) + '</div>' : '')
@@ -1336,10 +1375,11 @@
         const item = typeof itemOrId === 'object' && itemOrId ? itemOrId : state.contents.find(c => c.id === id);
         if (!id) return;
         try {
+            const isFBZLinked = Boolean(item && (item.source_tag === 'fbz_subscription' || item.fbz_linked === true));
             const ok = await confirmAction({
                 type: 'danger',
                 title: '删除订阅',
-                message: '确认删除订阅「' + (item ? item.title : id) + '」吗？',
+                message: '确认删除订阅「' + (item ? item.title : id) + '」吗？' + (isFBZLinked ? '（将同步删除 FBZ 侧对应订阅）' : ''),
                 confirmText: '确认删除',
             });
             if (!ok) return;
@@ -1481,10 +1521,14 @@
         const ids = Array.from(state.selectedContentIDs);
         if (ids.length === 0) return;
         if (action === 'delete') {
+            const hasFBZLinked = ids.some(id => {
+                const it = state.contents.find(c => c.id === id);
+                return Boolean(it && (it.source_tag === 'fbz_subscription' || it.fbz_linked === true));
+            });
             const ok = await confirmAction({
                 type: 'danger',
                 title: '批量删除订阅',
-                message: '确认删除选中的 ' + ids.length + ' 条订阅吗？',
+                message: '确认删除选中的 ' + ids.length + ' 条订阅吗？' + (hasFBZLinked ? '（其中包含 FBZ 联动订阅，将同步删除 FBZ 侧对应订阅）' : ''),
                 confirmText: '确认删除',
             });
             if (!ok) return;
@@ -3290,6 +3334,7 @@
 
         const onClick = (id, fn) => { const el = byId(id); if (el) el.addEventListener('click', fn); };
         onClick('sc-btn-refresh-contents', refreshContentsFromButton);
+        onClick('sc-sync-fbz-btn', syncFBZSubscriptions);
         onClick('sc-btn-add-content', () => openContentModal(null));
         onClick('sc-btn-save-content', saveContentFromModal);
         onClick('sc-btn-modal-delete-content', () => {

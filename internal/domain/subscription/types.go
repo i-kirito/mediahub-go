@@ -105,8 +105,10 @@ var (
 	ErrPopularRunInProgress = errors.New("subscription: popular run already in progress")
 	ErrAutoRunInProgress    = errors.New("115 巡检正在运行")
 	ErrWashRunInProgress    = errors.New("洗版任务正在运行")
-	ErrFBZNotConfigured     = errors.New("FBZ 尚未配置，请先在系统设置中配置媒体服地址与 API Key")
-	ErrFBZUnavailable       = errors.New("FBZ 排行榜服务暂不可用")
+	ErrFBZNotConfigured            = errors.New("FBZ 尚未配置，请先在系统设置中配置媒体服地址与 API Key")
+	ErrFBZUnavailable              = errors.New("FBZ 排行榜服务暂不可用")
+	ErrFBZSubscriptionsUnsupported = errors.New("当前 FBZ 版本暂不支持资源源订阅接口")
+	ErrFBZSubscriptionNotFound     = errors.New("FBZ 侧订阅不存在或已移除")
 )
 
 const (
@@ -215,6 +217,7 @@ type ContentSubscription struct {
 	NextCheckAt        string     `json:"next_check_at,omitempty"`
 	LastProvider       string     `json:"last_provider,omitempty"`
 	RequesterName      string     `json:"requester_name,omitempty"`
+	FBZLinked          bool       `json:"fbz_linked,omitempty"`
 	Enabled            bool       `json:"enabled"`
 	enabledSet         bool
 	Status             string `json:"status"` // active | paused | wash_pending | completed

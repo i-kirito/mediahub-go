@@ -33,7 +33,9 @@ var (
 
 	fbzResourceSourcePluginIDRe = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,64}$`)
 	fbzResourceSlotIDRe         = regexp.MustCompile(`^[a-zA-Z0-9._:-]{1,128}$`)
+	fbzResourceSubIDRe          = regexp.MustCompile(`^[a-zA-Z0-9._:-]{1,128}$`)
 	fbzResourceRefKindRe        = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,64}$`)
+	fbzTargetEpisodeCodeRe      = regexp.MustCompile(`(?i)^s(\d+)e(\d+)$`)
 	fbzHTTP402Re                = regexp.MustCompile(`(?i)\b(?:http|status)\s*402\b`)
 )
 
@@ -46,6 +48,11 @@ func ValidFBZResourceSourcePluginID(pluginID string) bool {
 func ValidFBZResourceSlotID(slotID string) bool {
 	s := strings.TrimSpace(slotID)
 	return s != "" && s != "." && s != ".." && !strings.Contains(s, "..") && fbzResourceSlotIDRe.MatchString(s)
+}
+
+// ValidFBZResourceSubscriptionID validates an FBZ resource-source subscription ID.
+func ValidFBZResourceSubscriptionID(id string) bool {
+	return id != "" && id != "." && id != ".." && !strings.Contains(id, "..") && fbzResourceSubIDRe.MatchString(id)
 }
 
 // IsFBZResourceSourceNotFound reports whether err represents an HTTP 404/405/501
@@ -1743,4 +1750,294 @@ func fbzFirstInt(m map[string]any, keys ...string) int {
 		}
 	}
 	return 0
+}
+
+// FBZInt64 decodes either a JSON integer or a numeric string into int64.
+type FBZInt64 int64
+
+func (n *FBZInt64) UnmarshalJSON(data []byte) error {
+	val, err := decodeFBZFlexInt64(data)
+	if err != nil {
+		return err
+	}
+	*n = FBZInt64(val)
+	return nil
+}
+
+// FBZTargetEpisode decodes FBZ targetEpisodes entries across object, string ("S01E05"), and integer forms.
+type FBZTargetEpisode struct {
+	Season  int `json:"seasonNumber,omitempty"`
+	Episode int `json:"episodeNumber,omitempty"`
+}
+
+func (e *FBZTargetEpisode) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*e = FBZTargetEpisode{}
+		return nil
+	}
+	if trimmed[0] == '{' {
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return err
+		}
+		var out FBZTargetEpisode
+		if v, ok := raw["seasonNumber"]; ok {
+			if n, err := decodeFBZFlexInt(v); err == nil {
+				out.Season = n
+			} else {
+				return err
+			}
+		} else if v, ok := raw["season_number"]; ok {
+			if n, err := decodeFBZFlexInt(v); err == nil {
+				out.Season = n
+			} else {
+				return err
+			}
+		} else if v, ok := raw["season"]; ok {
+			if n, err := decodeFBZFlexInt(v); err == nil {
+				out.Season = n
+			} else {
+				return err
+			}
+		}
+		if v, ok := raw["episodeNumber"]; ok {
+			if n, err := decodeFBZFlexInt(v); err == nil {
+				out.Episode = n
+			} else {
+				return err
+			}
+		} else if v, ok := raw["episode_number"]; ok {
+			if n, err := decodeFBZFlexInt(v); err == nil {
+				out.Episode = n
+			} else {
+				return err
+			}
+		} else if v, ok := raw["episode"]; ok {
+			if n, err := decodeFBZFlexInt(v); err == nil {
+				out.Episode = n
+			} else {
+				return err
+			}
+		}
+		*e = out
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		s = strings.TrimSpace(s)
+		if s == "" {
+			*e = FBZTargetEpisode{}
+			return nil
+		}
+		if m := fbzTargetEpisodeCodeRe.FindStringSubmatch(s); len(m) == 3 {
+			var seasonNum, epNum int
+			_, _ = fmt.Sscanf(m[1], "%d", &seasonNum)
+			_, _ = fmt.Sscanf(m[2], "%d", &epNum)
+			*e = FBZTargetEpisode{Season: seasonNum, Episode: epNum}
+			return nil
+		}
+		if n, err := decodeFBZFlexInt(data); err == nil {
+			*e = FBZTargetEpisode{Episode: n}
+			return nil
+		}
+		return fmt.Errorf("invalid FBZ target episode %q", s)
+	}
+	n, err := decodeFBZFlexInt(data)
+	if err != nil {
+		return err
+	}
+	*e = FBZTargetEpisode{Episode: n}
+	return nil
+}
+
+// FBZResourceSubscription mirrors an item from /api/resource-sources/subscriptions.
+type FBZResourceSubscription struct {
+	ID                   FBZID              `json:"id"`
+	PluginID             string             `json:"pluginId"`
+	MediaType            string             `json:"mediaType"`
+	TMDBID               FBZInt64           `json:"tmdbId"`
+	SeriesID             FBZID              `json:"seriesId"`
+	RequestID            FBZID              `json:"requestId"`
+	Title                string             `json:"title"`
+	Enabled              bool               `json:"enabled"`
+	AutoUnlock           bool               `json:"autoUnlock"`
+	DeliveryMode         string             `json:"deliveryMode"`
+	LandingMode          string             `json:"landingMode"`
+	TargetDirID          string             `json:"targetDirId"`
+	TargetDirName        string             `json:"targetDirName"`
+	TargetLibraryID      FBZID              `json:"targetLibraryId"`
+	TargetSeasons        []int              `json:"targetSeasons"`
+	TargetEpisodes       []FBZTargetEpisode `json:"targetEpisodes"`
+	PreferredPanTypes    []string           `json:"preferredPanTypes"`
+	CheckIntervalMinutes int                `json:"checkIntervalMinutes"`
+	LastStatus           string             `json:"lastStatus"`
+	LastMessage          string             `json:"lastMessage"`
+	LastCheckedAt        string             `json:"lastCheckedAt"`
+	NextCheckAt          string             `json:"nextCheckAt"`
+	CreatedAt            string             `json:"createdAt"`
+}
+
+// FBZResourceSubscriptionPatch is the partial patch body for PATCH /api/resource-sources/subscriptions/{id}.
+type FBZResourceSubscriptionPatch struct {
+	Enabled    *bool `json:"enabled,omitempty"`
+	AutoUnlock *bool `json:"autoUnlock,omitempty"`
+}
+
+func (c *HTTPClient) redactFBZResourceSubscription(sub *FBZResourceSubscription) {
+	if sub == nil {
+		return
+	}
+	sub.Title = c.redactFBZResourceSourceText(sub.Title)
+	sub.TargetDirName = c.redactFBZResourceSourceText(sub.TargetDirName)
+	sub.LastStatus = c.redactFBZResourceSourceText(sub.LastStatus)
+	sub.LastMessage = c.redactFBZResourceSourceText(sub.LastMessage)
+}
+
+func (c *HTTPClient) redactFBZResourceSubscriptions(items []FBZResourceSubscription) []FBZResourceSubscription {
+	if items == nil {
+		return []FBZResourceSubscription{}
+	}
+	for i := range items {
+		c.redactFBZResourceSubscription(&items[i])
+	}
+	return items
+}
+
+// FBZResourceSourceListSubscriptions lists FBZ native resource-source subscriptions.
+func (c *HTTPClient) FBZResourceSourceListSubscriptions(ctx context.Context) ([]FBZResourceSubscription, error) {
+	raw, err := c.fbzResourceSourceCall(ctx, http.MethodGet, fbzResourceSourceBasePath+"/subscriptions", nil, fbzResourceSourceDefaultTimeout)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.checkFBZEnvelopeOK(raw); err != nil {
+		return nil, err
+	}
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		return []FBZResourceSubscription{}, nil
+	}
+	if trimmed[0] == '[' {
+		var list []FBZResourceSubscription
+		if err := json.Unmarshal(raw, &list); err != nil {
+			return nil, errors.New("FBZ 资源源订阅列表格式无效")
+		}
+		return c.redactFBZResourceSubscriptions(list), nil
+	}
+	var env struct {
+		Items json.RawMessage `json:"items"`
+		Data  json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, errors.New("FBZ 资源源订阅列表格式无效")
+	}
+	if len(env.Items) > 0 {
+		if strings.TrimSpace(string(env.Items)) == "null" {
+			return []FBZResourceSubscription{}, nil
+		}
+		var list []FBZResourceSubscription
+		if err := json.Unmarshal(env.Items, &list); err != nil {
+			return nil, errors.New("FBZ 资源源订阅列表格式无效")
+		}
+		return c.redactFBZResourceSubscriptions(list), nil
+	}
+	if t := strings.TrimSpace(string(env.Data)); t != "" && t != "null" {
+		if t[0] == '[' {
+			var list []FBZResourceSubscription
+			if err := json.Unmarshal(env.Data, &list); err != nil {
+				return nil, errors.New("FBZ 资源源订阅列表格式无效")
+			}
+			return c.redactFBZResourceSubscriptions(list), nil
+		}
+		if t[0] == '{' {
+			var nested struct {
+				Items json.RawMessage `json:"items"`
+			}
+			if err := json.Unmarshal(env.Data, &nested); err == nil && len(nested.Items) > 0 {
+				if strings.TrimSpace(string(nested.Items)) == "null" {
+					return []FBZResourceSubscription{}, nil
+				}
+				var list []FBZResourceSubscription
+				if err := json.Unmarshal(nested.Items, &list); err != nil {
+					return nil, errors.New("FBZ 资源源订阅列表格式无效")
+				}
+				return c.redactFBZResourceSubscriptions(list), nil
+			}
+		}
+	}
+	return nil, errors.New("FBZ 资源源订阅列表格式无效")
+}
+
+// FBZResourceSourcePatchSubscription updates an FBZ native resource-source subscription.
+func (c *HTTPClient) FBZResourceSourcePatchSubscription(ctx context.Context, subID string, patch FBZResourceSubscriptionPatch) (*FBZResourceSubscription, error) {
+	subID = strings.TrimSpace(subID)
+	if !ValidFBZResourceSubscriptionID(subID) {
+		return nil, fmt.Errorf("%w: FBZ 资源源订阅 ID 格式无效", ErrInvalidArgument)
+	}
+	path := fbzResourceSourceBasePath + "/subscriptions/" + url.PathEscape(subID)
+	raw, err := c.fbzResourceSourceCall(ctx, http.MethodPatch, path, patch, fbzResourceSourceDefaultTimeout)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.checkFBZEnvelopeOK(raw); err != nil {
+		return nil, err
+	}
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "{}" {
+		return &FBZResourceSubscription{ID: FBZID(subID)}, nil
+	}
+	var env map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &env); err != nil || env == nil {
+		return nil, errors.New("FBZ 资源源订阅更新响应格式无效")
+	}
+	payload := raw
+	if itemRaw, ok := env["item"]; ok {
+		if t := strings.TrimSpace(string(itemRaw)); t != "" && t != "null" && t[0] == '{' {
+			payload = itemRaw
+		}
+	} else if dataRaw, ok := env["data"]; ok {
+		if t := strings.TrimSpace(string(dataRaw)); t != "" && t != "null" && t[0] == '{' {
+			var nested map[string]json.RawMessage
+			if json.Unmarshal(dataRaw, &nested) == nil {
+				if nestedItem, hasItem := nested["item"]; hasItem {
+					if nt := strings.TrimSpace(string(nestedItem)); nt != "" && nt != "null" && nt[0] == '{' {
+						payload = nestedItem
+					}
+				} else {
+					payload = dataRaw
+				}
+			} else {
+				payload = dataRaw
+			}
+		}
+	}
+	var out FBZResourceSubscription
+	if err := json.Unmarshal(payload, &out); err != nil {
+		return nil, errors.New("FBZ 资源源订阅更新响应格式无效")
+	}
+	if out.ID == "" {
+		out.ID = FBZID(subID)
+	}
+	c.redactFBZResourceSubscription(&out)
+	return &out, nil
+}
+
+// FBZResourceSourceDeleteSubscription deletes an FBZ native resource-source subscription.
+func (c *HTTPClient) FBZResourceSourceDeleteSubscription(ctx context.Context, subID string) error {
+	subID = strings.TrimSpace(subID)
+	if !ValidFBZResourceSubscriptionID(subID) {
+		return fmt.Errorf("%w: FBZ 资源源订阅 ID 格式无效", ErrInvalidArgument)
+	}
+	path := fbzResourceSourceBasePath + "/subscriptions/" + url.PathEscape(subID)
+	raw, err := c.fbzResourceSourceCall(ctx, http.MethodDelete, path, nil, fbzResourceSourceDefaultTimeout)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(raw)) == "" {
+		return nil
+	}
+	return c.checkFBZEnvelopeOK(raw)
 }

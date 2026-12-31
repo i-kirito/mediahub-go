@@ -46,18 +46,26 @@ type FBZRankingsClient interface {
 
 // TMDBMetadataMatch holds TMDB enrichment metadata for items lacking tmdb_id.
 type TMDBMetadataMatch struct {
-	TMDBID        int64
-	MediaType     string
-	Title         string
-	OriginalTitle string
-	Year          int
-	PosterPath    string
-	Overview      string
+	TMDBID         int64
+	MediaType      string
+	Title          string
+	OriginalTitle  string
+	Year           int
+	PosterPath     string
+	Overview       string
+	LatestSeason   int
+	SeasonEpisodes map[int]int
 }
 
 // TMDBResolver optionally enriches chart items lacking tmdb_id by title & year.
 type TMDBResolver interface {
 	ResolveByTitle(ctx context.Context, title, mediaType string, year int) (*TMDBMetadataMatch, error)
+}
+
+// TMDBDetailResolver is an optional extension of TMDBResolver that fetches exact
+// metadata (including TV latest season and episode counts) directly by TMDB ID.
+type TMDBDetailResolver interface {
+	ResolveByTMDBID(ctx context.Context, mediaType string, tmdbID int64) (*TMDBMetadataMatch, error)
 }
 
 // FBZChartProvider adapts an FBZRankingsClient into a ChartProvider.
