@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
+	"math"
 	"net"
 	"net/url"
 	"reflect"
@@ -16,13 +17,16 @@ import (
 	"time"
 	"unicode/utf16"
 
+	gogram "github.com/amarnathcjd/gogram"
 	tg "github.com/amarnathcjd/gogram/telegram"
 	"mediahub-go/internal/domain/resources"
 )
 
 var botName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{3,31}$`)
-var floodWait = regexp.MustCompile(`FLOOD_(?:PREMIUM_)?WAIT_?([0-9]+)`)
-var migration = regexp.MustCompile(`(?:PHONE|NETWORK|USER)_MIGRATE_([1-5])`)
+var floodWaitLegacy = regexp.MustCompile(`FLOOD_(?:PREMIUM_)?WAIT_?([0-9]+)\b`)
+var floodWaitExpanded = regexp.MustCompile(`FLOOD_(?:PREMIUM_)?WAIT_X[^\n]*?[^0-9-]([0-9]+)\s*seconds\b`)
+var migrationLegacy = regexp.MustCompile(`(?:PHONE|NETWORK|USER)_MIGRATE_([1-5])\b`)
+var migrationExpanded = regexp.MustCompile(`(?:PHONE|NETWORK|USER)_MIGRATE_X[^\n]*?\bDC\s*([1-5])\b`)
 
 var (
 	ErrPasswordRequired = errors.New("请输入 Telegram 两步验证密码")
@@ -471,6 +475,105 @@ func snapshotMessage(m *tg.MessageObj) Message {
 	return out
 }
 
+func additionalInfoInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case int8:
+		return int(n), true
+	case int16:
+		return int(n), true
+	case int32:
+		return int(n), true
+	case int64:
+		if n < int64(math.MinInt) || n > int64(math.MaxInt) {
+			return 0, false
+		}
+		return int(n), true
+	case uint:
+		if uint64(n) > uint64(math.MaxInt) {
+			return 0, false
+		}
+		return int(n), true
+	case uint8:
+		return int(n), true
+	case uint16:
+		return int(n), true
+	case uint32:
+		if uint64(n) > uint64(math.MaxInt) {
+			return 0, false
+		}
+		return int(n), true
+	case uint64:
+		if n > uint64(math.MaxInt) {
+			return 0, false
+		}
+		return int(n), true
+	default:
+		return 0, false
+	}
+}
+
+func migrationDC(err error) int {
+	if err == nil {
+		return 0
+	}
+	var rpcErr *gogram.ErrResponseCode
+	if errors.As(err, &rpcErr) && rpcErr != nil {
+		switch rpcErr.Message {
+		case "PHONE_MIGRATE_X", "NETWORK_MIGRATE_X", "USER_MIGRATE_X":
+			if dc, ok := additionalInfoInt(rpcErr.AdditionalInfo); ok {
+				if dc >= 1 && dc <= 5 {
+					return dc
+				}
+				return 0
+			}
+		}
+	}
+	msg := err.Error()
+	if raw := firstMatch(migrationLegacy, msg); raw != "" {
+		if dc, convErr := strconv.Atoi(raw); convErr == nil && dc >= 1 && dc <= 5 {
+			return dc
+		}
+	}
+	if raw := firstMatch(migrationExpanded, msg); raw != "" {
+		if dc, convErr := strconv.Atoi(raw); convErr == nil && dc >= 1 && dc <= 5 {
+			return dc
+		}
+	}
+	return 0
+}
+
+func floodWaitSeconds(err error) int {
+	if err == nil {
+		return 0
+	}
+	var rpcErr *gogram.ErrResponseCode
+	if errors.As(err, &rpcErr) && rpcErr != nil {
+		switch rpcErr.Message {
+		case "FLOOD_WAIT_X", "FLOOD_PREMIUM_WAIT_X":
+			if seconds, ok := additionalInfoInt(rpcErr.AdditionalInfo); ok {
+				if seconds > 0 {
+					return seconds
+				}
+				return 0
+			}
+		}
+	}
+	msg := err.Error()
+	if raw := firstMatch(floodWaitLegacy, msg); raw != "" {
+		if seconds, convErr := strconv.Atoi(raw); convErr == nil && seconds > 0 {
+			return seconds
+		}
+	}
+	if raw := firstMatch(floodWaitExpanded, msg); raw != "" {
+		if seconds, convErr := strconv.Atoi(raw); convErr == nil && seconds > 0 {
+			return seconds
+		}
+	}
+	return 0
+}
+
 func telegramError(err error) error {
 	if err == nil {
 		return nil
@@ -482,7 +585,7 @@ func telegramError(err error) error {
 		strings.Contains(err.Error(), "SESSION_EXPIRED") {
 		return resources.Unauthorized
 	}
-	if seconds, _ := strconv.Atoi(firstMatch(floodWait, err.Error())); seconds > 0 {
+	if seconds := floodWaitSeconds(err); seconds > 0 {
 		return FloodWait(time.Duration(min(seconds, 86400*30)) * time.Second)
 	}
 	return resources.Failed
@@ -491,7 +594,13 @@ func telegramError(err error) error {
 func SendCode(ctx context.Context, cfg Config, phone string) (LoginChallenge, error) {
 	cfg.Session = ""
 	dc := 0
-	for attempt := 0; attempt < 2; attempt++ {
+	seen := map[int]bool{}
+	for attempt := 0; attempt < 3; attempt++ {
+		currentDC := dc
+		if currentDC == 0 {
+			currentDC = tg.DefaultDataCenter
+		}
+		seen[currentDC] = true
 		client, err := openClient(ctx, cfg, dc)
 		if err != nil {
 			return LoginChallenge{}, ErrLogin
@@ -512,10 +621,11 @@ func SendCode(ctx context.Context, cfg Config, phone string) (LoginChallenge, er
 		if err == nil {
 			break
 		}
-		dc, _ = strconv.Atoi(firstMatch(migration, err.Error()))
-		if dc == 0 {
+		nextDC := migrationDC(err)
+		if nextDC == 0 || seen[nextDC] {
 			break
 		}
+		dc = nextDC
 	}
 	return LoginChallenge{}, ErrLogin
 }
