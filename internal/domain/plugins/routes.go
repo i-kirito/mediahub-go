@@ -49,6 +49,7 @@ func (s *Service) MountRoutes(r chi.Router) {
 	r.Post("/api/plugins/{id}/toggle", s.handleTogglePlugin)
 	r.Get("/api/plugins/{id}/config", s.handleGetPluginConfig)
 	r.Post("/api/plugins/{id}/config", s.handleSavePluginConfig)
+	r.Put("/api/plugins/{id}/config", s.handleSavePluginConfig)
 	r.Get("/api/plugins/{id}/logs", s.handleListPluginLogs)
 	r.Post("/api/plugins/{id}/logs/clear", s.handleClearPluginLogs)
 	r.Get("/api/plugin-center/panels/{id}", s.handleGetPluginPanel)
@@ -98,6 +99,8 @@ func (s *Service) MountRoutes(r chi.Router) {
 	r.Put("/api/plugins/hdhive/storage-routing", s.handleHDHiveUpdateStorageRouting)
 	r.Get("/api/plugins/hdhive/accounts", s.handleHDHiveListFBZAccounts)
 	r.Get("/api/plugins/hdhive/account-dirs", s.handleHDHiveListFBZAccountDirs)
+	r.Get("/api/plugins/hdhive/fbz/accounts", s.handleHDHiveListFBZAccounts)
+	r.Get("/api/plugins/hdhive/fbz/cloud-dirs", s.handleHDHiveListFBZAccountDirs)
 	r.Post("/api/plugins/hdhive/preview-files", s.handleHDHivePreviewFiles)
 
 	// notify_template

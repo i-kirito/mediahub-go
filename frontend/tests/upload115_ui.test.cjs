@@ -777,9 +777,12 @@ test('Static assets audit: zero active backdrop-filter across dashboard/subscrip
   assert.match(subsHtml, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v16-upload115/);
 
   const settingsHtml = read('templates/settings.html');
-  assert.match(settingsHtml, /settings\.css\?v=\{\{\s*asset_version\s*\}\}-upload115/);
-  assert.match(settingsHtml, /settings-upload115\.js\?v=\{\{\s*asset_version\s*\}\}-upload115/);
+  assert.match(settingsHtml, /settings\.css\?v=\{\{\s*asset_version\s*\}\}-cloud115-unified/);
+  assert.match(settingsHtml, /settings-upload115\.js\?v=\{\{\s*asset_version\s*\}\}-cloud115-unified/);
+  assert.match(settingsHtml, /settings-cloud115\.js\?v=\{\{\s*asset_version\s*\}\}-cloud115-unified/);
+  assert.match(settingsHtml, /id="cloud115-unified-card"/);
   assert.match(settingsHtml, /id="upload115-settings-card"/);
+  assert.match(settingsHtml, /id="s115-dir-picker-modal"/);
 
   // Tabular-nums coverage on new dynamic numeric selectors
   assert.match(read('static/css/dashboard.css'), /\.detail-dl-upload-pill\s*\{[^}]*font-variant-numeric:\s*tabular-nums/);
@@ -788,9 +791,9 @@ test('Static assets audit: zero active backdrop-filter across dashboard/subscrip
   assert.match(read('static/css/settings.css'), /\.u115-cfg-num\s*\{[^}]*font-variant-numeric:\s*tabular-nums/);
 
   // Settings card must not use uncompiled Tailwind classes and must match backend input bounds
-  const cardStart = settingsHtml.indexOf('id="upload115-settings-card"');
+  const cardStart = settingsHtml.indexOf('id="cloud115-unified-card"');
   const nextCard = settingsHtml.indexOf('数据库管理中心', cardStart);
-  assert.ok(cardStart > 0 && nextCard > cardStart, 'must locate #upload115-settings-card block');
+  assert.ok(cardStart > 0 && nextCard > cardStart, 'must locate #cloud115-unified-card block');
   const cardHtml = settingsHtml.slice(cardStart, nextCard);
   const forbiddenClasses = [
     'hover:bg-sky-100',
@@ -799,22 +802,336 @@ test('Static assets audit: zero active backdrop-filter across dashboard/subscrip
     'border-sky-200/70',
     'dark:border-sky-400/20',
     'text-[10.5px]',
+    'xl:col-span-3',
   ];
   for (const cls of forbiddenClasses) {
-    assert.equal(cardHtml.includes(cls), false, `#upload115-settings-card must not contain uncompiled class ${cls}`);
+    assert.equal(cardHtml.includes(cls), false, `#cloud115-unified-card must not contain uncompiled class ${cls}`);
   }
+  assert.match(cardHtml, /115 网盘与默认存储路由/);
+  assert.match(cardHtml, /data-s115-tab="routing"/);
+  assert.match(cardHtml, /data-s115-tab="account"/);
+  assert.match(cardHtml, /data-s115-tab="upload"/);
+  assert.match(cardHtml, /id="u115-unified-dirs-banner"/);
+  assert.match(cardHtml, /id="u115-goto-routing-btn"/);
+  assert.match(cardHtml, /<details id="u115-advanced-cid-details"/);
+  assert.doesNotMatch(cardHtml, /<details id="u115-advanced-cid-details"[^>]*\bopen\b/i, 'advanced CID details must be collapsed by default');
+  assert.match(cardHtml, /id="u115-custom-cid-toggle"/);
   assert.match(cardHtml, /id="u115-scan-btn"[^>]*class="[^"]*u115-cfg-btn-scan/);
   assert.match(cardHtml, /class="[^"]*u115-cfg-toggle-desc/);
   assert.match(cardHtml, /id="u115-max-concurrency"[^>]*max="3"/);
   assert.match(cardHtml, /id="u115-upload-delay"[^>]*max="300"/);
   assert.match(cardHtml, /id="u115-max-retries"[^>]*max="10"/);
-  assert.match(cardHtml, /id="u115-movie-cid"[^>]*required/);
-  assert.match(cardHtml, /id="u115-tv-cid"[^>]*required/);
 
   const settingsCss = read('static/css/settings.css');
   assert.match(settingsCss, /\.u115-cfg-btn-scan\s*\{/);
   assert.match(settingsCss, /html\.dark\s+\.u115-cfg-btn-scan\s*\{/);
   assert.match(settingsCss, /\.u115-cfg-toggle-desc\s*\{[^}]*font-size:\s*10\.5px/);
+  assert.match(settingsCss, /\.s115-unified-card\s*\{/);
+  assert.match(settingsCss, /\.s115-dir-modal\s*\{/);
+});
+
+test('Unified 115 settings card: 3 tabs, hash routing, FBZ storage routing + dir picker syncs upload115, account secret clear & test, and auto-inherit vs custom override', async () => {
+  const dom = createRichMiniDOM();
+  dom.makeEl('div', 'cloud115-unified-card');
+  const tabRouting = dom.makeEl('button', 'tab-routing', 's115-tab is-active');
+  tabRouting.dataset.s115Tab = 'routing';
+  const tabAccount = dom.makeEl('button', 'tab-account', 's115-tab');
+  tabAccount.dataset.s115Tab = 'account';
+  const tabUpload = dom.makeEl('button', 'tab-upload', 's115-tab');
+  tabUpload.dataset.s115Tab = 'upload';
+
+  const panelRouting = dom.makeEl('section', 'panel-routing', 's115-panel');
+  panelRouting.dataset.s115Panel = 'routing';
+  const panelAccount = dom.makeEl('section', 'cloud115-account', 's115-panel hidden');
+  panelAccount.dataset.s115Panel = 'account';
+  const panelUpload = dom.makeEl('section', 'upload115-settings-card', 's115-panel hidden');
+  panelUpload.dataset.s115Panel = 'upload';
+
+  dom.makeEl('div', 's115-routing-status', 's115-routing-notice hidden');
+  dom.makeEl('div', 's115-routing-body');
+  const routingAction = dom.makeEl('select', 's115-routing-action');
+  routingAction.value = 'save_inbox';
+  const routingWake = dom.makeEl('input', 's115-routing-auto-wake');
+  const routingPrefer = dom.makeEl('input', 's115-routing-prefer-series');
+  const routingChannels = dom.makeEl('div', 's115-routing-channels');
+  dom.makeEl('button', 's115-routing-refresh-btn');
+  dom.makeEl('button', 's115-routing-save-btn');
+  const dirModal = dom.makeEl('div', 's115-dir-picker-modal', 's115-dir-modal hidden');
+  dom.makeEl('p', 's115-dir-picker-subtitle');
+  const dirCrumbs = dom.makeEl('div', 's115-dir-picker-breadcrumbs');
+  dom.makeEl('div', 's115-dir-picker-list');
+  dom.makeEl('span', 's115-dir-picker-selected');
+  dom.makeEl('button', 's115-dir-picker-close');
+  dom.makeEl('button', 's115-dir-picker-cancel');
+  dom.makeEl('button', 's115-dir-picker-confirm');
+
+  const statusPills = dom.makeEl('div', 's115-account-status-pills');
+  const probeResult = dom.makeEl('div', 's115-probe-result', 's115-probe-result hidden');
+  dom.makeEl('form', 's115-account-form');
+  const cookieInput = dom.makeEl('input', 's115-cookie');
+  const cookieMaskBadge = dom.makeEl('span', 's115-cookie-mask-badge');
+  const clearCookieBtn = dom.makeEl('button', 's115-clear-cookie-btn', 's115-clear-btn hidden');
+  const relayCookieInput = dom.makeEl('input', 's115-relay-cookie');
+  dom.makeEl('span', 's115-relay-mask-badge');
+  dom.makeEl('button', 's115-clear-relay-cookie-btn', 's115-clear-btn hidden');
+  dom.makeEl('input', 's115-auto-offline');
+  dom.makeEl('input', 's115-notify-enabled');
+  dom.makeEl('input', 's115-dry-run');
+  dom.makeEl('input', 's115-relay-enabled');
+  dom.makeEl('input', 's115-relay-temp-dir');
+  dom.makeEl('input', 's115-relay-timeout');
+  dom.makeEl('input', 's115-folders');
+  dom.makeEl('input', 's115-offline-folders');
+  dom.makeEl('button', 's115-account-save-btn');
+  dom.makeEl('button', 's115-test-primary-btn');
+  dom.makeEl('button', 's115-test-relay-btn');
+  dom.makeEl('button', 's115-test-all-btn');
+
+  // Upload115 Tab 3 elements
+  dom.makeEl('form', 'upload115-config-form');
+  dom.makeEl('span', 'u115-status-pill');
+  dom.makeEl('input', 'u115-enabled');
+  dom.makeEl('span', 'u115-enabled-label');
+  dom.makeEl('strong', 'u115-cookie-state');
+  dom.makeEl('strong', 'u115-dir-state');
+  dom.makeEl('strong', 'u115-queue-state');
+  dom.makeEl('strong', 'u115-history-state');
+  dom.makeEl('div', 'u115-last-scan-meta');
+  dom.makeEl('div', 'u115-last-scan-error', 'u115-cfg-scan-err hidden');
+  const unifiedDirsText = dom.makeEl('div', 'u115-unified-dirs-text');
+  const dirsModeBadge = dom.makeEl('span', 'u115-dirs-mode-badge');
+  const gotoRoutingBtn = dom.makeEl('button', 'u115-goto-routing-btn');
+  dom.makeEl('details', 'u115-advanced-cid-details');
+  const customCidToggle = dom.makeEl('input', 'u115-custom-cid-toggle');
+  const movieCidInput = dom.makeEl('input', 'u115-movie-cid');
+  const tvCidInput = dom.makeEl('input', 'u115-tv-cid');
+  const watchDirInput = dom.makeEl('input', 'u115-watch-dir');
+  dom.makeEl('input', 'u115-max-concurrency');
+  dom.makeEl('input', 'u115-upload-delay');
+  dom.makeEl('input', 'u115-speed-limit');
+  dom.makeEl('input', 'u115-settle-seconds');
+  dom.makeEl('input', 'u115-poll-interval');
+  dom.makeEl('input', 'u115-max-retries');
+  dom.makeEl('input', 'u115-scan-standalone');
+  dom.makeEl('input', 'u115-delete-torrent');
+  dom.makeEl('input', 'u115-delete-local');
+  dom.makeEl('div', 'u115-scan-result', 'u115-cfg-scan-result hidden');
+  dom.makeEl('button', 'u115-save-btn');
+  dom.makeEl('button', 'u115-scan-btn');
+  dom.makeEl('button', 'u115-refresh-btn');
+
+  const calls = [];
+  let unifiedMovieCID = '3557633629712549451';
+  let unifiedMovieName = '/115转存/电影';
+  let unifiedTVCID = '3557633689993086216';
+  let unifiedTVName = '/115转存/剧集';
+
+  const ctx = {
+    console, URL, URLSearchParams, Date, Math, Number, String, JSON, Promise, Error, Set, Array, Object,
+    location: { hash: '#upload115-settings-card' },
+    document: {
+      readyState: 'complete',
+      cookie: 'ep_csrf=csrf-unified-115',
+      getElementById: id => dom.byId.get(id) || null,
+      querySelectorAll: sel => {
+        if (sel === '[data-s115-tab]') return [tabRouting, tabAccount, tabUpload];
+        if (sel === '[data-s115-panel]') return [panelRouting, panelAccount, panelUpload];
+        return [];
+      },
+      addEventListener() {},
+    },
+    addEventListener() {},
+    showSettingsToast() {},
+    async fetch(url, opts = {}) {
+      const method = (opts.method || 'GET').toUpperCase();
+      const body = opts.body ? JSON.parse(opts.body) : null;
+      calls.push({ url, method, headers: opts.headers || {}, body });
+      if (url === '/api/plugins/hdhive/storage-routing' && method === 'GET') {
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            status: 'success',
+            config: {
+              defaultDeliveryAction: 'save_inbox',
+              autoWakeOrganizer: true,
+              preferSeriesDirForMissing: true,
+              channels: {
+                '115': {
+                  accountRefKind: 'v1', accountId: 'acc-115', accountProvider: 'cloud115', accountName: '主115',
+                  movieDirId: unifiedMovieCID, movieDirName: unifiedMovieName,
+                  tvDirId: unifiedTVCID, tvDirName: unifiedTVName,
+                },
+              },
+            },
+          }),
+        };
+      }
+      if (url === '/api/plugins/hdhive/storage-routing' && method === 'PUT') {
+        const ch = (body.channels && body.channels['115']) || {};
+        if (ch.movieDirId) unifiedMovieCID = ch.movieDirId;
+        if (ch.movieDirName) unifiedMovieName = ch.movieDirName;
+        return { ok: true, status: 200, json: async () => ({ status: 'success', config: body }) };
+      }
+      if (url === '/api/plugins/hdhive/fbz/accounts') {
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            status: 'success',
+            items: [{ refKind: 'v1', id: 'acc-115', panType: '115', provider: 'cloud115', name: '主115', supportsTransfer: true, supportsEd2kOffline: true }],
+          }),
+        };
+      }
+      if (url.startsWith('/api/plugins/hdhive/fbz/cloud-dirs')) {
+        const u = new URL(url, 'http://localhost');
+        const pid = u.searchParams.get('parent_id') || '';
+        if (!pid) return { ok: true, status: 200, json: async () => ({ status: 'success', items: [{ id: 'dir-new-inbox', name: '新收件箱' }] }) };
+        return { ok: true, status: 200, json: async () => ({ status: 'success', items: [{ id: '88888888', name: '新电影' }] }) };
+      }
+      if (url === '/api/plugins/cloud115/config' && method === 'GET') {
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            status: 'success',
+            data: { values: { has_cookie: true, cookie: 'UI****99', has_relay_offline_cookie: false, auto_offline: true, notify_enabled: true, dry_run: false, relay_offline_enabled: true, relay_offline_temp_dir: '/临时离线中转', relay_offline_poll_timeout_sec: 90 } },
+          }),
+        };
+      }
+      if (url === '/api/plugins/cloud115/config' && method === 'PUT') {
+        return { ok: true, status: 200, json: async () => ({ status: 'success', data: { values: { has_cookie: !body.clear_cookie, cookie: body.clear_cookie ? '' : 'UI****99', dry_run: body.dry_run } } }) };
+      }
+      if (url === '/api/plugins/cloud115/status') {
+        return { ok: true, status: 200, json: async () => ({ status: 'success', has_cookie: true, configured: true, dry_run: false, relay_offline_configured: false, relay_offline_active: false }) };
+      }
+      if (url === '/api/plugins/cloud115/test' && method === 'POST') {
+        return { ok: true, status: 200, json: async () => ({ status: 'success', primary: { ok: true, message: '主账号连通正常' } }) };
+      }
+      if (url === '/api/upload115/config' && method === 'GET') {
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            status: 'success',
+            data: {
+              enabled: false, has_115_cookie: true, watch_dir: '/media/待上传/',
+              movie_target_cid: unifiedMovieCID, tv_target_cid: unifiedTVCID,
+              unified_movie_cid: unifiedMovieCID, unified_movie_dir_name: unifiedMovieName,
+              unified_tv_cid: unifiedTVCID, unified_tv_dir_name: unifiedTVName,
+              inherits_unified_dirs: true,
+              max_concurrency: 1, upload_delay_seconds: 3, speed_limit_kbps: 0,
+              scan_standalone_files: true, settle_seconds: 60,
+              delete_torrent_after_upload: true, delete_local_after_upload: true,
+              max_retries: 3, poll_interval_seconds: 30,
+            },
+          }),
+        };
+      }
+      if (url === '/api/upload115/config' && method === 'PUT') {
+        const movie = body.use_unified_dirs ? unifiedMovieCID : body.movie_target_cid;
+        const tv = body.use_unified_dirs ? unifiedTVCID : body.tv_target_cid;
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            status: 'success',
+            data: {
+              enabled: body.enabled, has_115_cookie: true, watch_dir: body.watch_dir,
+              movie_target_cid: movie, tv_target_cid: tv,
+              unified_movie_cid: unifiedMovieCID, unified_movie_dir_name: unifiedMovieName,
+              unified_tv_cid: unifiedTVCID, unified_tv_dir_name: unifiedTVName,
+              inherits_unified_dirs: body.use_unified_dirs === true,
+              max_concurrency: body.max_concurrency, upload_delay_seconds: body.upload_delay_seconds,
+              speed_limit_kbps: body.speed_limit_kbps, scan_standalone_files: body.scan_standalone_files,
+              settle_seconds: body.settle_seconds, delete_torrent_after_upload: body.delete_torrent_after_upload,
+              delete_local_after_upload: body.delete_local_after_upload, max_retries: body.max_retries,
+              poll_interval_seconds: body.poll_interval_seconds,
+            },
+          }),
+        };
+      }
+      if (url === '/api/upload115/status') {
+        return { ok: true, status: 200, json: async () => ({ status: 'success', data: { enabled: false, running: false, has_115_cookie: true, watch_dir: '/media/待上传/', watch_dir_exists: true, active_summary: {} } }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ status: 'success', data: {} }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(read('static/js/settings-upload115.js'), ctx);
+  vm.runInContext(read('static/js/settings-cloud115.js'), ctx);
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  // 1. Hash #upload115-settings-card opens Tab 3 automatically
+  assert.equal(ctx.SettingsCloud115.state.activeTab, 'upload');
+  assert.equal(panelUpload.classList.contains('hidden'), false);
+  assert.equal(panelRouting.classList.contains('hidden'), true);
+  assert.match(unifiedDirsText.textContent, /\/115转存\/电影 \(3557633629712549451\)/);
+  assert.equal(customCidToggle.checked, false);
+  assert.equal(movieCidInput.disabled, true);
+  assert.equal(dirsModeBadge.textContent, '自动继承');
+
+  // 2. Saving Tab 3 in inherit mode sends use_unified_dirs: true without requiring manual CID input
+  watchDirInput.value = '/media/待上传/';
+  movieCidInput.value = '';
+  tvCidInput.value = '';
+  await ctx.SettingsUpload115.saveConfig();
+  const inheritPut = calls.find(c => c.url === '/api/upload115/config' && c.method === 'PUT');
+  assert.ok(inheritPut);
+  assert.equal(inheritPut.body.use_unified_dirs, true);
+  assert.equal(inheritPut.body.movie_target_cid, undefined);
+
+  // 3. Clicking "去修改目录" switches back to Tab 1
+  gotoRoutingBtn.dispatch('click');
+  assert.equal(ctx.SettingsCloud115.state.activeTab, 'routing');
+  assert.equal(panelRouting.classList.contains('hidden'), false);
+  assert.match(routingChannels.innerHTML, /115 网盘/);
+  assert.match(routingChannels.innerHTML, /离线下载（ED2K \/ 磁力）/);
+
+  // 4. Visual dir picker selects new movie dir & saving storage routing immediately refreshes upload115 summary
+  await ctx.SettingsCloud115.openDirPicker('115', 'movie');
+  assert.equal(dirModal.classList.contains('hidden'), false);
+  await ctx.SettingsCloud115.enterDirPicker('dir-new-inbox', '新收件箱');
+  await ctx.SettingsCloud115.enterDirPicker('88888888', '新电影');
+  assert.match(dirCrumbs.innerHTML, /新电影/);
+  ctx.SettingsCloud115.confirmDirPicker();
+  assert.equal(dirModal.classList.contains('hidden'), true);
+
+  await ctx.SettingsCloud115.saveRouting();
+  const routingPut = calls.find(c => c.url === '/api/plugins/hdhive/storage-routing' && c.method === 'PUT');
+  assert.ok(routingPut);
+  assert.equal(routingPut.headers['X-CSRF-Token'], 'csrf-unified-115');
+  assert.equal(routingPut.body.channels['115'].movieDirId, '88888888');
+  assert.match(unifiedDirsText.textContent, /\/新收件箱\/新电影 \(88888888\)/, 'Tab 3 summary must immediately reflect saved unified routing');
+
+  // 5. Tab 2 account test + secret clear + PUT /api/plugins/cloud115/config
+  ctx.SettingsCloud115.switchTab('account');
+  assert.equal(panelAccount.classList.contains('hidden'), false);
+  assert.match(statusPills.innerHTML, /主号凭据已配置/);
+  assert.match(cookieMaskBadge.textContent, /UI\*\*\*\*99/);
+  assert.equal(clearCookieBtn.classList.contains('hidden'), false);
+
+  await ctx.SettingsCloud115.testConnectivity('primary');
+  assert.match(probeResult.innerHTML, /主账号连通正常/);
+
+  ctx.SettingsCloud115.toggleSecretClear('cookie');
+  assert.equal(cookieInput.disabled, true);
+  await ctx.SettingsCloud115.saveAccount();
+  const acctPut = calls.find(c => c.url === '/api/plugins/cloud115/config' && c.method === 'PUT');
+  assert.ok(acctPut);
+  assert.equal(acctPut.headers['X-CSRF-Token'], 'csrf-unified-115');
+  assert.equal(acctPut.body.clear_cookie, true);
+
+  // 6. Custom override mode in Tab 3 sends use_unified_dirs: false with numeric CIDs
+  customCidToggle.checked = true;
+  customCidToggle.dispatch('change');
+  assert.equal(movieCidInput.disabled, false);
+  movieCidInput.value = '999000111';
+  tvCidInput.value = '999000222';
+  await ctx.SettingsUpload115.saveConfig();
+  const customPut = calls.filter(c => c.url === '/api/upload115/config' && c.method === 'PUT').pop();
+  assert.equal(customPut.body.use_unified_dirs, false);
+  assert.equal(customPut.body.movie_target_cid, '999000111');
+  assert.equal(customPut.body.tv_target_cid, '999000222');
+
+  void routingWake; void routingPrefer; void relayCookieInput;
 });
 
 test('Regression: settings-upload115 validatePayload aligns with backend bounds', () => {

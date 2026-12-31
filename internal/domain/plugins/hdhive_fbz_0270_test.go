@@ -264,3 +264,109 @@ func TestHDHiveFBZ0270RoutesDashboardAndAutoCheckinSkip(t *testing.T) {
 		t.Fatalf("unexpected preview-files response: %+v err=%v", prevBody, err)
 	}
 }
+
+func TestStorageRoutingSyncsCloud115PreservingSecretsAndInvokesObserver(t *testing.T) {
+	ctx := context.Background()
+	mgr := openTestDB(t)
+	client := &stubFBZ0270Client{
+		routing: HDHiveFBZStorageRouting{
+			Config: HDHiveFBZStorageRoutingConfig{
+				DefaultDeliveryAction: "save_inbox",
+				Channels:              map[string]HDHiveFBZStorageRoutingChannel{},
+			},
+			MonitorHints: []any{},
+		},
+		accounts: []HDHiveFBZStorageAccount{
+			{RefKind: "v1", ID: "acc-1", PanType: "115", Provider: "cloud115", Name: "主115", Status: "ready", SupportsTransfer: true, SupportsEd2kOffline: true},
+		},
+		dirs: []HDHiveFBZCloudDir{
+			{ID: "d-1", Name: "收件箱", Path: "/收件箱"},
+		},
+	}
+	var observedCfg HDHiveFBZStorageRoutingConfig
+	var observedCalls atomic.Int32
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithHDHiveClient(client),
+		WithSecretKey([]byte("storage-routing-sync-secret-key-32")),
+		WithStorageRoutingObserver(func(_ context.Context, cfg HDHiveFBZStorageRoutingConfig) {
+			observedCalls.Add(1)
+			observedCfg = cfg
+		}),
+	)
+	if err := svc.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SavePluginConfig(ctx, "hdhive", map[string]any{"account_source": "fbz", "dry_run": false}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	// Seed primary and relay cookies on cloud115 before storage routing update.
+	if _, err := svc.SavePluginConfig(ctx, "cloud115", map[string]any{
+		"cookie":               "UID=primary_secret_1; CID=2; SEID=3; KID=4",
+		"relay_offline_cookie": "UID=relay_secret_9; CID=8; SEID=7; KID=6",
+	}, "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	r := svc.Routes()
+	// Also verify alias endpoints /api/plugins/hdhive/fbz/accounts and /fbz/cloud-dirs.
+	if rec := doJSONReq(t, r, http.MethodGet, "/api/plugins/hdhive/fbz/accounts", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"acc-1"`) {
+		t.Fatalf("GET fbz/accounts: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doJSONReq(t, r, http.MethodGet, "/api/plugins/hdhive/fbz/cloud-dirs?ref_kind=v1&account_id=acc-1", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"收件箱"`) {
+		t.Fatalf("GET fbz/cloud-dirs: %d %s", rec.Code, rec.Body.String())
+	}
+
+	putRec := doJSONReq(t, r, http.MethodPut, "/api/plugins/hdhive/storage-routing", map[string]any{
+		"defaultDeliveryAction": "save_inbox",
+		"autoWakeOrganizer":     true,
+		"channels": map[string]any{
+			"115": map[string]any{
+				"accountRefKind": "v1",
+				"accountId":      "acc-1",
+				"movieDirId":     "3557633629712549451",
+				"movieDirName":   "/115转存/电影",
+				"tvDirId":        "3557633689993086216",
+				"tvDirName":      "/115转存/剧集",
+			},
+			"offline": map[string]any{
+				"accountRefKind": "v1",
+				"accountId":      "acc-1",
+				"movieDirId":     "4000000000000000001",
+				"movieDirName":   "/离线/电影",
+				"tvDirId":        "4000000000000000002",
+				"tvDirName":      "/离线/剧集",
+			},
+		},
+	})
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("PUT storage-routing: %d %s", putRec.Code, putRec.Body.String())
+	}
+	if observedCalls.Load() != 1 || observedCfg.Channels["115"].MovieDirID != "3557633629712549451" {
+		t.Fatalf("storage routing observer not invoked properly: calls=%d cfg=%+v", observedCalls.Load(), observedCfg)
+	}
+
+	// Verify cloud115 leaf CIDs synced AND encrypted cookies preserved intact.
+	row, err := svc.store.getRawConfig(ctx, "cloud115")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.Config["movie_target_cid"] != "3557633629712549451" ||
+		row.Config["tv_target_cid"] != "3557633689993086216" ||
+		row.Config["offline_movie_target_cid"] != "4000000000000000001" ||
+		row.Config["offline_tv_target_cid"] != "4000000000000000002" {
+		t.Fatalf("cloud115 synced leaf CIDs mismatch: %+v", row.Config)
+	}
+	if got := svc.GetCloud115Cookie(ctx); got != "UID=primary_secret_1; CID=2; SEID=3; KID=4" {
+		t.Fatalf("primary cloud115 cookie lost/altered: %q", got)
+	}
+	if relay := svc.Cloud115RelaySettings(ctx); relay.Cookie != "UID=relay_secret_9; CID=8; SEID=7; KID=6" {
+		t.Fatalf("relay_offline_cookie lost/altered: %q", relay.Cookie)
+	}
+
+	// Verify GetFBZUnified115Dirs resolves the live 115 channel dirs and names.
+	mCID, mName, tCID, tName, ok := svc.GetFBZUnified115Dirs(ctx)
+	if !ok || mCID != "3557633629712549451" || mName != "/115转存/电影" || tCID != "3557633689993086216" || tName != "/115转存/剧集" {
+		t.Fatalf("GetFBZUnified115Dirs mismatch: ok=%v m=%s(%s) tv=%s(%s)", ok, mCID, mName, tCID, tName)
+	}
+}

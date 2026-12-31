@@ -89,11 +89,68 @@ func Cloud115CategoryLeaf(mediaType string) string {
 	switch strings.ToLower(strings.TrimSpace(mediaType)) {
 	case "movie", "film", "影片", "电影":
 		return "电影"
-	case "tv", "series", "show", "anime", "剧集", "电视剧", "番剧", "动漫":
+	case "tv", "series", "show", "anime", "episode", "剧集", "电视剧", "番剧", "动漫", "单集":
 		return "剧集"
 	default:
 		return ""
 	}
+}
+
+// resolveCloud115DirectCategoryCID returns the synced direct leaf category CID
+// (already pointing at e.g. /115转存/电影 or /115转存/剧集) when configured, either
+// from the persisted cloud115 config or on demand from FBZ default storage routing.
+// Callers hitting a direct leaf CID MUST NOT invoke ResolveCloud115CategoryCID again.
+func (s *Service) resolveCloud115DirectCategoryCID(ctx context.Context, mediaType string, offline bool) string {
+	leaf := Cloud115CategoryLeaf(mediaType)
+	if leaf == "" {
+		return ""
+	}
+	var cfgKey string
+	switch leaf {
+	case "电影":
+		if offline {
+			cfgKey = "offline_movie_target_cid"
+		} else {
+			cfgKey = "movie_target_cid"
+		}
+	case "剧集":
+		if offline {
+			cfgKey = "offline_tv_target_cid"
+		} else {
+			cfgKey = "tv_target_cid"
+		}
+	default:
+		return ""
+	}
+	if cid := strings.TrimSpace(s.configString(ctx, "cloud115", cfgKey, "")); cid != "" && cid != "0" {
+		return cid
+	}
+	mgr, err := s.activeFBZStorageRoutingManager(ctx)
+	if err != nil {
+		return ""
+	}
+	routing, err := mgr.GetFBZStorageRouting(ctx)
+	if err != nil || routing == nil || len(routing.Config.Channels) == 0 {
+		return ""
+	}
+	channelKey := "115"
+	if offline {
+		channelKey = "offline"
+	}
+	ch, exists := routing.Config.Channels[channelKey]
+	if !exists {
+		return ""
+	}
+	var dirID string
+	if leaf == "电影" {
+		dirID = strings.TrimSpace(ch.MovieDirID)
+	} else {
+		dirID = strings.TrimSpace(ch.TVDirID)
+	}
+	if dirID == "" || dirID == "0" {
+		return ""
+	}
+	return dirID
 }
 
 func (s *Service) isCloud115CircuitOpen() bool {

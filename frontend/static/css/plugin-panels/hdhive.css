@@ -1080,3 +1080,10 @@ body.hdhive-panel-open .mobile-dock {
 .dark .hdhive-routing-more-summary {
     color: #9ca3af;
 }
+
+.hdhive-routing-compact-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+}

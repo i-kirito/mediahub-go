@@ -794,6 +794,7 @@ func run() error {
 		return fmt.Errorf("ensure community schema: %w", err)
 	}
 	pluginsSecretKey := authSvc.DeriveKey("plugins-config")
+	var upload115Svc *upload115.Service
 	var pluginsSvc *plugins.Service
 	pluginsSvc = plugins.NewService(
 		plugins.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer),
@@ -807,6 +808,16 @@ func run() error {
 		plugins.WithCloud115Client(web.NewCloud115PluginAdapter(cloud115Client, stage3DryRun)),
 		plugins.WithCloud115CookieObserver(cloud115Client.SetCookie),
 		plugins.WithQuarkCookieObserver(quarkClient.SetCookie),
+		plugins.WithStorageRoutingObserver(func(obsCtx context.Context, routingCfg plugins.HDHiveFBZStorageRoutingConfig) {
+			if upload115Svc == nil {
+				return
+			}
+			if ch115, ok := routingCfg.Channels["115"]; ok {
+				if syncErr := upload115Svc.SyncInheritedTargetCIDs(obsCtx, ch115.MovieDirID, ch115.TVDirID); syncErr != nil && logger != nil {
+					logger.Warn("sync unified storage routing to upload115 failed", "error", syncErr.Error())
+				}
+			}
+		}),
 		plugins.WithCMSClient(web.NewCMSPluginAdapter(cmsClient, stage3DryRun)),
 		plugins.WithHDHiveClient(fbzHDHive),
 		plugins.WithUserDirectory(web.NewEmbyUserDirAdapter(embyClient, stage3DryRun)),
@@ -1019,7 +1030,7 @@ func run() error {
 	defer subscriptionSvc.StopScheduler()
 
 	// Initialize Native 115 Local Upload Engine (safe default: enabled=false until explicitly turned on).
-	upload115Svc := upload115.NewService(
+	upload115Svc = upload115.NewService(
 		upload115.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer),
 		upload115.WithCookieProvider(func(cCtx context.Context) string {
 			if ck := pluginsSvc.GetCloud115Cookie(cCtx); ck != "" {
@@ -1027,6 +1038,7 @@ func run() error {
 			}
 			return strings.TrimSpace(cfg.Cloud115Cookie)
 		}),
+		upload115.WithUnifiedRoutingProvider(pluginsSvc.GetFBZUnified115Dirs),
 		upload115.WithQBClient(upload115.NewHTTPQBClient(func(qCtx context.Context) ([]upload115.QBClientConfig, error) {
 			if ingestionSvc == nil {
 				return nil, nil

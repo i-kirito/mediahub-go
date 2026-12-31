@@ -176,6 +176,7 @@ var subAdminRouteRules = []routePermissionRule{
 	// FBZ v0.2.70+ HDHive multi-slot management, storage routing, account browsing
 	// and 0-point file preview endpoints stay strictly admin-only.
 	{prefix: "/api/plugins/hdhive/fbz-slots", adminOnly: true},
+	{prefix: "/api/plugins/hdhive/fbz/", adminOnly: true},
 	{prefix: "/api/plugins/hdhive/storage-routing", adminOnly: true},
 	{prefix: "/api/plugins/hdhive/accounts", methods: []string{"GET"}, adminOnly: true},
 	{prefix: "/api/plugins/hdhive/account-dirs", adminOnly: true},

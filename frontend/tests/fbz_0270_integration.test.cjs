@@ -70,11 +70,9 @@ function loadHDHivePanelRuntime(fetchHandler) {
     'hdhive-direct-access-token', 'hdhive-auto-checkin', 'hdhive-auto-checkin-mode',
     'hdhive-dry-run', 'hdhive-checkin-count', 'hdhive-checkin-list', 'hdhive-job-count',
     'hdhive-job-list', 'hdhive-search-query', 'hdhive-search-type', 'hdhive-search-btn',
-    'hdhive-search-results', 'hdhive-routing-status', 'hdhive-routing-body',
-    'hdhive-routing-action', 'hdhive-routing-auto-wake', 'hdhive-routing-prefer-series',
-    'hdhive-routing-channels', 'hdhive-routing-save-btn', 'hdhive-dir-picker-modal',
-    'hdhive-dir-picker-subtitle', 'hdhive-dir-picker-breadcrumbs', 'hdhive-dir-picker-list',
-    'hdhive-dir-picker-selected', 'hdhive-settings-source-chip', 'hdhive-settings-points-chip',
+    'hdhive-search-results', 'hdhive-routing-status', 'hdhive-routing-mode-badge',
+    'hdhive-routing-summary', 'hdhive-goto-routing-settings',
+    'hdhive-settings-source-chip', 'hdhive-settings-points-chip',
     'hdhive-settings-routing-chip', 'hdhive-settings-auto-chip', 'hdhive-settings-rate-chip',
     'hdhive-settings-source-badge', 'hdhive-save-settings-btn',
     'hdhive-sub-enabled', 'hdhive-sub-priority', 'hdhive-sub-enabled-badge', 'hdhive-sub-save-btn',
@@ -182,7 +180,9 @@ test('FBZ v0.2.70 CSS & template audit: zero active backdrop-filter, balanced CS
   assert.doesNotMatch(js, /(?:-webkit-)?backdrop-filter\s*:/i, 'hdhive.js must have zero active backdrop-filter');
   assert.doesNotMatch(js, /\bbackdrop-blur(?:-[a-z0-9]+)?\b/i, 'hdhive.js must have zero backdrop-blur');
   assert.doesNotMatch(html, /(?:-webkit-)?backdrop-filter\s*:/i, 'hdhive.html must have zero inline backdrop-filter');
-  assert.doesNotMatch(html.slice(html.indexOf('hdhive-dir-picker-modal')), /\bbackdrop-blur\b/i, 'dir picker modal must not use backdrop-blur');
+  assert.match(html, /id="hdhive-goto-routing-settings"[^>]*href="\/settings#cloud115-unified-card"|href="\/settings#cloud115-unified-card"[^>]*id="hdhive-goto-routing-settings"/);
+  assert.doesNotMatch(html, /id="hdhive-routing-action"/, 'duplicate routing form must be removed from hdhive.html');
+  assert.doesNotMatch(html, /id="hdhive-dir-picker-modal"/, 'dir picker modal moved to settings.html');
 
   // Verify balanced braces in hdhive.css
   const openBraces = (cssWithoutComments.match(/\{/g) || []).length;
@@ -201,7 +201,7 @@ test('FBZ v0.2.70 CSS & template audit: zero active backdrop-filter, balanced CS
     'hdhive-preview-box', 'hdhive-preview-file',
     'hdhive-advanced-details', 'hdhive-advanced-summary', 'hdhive-advanced-chevron',
     'hdhive-advanced-body', 'hdhive-advanced-subcard',
-    'hdhive-routing-more', 'hdhive-routing-more-summary',
+    'hdhive-routing-more', 'hdhive-routing-more-summary', 'hdhive-routing-compact-bar',
   ]) {
     assert.match(cssWithoutComments, new RegExp(`\\.${cls}\\b`), `hdhive.css must define .${cls}`);
   }
@@ -232,8 +232,8 @@ test('FBZ v0.2.70 CSS & template audit: zero active backdrop-filter, balanced CS
 
   // Cache-busting versions bumped
   assert.match(reqHtml, /requests-admin\.js\?v=\{\{ asset_version \}\}-20261231-fbz0270/);
-  assert.match(pluginsHtml, /plugin-center\.js\?v=\{\{ asset_version \}\}-cover-studio-v6-fbz0270-hdhive2/);
-  assert.match(pluginCenterJs, /PLUGIN_ASSET_VERSION.*cover-studio-v6-fbz0270-hdhive2/);
+  assert.match(pluginsHtml, /plugin-center\.js\?v=\{\{ asset_version \}\}-cover-studio-v6-fbz0270-hdhive3/);
+  assert.match(pluginCenterJs, /PLUGIN_ASSET_VERSION.*cover-studio-v6-fbz0270-hdhive3/);
 });
 
 test('Module A: FBZ multi-slot rendering, creation, checkin-all, single-slot checkin, staggered HH:MM patch, and OAuth URL protocol guard', async () => {
@@ -356,7 +356,7 @@ test('Module A: FBZ multi-slot rendering, creation, checkin-all, single-slot che
   assert.notEqual(openedPopups[1].location.href, 'javascript:alert(1)');
 });
 
-test('Module B: storage routing load, cloud dir picker breadcrumbs, and PUT save', async () => {
+test('Module B: HDHive compact storage routing summary bar syncs mode badge, 115 paths, and header chip without removed form DOM', async () => {
   const { ctx, elements, calls } = loadHDHivePanelRuntime((url, options) => {
     const method = (options.method || 'GET').toUpperCase();
     if (url === '/api/plugins/hdhive/storage-routing' && method === 'GET') {
@@ -372,58 +372,24 @@ test('Module B: storage routing load, cloud dir picker breadcrumbs, and PUT save
               accountId: 'acc-115',
               accountProvider: 'cloud115',
               accountName: '主115',
-              movieDirId: '',
-              movieDirName: '',
+              movieDirId: '3557633629712549451',
+              movieDirName: '/115转存/电影',
+              tvDirId: '3557633689993086216',
+              tvDirName: '/115转存/剧集',
             },
           },
         },
       };
     }
-    if (url === '/api/plugins/hdhive/accounts') {
-      return {
-        status: 'success',
-        items: [{ refKind: 'v1', id: 'acc-115', panType: '115', provider: 'cloud115', name: '主115', supportsTransfer: true, supportsEd2kOffline: true }],
-      };
-    }
-    if (url.startsWith('/api/plugins/hdhive/account-dirs')) {
-      const parsed = new URL(url, 'http://localhost');
-      const pid = parsed.searchParams.get('parent_id') || '';
-      if (!pid) return { status: 'success', items: [{ id: 'dir-inbox', name: '收件箱' }] };
-      return { status: 'success', items: [{ id: 'dir-movies', name: '电影' }] };
-    }
-    if (url === '/api/plugins/hdhive/storage-routing' && method === 'PUT') {
-      return { status: 'success', config: JSON.parse(options.body) };
-    }
     return { status: 'success' };
   });
 
   await ctx.hdhiveLoadStorageRouting(false);
-  const routingHtml = elements.get('hdhive-routing-channels').innerHTML;
-  assert.match(routingHtml, /115 网盘/);
-  assert.match(routingHtml, /离线下载（ED2K \/ 磁力）/);
-  assert.match(routingHtml, /<details class="hdhive-routing-more">/);
-  assert.doesNotMatch(routingHtml, /<details class="hdhive-routing-more"[^>]*\bopen\b/i);
-  const foldedPart = routingHtml.slice(routingHtml.indexOf('<details class="hdhive-routing-more">'));
-  assert.match(foldedPart, /更多未绑定网盘通道/);
-  assert.match(foldedPart, /光鸭云盘/);
-  assert.match(foldedPart, /123 云盘/);
-
-  await ctx.hdhiveOpenDirPicker('115', 'movie');
-  assert.equal(elements.get('hdhive-dir-picker-modal').classList.contains('hidden'), false);
-  await ctx.hdhiveEnterDirPicker('dir-inbox', '收件箱');
-  await ctx.hdhiveEnterDirPicker('dir-movies', '电影');
-  assert.match(elements.get('hdhive-dir-picker-breadcrumbs').innerHTML, /收件箱/);
-  assert.match(elements.get('hdhive-dir-picker-breadcrumbs').innerHTML, /电影/);
-
-  ctx.hdhiveConfirmDirPicker();
-  assert.equal(elements.get('hdhive-dir-picker-modal').classList.contains('hidden'), true);
-
-  await ctx.hdhiveSaveStorageRouting();
-  const putCall = calls.find(c => c.url === '/api/plugins/hdhive/storage-routing' && c.method === 'PUT');
-  assert.ok(putCall);
-  assert.equal(putCall.body.defaultDeliveryAction, 'save_inbox');
-  assert.equal(putCall.body.channels['115'].movieDirId, 'dir-movies');
-  assert.equal(putCall.body.channels['115'].movieDirName, '/收件箱/电影');
+  assert.equal(calls.filter(c => c.url === '/api/plugins/hdhive/storage-routing').length, 1);
+  assert.equal(elements.get('hdhive-routing-mode-badge').textContent, '收件箱模式');
+  assert.equal(elements.get('hdhive-routing-summary').textContent, '115 电影：/115转存/电影 · 剧集：/115转存/剧集');
+  assert.match(elements.get('hdhive-settings-routing-chip').innerHTML, /收件箱模式/);
+  assert.equal(elements.get('hdhive-routing-status').classList.contains('hidden'), true);
 });
 
 test('Module C: ED2K badge & 0-point file preview in hdhive.js and requests-admin.js', async () => {
@@ -479,10 +445,9 @@ test('Module C: ED2K badge & 0-point file preview in hdhive.js and requests-admi
   assert.match(reqJs, /if\s*\(\s*existing\s*&&\s*existing\.status\s*===\s*'loading'\s*\)\s*return;/);
 });
 
-test('PR #119 hardening: popup opener null, auth timer cleanup, routing error hides body, dir picker error preserves trail', async () => {
-  let failDirParent = '';
+test('PR #119 hardening: popup opener null, auth timer cleanup, routing error shows compact status fallback', async () => {
   let failRouting = false;
-  const { ctx, elements, calls, openedPopups, activeIntervals } = loadHDHivePanelRuntime((url, options) => {
+  const { ctx, elements, openedPopups, activeIntervals } = loadHDHivePanelRuntime((url, options) => {
     const method = (options.method || 'GET').toUpperCase();
     if (url.startsWith('/api/plugins/hdhive/dashboard')) {
       return {
@@ -516,25 +481,10 @@ test('PR #119 hardening: popup opener null, auth timer cleanup, routing error hi
         config: {
           defaultDeliveryAction: 'save_inbox',
           channels: {
-            '115': { accountRefKind: 'v1', accountId: 'acc-115', accountProvider: 'cloud115', accountName: '主115' },
+            '115': { accountRefKind: 'v1', accountId: 'acc-115', accountProvider: 'cloud115', accountName: '主115', movieDirId: 'dir-ok', movieDirName: '/收件箱' },
           },
         },
       };
-    }
-    if (url === '/api/plugins/hdhive/accounts') {
-      return {
-        status: 'success',
-        items: [{ refKind: 'v1', id: 'acc-115', panType: '115', provider: 'cloud115', name: '主115', supportsTransfer: true }],
-      };
-    }
-    if (url.startsWith('/api/plugins/hdhive/account-dirs')) {
-      const parsed = new URL(url, 'http://localhost');
-      const pid = parsed.searchParams.get('parent_id') || '';
-      if (failDirParent && pid === failDirParent) {
-        return { ok: false, status: 500, body: { status: 'error', message: 'dir load failed' } };
-      }
-      if (!pid) return { status: 'success', items: [{ id: 'dir-ok', name: '收件箱' }] };
-      return { status: 'success', items: [{ id: 'dir-sub', name: '子目录' }] };
     }
     return { status: 'success' };
   });
@@ -552,27 +502,17 @@ test('PR #119 hardening: popup opener null, auth timer cleanup, routing error hi
   await ctx.hdhiveDeleteFBZSlot('slot-1');
   assert.equal(activeIntervals.size, 0, 'slot deletion must clear polling interval');
 
-  // 3. hdhiveLoadStorageRouting error hides #hdhive-routing-body
-  elements.get('hdhive-routing-body').classList.remove('hidden');
+  // 3. hdhiveLoadStorageRouting error shows graceful compact status & fallback summary
   failRouting = true;
   await ctx.hdhiveLoadStorageRouting(false);
-  assert.equal(elements.get('hdhive-routing-body').classList.contains('hidden'), true, 'routing error must hide #hdhive-routing-body');
   assert.equal(elements.get('hdhive-routing-status').classList.contains('hidden'), false);
+  assert.match(elements.get('hdhive-routing-summary').textContent, /系统设置/);
 
-  // 4. Dir picker failed navigation does not pollute breadcrumbs / currentId
+  // 4. Subsequent successful load clears error status and renders 115 path
   failRouting = false;
   await ctx.hdhiveLoadStorageRouting(false);
-  await ctx.hdhiveOpenDirPicker('115', 'movie');
-  await ctx.hdhiveEnterDirPicker('dir-ok', '收件箱');
-  failDirParent = 'dir-bad';
-  await ctx.hdhiveEnterDirPicker('dir-bad', '失败目录');
-  assert.doesNotMatch(elements.get('hdhive-dir-picker-breadcrumbs').innerHTML, /失败目录/);
-  ctx.hdhiveConfirmDirPicker();
-  await ctx.hdhiveSaveStorageRouting();
-  const putCall = calls.filter(c => c.url === '/api/plugins/hdhive/storage-routing' && c.method === 'PUT').pop();
-  assert.ok(putCall);
-  assert.equal(putCall.body.channels['115'].movieDirId, 'dir-ok');
-  assert.equal(putCall.body.channels['115'].movieDirName, '/收件箱');
+  assert.equal(elements.get('hdhive-routing-status').classList.contains('hidden'), true);
+  assert.match(elements.get('hdhive-routing-summary').textContent, /\/收件箱/);
 });
 
 test('HDHive settings simplify & Symedia removal: legacy symedia falls back to fbz, direct toggles exclusive cards, save strips symedia keys', async () => {

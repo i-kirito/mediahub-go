@@ -867,8 +867,12 @@ func (s *Service) TransferCloud115Link(ctx context.Context, req Cloud115Transfer
 	}
 	targetCID := strings.TrimSpace(req.TargetCID)
 	usedDefaultTarget := req.ResolveTarget == nil && (targetCID == "" || targetCID == "0")
+	usedDirectCategoryCID := false
 	if usedDefaultTarget {
-		if resolved, _, tErr := s.cloud115Target(ctx, false); tErr == nil && strings.TrimSpace(resolved) != "" {
+		if directCID := s.resolveCloud115DirectCategoryCID(ctx, req.MediaType, false); directCID != "" {
+			targetCID = directCID
+			usedDirectCategoryCID = true
+		} else if resolved, _, tErr := s.cloud115Target(ctx, false); tErr == nil && strings.TrimSpace(resolved) != "" {
 			targetCID = strings.TrimSpace(resolved)
 		} else if targetCID == "" {
 			targetCID = s.configString(ctx, "cloud115", "target_cid", "0")
@@ -925,7 +929,7 @@ func (s *Service) TransferCloud115Link(ctx context.Context, req Cloud115Transfer
 	if err := s.throttle.Acquire(ctx); err != nil {
 		return nil, err
 	}
-	if usedDefaultTarget && req.MediaType != "" {
+	if usedDefaultTarget && !usedDirectCategoryCID && req.MediaType != "" {
 		targetCID, _ = s.ResolveCloud115CategoryCID(ctx, targetCID, req.MediaType)
 	}
 	var createdAnchorParent, createdAnchorCID string

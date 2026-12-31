@@ -17,6 +17,7 @@ type stubCategoryCloud115 struct {
 	listCalls    atomic.Int32
 	createDelay  time.Duration
 	lastTransfer string
+	lastOffline  string
 }
 
 func (s *stubCategoryCloud115) Configured() bool { return true }
@@ -53,6 +54,12 @@ func (s *stubCategoryCloud115) TransferShare(_ context.Context, _, _, targetCID 
 }
 func (s *stubCategoryCloud115) UploadFile(context.Context, string, string, int64) (*Cloud115TransferResult, error) {
 	return &Cloud115TransferResult{Success: true}, nil
+}
+func (s *stubCategoryCloud115) CreateOfflineTask(_ context.Context, _, targetCID string) (map[string]any, error) {
+	s.mu.Lock()
+	s.lastOffline = targetCID
+	s.mu.Unlock()
+	return map[string]any{"ok": true, "target_cid": targetCID}, nil
 }
 
 func TestResolveCloud115CategoryCID_SingleflightAndSearchFallback(t *testing.T) {
@@ -114,5 +121,100 @@ func TestResolveCloud115CategoryCID_SingleflightAndSearchFallback(t *testing.T) 
 	base, emptyLeaf := svc.ResolveCloud115CategoryCID(ctx, "root-115", "")
 	if base != "root-115" || emptyLeaf != "" {
 		t.Fatalf("expected base fallback, got %s/%s", base, emptyLeaf)
+	}
+}
+
+func TestCloud115DirectLeafCategoryCID_SkipsNestedSubfolderAndPreservesFallback(t *testing.T) {
+	ctx := context.Background()
+	mgr := openTestDB(t)
+	stub := &stubCategoryCloud115{
+		folders: map[string][]Cloud115Folder{
+			"legacy-parent": {
+				{CID: "legacy-movies", ParentCID: "legacy-parent", Name: "电影"},
+				{CID: "legacy-tv", ParentCID: "legacy-parent", Name: "剧集"},
+			},
+			"leaf-movie-cid":   {},
+			"leaf-tv-cid":      {},
+			"leaf-off-tv-cid":  {},
+		},
+	}
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithCloud115Client(stub),
+	)
+	if err := svc.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	dry := false
+
+	// 1. Direct leaf movie_target_cid: MUST NOT look up or create a nested "电影" subfolder under leaf-movie-cid.
+	if _, err := svc.SavePluginConfig(ctx, "cloud115", map[string]any{
+		"dry_run":                  false,
+		"target_cid":               "legacy-parent",
+		"movie_target_cid":         "leaf-movie-cid",
+		"tv_target_cid":            "leaf-tv-cid",
+		"offline_tv_target_cid":    "leaf-off-tv-cid",
+	}, "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := svc.TransferCloud115Link(ctx, Cloud115TransferRequest{
+		ShareURL:  "https://115cdn.com/s/sw123?password=abcd",
+		MediaType: "movie",
+		Title:     "Dune",
+		Year:      "2024",
+		TMDBID:    693134,
+		DryRun:    &dry,
+	}); err != nil {
+		t.Fatalf("TransferCloud115Link movie direct leaf: %v", err)
+	}
+	for _, createdPath := range stub.created {
+		if createdPath == "leaf-movie-cid/电影" {
+			t.Fatalf("must NOT create nested 电影 subfolder under direct leaf CID; created=%v", stub.created)
+		}
+	}
+	if stub.lastTransfer != "created-Dune (2024) {tmdbid=693134}" {
+		t.Fatalf("expected transfer directly into TMDB anchor under leaf-movie-cid, got %q (created=%v)", stub.lastTransfer, stub.created)
+	}
+
+	// 2. Offline direct leaf offline_tv_target_cid with episode mediaType: skips ResolveCloud115CategoryCID.
+	stub.created = nil
+	if _, err := svc.TransferCloud115Offline(ctx, Cloud115OfflineRequest{
+		URL:       "ed2k://|file|Ep01.mkv|1024|AABBCC|/",
+		MediaType: "episode",
+		Title:     "Severance",
+		Year:      "2022",
+		TMDBID:    95396,
+		DryRun:    &dry,
+	}); err != nil {
+		t.Fatalf("TransferCloud115Offline tv direct leaf: %v", err)
+	}
+	for _, createdPath := range stub.created {
+		if createdPath == "leaf-off-tv-cid/剧集" {
+			t.Fatalf("must NOT create nested 剧集 subfolder under direct offline leaf CID; created=%v", stub.created)
+		}
+	}
+	if stub.lastOffline != "created-Severance (2022) {tmdbid=95396}" {
+		t.Fatalf("expected offline task directly into TMDB anchor under leaf-off-tv-cid, got %q (created=%v)", stub.lastOffline, stub.created)
+	}
+
+	// 3. Clearing direct leaf CIDs falls back 100% to legacy parent target_cid + ResolveCloud115CategoryCID.
+	if _, err := svc.SavePluginConfig(ctx, "cloud115", map[string]any{
+		"movie_target_cid":         "",
+		"tv_target_cid":            "",
+		"offline_movie_target_cid": "",
+		"offline_tv_target_cid":    "",
+	}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.TransferCloud115Link(ctx, Cloud115TransferRequest{
+		ShareURL:  "https://115cdn.com/s/sw456?password=efgh",
+		MediaType: "movie",
+		DryRun:    &dry,
+	}); err != nil {
+		t.Fatalf("TransferCloud115Link legacy fallback: %v", err)
+	}
+	if stub.lastTransfer != "legacy-movies" {
+		t.Fatalf("expected legacy parent category resolution to legacy-movies, got %q", stub.lastTransfer)
 	}
 }

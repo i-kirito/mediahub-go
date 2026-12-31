@@ -2,7 +2,7 @@
 {% block title %}系统设置 - MediaHub{% endblock %}
 
 {% block head %}
-<link rel="stylesheet" href="/static/css/settings.css?v={{ asset_version }}-upload115">
+<link rel="stylesheet" href="/static/css/settings.css?v={{ asset_version }}-cloud115-unified">
 {% endblock %}
 
 {% block content %}
@@ -341,147 +341,376 @@
             </div>
         </div>
 
-        <!-- 115 本地直传（/media/待上传）配置卡片 -->
-        <div id="upload115-settings-card" class="apple-card flex flex-col h-full p-5 md:p-6 scroll-mt-24">
-            <div class="flex flex-wrap items-center justify-between gap-3 mb-4 shrink-0">
+        <!-- 115 网盘与默认存储路由（统一三页签 Apple Bento 卡片） -->
+        <div id="cloud115-unified-card" class="apple-card s115-unified-card flex flex-col h-full lg:col-span-2 p-5 md:p-6 scroll-mt-24">
+            <div class="s115-card-head">
                 <div class="flex items-center min-w-0 gap-3">
-                    <div class="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-500/15 text-indigo-500 flex items-center justify-center shadow-sm shrink-0">
+                    <div class="s115-card-icon">
                         <i class="fa-solid fa-cloud-arrow-up text-sm"></i>
                     </div>
                     <div class="min-w-0">
-                        <div class="flex flex-wrap items-center gap-2">
-                            <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 truncate">115 本地直传（/media/待上传）</h3>
-                            <span id="u115-status-pill" class="u115-cfg-pill is-neutral">加载中</span>
-                        </div>
-                        <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 truncate">秒传优先 · OSS 分片断点续传 · 完成后安全清理</p>
+                        <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 truncate">115 网盘与默认存储路由</h3>
+                        <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 truncate">统一管理 FBZ 默认投递路由、115 主/备账号凭据及本地直传引擎</p>
                     </div>
                 </div>
-                <label class="u115-cfg-switch" for="u115-enabled" title="启用或停用 115 本地直传引擎">
-                    <input id="u115-enabled" type="checkbox" class="u115-cfg-switch-input">
-                    <span class="u115-cfg-switch-track" aria-hidden="true"></span>
-                    <span id="u115-enabled-label" class="text-[12px] font-bold text-gray-700 dark:text-gray-200">已停用</span>
-                </label>
+                <div class="s115-tabs" role="tablist" aria-label="115 网盘配置分类">
+                    <button type="button" role="tab" aria-selected="true" data-s115-tab="routing" class="s115-tab is-active">
+                        <i class="fa-solid fa-route"></i>
+                        <span>默认存储路由</span>
+                    </button>
+                    <button type="button" role="tab" aria-selected="false" data-s115-tab="account" class="s115-tab">
+                        <i class="fa-solid fa-key"></i>
+                        <span>账号与备用中转</span>
+                    </button>
+                    <button type="button" role="tab" aria-selected="false" data-s115-tab="upload" class="s115-tab">
+                        <i class="fa-solid fa-upload"></i>
+                        <span>本地直传（/media/待上传）</span>
+                    </button>
+                </div>
             </div>
 
-            <!-- 运行态摘要（严格脱敏，零明文凭据） -->
-            <div id="u115-runtime-summary" class="u115-cfg-summary mb-4">
-                <div class="u115-cfg-summary-grid">
-                    <div class="u115-cfg-stat">
-                        <span class="u115-cfg-stat-label">115 凭据</span>
-                        <strong id="u115-cookie-state" class="u115-cfg-stat-val">检测中...</strong>
-                    </div>
-                    <div class="u115-cfg-stat">
-                        <span class="u115-cfg-stat-label">监控目录</span>
-                        <strong id="u115-dir-state" class="u115-cfg-stat-val">检测中...</strong>
-                    </div>
-                    <div class="u115-cfg-stat">
-                        <span class="u115-cfg-stat-label">队列 / 速率</span>
-                        <strong id="u115-queue-state" class="u115-cfg-stat-val u115-cfg-num">--</strong>
-                    </div>
-                    <div class="u115-cfg-stat">
-                        <span class="u115-cfg-stat-label">历史累计</span>
-                        <strong id="u115-history-state" class="u115-cfg-stat-val u115-cfg-num">--</strong>
-                    </div>
-                </div>
-                <div id="u115-last-scan-meta" class="u115-cfg-scan-meta">上次扫描：--</div>
-                <div id="u115-last-scan-error" class="u115-cfg-scan-err hidden"></div>
-            </div>
-
-            <!-- 配置表单 -->
-            <form id="upload115-config-form" class="flex-1 flex flex-col gap-3.5" autocomplete="off">
-                <div>
-                    <label for="u115-watch-dir" class="u115-cfg-label">监控目录</label>
-                    <input id="u115-watch-dir" type="text" class="u115-cfg-input font-mono" value="/media/待上传/" placeholder="/media/待上传/">
-                </div>
-
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                        <label for="u115-movie-cid" class="u115-cfg-label">电影目标 CID <span class="text-rose-500">*</span></label>
-                        <input id="u115-movie-cid" type="text" inputmode="numeric" required class="u115-cfg-input font-mono" placeholder="必填，例如 3557633629712549451">
-                    </div>
-                    <div>
-                        <label for="u115-tv-cid" class="u115-cfg-label">剧集目标 CID <span class="text-rose-500">*</span></label>
-                        <input id="u115-tv-cid" type="text" inputmode="numeric" required class="u115-cfg-input font-mono" placeholder="必填，例如 3557633689993086216">
-                    </div>
-                </div>
-
-                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div>
-                        <label for="u115-max-concurrency" class="u115-cfg-label">并发上传数</label>
-                        <input id="u115-max-concurrency" type="number" min="1" max="3" step="1" class="u115-cfg-input u115-cfg-num" value="1">
-                    </div>
-                    <div>
-                        <label for="u115-upload-delay" class="u115-cfg-label">任务延迟 (秒)</label>
-                        <input id="u115-upload-delay" type="number" min="0" max="300" step="1" class="u115-cfg-input u115-cfg-num" value="3">
-                    </div>
-                    <div>
-                        <label for="u115-speed-limit" class="u115-cfg-label">限速 (KB/s, 0=不限)</label>
-                        <input id="u115-speed-limit" type="number" min="0" max="1048576" step="64" class="u115-cfg-input u115-cfg-num" value="0">
-                    </div>
-                </div>
-
-                <details class="u115-cfg-advanced">
-                    <summary class="u115-cfg-advanced-summary">
-                        <span>高级扫描与重试参数</span>
-                        <i class="fa-solid fa-chevron-down text-[10px]"></i>
-                    </summary>
-                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3">
+            <!-- Tab 1：默认存储路由 -->
+            <section data-s115-panel="routing" class="s115-panel">
+                <div id="s115-routing-status" class="s115-routing-notice hidden" role="status"></div>
+                <div id="s115-routing-body" class="s115-routing-body">
+                    <div class="s115-routing-top-grid">
                         <div>
-                            <label for="u115-settle-seconds" class="u115-cfg-label">文件静默等待 (秒)</label>
-                            <input id="u115-settle-seconds" type="number" min="0" max="3600" step="1" class="u115-cfg-input u115-cfg-num" value="60">
+                            <label for="s115-routing-action" class="u115-cfg-label">默认投递方式</label>
+                            <select id="s115-routing-action" class="u115-cfg-input">
+                                <option value="save_inbox">收件箱模式（save_inbox）</option>
+                                <option value="save_and_mount">转存并挂载（save_and_mount）</option>
+                                <option value="direct_share">直连分享（direct_share）</option>
+                            </select>
                         </div>
-                        <div>
-                            <label for="u115-poll-interval" class="u115-cfg-label">轮询间隔 (秒)</label>
-                            <input id="u115-poll-interval" type="number" min="5" max="3600" step="1" class="u115-cfg-input u115-cfg-num" value="30">
-                        </div>
-                        <div>
-                            <label for="u115-max-retries" class="u115-cfg-label">失败最大重试次数</label>
-                            <input id="u115-max-retries" type="number" min="0" max="10" step="1" class="u115-cfg-input u115-cfg-num" value="3">
+                        <label class="u115-cfg-toggle-row" for="s115-routing-auto-wake">
+                            <span class="min-w-0">
+                                <strong class="block text-[12px] font-bold text-gray-800 dark:text-gray-100">自动唤醒整理器</strong>
+                                <small class="block u115-cfg-toggle-desc">收件箱入库后自动触发 FBZ 实时整理</small>
+                            </span>
+                            <input id="s115-routing-auto-wake" type="checkbox" class="u115-cfg-checkbox" checked>
+                        </label>
+                        <label class="u115-cfg-toggle-row" for="s115-routing-prefer-series">
+                            <span class="min-w-0">
+                                <strong class="block text-[12px] font-bold text-gray-800 dark:text-gray-100">缺集优先剧集目录</strong>
+                                <small class="block u115-cfg-toggle-desc">补缺时优先落到媒体库已有剧集目录</small>
+                            </span>
+                            <input id="s115-routing-prefer-series" type="checkbox" class="u115-cfg-checkbox" checked>
+                        </label>
+                    </div>
+
+                    <div id="s115-routing-channels" class="s115-routing-channels">
+                        <div class="text-[12px] text-gray-400 py-4 text-center">
+                            <i class="fa-solid fa-spinner fa-spin mr-1.5"></i>正在加载 FBZ 默认存储路由...
                         </div>
                     </div>
-                </details>
 
-                <div class="u115-cfg-toggles">
-                    <label class="u115-cfg-toggle-row" for="u115-scan-standalone">
-                        <span class="min-w-0">
-                            <strong class="block text-[12px] font-bold text-gray-800 dark:text-gray-100">扫描孤立 / 独立文件</strong>
-                            <small class="block u115-cfg-toggle-desc">自动发现非 qB 任务或手动放入监控目录的文件</small>
-                        </span>
-                        <input id="u115-scan-standalone" type="checkbox" class="u115-cfg-checkbox" checked>
-                    </label>
-                    <label class="u115-cfg-toggle-row" for="u115-delete-torrent">
-                        <span class="min-w-0">
-                            <strong class="block text-[12px] font-bold text-gray-800 dark:text-gray-100">上传完成后自动删种</strong>
-                            <small class="block u115-cfg-toggle-desc">全量校验上传成功后移除 qBittorrent 对应任务</small>
-                        </span>
-                        <input id="u115-delete-torrent" type="checkbox" class="u115-cfg-checkbox" checked>
-                    </label>
-                    <label class="u115-cfg-toggle-row" for="u115-delete-local">
-                        <span class="min-w-0">
-                            <strong class="block text-[12px] font-bold text-gray-800 dark:text-gray-100">上传完成后自动删除本地文件</strong>
-                            <small class="block u115-cfg-toggle-desc">仅限监控目录路径围栏内，绝不删除根目录</small>
-                        </span>
-                        <input id="u115-delete-local" type="checkbox" class="u115-cfg-checkbox" checked>
+                    <div class="s115-panel-footer">
+                        <span class="s115-footer-hint"><i class="fa-solid fa-folder-tree mr-1"></i>保存后自动同步至 115 转存/离线分类目录与本地直传目标，无需重复填写 CID。</span>
+                        <div class="s115-footer-actions">
+                            <button type="button" id="s115-routing-refresh-btn" class="s115-btn-secondary">
+                                <i class="fa-solid fa-arrows-rotate text-[11px]"></i>
+                                <span>刷新路由</span>
+                            </button>
+                            <button type="button" id="s115-routing-save-btn" class="s115-btn-primary">
+                                <i class="fa-solid fa-floppy-disk text-[11px]"></i>
+                                <span>保存存储路由</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Tab 2：账号与备用中转 -->
+            <section id="cloud115-account" data-s115-panel="account" class="s115-panel hidden">
+                <div id="s115-account-status-bar" class="s115-status-bar">
+                    <div class="min-w-0 flex-1">
+                        <div class="s115-status-bar-title">115 主账号与备用 VIP 中转状态</div>
+                        <div id="s115-account-status-pills" class="s115-status-pills">
+                            <span class="u115-cfg-pill is-neutral">加载中...</span>
+                        </div>
+                    </div>
+                    <div class="s115-probe-actions">
+                        <button type="button" id="s115-test-primary-btn" class="s115-btn-secondary">
+                            <i class="fa-solid fa-plug text-[11px]"></i>
+                            <span>测主号</span>
+                        </button>
+                        <button type="button" id="s115-test-relay-btn" class="s115-btn-secondary">
+                            <i class="fa-solid fa-shuffle text-[11px]"></i>
+                            <span>测备用小号</span>
+                        </button>
+                        <button type="button" id="s115-test-all-btn" class="u115-cfg-btn-scan s115-btn-pill">
+                            <i class="fa-solid fa-stethoscope text-[11px]"></i>
+                            <span>全部检测</span>
+                        </button>
+                    </div>
+                </div>
+                <div id="s115-probe-result" class="s115-probe-result hidden" role="status" aria-live="polite"></div>
+
+                <form id="s115-account-form" class="s115-account-form" autocomplete="off">
+                    <div class="s115-account-grid">
+                        <div class="s115-subcard">
+                            <div class="s115-subcard-head">
+                                <strong class="s115-subcard-title">主 115 账号与运行开关</strong>
+                                <span id="s115-cookie-mask-badge" class="u115-cfg-pill is-neutral">未配置</span>
+                            </div>
+                            <div>
+                                <div class="s115-field-head">
+                                    <label for="s115-cookie" class="u115-cfg-label">主 115 Cookie</label>
+                                    <button type="button" id="s115-clear-cookie-btn" class="s115-clear-btn hidden">清除已保存密文</button>
+                                </div>
+                                <input id="s115-cookie" type="password" autocomplete="new-password" class="u115-cfg-input font-mono" placeholder="登录 115.com 后复制完整 Cookie">
+                            </div>
+                            <div class="u115-cfg-toggles">
+                                <label class="u115-cfg-toggle-row" for="s115-auto-offline">
+                                    <span class="min-w-0">
+                                        <strong class="block text-[12px] font-bold text-gray-800 dark:text-gray-100">自动识别离线下载</strong>
+                                        <small class="block u115-cfg-toggle-desc">自动识别磁力与 ED2K 链接并添加至 115 离线</small>
+                                    </span>
+                                    <input id="s115-auto-offline" type="checkbox" class="u115-cfg-checkbox">
+                                </label>
+                                <label class="u115-cfg-toggle-row" for="s115-notify-enabled">
+                                    <span class="min-w-0">
+                                        <strong class="block text-[12px] font-bold text-gray-800 dark:text-gray-100">启用通知</strong>
+                                        <small class="block u115-cfg-toggle-desc">115 转存与离线任务状态推送至全局通知</small>
+                                    </span>
+                                    <input id="s115-notify-enabled" type="checkbox" class="u115-cfg-checkbox" checked>
+                                </label>
+                                <label class="u115-cfg-toggle-row" for="s115-dry-run">
+                                    <span class="min-w-0">
+                                        <strong class="block text-[12px] font-bold text-gray-800 dark:text-gray-100">Dry-Run 演练模式</strong>
+                                        <small class="block u115-cfg-toggle-desc">关闭后执行真实转存与离线写入；开启时仅演练</small>
+                                    </span>
+                                    <input id="s115-dry-run" type="checkbox" class="u115-cfg-checkbox" checked>
+                                </label>
+                            </div>
+                        </div>
+
+                        <div class="s115-subcard">
+                            <div class="s115-subcard-head">
+                                <strong class="s115-subcard-title">备用 VIP 小号中转</strong>
+                                <span id="s115-relay-mask-badge" class="u115-cfg-pill is-neutral">未配置</span>
+                            </div>
+                            <label class="u115-cfg-toggle-row" for="s115-relay-enabled">
+                                <span class="min-w-0">
+                                    <strong class="block text-[12px] font-bold text-gray-800 dark:text-gray-100">启用备用离线中转</strong>
+                                    <small class="block u115-cfg-toggle-desc">主号离线配额耗尽时自动改用备用小号中转并清理临时目录</small>
+                                </span>
+                                <input id="s115-relay-enabled" type="checkbox" class="u115-cfg-checkbox" checked>
+                            </label>
+                            <div>
+                                <div class="s115-field-head">
+                                    <label for="s115-relay-cookie" class="u115-cfg-label">备用小号 Cookie</label>
+                                    <button type="button" id="s115-clear-relay-cookie-btn" class="s115-clear-btn hidden">清除已保存密文</button>
+                                </div>
+                                <input id="s115-relay-cookie" type="password" autocomplete="new-password" class="u115-cfg-input font-mono" placeholder="填入备用 115 VIP 小号 Cookie">
+                            </div>
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div>
+                                    <label for="s115-relay-temp-dir" class="u115-cfg-label">中转临时目录</label>
+                                    <input id="s115-relay-temp-dir" type="text" class="u115-cfg-input font-mono" value="/临时离线中转" placeholder="/临时离线中转">
+                                </div>
+                                <div>
+                                    <label for="s115-relay-timeout" class="u115-cfg-label">轮询上限 (15–300 秒)</label>
+                                    <input id="s115-relay-timeout" type="number" min="15" max="300" step="1" class="u115-cfg-input u115-cfg-num" value="90">
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <details id="s115-fallback-folders-details" class="u115-cfg-advanced">
+                        <summary class="u115-cfg-advanced-summary">
+                            <span>兼容回退目录（未启用 FBZ 默认存储路由时生效）</span>
+                            <i class="fa-solid fa-chevron-down text-[10px]"></i>
+                        </summary>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3">
+                            <div>
+                                <label for="s115-folders" class="u115-cfg-label">转存目标文件夹（名称:CID）</label>
+                                <input id="s115-folders" type="text" class="u115-cfg-input font-mono" placeholder="默认:3048255074643880964">
+                            </div>
+                            <div>
+                                <label for="s115-offline-folders" class="u115-cfg-label">离线下载保存文件夹（名称:CID）</label>
+                                <input id="s115-offline-folders" type="text" class="u115-cfg-input font-mono" placeholder="离线:3048255074643880964">
+                            </div>
+                        </div>
+                    </details>
+
+                    <div class="s115-panel-footer">
+                        <span class="s115-footer-hint"><i class="fa-solid fa-lock mr-1"></i>Cookie 使用 AES-256-GCM 加密存储，页面仅展示脱敏掩码。</span>
+                        <div class="s115-footer-actions">
+                            <button type="submit" id="s115-account-save-btn" class="s115-btn-primary">
+                                <i class="fa-solid fa-floppy-disk text-[11px]"></i>
+                                <span>保存账号与中转配置</span>
+                            </button>
+                        </div>
+                    </div>
+                </form>
+            </section>
+
+            <!-- Tab 3：本地直传（/media/待上传）（保留 #upload115-settings-card 历史锚点兼容） -->
+            <section id="upload115-settings-card" data-s115-panel="upload" class="s115-panel hidden">
+                <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+                    <div class="flex items-center min-w-0 gap-2.5">
+                        <strong class="text-[13px] font-bold text-gray-800 dark:text-gray-200 truncate">本地直传运行状态</strong>
+                        <span id="u115-status-pill" class="u115-cfg-pill is-neutral">加载中</span>
+                    </div>
+                    <label class="u115-cfg-switch" for="u115-enabled" title="启用或停用 115 本地直传引擎">
+                        <input id="u115-enabled" type="checkbox" class="u115-cfg-switch-input">
+                        <span class="u115-cfg-switch-track" aria-hidden="true"></span>
+                        <span id="u115-enabled-label" class="text-[12px] font-bold text-gray-700 dark:text-gray-200">已停用</span>
                     </label>
                 </div>
 
-                <div id="u115-scan-result" class="u115-cfg-scan-result hidden" role="status"></div>
-
-                <div class="mt-auto pt-2 flex flex-wrap items-center gap-2.5">
-                    <button type="submit" id="u115-save-btn" class="min-h-10 px-4 py-2 rounded-full bg-indigo-500 hover:bg-indigo-600 text-white text-[12px] font-bold inline-flex items-center justify-center gap-1.5 shadow-sm transition-all active:scale-95">
-                        <i class="fa-solid fa-floppy-disk text-[11px]"></i>
-                        <span>保存配置</span>
-                    </button>
-                    <button type="button" id="u115-scan-btn" class="u115-cfg-btn-scan min-h-10 px-4 py-2 rounded-full text-[12px] font-bold inline-flex items-center justify-center gap-1.5 transition-all active:scale-95">
-                        <i class="fa-solid fa-magnifying-glass text-[11px]"></i>
-                        <span>立即扫描</span>
-                    </button>
-                    <button type="button" id="u115-refresh-btn" class="min-h-10 px-3.5 py-2 rounded-full bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-white/10 dark:text-gray-300 dark:hover:bg-white/15 text-[12px] font-bold inline-flex items-center justify-center gap-1.5 transition-all active:scale-95 ml-auto">
-                        <i class="fa-solid fa-arrows-rotate text-[11px]"></i>
-                        <span>刷新状态</span>
-                    </button>
+                <!-- 运行态摘要（严格脱敏，零明文凭据） -->
+                <div id="u115-runtime-summary" class="u115-cfg-summary mb-4">
+                    <div class="u115-cfg-summary-grid s115-upload-summary-grid">
+                        <div class="u115-cfg-stat">
+                            <span class="u115-cfg-stat-label">115 凭据</span>
+                            <strong id="u115-cookie-state" class="u115-cfg-stat-val">检测中...</strong>
+                        </div>
+                        <div class="u115-cfg-stat">
+                            <span class="u115-cfg-stat-label">监控目录</span>
+                            <strong id="u115-dir-state" class="u115-cfg-stat-val">检测中...</strong>
+                        </div>
+                        <div class="u115-cfg-stat">
+                            <span class="u115-cfg-stat-label">队列 / 速率</span>
+                            <strong id="u115-queue-state" class="u115-cfg-stat-val u115-cfg-num">--</strong>
+                        </div>
+                        <div class="u115-cfg-stat">
+                            <span class="u115-cfg-stat-label">历史累计</span>
+                            <strong id="u115-history-state" class="u115-cfg-stat-val u115-cfg-num">--</strong>
+                        </div>
+                    </div>
+                    <div id="u115-last-scan-meta" class="u115-cfg-scan-meta">上次扫描：--</div>
+                    <div id="u115-last-scan-error" class="u115-cfg-scan-err hidden"></div>
                 </div>
-            </form>
+
+                <!-- 配置表单 -->
+                <form id="upload115-config-form" class="flex-1 flex flex-col gap-3.5" autocomplete="off">
+                    <!-- 自动继承默认存储路由摘要条 -->
+                    <div id="u115-unified-dirs-banner" class="s115-inherit-banner">
+                        <div class="min-w-0 flex-1">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <strong class="text-[12px] font-bold text-gray-800 dark:text-gray-100">目标目录（自动继承默认存储路由）</strong>
+                                <span id="u115-dirs-mode-badge" class="u115-cfg-pill is-emerald">自动继承</span>
+                            </div>
+                            <div id="u115-unified-dirs-text" class="s115-inherit-path font-mono">正在解析默认存储路由目录...</div>
+                        </div>
+                        <button type="button" id="u115-goto-routing-btn" class="s115-btn-secondary shrink-0">
+                            <i class="fa-solid fa-route text-[11px]"></i>
+                            <span>去修改目录</span>
+                        </button>
+                    </div>
+
+                    <details id="u115-advanced-cid-details" class="u115-cfg-advanced">
+                        <summary class="u115-cfg-advanced-summary">
+                            <span>高级：自定义覆盖目标目录 CID</span>
+                            <i class="fa-solid fa-chevron-down text-[10px]"></i>
+                        </summary>
+                        <div class="pt-3 space-y-3">
+                            <label class="u115-cfg-toggle-row" for="u115-custom-cid-toggle">
+                                <span class="min-w-0">
+                                    <strong class="block text-[12px] font-bold text-gray-800 dark:text-gray-100">启用自定义覆盖目标目录</strong>
+                                    <small class="block u115-cfg-toggle-desc">开启后不再跟随「默认存储路由」更新，改用下方手动指定的数字 CID</small>
+                                </span>
+                                <input id="u115-custom-cid-toggle" type="checkbox" class="u115-cfg-checkbox">
+                            </label>
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div>
+                                    <label for="u115-movie-cid" class="u115-cfg-label">电影目标 CID</label>
+                                    <input id="u115-movie-cid" type="text" inputmode="numeric" disabled class="u115-cfg-input font-mono" placeholder="例如 3557633629712549451">
+                                </div>
+                                <div>
+                                    <label for="u115-tv-cid" class="u115-cfg-label">剧集目标 CID</label>
+                                    <input id="u115-tv-cid" type="text" inputmode="numeric" disabled class="u115-cfg-input font-mono" placeholder="例如 3557633689993086216">
+                                </div>
+                            </div>
+                        </div>
+                    </details>
+
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <div>
+                            <label for="u115-watch-dir" class="u115-cfg-label">监控目录</label>
+                            <input id="u115-watch-dir" type="text" class="u115-cfg-input font-mono" value="/media/待上传/" placeholder="/media/待上传/">
+                        </div>
+                        <div class="grid grid-cols-3 gap-2.5">
+                            <div>
+                                <label for="u115-max-concurrency" class="u115-cfg-label">并发数</label>
+                                <input id="u115-max-concurrency" type="number" min="1" max="3" step="1" class="u115-cfg-input u115-cfg-num" value="1">
+                            </div>
+                            <div>
+                                <label for="u115-upload-delay" class="u115-cfg-label">延迟 (秒)</label>
+                                <input id="u115-upload-delay" type="number" min="0" max="300" step="1" class="u115-cfg-input u115-cfg-num" value="3">
+                            </div>
+                            <div>
+                                <label for="u115-speed-limit" class="u115-cfg-label">限速 (KB/s)</label>
+                                <input id="u115-speed-limit" type="number" min="0" max="1048576" step="64" class="u115-cfg-input u115-cfg-num" value="0">
+                            </div>
+                        </div>
+                    </div>
+
+                    <details class="u115-cfg-advanced">
+                        <summary class="u115-cfg-advanced-summary">
+                            <span>高级扫描与重试参数</span>
+                            <i class="fa-solid fa-chevron-down text-[10px]"></i>
+                        </summary>
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3">
+                            <div>
+                                <label for="u115-settle-seconds" class="u115-cfg-label">文件静默等待 (秒)</label>
+                                <input id="u115-settle-seconds" type="number" min="0" max="3600" step="1" class="u115-cfg-input u115-cfg-num" value="60">
+                            </div>
+                            <div>
+                                <label for="u115-poll-interval" class="u115-cfg-label">轮询间隔 (秒)</label>
+                                <input id="u115-poll-interval" type="number" min="5" max="3600" step="1" class="u115-cfg-input u115-cfg-num" value="30">
+                            </div>
+                            <div>
+                                <label for="u115-max-retries" class="u115-cfg-label">失败最大重试次数</label>
+                                <input id="u115-max-retries" type="number" min="0" max="10" step="1" class="u115-cfg-input u115-cfg-num" value="3">
+                            </div>
+                        </div>
+                    </details>
+
+                    <div class="s115-upload-toggles-grid">
+                        <label class="u115-cfg-toggle-row" for="u115-scan-standalone">
+                            <span class="min-w-0">
+                                <strong class="block text-[12px] font-bold text-gray-800 dark:text-gray-100">扫描孤立 / 独立文件</strong>
+                                <small class="block u115-cfg-toggle-desc">自动发现非 qB 任务或手动放入监控目录的文件</small>
+                            </span>
+                            <input id="u115-scan-standalone" type="checkbox" class="u115-cfg-checkbox" checked>
+                        </label>
+                        <label class="u115-cfg-toggle-row" for="u115-delete-torrent">
+                            <span class="min-w-0">
+                                <strong class="block text-[12px] font-bold text-gray-800 dark:text-gray-100">上传完成后自动删种</strong>
+                                <small class="block u115-cfg-toggle-desc">全量校验上传成功后移除 qBittorrent 对应任务</small>
+                            </span>
+                            <input id="u115-delete-torrent" type="checkbox" class="u115-cfg-checkbox" checked>
+                        </label>
+                        <label class="u115-cfg-toggle-row" for="u115-delete-local">
+                            <span class="min-w-0">
+                                <strong class="block text-[12px] font-bold text-gray-800 dark:text-gray-100">上传完成后自动删除本地文件</strong>
+                                <small class="block u115-cfg-toggle-desc">仅限监控目录路径围栏内，绝不删除根目录</small>
+                            </span>
+                            <input id="u115-delete-local" type="checkbox" class="u115-cfg-checkbox" checked>
+                        </label>
+                    </div>
+
+                    <div id="u115-scan-result" class="u115-cfg-scan-result hidden" role="status"></div>
+
+                    <div class="mt-auto pt-2 flex flex-wrap items-center gap-2.5">
+                        <button type="submit" id="u115-save-btn" class="min-h-10 px-4 py-2 rounded-full bg-indigo-500 hover:bg-indigo-600 text-white text-[12px] font-bold inline-flex items-center justify-center gap-1.5 shadow-sm transition-all active:scale-95">
+                            <i class="fa-solid fa-floppy-disk text-[11px]"></i>
+                            <span>保存配置</span>
+                        </button>
+                        <button type="button" id="u115-scan-btn" class="u115-cfg-btn-scan min-h-10 px-4 py-2 rounded-full text-[12px] font-bold inline-flex items-center justify-center gap-1.5 transition-all active:scale-95">
+                            <i class="fa-solid fa-magnifying-glass text-[11px]"></i>
+                            <span>立即扫描</span>
+                        </button>
+                        <button type="button" id="u115-refresh-btn" class="min-h-10 px-3.5 py-2 rounded-full bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-white/10 dark:text-gray-300 dark:hover:bg-white/15 text-[12px] font-bold inline-flex items-center justify-center gap-1.5 transition-all active:scale-95 ml-auto">
+                            <i class="fa-solid fa-arrows-rotate text-[11px]"></i>
+                            <span>刷新状态</span>
+                        </button>
+                    </div>
+                </form>
+            </section>
         </div>
 
         <!-- 🔥 新增：数据库管理中心 -->
@@ -1371,8 +1600,34 @@
     </div>
 </div>
 
+<!-- 云盘收件箱目录可视化选择弹窗 -->
+<div id="s115-dir-picker-modal" class="s115-dir-modal hidden" role="dialog" aria-modal="true" aria-labelledby="s115-dir-picker-title">
+    <div class="s115-dir-modal-panel">
+        <div class="s115-dir-modal-head">
+            <div class="min-w-0">
+                <h4 id="s115-dir-picker-title" class="text-[14px] font-bold text-gray-800 dark:text-gray-100 truncate">选择云盘收件箱目录</h4>
+                <p id="s115-dir-picker-subtitle" class="text-[11px] text-gray-400 mt-0.5 truncate"></p>
+            </div>
+            <button type="button" id="s115-dir-picker-close" class="s115-dir-close-btn" aria-label="关闭目录选择">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+        </div>
+        <div id="s115-dir-picker-breadcrumbs" class="s115-dir-breadcrumbs"></div>
+        <div id="s115-dir-picker-list" class="s115-dir-list mac-scrollbar"></div>
+        <div class="s115-dir-modal-foot">
+            <span id="s115-dir-picker-selected" class="text-[11px] font-bold text-gray-500 dark:text-gray-300 truncate flex-1">当前：根目录</span>
+            <button type="button" id="s115-dir-picker-cancel" class="s115-btn-secondary">取消</button>
+            <button type="button" id="s115-dir-picker-confirm" class="s115-btn-primary">
+                <i class="fa-solid fa-check text-[11px]"></i>
+                <span>选定当前目录</span>
+            </button>
+        </div>
+    </div>
+</div>
+
 <script src="/static/js/settings-downloaders.js?v={{ asset_version }}"></script>
-<script src="/static/js/settings-upload115.js?v={{ asset_version }}-upload115"></script>
+<script src="/static/js/settings-upload115.js?v={{ asset_version }}-cloud115-unified"></script>
+<script src="/static/js/settings-cloud115.js?v={{ asset_version }}-cloud115-unified"></script>
 <script src="/static/js/settings-extra.js?v={{ asset_version }}"></script>
 <script>
 (function () {

@@ -538,3 +538,15 @@ test('HDHive panel uses FBZ plugin as default source, removes Symedia completely
   assert.match(js, /payload\.pan_type\s*=/);
   assert.match(js, /payload\.expected_points\s*=/);
 });
+
+test('cloud115 is hidden from Plugin Center and managed in System Settings unified 115 card', () => {
+  const registryGo = fs.readFileSync(path.join(ROOT, '..', 'internal/domain/plugins/registry.go'), 'utf8');
+  const cloud115BlockStart = registryGo.indexOf('ID:             "cloud115"');
+  assert.ok(cloud115BlockStart > 0, 'registry.go must define cloud115');
+  const cloud115Block = registryGo.slice(cloud115BlockStart, registryGo.indexOf('ID:             "hdhive"', cloud115BlockStart));
+  assert.match(cloud115Block, /HiddenInCenter:\s*true/, 'cloud115 must set HiddenInCenter: true');
+
+  const settingsHtml = fs.readFileSync(path.join(ROOT, 'templates/settings.html'), 'utf8');
+  assert.match(settingsHtml, /id="cloud115-unified-card"/);
+  assert.match(settingsHtml, /115 网盘与默认存储路由/);
+});
