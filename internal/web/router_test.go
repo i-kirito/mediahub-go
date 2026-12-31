@@ -165,11 +165,11 @@ func TestPortalAllowlistAndHealthIsolation(t *testing.T) {
 		Logger:    logx.New(logx.Options{Writer: &bytes.Buffer{}}),
 	})
 
-	// 1. Root rewrites
+	// 1. Root behavior: bare "/" returns 404 HTML; "/?code=..." rewrites to "/invite/<code>"
 	rec := httptest.NewRecorder()
 	portal.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
-	if rec.Code != http.StatusOK || rec.Body.String() != "portal-upstream:/request" {
-		t.Fatalf("expected / -> /request, got code=%d body=%q", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "404 Not Found") {
+		t.Fatalf("expected bare / -> 404 HTML, got code=%d body=%q", rec.Code, rec.Body.String())
 	}
 
 	rec = httptest.NewRecorder()
@@ -180,24 +180,23 @@ func TestPortalAllowlistAndHealthIsolation(t *testing.T) {
 
 	// 2. Allowed portal prefixes + 2 overlay exemptions
 	allowedPaths := []string{
-		"/request",
-		"/request_login",
 		"/static/app.js",
 		"/favicon.ico",
+		"/invite",
 		"/invite/abc",
-		"/api/requests/list",
+		"/api/requests/auth",
+		"/api/requests/check",
+		"/api/requests/logout",
+		"/api/requests/search",
 		"/api/register",
 		"/api/auth/settings",
 		"/api/auth/avatar/u1",
 		"/api/user/profile",
+		"/api/user/bot/menu",
+		"/api/user/bot/fbz-public-stats",
 		"/api/proxy/img",
 		"/api/stats/summary",
 		"/api/points/balance",
-		"/api/slot/spin",
-		"/api/scratch/play",
-		"/api/wheel/spin",
-		"/api/guess/play",
-		"/api/lottery/draw",
 		"/api/calendar/weekly",
 		"/api/wallpaper",
 		"/api/pwa/manifest",
@@ -214,8 +213,19 @@ func TestPortalAllowlistAndHealthIsolation(t *testing.T) {
 		}
 	}
 
-	// 3. Blocked admin/health/diagnostic paths MUST return 404 on Portal port
+	// 3. Blocked admin/health/diagnostic and removed Web user portal paths MUST return 404 on Portal port
 	blockedPaths := []string{
+		"/",
+		"/request",
+		"/request_login",
+		"/api/requests/list",
+		"/api/requests/submit",
+		"/api/requests/hub_data",
+		"/api/slot/spin",
+		"/api/scratch/play",
+		"/api/wheel/spin",
+		"/api/guess/play",
+		"/api/lottery/draw",
 		"/health",
 		"/ready",
 		"/healthz",

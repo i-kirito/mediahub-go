@@ -179,27 +179,12 @@
                 </div>
 
                 <!-- 🔥 操作按钮 -->
-                <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+                <div class="grid grid-cols-1 gap-4 mb-6">
                     <a href="{{ client_download_url }}" target="_blank" 
                        class="flex items-center justify-center gap-3 bg-gray-800 hover:bg-gray-900 text-white font-bold py-4 rounded-xl transition-all shadow-lg text-base active:scale-[0.98]">
                         <i class="fa-solid fa-download"></i>
                         <span>下载客户端</span>
                     </a>
-                    <a id="user-center-btn" href="#" target="_blank" 
-                       class="flex items-center justify-center gap-3 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white font-bold py-4 rounded-xl transition-all shadow-lg shadow-indigo-500/30 text-base active:scale-[0.98]">
-                        <i class="fa-solid fa-user"></i>
-                        <span>用户中心</span>
-                    </a>
-                </div>
-
-                <!-- 🔥 用户中心提示 -->
-                <div id="user-center-tip" class="bg-indigo-50 rounded-xl p-4 border border-indigo-200 hidden">
-                    <div class="flex items-start gap-3">
-                        <i class="fa-solid fa-lightbulb text-indigo-500 shrink-0 mt-0.5"></i>
-                        <div class="text-sm text-indigo-700 leading-relaxed">
-                            <strong class="font-bold">用户中心</strong>可查看播放记录、申请求片、管理订阅等功能，使用刚才注册的账号密码登录即可体验。
-                        </div>
-                    </div>
                 </div>
             </div>
         </div>
@@ -421,11 +406,6 @@
                         pingRoutes = rawUrlStr ? [{name: "默认推荐节点", url: rawUrlStr, is_main: true}] : [];
                     }
                     renderDisplayRoutes(pingRoutes);
-
-                    if (json.user_portal_url) {
-                        document.getElementById('user-center-btn').href = json.user_portal_url;
-                        document.getElementById('user-center-tip').classList.remove('hidden');
-                    }
 
                 } else {
                     showToast('error', '注册失败', json.message);

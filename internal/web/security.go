@@ -21,15 +21,16 @@ const (
 	DefaultReadMaxBytes         int64 = 1 << 20   // 1 MiB
 )
 
-// PortalAllowlistPrefixes defines the 23 base path prefixes allowed on the 10308 user portal port,
-// matching edge-and-bridge-spec.md Section 4.1.
+// PortalAllowlistPrefixes defines the base path prefixes allowed on the 10308 user portal port
+// (invite registration, WeChat MiniProgram APIs, WeCom callback, and shared public assets).
 var PortalAllowlistPrefixes = []string{
-	"/request",
-	"/request_login",
 	"/static",
 	"/favicon.ico",
 	"/invite",
-	"/api/requests/",
+	"/api/requests/auth",
+	"/api/requests/check",
+	"/api/requests/logout",
+	"/api/requests/search",
 	"/api/register",
 	"/api/auth/settings",
 	"/api/auth/avatar/",
@@ -37,11 +38,6 @@ var PortalAllowlistPrefixes = []string{
 	"/api/proxy/",
 	"/api/stats/",
 	"/api/points/",
-	"/api/slot/",
-	"/api/scratch/",
-	"/api/wheel/",
-	"/api/guess/",
-	"/api/lottery/",
 	"/api/calendar/weekly",
 	"/api/wallpaper",
 	"/api/pwa/",
@@ -89,23 +85,26 @@ func IsPortalAllowed(method, reqPath string) bool {
 }
 
 // PortalAllowlistMiddleware enforces the 10308 User Portal physical isolation firewall.
-// Root "/" is rewritten to "/invite/<code>" (when query param code is present) or "/request".
-// Unlisted paths return HTTP 404 HTML.
+// Root "/" is rewritten to "/invite/<code>" when query param code is present; bare "/" and
+// unlisted paths return HTTP 404 HTML.
 func PortalAllowlistMiddleware() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			path := r.URL.Path
 			if path == "" || path == "/" {
 				code := strings.TrimSpace(r.URL.Query().Get("code"))
-				r2 := r.Clone(r.Context())
-				u := *r.URL
 				if code != "" {
+					r2 := r.Clone(r.Context())
+					u := *r.URL
 					u.Path = "/invite/" + url.PathEscape(code)
-				} else {
-					u.Path = "/request"
+					r2.URL = &u
+					next.ServeHTTP(w, r2)
+					return
 				}
-				r2.URL = &u
-				next.ServeHTTP(w, r2)
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-store")
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(portalBlockedHTML))
 				return
 			}
 

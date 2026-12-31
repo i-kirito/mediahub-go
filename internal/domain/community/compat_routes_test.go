@@ -150,13 +150,17 @@ func TestMainCombinedRouterAndAllCompatEndpoints(t *testing.T) {
 	u1 := &auth.Principal{UserID: "user-1", Username: "alice", Role: "user"}
 	u2 := &auth.Principal{UserID: "user-2", Username: "bob", Role: "user"}
 
-	// Seed a movie request and a TV request from u1.
-	assertSuccessStatus(t, "submit movie", doJSONReq(t, mainRouter, http.MethodPost, "/api/requests/submit", map[string]any{
-		"tmdb_id": 603, "media_type": "movie", "title": "The Matrix", "year": "1999", "poster_path": "/matrix.jpg",
-	}, u1))
-	assertSuccessStatus(t, "submit tv", doJSONReq(t, mainRouter, http.MethodPost, "/api/requests/submit", map[string]any{
-		"tmdb_id": 1399, "media_type": "tv", "title": "Game of Thrones", "season": 1, "poster_path": "/got.jpg",
-	}, u1))
+	// Seed a movie request and a TV request from u1 directly via domain service.
+	if _, _, err := svc.SubmitRequest(context.Background(), community.SubmitRequestInput{
+		TMDBID: 603, MediaType: "movie", Title: "The Matrix", Year: "1999", PosterPath: "/matrix.jpg",
+	}, u1.UserID, u1.Username); err != nil {
+		t.Fatalf("seed movie request: %v", err)
+	}
+	if _, _, err := svc.SubmitRequest(context.Background(), community.SubmitRequestInput{
+		TMDBID: 1399, MediaType: "tv", Title: "Game of Thrones", Season: 1, PosterPath: "/got.jpg",
+	}, u1.UserID, u1.Username); err != nil {
+		t.Fatalf("seed tv request: %v", err)
+	}
 
 	// ============== 1. Admin Requests (26 endpoints) ==============
 	t.Run("AdminRequests26", func(t *testing.T) {
@@ -252,20 +256,21 @@ func TestMainCombinedRouterAndAllCompatEndpoints(t *testing.T) {
 
 		assertSuccessStatus(t, "admin ann delete", doJSONReq(t, mainRouter, http.MethodDelete, fmt.Sprintf("/api/announcements/%d", annID), nil, adm))
 
-		// Feedback action & batch
-		fb1 := assertSuccessStatus(t, "fb submit 1", doJSONReq(t, mainRouter, http.MethodPost, "/api/requests/feedback/submit", map[string]any{
+		// Feedback action & batch (via retained /api/feedback/submit; removed /api/requests/feedback/* return 404)
+		fb1 := assertSuccessStatus(t, "fb submit 1", doJSONReq(t, mainRouter, http.MethodPost, "/api/feedback/submit", map[string]any{
 			"item_name": "The Matrix", "issue_type": "audio", "description": "no audio",
 		}, u1))
 		fbID1 := int64(fb1["item"].(map[string]any)["id"].(float64))
-		fb2 := assertSuccessStatus(t, "fb submit 2", doJSONReq(t, mainRouter, http.MethodPost, "/api/requests/feedback/submit", map[string]any{
+		fb2 := assertSuccessStatus(t, "fb submit 2", doJSONReq(t, mainRouter, http.MethodPost, "/api/user/feedback/submit", map[string]any{
 			"item_name": "GoT", "issue_type": "subtitle", "description": "sync off",
 		}, u2))
 		fbID2 := int64(fb2["item"].(map[string]any)["id"].(float64))
 
-		// Cross-user isolation on /api/requests/feedback/my
-		myFb := assertSuccessStatus(t, "u1 feedback/my", doJSONReq(t, mainRouter, http.MethodGet, "/api/requests/feedback/my", nil, u1))
-		if len(myFb["data"].([]any)) != 1 {
-			t.Fatalf("expected u1 to see only 1 own feedback, got %+v", myFb)
+		if rec := doJSONReq(t, mainRouter, http.MethodGet, "/api/requests/feedback/my", nil, u1); rec.Code != http.StatusNotFound {
+			t.Fatalf("removed /api/requests/feedback/my expected 404, got %d", rec.Code)
+		}
+		if rec := doJSONReq(t, mainRouter, http.MethodPost, "/api/requests/feedback/submit", map[string]any{"item_name": "x"}, u1); rec.Code != http.StatusNotFound {
+			t.Fatalf("removed /api/requests/feedback/submit expected 404, got %d", rec.Code)
 		}
 
 		assertSuccessStatus(t, "feedback/action", doJSONReq(t, mainRouter, http.MethodPost, "/api/manage/feedback/action", map[string]any{"id": fbID1, "action": "resolve"}, adm))
@@ -469,41 +474,32 @@ func TestMainCombinedRouterAndAllCompatEndpoints(t *testing.T) {
 		assertSuccessStatus(t, "points/pk/clear", doJSONReq(t, mainRouter, http.MethodPost, "/api/points/pk/clear", nil, adm))
 	})
 
-	// ============== 5 & 6. Remaining Portal Requests, Series & Profile Endpoints ==============
+	// ============== 5 & 6. Removed Web-only Portal Endpoints (404) & Retained Profile/Register Endpoints ==============
 	t.Run("PortalRequestsSeriesAndProfile", func(t *testing.T) {
-		assertSuccessStatus(t, "check/movie", doJSONReq(t, mainRouter, http.MethodGet, "/api/requests/check/movie/603", nil, nil))
-		coverRec := doJSONReq(t, mainRouter, http.MethodGet, "/api/requests/code-search/cover?code=ABP-123", nil, nil)
-		if coverRec.Code != http.StatusOK || !strings.Contains(coverRec.Header().Get("Content-Type"), "image/svg+xml") {
-			t.Fatalf("code-search/cover failed: code=%d", coverRec.Code)
+		removedRoutes := []struct {
+			method string
+			path   string
+		}{
+			{http.MethodGet, "/api/requests/check/movie/603"},
+			{http.MethodGet, "/api/requests/code-search/cover?code=ABP-123"},
+			{http.MethodGet, "/api/requests/hub_data"},
+			{http.MethodGet, "/api/requests/item_info?item_id=603"},
+			{http.MethodGet, "/api/requests/my"},
+			{http.MethodGet, "/api/requests/safe_latest?limit=10"},
+			{http.MethodGet, "/api/requests/safe_top?category=Movie"},
+			{http.MethodGet, "/api/requests/trending"},
+			{http.MethodGet, "/api/requests/tv/1399"},
+			{http.MethodPost, "/api/requests/quick-transfer"},
+			{http.MethodGet, "/api/user/my_series"},
+			{http.MethodPost, "/api/user/my_series/refresh"},
+			{http.MethodPost, "/api/user/request_update"},
+			{http.MethodPost, "/api/user/request_update_batch"},
 		}
-		assertSuccessStatus(t, "hub_data", doJSONReq(t, mainRouter, http.MethodGet, "/api/requests/hub_data", nil, nil))
-		assertSuccessStatus(t, "item_info", doJSONReq(t, mainRouter, http.MethodGet, "/api/requests/item_info?item_id=603", nil, nil))
-		assertSuccessStatus(t, "requests/my", doJSONReq(t, mainRouter, http.MethodGet, "/api/requests/my", nil, u1))
-		assertSuccessStatus(t, "safe_latest", doJSONReq(t, mainRouter, http.MethodGet, "/api/requests/safe_latest?limit=10", nil, nil))
-		assertSuccessStatus(t, "safe_top", doJSONReq(t, mainRouter, http.MethodGet, "/api/requests/safe_top?category=Movie", nil, nil))
-		assertSuccessStatus(t, "trending", doJSONReq(t, mainRouter, http.MethodGet, "/api/requests/trending", nil, nil))
-		assertSuccessStatus(t, "requests/tv", doJSONReq(t, mainRouter, http.MethodGet, "/api/requests/tv/1399", nil, nil))
-		// quick-transfer now requires a valid official 115 share link and records
-		// a durable quick_import_requested submission event (round-3 port).
-		assertSuccessStatus(t, "quick-transfer", doJSONReq(t, mainRouter, http.MethodPost, "/api/requests/quick-transfer", map[string]any{
-			"tmdb_id": 603, "media_type": "movie", "title": "The Matrix",
-			"share_url": "https://115.com/s/abc123XYZ",
-		}, u1))
-		badShareRec := doJSONReq(t, mainRouter, http.MethodPost, "/api/requests/quick-transfer", map[string]any{
-			"tmdb_id": 603, "media_type": "movie", "title": "The Matrix",
-			"share_url": "https://example.com/s/whatever",
-		}, u1)
-		if badShareRec.Code != http.StatusBadRequest {
-			t.Fatalf("quick-transfer with foreign share: expected 400, got %d: %s", badShareRec.Code, badShareRec.Body.String())
+		for _, tc := range removedRoutes {
+			if rec := doJSONReq(t, mainRouter, tc.method, tc.path, nil, u1); rec.Code != http.StatusNotFound {
+				t.Fatalf("removed Web-only route %s %s expected 404, got %d: %s", tc.method, tc.path, rec.Code, rec.Body.String())
+			}
 		}
-
-		assertSuccessStatus(t, "user/my_series", doJSONReq(t, mainRouter, http.MethodGet, "/api/user/my_series", nil, u1))
-		assertSuccessStatus(t, "user/my_series/refresh", doJSONReq(t, mainRouter, http.MethodPost, "/api/user/my_series/refresh", nil, u1))
-		assertSuccessStatus(t, "user/request_update", doJSONReq(t, mainRouter, http.MethodPost, "/api/user/request_update", map[string]any{"tmdb_id": 1399, "season": 2, "episodes": "1-5", "series_name": "GoT"}, u1))
-		assertSuccessStatus(t, "user/request_update_batch", doJSONReq(t, mainRouter, http.MethodPost, "/api/user/request_update_batch", map[string]any{
-			"tmdb_id": 1399, "series_name": "GoT",
-			"requests": []map[string]any{{"season": 3, "episodes": "1-3"}, {"season": 4, "episodes": "1-2"}},
-		}, u1))
 
 		// User avatar upload + image retrieval
 		pngTiny := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00}
@@ -558,7 +554,9 @@ func TestMainCombinedRouterAndAllCompatEndpoints(t *testing.T) {
 		if strings.Contains(regRec.Body.String(), "strongPassword1") || strings.Contains(regRec.Body.String(), "sha256$") {
 			t.Fatalf("SECURITY VIOLATION: /api/register leaked password/hash")
 		}
-		assertSuccessStatus(t, "POST /api/requests/register", doJSONReq(t, mainRouter, http.MethodPost, "/api/requests/register", map[string]any{"code": "REG-CODE-2", "username": "newuser2", "password": "strongPassword2"}, nil))
+		if rec := doJSONReq(t, mainRouter, http.MethodPost, "/api/requests/register", map[string]any{"code": "REG-CODE-2", "username": "newuser2", "password": "strongPassword2"}, nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("removed /api/requests/register expected 404, got %d", rec.Code)
+		}
 
 		// Ping
 		assertSuccessStatus(t, "POST /api/ping", doJSONReq(t, mainRouter, http.MethodPost, "/api/ping", nil, nil))

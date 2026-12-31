@@ -98,34 +98,3 @@ test('Subscriptions poster wall fullscreen responsive breakpoints, ultrawide cap
     assert.equal(m[1].trim().toLowerCase(), 'none', `unexpected active backdrop-filter: ${m[0]}`);
   }
 });
-
-test('Request portal poster grids replace uncompiled lg:grid-cols-7 with self-contained .request-poster-grid', () => {
-  const reqHtml = read('templates/request.html');
-  const exploreHtml = read('templates/request/tab_explore.html');
-  const searchHtml = read('templates/request/tab_search.html');
-  const reqCss = read('static/css/request.css');
-
-  // 1. Cache-busting version bumped to poster-grid-v540
-  assert.match(reqHtml, /request\.css\?v=\{\{\s*asset_version\s*\}\}-poster-grid-v540/);
-
-  // 2. No remaining uncompiled lg:grid-cols-7 in explore or search templates
-  assert.doesNotMatch(exploreHtml, /\blg:grid-cols-7\b/, 'tab_explore.html must not rely on uncompiled lg:grid-cols-7');
-  assert.doesNotMatch(searchHtml, /\blg:grid-cols-7\b/, 'tab_search.html must not rely on uncompiled lg:grid-cols-7');
-
-  // 3. All 4 explore sections + search results use .request-poster-grid
-  const exploreMatches = exploreHtml.match(/\brequest-poster-grid\b/g) || [];
-  assert.equal(exploreMatches.length, 4, 'expected 4 .request-poster-grid containers in tab_explore.html');
-  const searchMatches = searchHtml.match(/\brequest-poster-grid\b/g) || [];
-  assert.equal(searchMatches.length, 1, 'expected 1 .request-poster-grid container in tab_search.html');
-
-  // 4. .request-poster-grid defines 3 / 4 / 5 / 7 responsive columns in request.css
-  const gridStart = reqCss.indexOf('.request-poster-grid {');
-  const gridEnd = reqCss.indexOf('.poster-card {');
-  assert.ok(gridStart !== -1 && gridEnd > gridStart, 'expected .request-poster-grid block before .poster-card');
-  const gridBlock = reqCss.slice(gridStart, gridEnd);
-  const colMatches = [...gridBlock.matchAll(/grid-template-columns\s*:\s*repeat\((\d+),\s*minmax\(0,\s*1fr\)\)/g)];
-  assert.deepEqual(colMatches.map(m => Number(m[1])), [3, 4, 5, 7]);
-  assert.match(gridBlock, /@media\s*\(min-width:\s*640px\)/);
-  assert.match(gridBlock, /@media\s*\(min-width:\s*768px\)/);
-  assert.match(gridBlock, /@media\s*\(min-width:\s*1024px\)/);
-});

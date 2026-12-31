@@ -821,8 +821,8 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 		}
 	}
 
-	// Public read-only portal endpoints return 200 go; locked code-search MUST mask raw magnet links.
-	for _, pub := range []string{"/api/announcements", "/api/requests/list", "/api/requests/code-search?code=ABP-123"} {
+	// Public read-only portal endpoints return 200 go; removed Web user portal endpoints return 404.
+	for _, pub := range []string{"/api/announcements", "/api/requests/search?q=Dune"} {
 		req := httptest.NewRequest(http.MethodGet, pub, nil)
 		req.RemoteAddr = "127.0.0.1:50000"
 		req.Header.Set("X-Forwarded-Proto", "https")
@@ -831,33 +831,40 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 		if rr.Code != http.StatusOK || rr.Header().Get("X-MediaHub-Handler") != "go" {
 			t.Fatalf("portal GET %s expected 200 go, got %d (%q) body=%s", pub, rr.Code, rr.Header().Get("X-MediaHub-Handler"), rr.Body.String())
 		}
-		if strings.Contains(pub, "code-search") && (strings.Contains(rr.Body.String(), "magnet:?xt=") || strings.Contains(rr.Body.String(), "0123456789abcdef")) {
-			t.Fatalf("portal GET %s leaked raw magnet/hash to unauthenticated caller: %s", pub, rr.Body.String())
+	}
+	for _, removed := range []string{"/request", "/request_login", "/api/requests/list", "/api/requests/code-search?code=ABP-123"} {
+		req := httptest.NewRequest(http.MethodGet, removed, nil)
+		req.RemoteAddr = "127.0.0.1:50000"
+		req.Header.Set("X-Forwarded-Proto", "https")
+		rr := httptest.NewRecorder()
+		portalHandler.ServeHTTP(rr, req)
+		if rr.Code != http.StatusNotFound {
+			t.Fatalf("portal GET removed %s expected 404, got %d body=%s", removed, rr.Code, rr.Body.String())
 		}
 	}
 
-	// Portal user authenticated routes: 401 when anonymous, 200/201 when logged in
-	unauthSubmit := httptest.NewRequest(http.MethodPost, "/api/requests/submit", strings.NewReader(`{"tmdb_id":438631,"media_type":"movie","title":"Dune"}`))
-	unauthSubmit.RemoteAddr = "127.0.0.1:50000"
-	unauthSubmit.Header.Set("X-Forwarded-Proto", "https")
-	unauthSubmit.Header.Set("Content-Type", "application/json")
-	unauthSubmitRR := httptest.NewRecorder()
-	portalHandler.ServeHTTP(unauthSubmitRR, unauthSubmit)
-	if unauthSubmitRR.Code != http.StatusUnauthorized {
-		t.Fatalf("portal unauth POST /api/requests/submit expected 401, got %d", unauthSubmitRR.Code)
+	// Portal user authenticated routes: 401 when anonymous, 200 when logged in
+	unauthFB := httptest.NewRequest(http.MethodPost, "/api/user/feedback/submit", strings.NewReader(`{"item_name":"Dune","issue_type":"subtitle","description":"need sub"}`))
+	unauthFB.RemoteAddr = "127.0.0.1:50000"
+	unauthFB.Header.Set("X-Forwarded-Proto", "https")
+	unauthFB.Header.Set("Content-Type", "application/json")
+	unauthFBRR := httptest.NewRecorder()
+	portalHandler.ServeHTTP(unauthFBRR, unauthFB)
+	if unauthFBRR.Code != http.StatusUnauthorized {
+		t.Fatalf("portal unauth POST /api/user/feedback/submit expected 401, got %d", unauthFBRR.Code)
 	}
 
-	authSubmit := httptest.NewRequest(http.MethodPost, "/api/requests/submit", strings.NewReader(`{"tmdb_id":438631,"media_type":"movie","title":"Dune"}`))
-	authSubmit.Host = "portal.example.com"
-	authSubmit.RemoteAddr = "127.0.0.1:50000"
-	authSubmit.Header.Set("X-Forwarded-Proto", "https")
-	authSubmit.Header.Set("Origin", "https://portal.example.com")
-	authSubmit.Header.Set("Content-Type", "application/json")
-	authSubmit.AddCookie(userCookie)
-	authSubmitRR := httptest.NewRecorder()
-	portalHandler.ServeHTTP(authSubmitRR, authSubmit)
-	if authSubmitRR.Code != http.StatusOK && authSubmitRR.Code != http.StatusCreated {
-		t.Fatalf("portal user POST /api/requests/submit expected 200/201, got %d: %s", authSubmitRR.Code, authSubmitRR.Body.String())
+	authFB := httptest.NewRequest(http.MethodPost, "/api/user/feedback/submit", strings.NewReader(`{"item_name":"Dune","issue_type":"subtitle","description":"need sub"}`))
+	authFB.Host = "portal.example.com"
+	authFB.RemoteAddr = "127.0.0.1:50000"
+	authFB.Header.Set("X-Forwarded-Proto", "https")
+	authFB.Header.Set("Origin", "https://portal.example.com")
+	authFB.Header.Set("Content-Type", "application/json")
+	authFB.AddCookie(userCookie)
+	authFBRR := httptest.NewRecorder()
+	portalHandler.ServeHTTP(authFBRR, authFB)
+	if authFBRR.Code != http.StatusOK && authFBRR.Code != http.StatusCreated {
+		t.Fatalf("portal user POST /api/user/feedback/submit expected 200/201, got %d: %s", authFBRR.Code, authFBRR.Body.String())
 	}
 
 	// Portal user inbox via /api/user/messages/inbox alias (allowed by 23-prefix PortalAllowlist)

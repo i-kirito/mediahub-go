@@ -56,8 +56,6 @@ var Stage1PageRoutes = []Stage1PageRoute{
 
 // PortalPageRoutes defines the user-safe HTML SSR routes mounted on the isolated :10308 User Portal.
 var PortalPageRoutes = []Stage1PageRoute{
-	{Path: "/request", Template: "request.html", ActivePage: "request", Title: "求片中心"},
-	{Path: "/request_login", Template: "request_login.html", ActivePage: "request_login", Title: "用户登录"},
 	{Path: "/invite", Template: "register.html", ActivePage: "invite", Title: "邀请注册"},
 	{Path: "/invite/{code}", Template: "register.html", ActivePage: "invite", Title: "邀请注册"},
 }
@@ -475,7 +473,7 @@ func (e *TemplateEngine) MountStage1PagesWithAuth(
 	}
 }
 
-// MountPortalPages registers ONLY the user-safe HTML SSR pages (/request, /request_login, /invite)
+// MountPortalPages registers ONLY the user-safe HTML SSR pages (/invite, /invite/{code})
 // for the isolated :10308 User Portal listener.
 func (e *TemplateEngine) MountPortalPages(r chi.Router) {
 	for _, route := range PortalPageRoutes {
@@ -487,8 +485,10 @@ func (e *TemplateEngine) MountPortalPages(r chi.Router) {
 			}
 			if code := strings.TrimSpace(chi.URLParam(req, "code")); code != "" {
 				extra["invite_code"] = code
+				extra["code"] = code
 			} else if qCode := strings.TrimSpace(req.URL.Query().Get("code")); qCode != "" {
 				extra["invite_code"] = qCode
+				extra["code"] = qCode
 			}
 			e.RenderPage(w, req, rt.Template, extra)
 		})

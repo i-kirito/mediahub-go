@@ -111,15 +111,6 @@
                         aria-label="立即刷新列表">
                     <i class="fa-solid fa-rotate-right text-xs" :class="isOperating || isRefreshing ? 'animate-spin text-brand-500' : ''"></i>
                 </button>
-
-                <a id="user-portal-link"
-                   href="/request"
-                   target="_blank"
-                   rel="noopener noreferrer"
-                   class="ra-head-btn ra-head-btn--primary flex-1 sm:flex-none">
-                    <i class="fa-solid fa-arrow-up-right-from-square text-xs"></i>
-                    <span>前往前台</span>
-                </a>
             </div>
         </div>
     </header>
@@ -1171,7 +1162,7 @@
     </div>
 
     <!-- 用户快速入库分享文件浏览器 -->
-    {% include 'request/quick_link_files_modal.html' %}
+    {% include 'quick_link_files_modal.html' %}
 
     <!-- 14. 工单生命周期时间线 -->
     <div x-show="timelineModal.open" class="fixed inset-0 z-[120] flex items-end md:items-center justify-center p-0 md:p-4" x-cloak>

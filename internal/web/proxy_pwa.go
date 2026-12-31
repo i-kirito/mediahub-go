@@ -329,9 +329,6 @@ func (h *proxyPWAHandler) mountPublicRoutes(r chi.Router) {
 
 	// Standard PWA/manifest/icon routes.
 	r.Get("/manifest.json", h.handleMainManifest)
-	r.Get("/request_manifest.json", func(w http.ResponseWriter, req *http.Request) {
-		http.Redirect(w, req, "/api/pwa/manifest.json", http.StatusTemporaryRedirect)
-	})
 	r.Get("/favicon.ico", func(w http.ResponseWriter, req *http.Request) {
 		http.Redirect(w, req, "/static/img/logo-app.png", http.StatusFound)
 	})
@@ -2002,7 +1999,7 @@ func (h *proxyPWAHandler) handlePWAManifest(w http.ResponseWriter, r *http.Reque
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"name":             cfg.AppName,
 		"short_name":       cfg.AppShortName,
-		"start_url":        "/request",
+		"start_url":        "/invite",
 		"display":          "standalone",
 		"background_color": "#f8fafc",
 		"theme_color":      "#4f46e5",

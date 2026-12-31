@@ -135,49 +135,6 @@ type TMDBSearchItem struct {
 	RequestStatus      *int    `json:"request_status,omitempty"`
 }
 
-// PortalLatestMediaItem matches the card shape consumed by the portal explore tab.
-type PortalLatestMediaItem struct {
-	ID           string  `json:"Id"`
-	Name         string  `json:"Name"`
-	SeriesName   string  `json:"SeriesName,omitempty"`
-	Year         int     `json:"Year,omitempty"`
-	Type         string  `json:"Type"`
-	Poster       string  `json:"Poster"`
-	Overview     string  `json:"Overview,omitempty"`
-	TmdbID       string  `json:"TmdbId,omitempty"`
-	ImageTag     string  `json:"ImageTag,omitempty"`
-	SeasonIndex  *int    `json:"SeasonIndex,omitempty"`
-	EpisodeCount int     `json:"EpisodeCount,omitempty"`
-	EpisodeMin   *int    `json:"EpisodeMin,omitempty"`
-	EpisodeMax   *int    `json:"EpisodeMax,omitempty"`
-	Rating       float64 `json:"Rating,omitempty"`
-}
-
-// PortalRatedItem is one entry in the portal "镇站之宝" (top rated) shelf.
-type PortalRatedItem struct {
-	ID              string  `json:"Id"`
-	Name            string  `json:"Name"`
-	Type            string  `json:"Type"`
-	CommunityRating float64 `json:"CommunityRating"`
-}
-
-// PortalGenreStat is one genre slice in the portal library genre breakdown.
-type PortalGenreStat struct {
-	Name  string  `json:"name"`
-	Count int     `json:"count"`
-	Pct   float64 `json:"pct"`
-}
-
-// PortalPlayedItem is one entry in the portal movie/series top-played ranking.
-type PortalPlayedItem struct {
-	ItemID      string `json:"ItemId"`
-	ItemName    string `json:"ItemName"`
-	ItemType    string `json:"ItemType,omitempty"`
-	PosterID    string `json:"PosterId,omitempty"`
-	SmartPoster string `json:"smart_poster,omitempty"`
-	PlayCount   int    `json:"PlayCount"`
-}
-
 type LibraryLink struct {
 	TMDBID      int64  `json:"tmdb_id"`
 	Season      int    `json:"season"`

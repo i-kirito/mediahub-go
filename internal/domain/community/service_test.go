@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -244,38 +245,41 @@ func TestPortalAuthGuardAndCrossUserIsolation(t *testing.T) {
 	portal := chi.NewRouter()
 	svc.MountPortalRoutes(portal)
 
-	// 1. Public read-only endpoints succeed without login.
-	for _, path := range []string{"/api/announcements", "/api/requests/list", "/api/requests/search?q=Dune", "/api/requests/code-search?code=ABP-123"} {
+	// 1. Public read-only endpoints succeed without login; removed Web-only endpoints return 404.
+	for _, path := range []string{"/api/announcements", "/api/requests/search?q=Dune"} {
 		rec := doJSONReq(t, portal, http.MethodGet, path, nil, nil)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("public GET %s returned %d: %s", path, rec.Code, rec.Body.String())
 		}
-		if strings.Contains(path, "code-search") {
-			body := rec.Body.String()
-			if strings.Contains(body, "magnet:?") || strings.Contains(body, "deadbeef11112222") {
-				t.Fatalf("SECURITY VIOLATION: unauthenticated code-search leaked real magnet/hash: %s", body)
-			}
-			if !strings.Contains(body, `"magnet_count":2`) {
-				t.Fatalf("expected magnet_count in masked code-search: %s", body)
-			}
+	}
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/api/requests/list"},
+		{http.MethodGet, "/api/requests/code-search?code=ABP-123"},
+		{http.MethodPost, "/api/requests/submit"},
+		{http.MethodPost, "/api/requests/1/vote"},
+		{http.MethodPost, "/api/requests/ai-assist"},
+		{http.MethodGet, "/api/requests/code-search/unlock-state?code=ABP-123"},
+		{http.MethodPost, "/api/requests/code-search/unlock"},
+		{http.MethodPost, "/api/requests/code-search/push"},
+	} {
+		rec := doJSONReq(t, portal, tc.method, tc.path, nil, nil)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("removed Web-only %s %s returned %d, want 404: %s", tc.method, tc.path, rec.Code, rec.Body.String())
 		}
 	}
 
-	// 2. All login-required portal routes MUST return 401 when unauthenticated.
+	// 2. All retained login-required portal routes MUST return 401 when unauthenticated.
 	authRequired := []struct {
 		method string
 		path   string
 		body   any
 	}{
-		{http.MethodPost, "/api/requests/submit", map[string]any{"tmdb_id": 1001, "media_type": "movie", "title": "Dune"}},
-		{http.MethodPost, "/api/requests/1/vote", nil},
-		{http.MethodPost, "/api/requests/ai-assist", map[string]any{"query": "Dune"}},
 		{http.MethodGet, "/api/messages/inbox", nil},
 		{http.MethodPost, "/api/messages/1/read", nil},
 		{http.MethodPost, "/api/feedback/submit", map[string]any{"item_name": "Dune", "description": "no sub"}},
-		{http.MethodGet, "/api/requests/code-search/unlock-state?code=ABP-123", nil},
-		{http.MethodPost, "/api/requests/code-search/unlock", map[string]any{"code": "ABP-123"}},
-		{http.MethodPost, "/api/requests/code-search/push", map[string]any{"code": "ABP-123"}},
+		{http.MethodGet, "/api/user/messages/inbox", nil},
+		{http.MethodPost, "/api/user/messages/1/read", nil},
+		{http.MethodPost, "/api/user/feedback/submit", map[string]any{"item_name": "Dune", "description": "no sub"}},
 		{http.MethodGet, "/api/points/balance", nil},
 		{http.MethodPost, "/api/points/checkin", nil},
 	}
@@ -312,31 +316,29 @@ func TestPortalAuthGuardAndCrossUserIsolation(t *testing.T) {
 		t.Fatalf("expected 403 on cross-user message read, got %d: %s", readRec.Code, readRec.Body.String())
 	}
 
-	// Victim submits request while payload tries to spoof user_id=attacker -> bound strictly to victim.
-	subRec := doJSONReq(t, portal, http.MethodPost, "/api/requests/submit", map[string]any{
-		"tmdb_id":    1001,
-		"media_type": "movie",
-		"title":      "Dune Part Two",
-		"user_id":    "user-attacker",
+	// Victim submits feedback while payload tries to spoof user_id=attacker -> bound strictly to victim.
+	fbRec := doJSONReq(t, portal, http.MethodPost, "/api/user/feedback/submit", map[string]any{
+		"item_name":   "Dune Part Two",
+		"issue_type":  "subtitle",
+		"description": "missing zh sub",
+		"user_id":     "user-attacker",
 	}, victim)
-	if subRec.Code != http.StatusOK {
-		t.Fatalf("submit failed: %d %s", subRec.Code, subRec.Body.String())
+	if fbRec.Code != http.StatusOK {
+		t.Fatalf("feedback submit failed: %d %s", fbRec.Code, fbRec.Body.String())
 	}
-	if !strings.Contains(subRec.Body.String(), `"requested_by":"user-victim"`) {
-		t.Fatalf("expected requested_by=user-victim (ignoring spoofed user_id), got: %s", subRec.Body.String())
+	if !strings.Contains(fbRec.Body.String(), `"user_id":"user-victim"`) {
+		t.Fatalf("expected user_id=user-victim (ignoring spoofed user_id), got: %s", fbRec.Body.String())
 	}
 
-	// Victim unlocks ABP-123; attacker tries to push ABP-123 -> 403 code_not_unlocked & 0 CD2 calls.
+	// Domain-level momo code unlock isolation: victim unlocks ABP-123; attacker push fails with ErrCodeNotUnlocked & 0 CD2 calls.
 	if _, err := svc.GrantPoints(context.Background(), victim.UserID, victim.Username, 20, "seed", "test"); err != nil {
 		t.Fatalf("GrantPoints: %v", err)
 	}
-	unlockRec := doJSONReq(t, portal, http.MethodPost, "/api/requests/code-search/unlock", map[string]any{"code": "ABP-123"}, victim)
-	if unlockRec.Code != http.StatusOK {
-		t.Fatalf("victim unlock failed: %d %s", unlockRec.Code, unlockRec.Body.String())
+	if _, err := svc.UnlockMomoCode(context.Background(), "ABP-123", victim.UserID, victim.Username); err != nil {
+		t.Fatalf("victim UnlockMomoCode failed: %v", err)
 	}
-	pushAttacker := doJSONReq(t, portal, http.MethodPost, "/api/requests/code-search/push", map[string]any{"code": "ABP-123", "user_id": victim.UserID}, attacker)
-	if pushAttacker.Code != http.StatusForbidden || cd2.calls.Load() != 0 {
-		t.Fatalf("expected 403 and 0 CD2 calls when attacker pushes victim-unlocked code, got %d calls=%d body=%s", pushAttacker.Code, cd2.calls.Load(), pushAttacker.Body.String())
+	if _, err := svc.PushMomoCode(context.Background(), attacker.UserID, community.MomoPushInput{Code: "ABP-123"}); !errors.Is(err, community.ErrCodeNotUnlocked) || cd2.calls.Load() != 0 {
+		t.Fatalf("expected ErrCodeNotUnlocked and 0 CD2 calls when attacker pushes victim-unlocked code, got err=%v calls=%d", err, cd2.calls.Load())
 	}
 
 	// Non-admin user calling MountAdminRoutes -> 403 Forbidden.
@@ -370,55 +372,43 @@ func TestUniqueVoteAndAIAssistReadOnlySnapshot(t *testing.T) {
 		community.WithCD2Pusher(cd2),
 	)
 
-	portal := chi.NewRouter()
-	svc.MountPortalRoutes(portal)
-
 	u1 := &auth.Principal{UserID: "u1", Username: "alice", Role: "user"}
 	u2 := &auth.Principal{UserID: "u2", Username: "bob", Role: "user"}
 
-	subRec := doJSONReq(t, portal, http.MethodPost, "/api/requests/submit", map[string]any{
-		"tmdb_id": 2002, "media_type": "tv", "title": "Severance", "season": 2,
-	}, u1)
-	if subRec.Code != http.StatusOK {
-		t.Fatalf("submit failed: %d %s", subRec.Code, subRec.Body.String())
+	item, _, err := svc.SubmitRequest(context.Background(), community.SubmitRequestInput{
+		TMDBID: 2002, MediaType: "tv", Title: "Severance", Season: 2,
+	}, u1.UserID, u1.Username)
+	if err != nil {
+		t.Fatalf("SubmitRequest failed: %v", err)
 	}
-	var subResp struct {
-		Item community.MediaRequest `json:"item"`
-	}
-	_ = json.Unmarshal(subRec.Body.Bytes(), &subResp)
-	reqID := subResp.Item.ID
-	if reqID <= 0 || subResp.Item.VoteCount != 1 {
-		t.Fatalf("unexpected initial submit item: %+v", subResp.Item)
+	reqID := item.ID
+	if reqID <= 0 || item.VoteCount != 1 {
+		t.Fatalf("unexpected initial submit item: %+v", item)
 	}
 
-	// Concurrent duplicate vote attempts by u1 -> all rejected, vote_count remains 1.
+	// Concurrent duplicate vote attempts by u1 -> all rejected with ErrAlreadyVoted, vote_count remains 1.
 	var wg sync.WaitGroup
 	for i := 0; i < 10; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			rec := doJSONReq(t, portal, http.MethodPost, fmt.Sprintf("/api/requests/%d/vote", reqID), nil, u1)
-			if rec.Code != http.StatusConflict {
-				t.Errorf("expected 409 for duplicate vote, got %d: %s", rec.Code, rec.Body.String())
+			if _, err := svc.VoteRequest(context.Background(), fmt.Sprintf("%d", reqID), u1.UserID, u1.Username); !errors.Is(err, community.ErrAlreadyVoted) {
+				t.Errorf("expected ErrAlreadyVoted for duplicate vote, got %v", err)
 			}
 		}()
 	}
 	wg.Wait()
 
 	// u2 votes -> succeeds, vote_count becomes 2.
-	v2Rec := doJSONReq(t, portal, http.MethodPost, fmt.Sprintf("/api/requests/%d/vote", reqID), nil, u2)
-	if v2Rec.Code != http.StatusOK || !strings.Contains(v2Rec.Body.String(), `"vote_count":2`) {
-		t.Fatalf("u2 vote failed: %d %s", v2Rec.Code, v2Rec.Body.String())
+	v2, err := svc.VoteRequest(context.Background(), fmt.Sprintf("%d", reqID), u2.UserID, u2.Username)
+	if err != nil || v2.VoteCount != 2 {
+		t.Fatalf("u2 VoteRequest failed: res=%+v err=%v", v2, err)
 	}
 
 	// AI Assist must be strictly read-only: zero DB mutations, zero CD2 pushes.
-	aiRec := doJSONReq(t, portal, http.MethodPost, "/api/requests/ai-assist", map[string]any{"query": "Severance"}, u1)
-	if aiRec.Code != http.StatusOK {
-		t.Fatalf("ai-assist failed: %d %s", aiRec.Code, aiRec.Body.String())
-	}
-	var aiResp community.AIAssistResponse
-	if err := json.Unmarshal(aiRec.Body.Bytes(), &aiResp); err != nil {
-		t.Fatalf("decode ai-assist: %v", err)
+	aiResp, err := svc.AIAssist(context.Background(), community.AIAssistRequest{Query: "Severance"})
+	if err != nil {
+		t.Fatalf("AIAssist failed: %v", err)
 	}
 	if !aiResp.ReadOnly || aiResp.AutoSubmitted || aiResp.AutoDownloaded || len(aiResp.Recommendations) != 2 {
 		t.Fatalf("unexpected ai-assist response: %+v", aiResp)
@@ -455,8 +445,6 @@ func TestConcurrentMomoUnlockAntiDoubleSpendAndDryRunPush(t *testing.T) {
 		community.WithDryRun(true),
 		community.WithMomoUnlockCost(10),
 	)
-	portalDry := chi.NewRouter()
-	svcDry.MountPortalRoutes(portalDry)
 
 	userSame := &auth.Principal{UserID: "u-concurrent-same", Username: "same", Role: "user"}
 	if _, err := svcDry.GrantPoints(context.Background(), userSame.UserID, userSame.Username, 20, "seed", "init"); err != nil {
@@ -469,9 +457,8 @@ func TestConcurrentMomoUnlockAntiDoubleSpendAndDryRunPush(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			rec := doJSONReq(t, portalDry, http.MethodPost, "/api/requests/code-search/unlock", map[string]any{"code": "SSIS-001"}, userSame)
-			if rec.Code != http.StatusOK {
-				t.Errorf("concurrent same-code unlock status=%d body=%s", rec.Code, rec.Body.String())
+			if _, err := svcDry.UnlockMomoCode(context.Background(), "SSIS-001", userSame.UserID, userSame.Username); err != nil {
+				t.Errorf("concurrent same-code unlock err=%v", err)
 			}
 		}()
 	}
@@ -483,13 +470,13 @@ func TestConcurrentMomoUnlockAntiDoubleSpendAndDryRunPush(t *testing.T) {
 	}
 
 	// Verify DryRun push returns dry_run=true and makes 0 CD2 calls.
-	dryPushRec := doJSONReq(t, portalDry, http.MethodPost, "/api/requests/code-search/push", map[string]any{
-		"code":      "SSIS-001",
-		"save_path": "/115/momo",
-		"dry_run":   false, // service-wide DryRun=true overrides
-	}, userSame)
-	if dryPushRec.Code != http.StatusOK || !strings.Contains(dryPushRec.Body.String(), `"dry_run":true`) || cd2.calls.Load() != 0 {
-		t.Fatalf("DryRun push violated zero-outbound rule: code=%d calls=%d body=%s", dryPushRec.Code, cd2.calls.Load(), dryPushRec.Body.String())
+	dryPush, err := svcDry.PushMomoCode(context.Background(), userSame.UserID, community.MomoPushInput{
+		Code:     "SSIS-001",
+		SavePath: "/115/momo",
+		DryRun:   false, // service-wide DryRun=true overrides
+	})
+	if err != nil || !dryPush.DryRun || cd2.calls.Load() != 0 {
+		t.Fatalf("DryRun push violated zero-outbound rule: res=%+v calls=%d err=%v", dryPush, cd2.calls.Load(), err)
 	}
 
 	// 2. 20 concurrent unlocks on DIFFERENT codes with balance=15 (cost=10) -> only 1 succeeds, balance=5.
@@ -503,8 +490,7 @@ func TestConcurrentMomoUnlockAntiDoubleSpendAndDryRunPush(t *testing.T) {
 		go func(idx int) {
 			defer wg.Done()
 			code := fmt.Sprintf("RACE-%03d", idx)
-			rec := doJSONReq(t, portalDry, http.MethodPost, "/api/requests/code-search/unlock", map[string]any{"code": code}, userDiff)
-			if rec.Code == http.StatusOK {
+			if _, err := svcDry.UnlockMomoCode(context.Background(), code, userDiff.UserID, userDiff.Username); err == nil {
 				okCount.Add(1)
 			}
 		}(i)
@@ -523,15 +509,13 @@ func TestConcurrentMomoUnlockAntiDoubleSpendAndDryRunPush(t *testing.T) {
 		community.WithCD2Pusher(cd2),
 		community.WithDryRun(false),
 	)
-	portalLive := chi.NewRouter()
-	svcLive.MountPortalRoutes(portalLive)
 
-	livePush := doJSONReq(t, portalLive, http.MethodPost, "/api/requests/code-search/push", map[string]any{
-		"code":      "SSIS-001",
-		"save_path": "/115/momo",
-	}, userSame)
-	if livePush.Code != http.StatusOK || !strings.Contains(livePush.Body.String(), `"pushed":true`) || cd2.calls.Load() != 1 {
-		t.Fatalf("live push failed: code=%d calls=%d body=%s", livePush.Code, cd2.calls.Load(), livePush.Body.String())
+	livePush, err := svcLive.PushMomoCode(context.Background(), userSame.UserID, community.MomoPushInput{
+		Code:     "SSIS-001",
+		SavePath: "/115/momo",
+	})
+	if err != nil || !livePush.Pushed || cd2.calls.Load() != 1 {
+		t.Fatalf("live push failed: res=%+v calls=%d err=%v", livePush, cd2.calls.Load(), err)
 	}
 }
 
@@ -639,14 +623,13 @@ func TestAdminRoutesWorkflow(t *testing.T) {
 		t.Fatalf("delete announcement: %d %s", annDel.Code, annDel.Body.String())
 	}
 
-	// User submits request & feedback -> Admin updates status & replies -> User sees inbox notifications.
-	reqSub := doJSONReq(t, portal, http.MethodPost, "/api/requests/submit", map[string]any{
-		"tmdb_id": 3003, "media_type": "movie", "title": "Inception", "year": "2010",
-	}, user)
-	var reqResp struct {
-		Item community.MediaRequest `json:"item"`
+	// Seed request via domain service & feedback via portal -> Admin updates status & replies -> User sees inbox notifications.
+	reqItem, _, err := svc.SubmitRequest(context.Background(), community.SubmitRequestInput{
+		TMDBID: 3003, MediaType: "movie", Title: "Inception", Year: "2010",
+	}, user.UserID, user.Username)
+	if err != nil {
+		t.Fatalf("SubmitRequest: %v", err)
 	}
-	_ = json.Unmarshal(reqSub.Body.Bytes(), &reqResp)
 
 	hdSave := doJSONReq(t, admin, http.MethodPost, "/api/manage/requests/hdhive-links", map[string]any{
 		"tmdb_id": 3003, "season": 0, "media_type": "movie", "media_url": "https://hdhive.example/movie/inception", "media_slug": "inception",
@@ -669,7 +652,7 @@ func TestAdminRoutesWorkflow(t *testing.T) {
 		t.Fatalf("get library links via items query: %d %s", libItemsGet.Code, libItemsGet.Body.String())
 	}
 
-	stUpd := doJSONReq(t, admin, http.MethodPost, fmt.Sprintf("/api/manage/requests/%d/status", reqResp.Item.ID), map[string]any{
+	stUpd := doJSONReq(t, admin, http.MethodPost, fmt.Sprintf("/api/manage/requests/%d/status", reqItem.ID), map[string]any{
 		"status": community.RequestStatusCompleted,
 	}, adm)
 	if stUpd.Code != http.StatusOK || !strings.Contains(stUpd.Body.String(), `"status_label":"completed"`) {

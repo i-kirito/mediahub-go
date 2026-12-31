@@ -311,7 +311,8 @@ test('createController (non-admin): strictly forbids subscription-center API cal
   assert.equal(apiCalls.some((c) => c.url.includes('/api/subscription-center')), false);
   assert.doesNotMatch(container.innerHTML, /data-gs-sub-btn=/);
   assert.match(container.innerHTML, /data-gs-status-badge="unreleased">未上映</);
-  assert.match(container.innerHTML, /href="\/request"/);
+  assert.doesNotMatch(container.innerHTML, /href="\/request"/);
+  assert.match(container.innerHTML, /仅管理员可订阅/);
 });
 
 test('createController handles TV season switching, 409 duplicate, and TMDB failure gracefully', async () => {
