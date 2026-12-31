@@ -37,17 +37,22 @@ type standaloneObservation struct {
 	changedAt time.Time
 }
 
+// UnifiedRoutingProvider resolves the unified FBZ 115 channel movie/TV directory IDs and names.
+type UnifiedRoutingProvider func(ctx context.Context) (movieCID, movieName, tvCID, tvName string, ok bool)
+
 // Service orchestrates local media monitoring, smart classification, pure Go 115 uploads,
 // SQLite breakpoint resume, safe qB/local cleanup, and REST APIs.
 type Service struct {
-	store            *Store
-	proto            ProtocolClient
-	cookieProvider   CookieProvider
-	qb               QBClient
-	logger           *logx.Logger
-	nowFn            func() time.Time
-	retryBackoffBase time.Duration
-	limiter          *TokenBucket
+	store                  *Store
+	proto                  ProtocolClient
+	cookieProvider         CookieProvider
+	unifiedRoutingProvider UnifiedRoutingProvider
+	qb                     QBClient
+	logger                 *logx.Logger
+	nowFn                  func() time.Time
+	retryBackoffBase       time.Duration
+	limiter                *TokenBucket
+	cfgMu                  sync.Mutex
 
 	runMu       sync.Mutex
 	runCancel   context.CancelFunc
@@ -87,6 +92,12 @@ func WithProtocolClient(client ProtocolClient) Option {
 func WithCookieProvider(provider CookieProvider) Option {
 	return func(s *Service) {
 		s.cookieProvider = provider
+	}
+}
+
+func WithUnifiedRoutingProvider(fn UnifiedRoutingProvider) Option {
+	return func(s *Service) {
+		s.unifiedRoutingProvider = fn
 	}
 }
 
@@ -317,23 +328,127 @@ func (s *Service) workerLoop(ctx context.Context) {
 
 // ---------------- Config & Status APIs ----------------
 
+func isValidUnifiedCID(cid string) bool {
+	cid = strings.TrimSpace(cid)
+	return cid != "" && cid != "0" && isASCIIDigits(cid)
+}
+
+func (s *Service) resolveUnifiedRouting(ctx context.Context) (movieCID, movieName, tvCID, tvName string, ok bool) {
+	if s == nil || s.unifiedRoutingProvider == nil {
+		return "", "", "", "", false
+	}
+	mCID, mName, tCID, tName, resolved := s.unifiedRoutingProvider(ctx)
+	if !resolved {
+		return "", "", "", "", false
+	}
+	mCID = strings.TrimSpace(mCID)
+	if !isValidUnifiedCID(mCID) {
+		mCID = ""
+	}
+	tCID = strings.TrimSpace(tCID)
+	if !isValidUnifiedCID(tCID) {
+		tCID = ""
+	}
+	if mCID == "" && tCID == "" {
+		return "", "", "", "", false
+	}
+	return mCID, strings.TrimSpace(mName), tCID, strings.TrimSpace(tName), true
+}
+
+func (s *Service) buildConfigView(ctx context.Context, cfg *Config) *ConfigView {
+	view := &ConfigView{
+		Config:       *cfg,
+		Has115Cookie: s.has115Cookie(ctx),
+	}
+	uMovieCID, uMovieName, uTVCID, uTVName, ok := s.resolveUnifiedRouting(ctx)
+	if ok {
+		view.UnifiedMovieCID = uMovieCID
+		view.UnifiedMovieDirName = uMovieName
+		view.UnifiedTVCID = uTVCID
+		view.UnifiedTVDirName = uTVName
+		movieMatch := uMovieCID == "" || strings.TrimSpace(cfg.MovieTargetCID) == "" || strings.TrimSpace(cfg.MovieTargetCID) == uMovieCID
+		tvMatch := uTVCID == "" || strings.TrimSpace(cfg.TVTargetCID) == "" || strings.TrimSpace(cfg.TVTargetCID) == uTVCID
+		view.InheritsUnifiedDirs = movieMatch && tvMatch
+	}
+	return view
+}
+
+// SyncInheritedTargetCIDs updates upload115 target CIDs when FBZ unified storage routing
+// changes, preserving any explicit custom override CIDs configured by the admin.
+func (s *Service) SyncInheritedTargetCIDs(ctx context.Context, movieCID, tvCID string) error {
+	if s == nil || s.store == nil {
+		return nil
+	}
+	mCID := strings.TrimSpace(movieCID)
+	if !isValidUnifiedCID(mCID) {
+		mCID = ""
+	}
+	tCID := strings.TrimSpace(tvCID)
+	if !isValidUnifiedCID(tCID) {
+		tCID = ""
+	}
+	if mCID == "" && tCID == "" {
+		return nil
+	}
+
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+
+	cur, err := s.store.GetConfig(ctx)
+	if err != nil {
+		return err
+	}
+	if cur.CustomTargetOverride {
+		return nil
+	}
+	next := *cur
+	changed := false
+	canInherit := func(currentVal, defaultVal, lastUnified string) bool {
+		c := strings.TrimSpace(currentVal)
+		return c == "" || cur.UpdatedAt == "" || c == defaultVal || (lastUnified != "" && c == strings.TrimSpace(lastUnified))
+	}
+	if mCID != "" && canInherit(cur.MovieTargetCID, DefaultMovieTargetCID, cur.LastUnifiedMovieCID) {
+		if next.MovieTargetCID != mCID || next.LastUnifiedMovieCID != mCID {
+			next.MovieTargetCID = mCID
+			next.LastUnifiedMovieCID = mCID
+			changed = true
+		}
+	}
+	if tCID != "" && canInherit(cur.TVTargetCID, DefaultTVTargetCID, cur.LastUnifiedTVCID) {
+		if next.TVTargetCID != tCID || next.LastUnifiedTVCID != tCID {
+			next.TVTargetCID = tCID
+			next.LastUnifiedTVCID = tCID
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	_, err = s.store.SaveConfig(ctx, next)
+	return err
+}
+
 func (s *Service) GetConfig(ctx context.Context) (*ConfigView, error) {
 	cfg, err := s.store.GetConfig(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return &ConfigView{
-		Config:       *cfg,
-		Has115Cookie: s.has115Cookie(ctx),
-	}, nil
+	return s.buildConfigView(ctx, cfg), nil
 }
 
 func (s *Service) UpdateConfig(ctx context.Context, req ConfigUpdateRequest) (*ConfigView, error) {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+
 	cur, err := s.store.GetConfig(ctx)
 	if err != nil {
 		return nil, err
 	}
 	next := *cur
+	uMovieCID, _, uTVCID, _, hasUnified := s.resolveUnifiedRouting(ctx)
+	wantUnified := req.UseUnifiedDirs != nil && *req.UseUnifiedDirs
+	explicitCustom := req.UseUnifiedDirs != nil && !*req.UseUnifiedDirs
+
 	if req.Enabled != nil {
 		next.Enabled = *req.Enabled
 	}
@@ -345,19 +460,65 @@ func (s *Service) UpdateConfig(ctx context.Context, req ConfigUpdateRequest) (*C
 		}
 		next.WatchDir = cleaned
 	}
-	if req.MovieTargetCID != nil {
-		cid := strings.TrimSpace(*req.MovieTargetCID)
-		if !isASCIIDigits(cid) {
-			return nil, fmt.Errorf("%w: movie_target_cid must be a non-empty numeric CID", ErrInvalidArgument)
+	if wantUnified {
+		next.CustomTargetOverride = false
+		if uMovieCID != "" {
+			next.MovieTargetCID = uMovieCID
+			next.LastUnifiedMovieCID = uMovieCID
 		}
-		next.MovieTargetCID = cid
-	}
-	if req.TVTargetCID != nil {
-		cid := strings.TrimSpace(*req.TVTargetCID)
-		if !isASCIIDigits(cid) {
-			return nil, fmt.Errorf("%w: tv_target_cid must be a non-empty numeric CID", ErrInvalidArgument)
+		if uTVCID != "" {
+			next.TVTargetCID = uTVCID
+			next.LastUnifiedTVCID = uTVCID
 		}
-		next.TVTargetCID = cid
+	} else {
+		if req.MovieTargetCID != nil {
+			cid := strings.TrimSpace(*req.MovieTargetCID)
+			if cid == "" && !explicitCustom && uMovieCID != "" {
+				next.MovieTargetCID = uMovieCID
+				next.LastUnifiedMovieCID = uMovieCID
+			} else if !isASCIIDigits(cid) {
+				return nil, fmt.Errorf("%w: movie_target_cid must be a non-empty numeric CID", ErrInvalidArgument)
+			} else {
+				next.MovieTargetCID = cid
+			}
+		} else if !explicitCustom && !cur.CustomTargetOverride && uMovieCID != "" {
+			if cur.MovieTargetCID == "" || cur.UpdatedAt == "" || cur.MovieTargetCID == DefaultMovieTargetCID || (cur.LastUnifiedMovieCID != "" && cur.MovieTargetCID == cur.LastUnifiedMovieCID) {
+				next.MovieTargetCID = uMovieCID
+				next.LastUnifiedMovieCID = uMovieCID
+			}
+		}
+		if req.TVTargetCID != nil {
+			cid := strings.TrimSpace(*req.TVTargetCID)
+			if cid == "" && !explicitCustom && uTVCID != "" {
+				next.TVTargetCID = uTVCID
+				next.LastUnifiedTVCID = uTVCID
+			} else if !isASCIIDigits(cid) {
+				return nil, fmt.Errorf("%w: tv_target_cid must be a non-empty numeric CID", ErrInvalidArgument)
+			} else {
+				next.TVTargetCID = cid
+			}
+		} else if !explicitCustom && !cur.CustomTargetOverride && uTVCID != "" {
+			if cur.TVTargetCID == "" || cur.UpdatedAt == "" || cur.TVTargetCID == DefaultTVTargetCID || (cur.LastUnifiedTVCID != "" && cur.TVTargetCID == cur.LastUnifiedTVCID) {
+				next.TVTargetCID = uTVCID
+				next.LastUnifiedTVCID = uTVCID
+			}
+		}
+		if explicitCustom {
+			next.CustomTargetOverride = true
+		} else if req.MovieTargetCID != nil || req.TVTargetCID != nil {
+			matchesUnified := hasUnified &&
+				(uMovieCID == "" || next.MovieTargetCID == uMovieCID) &&
+				(uTVCID == "" || next.TVTargetCID == uTVCID)
+			next.CustomTargetOverride = !matchesUnified
+			if matchesUnified {
+				if uMovieCID != "" {
+					next.LastUnifiedMovieCID = uMovieCID
+				}
+				if uTVCID != "" {
+					next.LastUnifiedTVCID = uTVCID
+				}
+			}
+		}
 	}
 	if req.MaxConcurrency != nil {
 		if *req.MaxConcurrency < 1 || *req.MaxConcurrency > 3 {
@@ -413,10 +574,7 @@ func (s *Service) UpdateConfig(ctx context.Context, req ConfigUpdateRequest) (*C
 	if saved.Enabled {
 		s.wakeWorker()
 	}
-	return &ConfigView{
-		Config:       *saved,
-		Has115Cookie: s.has115Cookie(ctx),
-	}, nil
+	return s.buildConfigView(ctx, saved), nil
 }
 
 func (s *Service) has115Cookie(ctx context.Context) bool {

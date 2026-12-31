@@ -722,7 +722,7 @@
         const pointsLimit = pointsLimitRaw !== undefined && pointsLimitRaw !== ''
             ? Number(pointsLimitRaw)
             : Number(settings.unlock_points_limit ?? 10);
-        const routingAction = document.getElementById('hdhive-routing-action')?.value || state.storageRouting?.defaultDeliveryAction || 'save_inbox';
+        const routingAction = state.storageRouting?.defaultDeliveryAction || 'save_inbox';
         const auto = document.getElementById('hdhive-auto-checkin')?.checked ?? !!settings.auto_checkin;
         const rateCount = Number(document.getElementById('hdhive-rate-count')?.value || settings.unlock_rate_count || 3);
         const rateWindow = Number(document.getElementById('hdhive-rate-window')?.value || settings.unlock_rate_window_seconds || 60);
@@ -1642,122 +1642,37 @@
 
     function renderStorageRouting() {
         const cfg = ensureStorageRoutingConfig();
-        const actionEl = document.getElementById('hdhive-routing-action');
-        if (actionEl) actionEl.value = cfg.defaultDeliveryAction || 'save_inbox';
-        const wakeEl = document.getElementById('hdhive-routing-auto-wake');
-        if (wakeEl) wakeEl.checked = !!cfg.autoWakeOrganizer;
-        const preferEl = document.getElementById('hdhive-routing-prefer-series');
-        if (preferEl) preferEl.checked = !!cfg.preferSeriesDirForMissing;
+        const modeLabel = formatRoutingActionLabel(cfg.defaultDeliveryAction || 'save_inbox');
+        const modeBadge = document.getElementById('hdhive-routing-mode-badge');
+        if (modeBadge) modeBadge.textContent = modeLabel;
 
-        const container = document.getElementById('hdhive-routing-channels');
-        if (!container) return;
-        const accounts = Array.isArray(state.storageAccounts) ? state.storageAccounts : [];
-
-        const renderChannelCard = (def, eligible) => {
-            const ch = cfg.channels[def.key] || {};
-            const selectedKey = ch.accountId ? `${ch.accountRefKind || ''}|${ch.accountId}` : '';
-            const listToUse = eligible.length ? eligible : accounts;
-            const optionItems = ['<option value="">未选择账号</option>'].concat(listToUse.map(acc => {
-                const val = `${acc.refKind || ''}|${acc.id || ''}`;
-                const label = `${acc.name || acc.id} (${acc.provider || acc.panType || acc.refKind || 'storage'})`;
-                return `<option value="${esc(val)}" ${val === selectedKey ? 'selected' : ''}>${esc(label)}</option>`;
-            }));
-            if (selectedKey && !listToUse.some(acc => `${acc.refKind || ''}|${acc.id || ''}` === selectedKey)) {
-                optionItems.push(`<option value="${esc(selectedKey)}" selected>${esc(ch.accountName || ch.accountId)} (${esc(ch.accountProvider || ch.accountRefKind || '已配置')})</option>`);
-            }
-            const optionsHtml = optionItems.join('');
-            const movieLabel = ch.movieDirName || ch.movieDirId || '未选择目录';
-            const tvLabel = ch.tvDirName || ch.tvDirId || '未选择目录';
-            const hasAcc = Boolean(ch.accountId && ch.accountRefKind);
-            return `<div class="hdhive-routing-channel" data-routing-channel="${esc(def.key)}">
-                <div class="flex items-center justify-between gap-2">
-                    <strong class="text-[12px] font-black text-gray-800 dark:text-gray-100">${esc(def.label)}</strong>
-                    <label class="inline-flex items-center gap-1.5 text-[10px] font-bold text-gray-500 dark:text-gray-400 cursor-pointer">
-                        <input type="checkbox" ${ch.createSubfolder ? 'checked' : ''} data-channel="${esc(def.key)}" onchange="hdhiveToggleRoutingSubfolder(this.dataset.channel, this.checked)" class="ep-checkbox">
-                        <span>自动建子目录</span>
-                    </label>
-                </div>
-                <label class="hdhive-field">
-                    <span class="hdhive-field-label">网盘账号</span>
-                    <select data-channel="${esc(def.key)}" onchange="hdhiveSelectRoutingAccount(this.dataset.channel, this.value)" class="hdhive-input">${optionsHtml}</select>
-                </label>
-                <div class="space-y-1.5">
-                    <div class="hdhive-field-label">电影收件箱目录</div>
-                    <div class="hdhive-dir-row">
-                        <div class="hdhive-dir-pill" title="${esc(movieLabel)}">${esc(movieLabel)}</div>
-                        <button type="button" data-channel="${esc(def.key)}" ${hasAcc ? '' : 'disabled'} onclick="hdhiveOpenDirPicker(this.dataset.channel, 'movie')" class="hdhive-mini-btn is-emerald shrink-0"><i class="fa-regular fa-folder-open"></i>浏览</button>
-                    </div>
-                </div>
-                <div class="space-y-1.5">
-                    <div class="hdhive-field-label">剧集收件箱目录</div>
-                    <div class="hdhive-dir-row">
-                        <div class="hdhive-dir-pill" title="${esc(tvLabel)}">${esc(tvLabel)}</div>
-                        <button type="button" data-channel="${esc(def.key)}" ${hasAcc ? '' : 'disabled'} onclick="hdhiveOpenDirPicker(this.dataset.channel, 'tv')" class="hdhive-mini-btn is-emerald shrink-0"><i class="fa-regular fa-folder-open"></i>浏览</button>
-                    </div>
-                </div>
-            </div>`;
-        };
-
-        const primaryCards = [];
-        const secondaryCards = [];
-        ROUTING_CHANNEL_DEFS.forEach(def => {
-            const ch = cfg.channels[def.key] || {};
-            const eligible = accounts.filter(acc => {
-                const pan = String(acc.panType || acc.provider || '').toLowerCase();
-                if (def.requireOffline) {
-                    return acc.supportsEd2kOffline || pan.includes('115') || acc.supportsTransfer;
-                }
-                return def.panMatches.some(m => pan.includes(m));
-            });
-            const isConfigured = Boolean(ch.accountId || ch.movieDirId || ch.tvDirId);
-            const cardHtml = renderChannelCard(def, eligible);
-            if (isConfigured || eligible.length > 0) {
-                primaryCards.push(cardHtml);
-            } else {
-                secondaryCards.push(cardHtml);
-            }
-        });
-
-        let html = '';
-        if (primaryCards.length) {
-            html += `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">${primaryCards.join('')}</div>`;
-        } else {
-            html += '<p class="text-[11px] text-gray-400">暂未检测到已绑定的云盘账号，可展开下方通道手动选择。</p>';
+        const ch115 = (cfg.channels && cfg.channels['115']) || {};
+        const movieDir = ch115.movieDirName || ch115.movieDirId || '未配置';
+        const tvDir = ch115.tvDirName || ch115.tvDirId || '未配置';
+        const summaryEl = document.getElementById('hdhive-routing-summary');
+        if (summaryEl) {
+            summaryEl.textContent = `115 电影：${movieDir} · 剧集：${tvDir}`;
         }
-        if (secondaryCards.length) {
-            html += `<details class="hdhive-routing-more">
-                <summary class="hdhive-routing-more-summary">
-                    <i class="fa-solid fa-layer-group text-gray-400"></i>
-                    <span>更多未绑定网盘通道（${secondaryCards.length}）</span>
-                    <i class="fa-solid fa-chevron-down hdhive-advanced-chevron ml-auto" aria-hidden="true"></i>
-                </summary>
-                <div class="grid grid-cols-1 md:grid-cols-2 gap-3 mt-3">${secondaryCards.join('')}</div>
-            </details>`;
-        }
-        container.innerHTML = html;
         updateSettingsChips();
     }
 
     async function hdhiveLoadStorageRouting(showToastOnError = false) {
         const statusEl = document.getElementById('hdhive-routing-status');
-        const bodyEl = document.getElementById('hdhive-routing-body');
+        const summaryEl = document.getElementById('hdhive-routing-summary');
         try {
-            const [routingRes, accountsRes] = await Promise.all([
-                request('/api/plugins/hdhive/storage-routing', { cache: 'no-store' }),
-                request('/api/plugins/hdhive/accounts', { cache: 'no-store' }).catch(() => ({ items: [] }))
-            ]);
+            const routingRes = await request('/api/plugins/hdhive/storage-routing', { cache: 'no-store' });
             state.storageRouting = routingRes.config || routingRes.data?.config || { defaultDeliveryAction: 'save_inbox', channels: {} };
-            state.storageAccounts = Array.isArray(accountsRes.items) ? accountsRes.items : (Array.isArray(accountsRes.accounts) ? accountsRes.accounts : []);
             state.routingLoaded = true;
             if (statusEl) {
                 statusEl.classList.add('hidden');
                 statusEl.textContent = '';
             }
-            if (bodyEl) bodyEl.classList.remove('hidden');
             renderStorageRouting();
         } catch (error) {
             state.routingLoaded = true;
-            if (bodyEl) bodyEl.classList.add('hidden');
+            if (summaryEl) {
+                summaryEl.textContent = '默认存储路由统一在「系统设置 → 115 网盘与默认存储路由」中管理';
+            }
             if (statusEl) {
                 statusEl.textContent = `当前 FBZ 暂不支持默认存储路由接口（${error.message}）`;
                 statusEl.classList.remove('hidden');
@@ -1766,187 +1681,9 @@
         }
     }
 
-    function hdhiveSelectRoutingAccount(channelKey, compositeVal) {
-        const cfg = ensureStorageRoutingConfig();
-        const ch = { ...(cfg.channels[channelKey] || {}) };
-        if (!compositeVal) {
-            ch.accountRefKind = '';
-            ch.accountId = '';
-            ch.accountProvider = '';
-            ch.accountName = '';
-            ch.movieDirId = '';
-            ch.movieDirName = '';
-            ch.tvDirId = '';
-            ch.tvDirName = '';
-        } else {
-            const [refKind, accId] = compositeVal.split('|');
-            const found = (state.storageAccounts || []).find(a => String(a.refKind || '') === refKind && String(a.id || '') === accId);
-            ch.accountRefKind = refKind;
-            ch.accountId = accId;
-            ch.accountProvider = found?.provider || ch.accountProvider || '';
-            ch.accountName = found?.name || accId;
-            ch.movieDirId = '';
-            ch.movieDirName = '';
-            ch.tvDirId = '';
-            ch.tvDirName = '';
-        }
-        cfg.channels[channelKey] = ch;
-        renderStorageRouting();
-    }
-
-    function hdhiveToggleRoutingSubfolder(channelKey, checked) {
-        const cfg = ensureStorageRoutingConfig();
-        cfg.channels[channelKey] = { ...(cfg.channels[channelKey] || {}), createSubfolder: !!checked };
-    }
-
-    async function hdhiveSaveStorageRouting() {
-        const btn = document.getElementById('hdhive-routing-save-btn');
-        const cfg = ensureStorageRoutingConfig();
-        cfg.defaultDeliveryAction = document.getElementById('hdhive-routing-action')?.value || 'save_inbox';
-        cfg.autoWakeOrganizer = !!document.getElementById('hdhive-routing-auto-wake')?.checked;
-        cfg.preferSeriesDirForMissing = !!document.getElementById('hdhive-routing-prefer-series')?.checked;
-        if (btn) btn.disabled = true;
-        try {
-            const body = await request('/api/plugins/hdhive/storage-routing', {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(cfg)
-            });
-            state.storageRouting = body.config || body.data?.config || cfg;
-            renderStorageRouting();
-            toast('success', '存储路由已保存', 'FBZ 默认投递与收件箱目录已更新');
-        } catch (error) {
-            toast('error', '保存存储路由失败', error.message);
-        } finally {
-            if (btn) btn.disabled = false;
-        }
-    }
-
-    async function hdhiveOpenDirPicker(channelKey, mediaField) {
-        const cfg = ensureStorageRoutingConfig();
-        const ch = cfg.channels[channelKey] || {};
-        if (!ch.accountRefKind || !ch.accountId) {
-            toast('warning', '请先选择网盘账号', '选定账号后才可浏览云盘目录');
-            return;
-        }
-        const nextSeq = state.dirPicker.reqSeq || 0;
-        state.dirPicker = {
-            open: true,
-            reqSeq: nextSeq,
-            channelKey,
-            mediaField: mediaField === 'tv' ? 'tv' : 'movie',
-            refKind: ch.accountRefKind,
-            accountId: ch.accountId,
-            accountName: ch.accountName || ch.accountId,
-            breadcrumbs: [{ id: '', name: '根目录' }],
-            currentId: '',
-            currentName: '根目录',
-            items: []
-        };
-        const modal = document.getElementById('hdhive-dir-picker-modal');
-        const subtitle = document.getElementById('hdhive-dir-picker-subtitle');
-        if (subtitle) {
-            subtitle.textContent = `${ch.accountName || ch.accountId} · ${mediaField === 'tv' ? '剧集收件箱目录' : '电影收件箱目录'}`;
-        }
-        if (modal) modal.classList.remove('hidden');
-        await hdhiveLoadDirPickerLevel('', [{ id: '', name: '根目录' }]);
-    }
-
-    function renderDirPicker() {
-        const dp = state.dirPicker;
-        const crumbsEl = document.getElementById('hdhive-dir-picker-breadcrumbs');
-        const listEl = document.getElementById('hdhive-dir-picker-list');
-        const selEl = document.getElementById('hdhive-dir-picker-selected');
-        if (crumbsEl) {
-            crumbsEl.innerHTML = dp.breadcrumbs.map((crumb, idx) => `
-                ${idx > 0 ? '<span class="text-gray-400">/</span>' : ''}
-                <button type="button" data-crumb-idx="${idx}" onclick="hdhiveJumpDirCrumb(Number(this.dataset.crumbIdx))" class="hdhive-dir-crumb">${esc(crumb.name)}</button>
-            `).join('');
-        }
-        if (selEl) {
-            selEl.textContent = `当前：${dp.breadcrumbs.map(c => c.name).join(' / ')}`;
-        }
-        if (listEl) {
-            if (!dp.items.length) {
-                listEl.innerHTML = '<div class="py-10 text-center text-[11px] text-gray-400">该目录下暂无子文件夹，可直接选定当前目录。</div>';
-            } else {
-                listEl.innerHTML = dp.items.map(dir => `
-                    <button type="button" data-dir-id="${esc(dir.id)}" data-dir-name="${esc(dir.name)}" onclick="hdhiveEnterDirPicker(this.dataset.dirId, this.dataset.dirName)" class="hdhive-dir-item">
-                        <i class="fa-solid fa-folder text-amber-500"></i>
-                        <span class="truncate flex-1">${esc(dir.name || dir.id)}</span>
-                        <i class="fa-solid fa-chevron-right text-[10px] text-gray-400"></i>
-                    </button>
-                `).join('');
-            }
-        }
-    }
-
-    async function hdhiveLoadDirPickerLevel(parentId, nextTrail = null) {
-        const dp = state.dirPicker;
-        const seq = ++dp.reqSeq;
-        const listEl = document.getElementById('hdhive-dir-picker-list');
-        if (listEl) {
-            listEl.innerHTML = '<div class="py-10 text-center text-[11px] text-gray-400"><i class="fa-solid fa-spinner fa-spin mr-1"></i>正在加载云盘目录…</div>';
-        }
-        try {
-            const qs = new URLSearchParams({
-                ref_kind: dp.refKind,
-                account_id: dp.accountId
-            });
-            if (parentId) qs.set('parent_id', parentId);
-            const body = await request(`/api/plugins/hdhive/account-dirs?${qs.toString()}`, { cache: 'no-store' });
-            if (state.dirPicker !== dp || !dp.open || dp.reqSeq !== seq) return;
-            if (Array.isArray(nextTrail) && nextTrail.length) {
-                dp.breadcrumbs = nextTrail;
-                const last = nextTrail[nextTrail.length - 1];
-                dp.currentId = last.id;
-                dp.currentName = last.name;
-            }
-            dp.items = Array.isArray(body.items) ? body.items : (Array.isArray(body.dirs) ? body.dirs : []);
-            renderDirPicker();
-        } catch (error) {
-            if (state.dirPicker !== dp || !dp.open || dp.reqSeq !== seq) return;
-            if (listEl) listEl.innerHTML = `<div class="py-8 text-center text-[11px] text-red-500 font-bold">${esc(error.message)}</div>`;
-        }
-    }
-
-    async function hdhiveEnterDirPicker(dirId, dirName) {
-        const dp = state.dirPicker;
-        const nextTrail = dp.breadcrumbs.concat([{ id: dirId, name: dirName || dirId }]);
-        await hdhiveLoadDirPickerLevel(dirId, nextTrail);
-    }
-
-    async function hdhiveJumpDirCrumb(index) {
-        const dp = state.dirPicker;
-        if (index < 0 || index >= dp.breadcrumbs.length) return;
-        const nextTrail = dp.breadcrumbs.slice(0, index + 1);
-        const target = nextTrail[nextTrail.length - 1];
-        await hdhiveLoadDirPickerLevel(target.id, nextTrail);
-    }
-
-    function hdhiveConfirmDirPicker() {
-        const dp = state.dirPicker;
-        const cfg = ensureStorageRoutingConfig();
-        const ch = { ...(cfg.channels[dp.channelKey] || {}) };
-        const fullLabel = dp.breadcrumbs.length > 1
-            ? '/' + dp.breadcrumbs.slice(1).map(c => c.name).join('/')
-            : '根目录';
-        if (dp.mediaField === 'tv') {
-            ch.tvDirId = dp.currentId || '0';
-            ch.tvDirName = fullLabel;
-        } else {
-            ch.movieDirId = dp.currentId || '0';
-            ch.movieDirName = fullLabel;
-        }
-        cfg.channels[dp.channelKey] = ch;
-        hdhiveCloseDirPicker();
-        renderStorageRouting();
-    }
-
     function hdhiveCloseDirPicker() {
         state.dirPicker.open = false;
         state.dirPicker.reqSeq = (state.dirPicker.reqSeq || 0) + 1;
-        document.getElementById('hdhive-dir-picker-modal')?.classList.add('hidden');
     }
 
     Object.assign(window, {
@@ -1958,9 +1695,7 @@
         hdhivePreviewFiles, hdhiveCreateFBZSlot, hdhiveCheckinAllFBZSlots,
         hdhiveSaveFBZSlotConfig, hdhiveSetPrimaryFBZSlot, hdhiveDeleteFBZSlot,
         hdhiveCheckinFBZSlot, hdhiveStartFBZSlotAuth, hdhivePollFBZSlotAuth,
-        hdhiveRevokeFBZSlotAuth, hdhiveLoadStorageRouting, hdhiveSelectRoutingAccount,
-        hdhiveToggleRoutingSubfolder, hdhiveSaveStorageRouting, hdhiveOpenDirPicker,
-        hdhiveEnterDirPicker, hdhiveJumpDirCrumb, hdhiveConfirmDirPicker, hdhiveCloseDirPicker,
+        hdhiveRevokeFBZSlotAuth, hdhiveLoadStorageRouting, hdhiveCloseDirPicker,
         hdhiveLoadSubscriptionSource, hdhiveSaveSubscriptionSource
     });
 })();

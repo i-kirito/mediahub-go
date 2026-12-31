@@ -127,6 +127,63 @@
         }
     }
 
+    function formatDirEntry(dirName, cid) {
+        const cleanName = String(dirName || '').trim();
+        const cleanCid = String(cid || '').trim();
+        if (cleanName && cleanCid) return `${cleanName} (${cleanCid})`;
+        if (cleanName) return cleanName;
+        if (cleanCid) return `CID ${cleanCid}`;
+        return '未配置';
+    }
+
+    function syncCustomOverrideControls() {
+        const toggle = $('u115-custom-cid-toggle');
+        if (!toggle) return;
+        const customOn = Boolean(toggle.checked);
+        const movieInput = $('u115-movie-cid');
+        const tvInput = $('u115-tv-cid');
+        if (movieInput) {
+            movieInput.disabled = !customOn;
+            movieInput.required = customOn;
+        }
+        if (tvInput) {
+            tvInput.disabled = !customOn;
+            tvInput.required = customOn;
+        }
+        const badge = $('u115-dirs-mode-badge');
+        if (badge) {
+            badge.textContent = customOn ? '自定义覆盖' : '自动继承';
+            badge.className = `u115-cfg-pill ${customOn ? 'is-amber' : 'is-emerald'}`;
+        }
+    }
+
+    function renderUnifiedDirsSummary(cfg) {
+        const textEl = $('u115-unified-dirs-text');
+        const toggle = $('u115-custom-cid-toggle');
+        const details = $('u115-advanced-cid-details');
+        const hasUnified = Boolean(cfg.unified_movie_cid || cfg.unified_tv_cid);
+        const isInheriting = hasUnified ? cfg.inherits_unified_dirs !== false : true;
+        const isCustom = hasUnified && !isInheriting;
+
+        if (toggle) {
+            toggle.checked = isCustom;
+        }
+        if (details && isCustom) {
+            details.open = true;
+        }
+        syncCustomOverrideControls();
+
+        if (textEl) {
+            const movieLabel = isCustom
+                ? formatDirEntry('', cfg.movie_target_cid)
+                : formatDirEntry(cfg.unified_movie_dir_name, cfg.unified_movie_cid || cfg.movie_target_cid);
+            const tvLabel = isCustom
+                ? formatDirEntry('', cfg.tv_target_cid)
+                : formatDirEntry(cfg.unified_tv_dir_name, cfg.unified_tv_cid || cfg.tv_target_cid);
+            textEl.textContent = `电影：${movieLabel} · 剧集：${tvLabel}`;
+        }
+    }
+
     function renderConfig(cfg) {
         if (!cfg || typeof cfg !== 'object') return;
         state.config = cfg;
@@ -153,11 +210,12 @@
         setChecked('u115-delete-torrent', cfg.delete_torrent_after_upload !== false);
         setChecked('u115-delete-local', cfg.delete_local_after_upload !== false);
         syncEnabledLabel();
+        renderUnifiedDirsSummary(cfg);
 
         if (!state.status && typeof cfg.has_115_cookie === 'boolean') {
             const cookieEl = $('u115-cookie-state');
             if (cookieEl) {
-                cookieEl.textContent = cfg.has_115_cookie ? '已就绪（已脱敏）' : '未配置（请到插件中心设置）';
+                cookieEl.textContent = cfg.has_115_cookie ? '已就绪（已脱敏）' : '未配置（请到「账号与备用中转」设置）';
                 cookieEl.className = `u115-cfg-stat-val ${cfg.has_115_cookie ? 'is-ok' : 'is-warn'}`;
             }
         }
@@ -195,7 +253,7 @@
 
         const cookieEl = $('u115-cookie-state');
         if (cookieEl) {
-            cookieEl.textContent = st.has_115_cookie ? '已就绪（已脱敏）' : '未配置（请到插件中心设置）';
+            cookieEl.textContent = st.has_115_cookie ? '已就绪（已脱敏）' : '未配置（请到「账号与备用中转」设置）';
             cookieEl.className = `u115-cfg-stat-val ${st.has_115_cookie ? 'is-ok' : 'is-warn'}`;
         }
 
@@ -247,11 +305,11 @@
     }
 
     function collectPayload() {
-        return {
+        const customToggle = $('u115-custom-cid-toggle');
+        const useUnified = customToggle ? !customToggle.checked : false;
+        const payload = {
             enabled: Boolean($('u115-enabled') && $('u115-enabled').checked),
             watch_dir: String(($('u115-watch-dir') && $('u115-watch-dir').value) || '').trim(),
-            movie_target_cid: String(($('u115-movie-cid') && $('u115-movie-cid').value) || '').trim(),
-            tv_target_cid: String(($('u115-tv-cid') && $('u115-tv-cid').value) || '').trim(),
             max_concurrency: parseIntField('u115-max-concurrency', 1),
             upload_delay_seconds: parseIntField('u115-upload-delay', 3),
             speed_limit_kbps: parseIntField('u115-speed-limit', 0),
@@ -262,6 +320,14 @@
             delete_torrent_after_upload: Boolean($('u115-delete-torrent') && $('u115-delete-torrent').checked),
             delete_local_after_upload: Boolean($('u115-delete-local') && $('u115-delete-local').checked),
         };
+        if (useUnified) {
+            payload.use_unified_dirs = true;
+        } else {
+            if (customToggle) payload.use_unified_dirs = false;
+            payload.movie_target_cid = String(($('u115-movie-cid') && $('u115-movie-cid').value) || '').trim();
+            payload.tv_target_cid = String(($('u115-tv-cid') && $('u115-tv-cid').value) || '').trim();
+        }
+        return payload;
     }
 
     function validatePayload(payload) {
@@ -282,13 +348,15 @@
         if (cleanStack.length === 0) {
             return '监控目录不能为根目录 /';
         }
-        const movieCid = String(payload && payload.movie_target_cid || '').trim();
-        if (!movieCid || !/^\d+$/.test(movieCid)) {
-            return '电影目标 CID 不能为空且必须为纯数字';
-        }
-        const tvCid = String(payload && payload.tv_target_cid || '').trim();
-        if (!tvCid || !/^\d+$/.test(tvCid)) {
-            return '剧集目标 CID 不能为空且必须为纯数字';
+        if (!payload || payload.use_unified_dirs !== true) {
+            const movieCid = String(payload && payload.movie_target_cid || '').trim();
+            if (!movieCid || !/^\d+$/.test(movieCid)) {
+                return '电影目标 CID 不能为空且必须为纯数字';
+            }
+            const tvCid = String(payload && payload.tv_target_cid || '').trim();
+            if (!tvCid || !/^\d+$/.test(tvCid)) {
+                return '剧集目标 CID 不能为空且必须为纯数字';
+            }
         }
         if (payload.max_concurrency < 1 || payload.max_concurrency > 3) {
             return '并发上传数范围为 1 至 3';
@@ -410,6 +478,18 @@
 
         const enabledCb = $('u115-enabled');
         if (enabledCb) enabledCb.addEventListener('change', syncEnabledLabel);
+
+        const customToggle = $('u115-custom-cid-toggle');
+        if (customToggle) customToggle.addEventListener('change', syncCustomOverrideControls);
+
+        const gotoRoutingBtn = $('u115-goto-routing-btn');
+        if (gotoRoutingBtn) {
+            gotoRoutingBtn.addEventListener('click', () => {
+                if (window.SettingsCloud115 && typeof window.SettingsCloud115.switchTab === 'function') {
+                    window.SettingsCloud115.switchTab('routing');
+                }
+            });
+        }
 
         const scanBtn = $('u115-scan-btn');
         if (scanBtn) scanBtn.addEventListener('click', triggerScan);

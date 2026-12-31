@@ -88,6 +88,11 @@ func WithQuarkCookieObserver(fn func(cookie string)) Option {
 	return func(s *Service) { s.quarkCookieObserver = fn }
 }
 
+// WithStorageRoutingObserver registers a callback invoked after FBZ default storage routing is saved.
+func WithStorageRoutingObserver(fn func(ctx context.Context, cfg HDHiveFBZStorageRoutingConfig)) Option {
+	return func(s *Service) { s.storageRoutingObserver = fn }
+}
+
 // WithEmbyRestartHTTPClient is a backward-compatible no-op stub kept after emby_restart removal.
 func WithEmbyRestartHTTPClient(_ *http.Client) Option {
 	return func(*Service) {}
@@ -236,6 +241,8 @@ type Service struct {
 	quark                  QuarkClient
 	cloud115CookieObserver func(cookie string)
 	quarkCookieObserver    func(cookie string)
+	storageRoutingObsMu    sync.RWMutex
+	storageRoutingObserver func(ctx context.Context, cfg HDHiveFBZStorageRoutingConfig)
 	cms                    CMSClient
 	telegram               TelegramClient
 	gapMatcher             GapMatcher

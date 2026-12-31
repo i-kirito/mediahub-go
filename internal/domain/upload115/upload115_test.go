@@ -1849,3 +1849,105 @@ func TestWorkerLoopHotSyncsSpeedLimitFromSQLite(t *testing.T) {
 	waitForRate(0)
 }
 
+func TestUnifiedRoutingInheritanceAndCustomOverride(t *testing.T) {
+	ctx := context.Background()
+	mgr := openTestDB(t)
+
+	var mu sync.Mutex
+	uMovieCID, uMovieName := "1001001001", "/115转存/电影"
+	uTVCID, uTVName := "2002002002", "/115转存/剧集"
+
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithUnifiedRoutingProvider(func(_ context.Context) (string, string, string, string, bool) {
+			mu.Lock()
+			defer mu.Unlock()
+			return uMovieCID, uMovieName, uTVCID, uTVName, true
+		}),
+	)
+	if err := svc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+
+	// 1. Initial SyncInheritedTargetCIDs updates default config CIDs.
+	if err := svc.SyncInheritedTargetCIDs(ctx, "1001001001", "2002002002"); err != nil {
+		t.Fatalf("SyncInheritedTargetCIDs: %v", err)
+	}
+	view, err := svc.GetConfig(ctx)
+	if err != nil {
+		t.Fatalf("GetConfig: %v", err)
+	}
+	if view.MovieTargetCID != "1001001001" || view.TVTargetCID != "2002002002" {
+		t.Fatalf("expected synced CIDs 1001001001/2002002002, got %s/%s", view.MovieTargetCID, view.TVTargetCID)
+	}
+	if !view.InheritsUnifiedDirs || view.UnifiedMovieDirName != "/115转存/电影" || view.UnifiedTVDirName != "/115转存/剧集" {
+		t.Fatalf("expected inherits_unified_dirs=true with dir names, got %+v", view)
+	}
+
+	// 2. Subsequent unified routing update automatically propagates when inheriting.
+	mu.Lock()
+	uMovieCID, uTVCID = "3003003003", "4004004004"
+	mu.Unlock()
+	if err := svc.SyncInheritedTargetCIDs(ctx, "3003003003", "4004004004"); err != nil {
+		t.Fatalf("second SyncInheritedTargetCIDs: %v", err)
+	}
+	view, err = svc.GetConfig(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.MovieTargetCID != "3003003003" || view.TVTargetCID != "4004004004" || !view.InheritsUnifiedDirs {
+		t.Fatalf("expected propagated CIDs 3003003003/4004004004, got %+v", view)
+	}
+
+	// 3. Explicit custom override is preserved and NOT overwritten by subsequent unified routing sync.
+	useUnifiedFalse := false
+	customMovie := "999000111"
+	customTV := "999000222"
+	view, err = svc.UpdateConfig(ctx, ConfigUpdateRequest{
+		UseUnifiedDirs: &useUnifiedFalse,
+		MovieTargetCID: &customMovie,
+		TVTargetCID:    &customTV,
+	})
+	if err != nil {
+		t.Fatalf("UpdateConfig custom override: %v", err)
+	}
+	if view.MovieTargetCID != customMovie || view.TVTargetCID != customTV || view.InheritsUnifiedDirs {
+		t.Fatalf("expected custom CIDs with inherits_unified_dirs=false, got %+v", view)
+	}
+
+	mu.Lock()
+	uMovieCID, uTVCID = "5005005005", "6006006006"
+	mu.Unlock()
+	if err := svc.SyncInheritedTargetCIDs(ctx, "5005005005", "6006006006"); err != nil {
+		t.Fatalf("SyncInheritedTargetCIDs with custom override: %v", err)
+	}
+	view, err = svc.GetConfig(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.MovieTargetCID != customMovie || view.TVTargetCID != customTV {
+		t.Fatalf("SyncInheritedTargetCIDs must NOT overwrite custom CIDs; got %s/%s", view.MovieTargetCID, view.TVTargetCID)
+	}
+
+	// 4. Passing use_unified_dirs=true via HTTP PUT /api/upload115/config auto-fills unified CIDs without manually typing CIDs.
+	r := chi.NewRouter()
+	svc.MountRoutes(r)
+	req := httptest.NewRequest(http.MethodPut, "/api/upload115/config", strings.NewReader(`{"use_unified_dirs":true,"enabled":false}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/upload115/config use_unified_dirs=true: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Status string     `json:"status"`
+		Data   ConfigView `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if resp.Data.MovieTargetCID != "5005005005" || resp.Data.TVTargetCID != "6006006006" || !resp.Data.InheritsUnifiedDirs {
+		t.Fatalf("expected auto-filled unified CIDs 5005005005/6006006006, got %+v", resp.Data)
+	}
+}
+

@@ -495,6 +495,12 @@ func (s *Service) handleHDHiveUpdateStorageRouting(w http.ResponseWriter, r *htt
 		writeDomainError(w, err)
 		return
 	}
+	savedCfg := cfg
+	if res != nil {
+		savedCfg = res.Config
+	}
+	s.syncStorageRoutingToCloud115(r.Context(), savedCfg)
+	s.notifyStorageRoutingObserver(r.Context(), savedCfg)
 	s.store.appendLog(r.Context(), "hdhive", "info", "updated FBZ storage-routing config")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":       "success",
@@ -504,6 +510,91 @@ func (s *Service) handleHDHiveUpdateStorageRouting(w http.ResponseWriter, r *htt
 		"data":         res,
 		"message":      "默认存储路由已保存",
 	})
+}
+
+func (s *Service) syncStorageRoutingToCloud115(ctx context.Context, cfg HDHiveFBZStorageRoutingConfig) {
+	if s == nil || s.store == nil || len(cfg.Channels) == 0 {
+		return
+	}
+	normalizeCID := func(raw string) string {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "0" {
+			return ""
+		}
+		return trimmed
+	}
+	updates := make(map[string]string, 4)
+	if ch115, ok := cfg.Channels["115"]; ok {
+		updates["movie_target_cid"] = normalizeCID(ch115.MovieDirID)
+		updates["tv_target_cid"] = normalizeCID(ch115.TVDirID)
+	}
+	if chOff, ok := cfg.Channels["offline"]; ok {
+		updates["offline_movie_target_cid"] = normalizeCID(chOff.MovieDirID)
+		updates["offline_tv_target_cid"] = normalizeCID(chOff.TVDirID)
+	}
+	if len(updates) == 0 {
+		return
+	}
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	row, err := s.store.getRawConfig(ctx, "cloud115")
+	if err != nil {
+		return
+	}
+	merged := cloneMap(row.Config)
+	if merged == nil {
+		merged = make(map[string]any)
+	}
+	for k, v := range updates {
+		merged[k] = v
+	}
+	_, _ = s.store.saveRawConfig(ctx, "cloud115", merged, "storage_routing_sync")
+}
+
+func (s *Service) notifyStorageRoutingObserver(ctx context.Context, cfg HDHiveFBZStorageRoutingConfig) {
+	if s == nil {
+		return
+	}
+	s.storageRoutingObsMu.RLock()
+	fn := s.storageRoutingObserver
+	s.storageRoutingObsMu.RUnlock()
+	if fn != nil {
+		fn(ctx, cfg)
+	}
+}
+
+// GetFBZUnified115Dirs returns the unified 115 channel movie/TV directory IDs and names
+// from FBZ default storage routing, falling back to cached cloud115 leaf target CIDs.
+func (s *Service) GetFBZUnified115Dirs(ctx context.Context) (movieCID, movieName, tvCID, tvName string, ok bool) {
+	if s == nil {
+		return "", "", "", "", false
+	}
+	cleanCID := func(raw string) string {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "0" {
+			return ""
+		}
+		return trimmed
+	}
+	if mgr, err := s.activeFBZStorageRoutingManager(ctx); err == nil {
+		if res, rErr := mgr.GetFBZStorageRouting(ctx); rErr == nil && res != nil && res.Config.Channels != nil {
+			if ch, exists := res.Config.Channels["115"]; exists {
+				movieCID = cleanCID(ch.MovieDirID)
+				movieName = strings.TrimSpace(ch.MovieDirName)
+				tvCID = cleanCID(ch.TVDirID)
+				tvName = strings.TrimSpace(ch.TVDirName)
+				if movieCID != "" || tvCID != "" {
+					return movieCID, movieName, tvCID, tvName, true
+				}
+			}
+		}
+	}
+	movieCID = cleanCID(s.configString(ctx, "cloud115", "movie_target_cid", ""))
+	tvCID = cleanCID(s.configString(ctx, "cloud115", "tv_target_cid", ""))
+	if movieCID != "" || tvCID != "" {
+		return movieCID, "", tvCID, "", true
+	}
+	return "", "", "", "", false
 }
 
 func (s *Service) handleHDHiveListFBZAccounts(w http.ResponseWriter, r *http.Request) {

@@ -4,16 +4,17 @@ package plugins
 func builtinRegistry() []PluginDefinition {
 	return []PluginDefinition{
 		{
-			ID:          "cloud115",
-			Name:        "115 网盘转存",
-			Version:     "1.0.0",
-			Description: "管理员发送 115 链接到主机器人，自动转存到指定文件夹",
-			Stage:       "Stage 2",
-			Category:    "transfer",
-			Enabled:     true,
-			Retired:     false,
-			HasPanel:    true,
-			SecretKeys:  []string{"cookie", "relay_offline_cookie"},
+			ID:             "cloud115",
+			Name:           "115 网盘转存",
+			Version:        "1.0.0",
+			Description:    "管理员发送 115 链接到主机器人，自动转存到指定文件夹",
+			Stage:          "Stage 2",
+			Category:       "transfer",
+			Enabled:        true,
+			Retired:        false,
+			HiddenInCenter: true,
+			HasPanel:       true,
+			SecretKeys:     []string{"cookie", "relay_offline_cookie"},
 			Routes: []string{
 				"GET /api/plugins/cloud115/status",
 				"GET /api/plugins/cloud115/folders",
@@ -209,6 +210,10 @@ func defaultPluginConfig(pluginID string) map[string]any {
 		return map[string]any{
 			"dry_run":                        true,
 			"target_cid":                     "0",
+			"movie_target_cid":               "",
+			"tv_target_cid":                  "",
+			"offline_movie_target_cid":       "",
+			"offline_tv_target_cid":          "",
 			"rebuild_strm":                   true,
 			"cookie":                         "",
 			"folders":                        "",

@@ -69,8 +69,12 @@ func (s *Service) TransferCloud115Offline(ctx context.Context, req Cloud115Offli
 	}
 	targetCID := strings.TrimSpace(req.TargetCID)
 	usedDefaultTarget := targetCID == "" || targetCID == "0"
+	usedDirectCategoryCID := false
 	if usedDefaultTarget {
-		if resolved, _, tErr := s.cloud115Target(ctx, true); tErr == nil && strings.TrimSpace(resolved) != "" {
+		if directCID := s.resolveCloud115DirectCategoryCID(ctx, req.MediaType, true); directCID != "" {
+			targetCID = directCID
+			usedDirectCategoryCID = true
+		} else if resolved, _, tErr := s.cloud115Target(ctx, true); tErr == nil && strings.TrimSpace(resolved) != "" {
 			targetCID = strings.TrimSpace(resolved)
 		} else if targetCID == "" {
 			targetCID = s.configString(ctx, "cloud115", "target_cid", "0")
@@ -102,7 +106,9 @@ func (s *Service) TransferCloud115Offline(ctx context.Context, req Cloud115Offli
 			if targetCID == "" || targetCID == "0" {
 				return nil, fmt.Errorf("%w: 未配置有效的 115 默认转存目录（target_cid）", ErrInvalidArgument)
 			}
-			targetCID, _ = s.ResolveCloud115CategoryCID(ctx, targetCID, req.MediaType)
+			if !usedDirectCategoryCID {
+				targetCID, _ = s.ResolveCloud115CategoryCID(ctx, targetCID, req.MediaType)
+			}
 		}
 		if req.TMDBID > 0 && strings.TrimSpace(req.Title) != "" && targetCID != "" && targetCID != "0" {
 			parentCID := targetCID

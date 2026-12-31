@@ -74,18 +74,29 @@ type Config struct {
 	MaxRetries               int    `json:"max_retries"`
 	PollIntervalSeconds      int    `json:"poll_interval_seconds"`
 	UpdatedAt                string `json:"updated_at"`
+
+	// Internal tracking for unified storage routing inheritance vs explicit custom CID override.
+	CustomTargetOverride bool   `json:"-"`
+	LastUnifiedMovieCID  string `json:"-"`
+	LastUnifiedTVCID     string `json:"-"`
 }
 
-// ConfigView augments Config with read-only cookie readiness status (never raw credentials).
+// ConfigView augments Config with read-only cookie readiness and unified storage routing metadata (never raw credentials).
 type ConfigView struct {
 	Config
-	Has115Cookie bool `json:"has_115_cookie"`
+	Has115Cookie        bool   `json:"has_115_cookie"`
+	UnifiedMovieCID     string `json:"unified_movie_cid"`
+	UnifiedMovieDirName string `json:"unified_movie_dir_name"`
+	UnifiedTVCID        string `json:"unified_tv_cid"`
+	UnifiedTVDirName    string `json:"unified_tv_dir_name"`
+	InheritsUnifiedDirs bool   `json:"inherits_unified_dirs"`
 }
 
 // ConfigUpdateRequest supports partial updates on PUT /api/upload115/config.
 type ConfigUpdateRequest struct {
 	Enabled                  *bool   `json:"enabled"`
 	WatchDir                 *string `json:"watch_dir"`
+	UseUnifiedDirs           *bool   `json:"use_unified_dirs,omitempty"`
 	MovieTargetCID           *string `json:"movie_target_cid"`
 	TVTargetCID              *string `json:"tv_target_cid"`
 	MaxConcurrency           *int    `json:"max_concurrency"`

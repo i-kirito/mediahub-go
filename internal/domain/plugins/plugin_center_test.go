@@ -55,7 +55,7 @@ func TestPluginCenterListConfigLogsAndPanelShape(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
 		t.Fatalf("decode plugins: %v", err)
 	}
-	if list.Status != "success" || len(list.Data) != 7 || len(list.Plugins) != 7 || list.Total != 7 {
+	if list.Status != "success" || len(list.Data) != 6 || len(list.Plugins) != 6 || list.Total != 6 {
 		t.Fatalf("unexpected plugin list envelope: status=%s data=%d plugins=%d total=%d", list.Status, len(list.Data), len(list.Plugins), list.Total)
 	}
 	removedIDs := map[string]bool{
@@ -65,6 +65,7 @@ func TestPluginCenterListConfigLogsAndPanelShape(t *testing.T) {
 		"hhkan":             true,
 		"hdhive":            true,
 		"aiying":            true,
+		"cloud115":          true,
 	}
 	var quark *PluginDefinition
 	for i := range list.Data {
@@ -138,7 +139,19 @@ func TestPluginCenterListConfigLogsAndPanelShape(t *testing.T) {
 		t.Fatalf("unexpected logs response: %s", rec.Body.String())
 	}
 
-	// Hidden-in-center hdhive & aiying plugins remain fully addressable via GetPlugin and their panel HTML routes.
+	// Hidden-in-center cloud115, hdhive & aiying plugins remain fully addressable via GetPlugin and their routes.
+	cloud115Def, err := svc.GetPlugin(context.Background(), "cloud115")
+	if err != nil || cloud115Def.ID != "cloud115" || !cloud115Def.HiddenInCenter {
+		t.Fatalf("GetPlugin(cloud115) failed: def=%+v err=%v", cloud115Def, err)
+	}
+	rec = doJSONReq(t, router, http.MethodGet, "/api/plugins/cloud115/status", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"plugin_id":"cloud115"`) {
+		t.Fatalf("GET /api/plugins/cloud115/status failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doJSONReq(t, router, http.MethodPut, "/api/plugins/cloud115/config", map[string]any{"dry_run": false})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"dry_run":false`) {
+		t.Fatalf("PUT /api/plugins/cloud115/config failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
 	hdhiveDef, err := svc.GetPlugin(context.Background(), "hdhive")
 	if err != nil || hdhiveDef.ID != "hdhive" || !hdhiveDef.HiddenInCenter {
 		t.Fatalf("GetPlugin(hdhive) failed: def=%+v err=%v", hdhiveDef, err)

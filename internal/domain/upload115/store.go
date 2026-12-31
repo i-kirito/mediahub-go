@@ -160,8 +160,49 @@ CREATE TABLE IF NOT EXISTS upload115_file_parts (
 	if _, err := st.writer.ExecContext(ctx, ddl); err != nil {
 		return fmt.Errorf("ensure upload115 schema: %w", err)
 	}
+	for _, col := range []struct {
+		name string
+		def  string
+	}{
+		{"custom_target_override", "INTEGER NOT NULL DEFAULT 0"},
+		{"last_unified_movie_cid", "TEXT NOT NULL DEFAULT ''"},
+		{"last_unified_tv_cid", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		if err := st.ensureColumn(ctx, "upload115_config", col.name, col.def); err != nil {
+			return fmt.Errorf("ensure upload115 column %s: %w", col.name, err)
+		}
+	}
 	st.schemaReady = true
 	return nil
+}
+
+func (st *Store) ensureColumn(ctx context.Context, table, col, def string) error {
+	rows, err := st.writer.QueryContext(ctx, fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			cid       int
+			name      string
+			colType   string
+			notNull   int
+			dfltValue sql.NullString
+			pk        int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
+			return err
+		}
+		if strings.EqualFold(name, col) {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = st.writer.ExecContext(ctx, fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, col, def))
+	return err
 }
 
 func (st *Store) ensureSchemaIfNeeded(ctx context.Context) error {
@@ -182,15 +223,16 @@ func (st *Store) GetConfig(ctx context.Context) (*Config, error) {
 	}
 	def := DefaultConfig()
 	var (
-		enabled, scanStandalone, delTorrent, delLocal int
-		cfg                                           Config
+		enabled, scanStandalone, delTorrent, delLocal, customOverride int
+		cfg                                                           Config
 	)
 	err := st.reader.QueryRowContext(ctx, `
 		SELECT enabled, watch_dir, movie_target_cid, tv_target_cid,
 		       max_concurrency, upload_delay_seconds, speed_limit_kbps,
 		       scan_standalone_files, settle_seconds,
 		       delete_torrent_after_upload, delete_local_after_upload,
-		       max_retries, poll_interval_seconds, updated_at
+		       max_retries, poll_interval_seconds, updated_at,
+		       custom_target_override, last_unified_movie_cid, last_unified_tv_cid
 		FROM upload115_config
 		WHERE id = 1
 	`).Scan(
@@ -199,6 +241,7 @@ func (st *Store) GetConfig(ctx context.Context) (*Config, error) {
 		&scanStandalone, &cfg.SettleSeconds,
 		&delTorrent, &delLocal,
 		&cfg.MaxRetries, &cfg.PollIntervalSeconds, &cfg.UpdatedAt,
+		&customOverride, &cfg.LastUnifiedMovieCID, &cfg.LastUnifiedTVCID,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return &def, nil
@@ -210,6 +253,7 @@ func (st *Store) GetConfig(ctx context.Context) (*Config, error) {
 	cfg.ScanStandaloneFiles = scanStandalone != 0
 	cfg.DeleteTorrentAfterUpload = delTorrent != 0
 	cfg.DeleteLocalAfterUpload = delLocal != 0
+	cfg.CustomTargetOverride = customOverride != 0
 	normalizeConfig(&cfg)
 	return &cfg, nil
 }
@@ -226,8 +270,9 @@ func (st *Store) SaveConfig(ctx context.Context, cfg Config) (*Config, error) {
 			max_concurrency, upload_delay_seconds, speed_limit_kbps,
 			scan_standalone_files, settle_seconds,
 			delete_torrent_after_upload, delete_local_after_upload,
-			max_retries, poll_interval_seconds, updated_at
-		) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			max_retries, poll_interval_seconds, updated_at,
+			custom_target_override, last_unified_movie_cid, last_unified_tv_cid
+		) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			enabled = excluded.enabled,
 			watch_dir = excluded.watch_dir,
@@ -242,13 +287,17 @@ func (st *Store) SaveConfig(ctx context.Context, cfg Config) (*Config, error) {
 			delete_local_after_upload = excluded.delete_local_after_upload,
 			max_retries = excluded.max_retries,
 			poll_interval_seconds = excluded.poll_interval_seconds,
-			updated_at = excluded.updated_at
+			updated_at = excluded.updated_at,
+			custom_target_override = excluded.custom_target_override,
+			last_unified_movie_cid = excluded.last_unified_movie_cid,
+			last_unified_tv_cid = excluded.last_unified_tv_cid
 	`,
 		boolToInt(cfg.Enabled), cfg.WatchDir, cfg.MovieTargetCID, cfg.TVTargetCID,
 		cfg.MaxConcurrency, cfg.UploadDelaySeconds, cfg.SpeedLimitKBPS,
 		boolToInt(cfg.ScanStandaloneFiles), cfg.SettleSeconds,
 		boolToInt(cfg.DeleteTorrentAfterUpload), boolToInt(cfg.DeleteLocalAfterUpload),
 		cfg.MaxRetries, cfg.PollIntervalSeconds, cfg.UpdatedAt,
+		boolToInt(cfg.CustomTargetOverride), strings.TrimSpace(cfg.LastUnifiedMovieCID), strings.TrimSpace(cfg.LastUnifiedTVCID),
 	)
 	if err != nil {
 		return nil, err
