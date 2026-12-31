@@ -265,8 +265,8 @@ func TestRegistryPlugins_RetiredBlocked_AndSchemaIdempotent(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
 		t.Fatalf("decode list: %v", err)
 	}
-	if listResp.Total != 8 || len(listResp.Plugins) != 8 {
-		t.Fatalf("expected 8 visible plugins (hdhive hidden from center), got total=%d len=%d", listResp.Total, len(listResp.Plugins))
+	if listResp.Total != 7 || len(listResp.Plugins) != 7 {
+		t.Fatalf("expected 7 visible plugins (hdhive & aiying hidden from center), got total=%d len=%d", listResp.Total, len(listResp.Plugins))
 	}
 
 	removedSet := map[string]bool{
@@ -278,7 +278,7 @@ func TestRegistryPlugins_RetiredBlocked_AndSchemaIdempotent(t *testing.T) {
 	enabledCount := 0
 	for i := range listResp.Plugins {
 		p := &listResp.Plugins[i]
-		if removedSet[p.ID] || p.ID == "hdhive" {
+		if removedSet[p.ID] || p.ID == "hdhive" || p.ID == "aiying" {
 			t.Fatalf("removed or hidden plugin %q must not appear in GET /api/plugins", p.ID)
 		}
 		if p.Retired {
@@ -296,6 +296,9 @@ func TestRegistryPlugins_RetiredBlocked_AndSchemaIdempotent(t *testing.T) {
 	}
 	if hdDef, hdErr := svc.GetPlugin(ctx, "hdhive"); hdErr != nil || hdDef.ID != "hdhive" || !hdDef.Enabled {
 		t.Fatalf("hdhive must remain accessible via GetPlugin: def=%+v err=%v", hdDef, hdErr)
+	}
+	if ayDef, ayErr := svc.GetPlugin(ctx, "aiying"); ayErr != nil || ayDef.ID != "aiying" || ayDef.Enabled || !ayDef.HiddenInCenter {
+		t.Fatalf("aiying must remain accessible via GetPlugin (disabled by default, hidden in center): def=%+v err=%v", ayDef, ayErr)
 	}
 
 	// Removed plugins must return 404 on generic lifecycle/config/panel endpoints.

@@ -1088,6 +1088,7 @@ func run() error {
 		resourcehub.WithLegacyPluginSecretKey(pluginsSecretKey),
 		resourcehub.WithSubscriptionService(subscriptionSvc),
 		resourcehub.WithHDHiveBridge(web.NewResourceHubHDHiveBridge(pluginsSvc)),
+		resourcehub.WithAiyingBridge(web.NewResourceHubAiyingBridge(pluginsSvc)),
 		resourcehub.WithTransferVerifiers(
 			resourcehub.NewShareTransferVerifier(rhCloudLister, 3, 1500*time.Millisecond),
 			resourcehub.NewOfflineTransferVerifier(rhCloudLister, rhCloudLister, 3, 1500*time.Millisecond),
@@ -1101,6 +1102,11 @@ func run() error {
 	if hdhiveDef, hErr := pluginsSvc.GetPlugin(ctx, "hdhive"); hErr == nil {
 		if rErr := resourceHubSvc.ReconcileHDHiveEnabled(ctx, hdhiveDef.Enabled); rErr != nil {
 			logger.Warn("reconcile hdhive enabled state failed", "error", rErr.Error())
+		}
+	}
+	if aiyingDef, aErr := pluginsSvc.GetPlugin(ctx, "aiying"); aErr == nil {
+		if rErr := resourceHubSvc.ReconcileAiyingEnabled(ctx, aiyingDef.Enabled); rErr != nil {
+			logger.Warn("reconcile aiying enabled state failed", "error", rErr.Error())
 		}
 	}
 	pluginsSvc.SetHHKanConfigProvider(func(pCtx context.Context) (plugins.HHKanRuntimeConfig, error) {

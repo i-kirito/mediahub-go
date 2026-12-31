@@ -290,6 +290,36 @@ func (s *Service) AiyingReady(ctx context.Context) bool {
 	return err == nil && cfg.Enabled && cfg.AppID > 0 && cfg.AppHash != "" && cfg.Session != "" && s.aiying.knownAuthorization.Load() >= 0
 }
 
+// PingAiying performs a zero-cost, side-effect-free readiness check for Aiying without
+// issuing any external Telegram network requests.
+func (s *Service) PingAiying(ctx context.Context) (status string, msg string, ok bool) {
+	if s == nil {
+		return "error", "爱影服务未初始化", false
+	}
+	def, err := s.GetPlugin(ctx, aiyingID)
+	if err != nil {
+		return "error", "读取爱影状态失败: " + err.Error(), false
+	}
+	if !def.Enabled {
+		return "disabled", "爱影资源源未启用", false
+	}
+	cfg, err := s.aiyingConfig(ctx)
+	if err != nil {
+		return "error", "读取爱影配置失败: " + err.Error(), false
+	}
+	if cfg.AppID <= 0 || cfg.AppHash == "" || cfg.Session == "" {
+		return "auth_required", "请先在配置面板填写 Telegram API 凭据并完成登录授权", false
+	}
+	if s.aiying.knownAuthorization.Load() < 0 {
+		return "auth_required", "Telegram 会话已失效，请重新登录授权", false
+	}
+	_ = s.loadAiyingQuota(ctx)
+	if _, until := s.AiyingBackoff(); !until.IsZero() && until.After(s.nowFn()) {
+		return "rate_limited", "触发限流/配额退避，暂缓检索", false
+	}
+	return "ok", "已配置 Telegram 会话，可参与聚合检索", true
+}
+
 // AiyingBackoff returns the active search backoff for patrol notifications.
 func (s *Service) AiyingBackoff() (resources.Code, time.Time) {
 	if s == nil || s.aiying.engine == nil {

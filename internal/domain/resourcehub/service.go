@@ -28,20 +28,22 @@ type Service struct {
 	legacyPluginSecretKey []byte
 	subSvc                *subscription.Service
 	hdhiveBridge          HDHiveBridge
-	transferer      subscription.ResourceTransferFunc
-	unifiedTransfer bool
-	shareVerifier   *ShareTransferVerifier
-	offlineVerify   *OfflineTransferVerifier
-	checker115      *LinkChecker115
-	expander        *LinkExpander
-	logger          *slog.Logger
-	globalProxyURL  string
-	allowPrivate    bool
-	baseHTTPClient  *http.Client
-	powMinDuration  time.Duration
-	nowFn           func() time.Time
+	aiyingBridge          AiyingBridge
+	transferer            subscription.ResourceTransferFunc
+	unifiedTransfer       bool
+	shareVerifier         *ShareTransferVerifier
+	offlineVerify         *OfflineTransferVerifier
+	checker115            *LinkChecker115
+	expander              *LinkExpander
+	logger                *slog.Logger
+	globalProxyURL        string
+	allowPrivate          bool
+	baseHTTPClient        *http.Client
+	powMinDuration        time.Duration
+	nowFn                 func() time.Time
 
 	mu           sync.RWMutex
+	aiyingSyncMu sync.Mutex
 	hdhiveSyncMu sync.Mutex
 	providers    map[string]Provider
 }
@@ -81,6 +83,13 @@ func WithSubscriptionService(sub *subscription.Service) Option {
 func WithHDHiveBridge(bridge HDHiveBridge) Option {
 	return func(s *Service) {
 		s.hdhiveBridge = bridge
+	}
+}
+
+// WithAiyingBridge injects the Aiying plugin bridge for unified enablement sync, ping, and search.
+func WithAiyingBridge(bridge AiyingBridge) Option {
+	return func(s *Service) {
+		s.aiyingBridge = bridge
 	}
 }
 
@@ -339,6 +348,33 @@ func (s *Service) validateProviderSpecificURL(key string, u *url.URL) error {
 
 // PingProvider executes connectivity & account state validation for one provider.
 func (s *Service) PingProvider(ctx context.Context, key string) (*PingResult, error) {
+	if strings.EqualFold(strings.TrimSpace(key), "aiying") {
+		start := time.Now()
+		if s.aiyingBridge == nil {
+			return &PingResult{
+				Provider:  "aiying",
+				OK:        false,
+				Status:    "error",
+				LatencyMS: time.Since(start).Milliseconds(),
+				Message:   "爱影桥接未配置",
+			}, nil
+		}
+		status, msg, ok := s.aiyingBridge.Ping(ctx)
+		if strings.TrimSpace(status) == "" {
+			if ok {
+				status = "ok"
+			} else {
+				status = "error"
+			}
+		}
+		return &PingResult{
+			Provider:  "aiying",
+			OK:        ok,
+			Status:    status,
+			LatencyMS: time.Since(start).Milliseconds(),
+			Message:   msg,
+		}, nil
+	}
 	if strings.EqualFold(strings.TrimSpace(key), "hdhive") {
 		start := time.Now()
 		if s.hdhiveBridge == nil {
@@ -551,15 +587,22 @@ func (s *Service) Search(ctx context.Context, q SearchQuery) (*AggregatedSearchR
 	wantHDHive := (len(wantProviders) > 0 && wantProviders["hdhive"]) || (len(wantProviders) == 0 && hdhiveSrc != nil && hdhiveSrc.Enabled)
 	includeHDHive := wantHDHive && s.hdhiveBridge != nil
 
+	aiyingSrc, _ := s.getLegacySource(ctx, "aiying")
+	wantAiying := (len(wantProviders) > 0 && wantProviders["aiying"]) || (len(wantProviders) == 0 && aiyingSrc != nil && aiyingSrc.Enabled)
+	includeAiying := wantAiying && s.aiyingBridge != nil
+
 	totalJobs := len(targets)
 	if includeHDHive {
+		totalJobs++
+	}
+	if includeAiying {
 		totalJobs++
 	}
 
 	resp := &AggregatedSearchResponse{
 		Keyword:          strings.TrimSpace(q.Keyword),
 		SubscriptionID:   q.SubscriptionID,
-		ProviderStatuses: make([]ProviderSearchStatus, 0, totalJobs+1),
+		ProviderStatuses: make([]ProviderSearchStatus, 0, totalJobs+2),
 		Candidates:       []Candidate{},
 		Subgroups:        []Subgroup{},
 	}
@@ -568,6 +611,13 @@ func (s *Service) Search(ctx context.Context, q SearchQuery) (*AggregatedSearchR
 			Provider: "hdhive",
 			Status:   "skipped",
 			Message:  "影巢桥接未配置",
+		})
+	}
+	if wantAiying && s.aiyingBridge == nil {
+		resp.ProviderStatuses = append(resp.ProviderStatuses, ProviderSearchStatus{
+			Provider: "aiying",
+			Status:   "skipped",
+			Message:  "爱影桥接未配置",
 		})
 	}
 	if totalJobs == 0 {
@@ -631,8 +681,10 @@ func (s *Service) Search(ctx context.Context, q SearchQuery) (*AggregatedSearchR
 			}
 		}(i, cfg)
 	}
+	nextIdx := len(targets)
 	if includeHDHive {
-		hdIdx := len(targets)
+		hdIdx := nextIdx
+		nextIdx++
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
@@ -670,6 +722,47 @@ func (s *Service) Search(ctx context.Context, q SearchQuery) (*AggregatedSearchR
 				cands: cands,
 			}
 		}(hdIdx)
+	}
+	if includeAiying {
+		ayIdx := nextIdx
+		nextIdx++
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				outs[idx] = providerOut{status: ProviderSearchStatus{Provider: "aiying", Status: "error", Message: "搜索超时或已取消"}}
+				return
+			}
+
+			start := time.Now()
+			ayCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+			defer cancel()
+			cands, msg, sErr := s.aiyingBridge.Search(ayCtx, q)
+			lat := time.Since(start).Milliseconds()
+			if sErr != nil {
+				st := statusFromErr(sErr)
+				outs[idx] = providerOut{status: ProviderSearchStatus{Provider: "aiying", Status: st, LatencyMS: lat, Message: sErr.Error()}}
+				return
+			}
+			for j := range cands {
+				if strings.TrimSpace(cands[j].Provider) == "" {
+					cands[j].Provider = "aiying"
+				}
+			}
+			outs[idx] = providerOut{
+				status: ProviderSearchStatus{
+					Provider:  "aiying",
+					Status:    "ok",
+					Count:     len(cands),
+					LatencyMS: lat,
+					Message:   msg,
+				},
+				cands: cands,
+			}
+		}(ayIdx)
 	}
 	wg.Wait()
 

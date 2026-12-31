@@ -350,6 +350,40 @@ func (s *Service) ReconcileHDHiveEnabled(ctx context.Context, pluginEnabled bool
 	return nil
 }
 
+// ReconcileAiyingEnabled aligns subscription_legacy_sources('aiying') with the plugins
+// runtime state once at startup so neither side drifts across upgrades.
+// If plugin_state is disabled (false) while subscription_legacy_sources still holds the
+// default enabled=1, we tighten subscription_legacy_sources to enabled=0 to prevent
+// unconfigured/disabled Aiying from being accidentally enabled. Conversely, if
+// subscription_legacy_sources is 0 while plugin_state is true, we disable the plugin
+// via aiyingBridge so both sides remain strictly aligned.
+func (s *Service) ReconcileAiyingEnabled(ctx context.Context, pluginEnabled bool) error {
+	if s == nil || s.store == nil {
+		return nil
+	}
+	s.aiyingSyncMu.Lock()
+	defer s.aiyingSyncMu.Unlock()
+	src, err := s.getLegacySource(ctx, "aiying")
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if src.Enabled == pluginEnabled {
+		return nil
+	}
+	if !pluginEnabled && src.Enabled {
+		_, err = s.store.writer.ExecContext(ctx,
+			`UPDATE subscription_legacy_sources SET enabled = 0 WHERE source_key = 'aiying'`)
+		return err
+	}
+	if !src.Enabled && pluginEnabled && s.aiyingBridge != nil {
+		return s.aiyingBridge.SyncEnabled(ctx, false)
+	}
+	return nil
+}
+
 type sourceUpdate struct {
 	Key       string `json:"key"`
 	Enabled   *bool  `json:"enabled"`
@@ -361,12 +395,20 @@ func (s *Service) updateSources(ctx context.Context, patches []sourceUpdate) err
 	if s.store == nil || len(patches) == 0 || len(patches) > 13 {
 		return ErrInvalidArgument
 	}
+	togglesAiying := false
 	togglesHDHive := false
 	for _, p := range patches {
+		if p.Key == "aiying" && p.Enabled != nil {
+			togglesAiying = true
+		}
 		if p.Key == "hdhive" && p.Enabled != nil {
 			togglesHDHive = true
-			break
 		}
+	}
+	// Acquire sync mutexes in fixed order (aiying -> hdhive) to avoid AB/BA deadlock.
+	if togglesAiying {
+		s.aiyingSyncMu.Lock()
+		defer s.aiyingSyncMu.Unlock()
 	}
 	if togglesHDHive {
 		s.hdhiveSyncMu.Lock()
@@ -379,6 +421,9 @@ func (s *Service) updateSources(ctx context.Context, patches []sourceUpdate) err
 	defer tx.Rollback()
 
 	var (
+		aiyingToggled     bool
+		prevAiyingEnabled bool
+		nextAiyingEnabled bool
 		hdhiveToggled     bool
 		prevHDHiveEnabled bool
 		nextHDHiveEnabled bool
@@ -386,6 +431,16 @@ func (s *Service) updateSources(ctx context.Context, patches []sourceUpdate) err
 	for _, p := range patches {
 		if p.Priority != nil && (*p.Priority < 0 || *p.Priority > 9999) || p.MaxCredit != nil && *p.MaxCredit < 0 {
 			return ErrInvalidArgument
+		}
+		if p.Key == "aiying" && p.Enabled != nil {
+			if !aiyingToggled {
+				var prevInt int
+				if qErr := tx.QueryRowContext(ctx, `SELECT enabled FROM subscription_legacy_sources WHERE source_key = 'aiying'`).Scan(&prevInt); qErr == nil {
+					prevAiyingEnabled = prevInt != 0
+				}
+			}
+			aiyingToggled = true
+			nextAiyingEnabled = *p.Enabled
 		}
 		if p.Key == "hdhive" && p.Enabled != nil {
 			if !hdhiveToggled {
@@ -440,7 +495,28 @@ func (s *Service) updateSources(ctx context.Context, patches []sourceUpdate) err
 			}
 			_, _ = s.store.writer.ExecContext(rbCtx,
 				`UPDATE subscription_legacy_sources SET enabled = ? WHERE source_key = 'hdhive'`, prevVal)
+			if aiyingToggled {
+				prevAy := 0
+				if prevAiyingEnabled {
+					prevAy = 1
+				}
+				_, _ = s.store.writer.ExecContext(rbCtx,
+					`UPDATE subscription_legacy_sources SET enabled = ? WHERE source_key = 'aiying'`, prevAy)
+			}
 			return fmt.Errorf("同步影巢插件启停状态失败: %w", syncErr)
+		}
+	}
+	if aiyingToggled && s.aiyingBridge != nil {
+		if syncErr := s.aiyingBridge.SyncEnabled(ctx, nextAiyingEnabled); syncErr != nil {
+			rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			defer cancel()
+			prevVal := 0
+			if prevAiyingEnabled {
+				prevVal = 1
+			}
+			_, _ = s.store.writer.ExecContext(rbCtx,
+				`UPDATE subscription_legacy_sources SET enabled = ? WHERE source_key = 'aiying'`, prevVal)
+			return fmt.Errorf("同步爱影插件启停状态失败: %w", syncErr)
 		}
 	}
 	return nil

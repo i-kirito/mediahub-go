@@ -3291,6 +3291,13 @@
                 return;
             }
 
+            const rhEmbeddedPanelBtn = ev.target.closest ? ev.target.closest('[data-sc-rh-embedded-panel]') : null;
+            if (rhEmbeddedPanelBtn) {
+                const panelId = rhEmbeddedPanelBtn.getAttribute('data-sc-rh-embedded-panel') || '';
+                if (panelId) openEmbeddedPluginPanel(panelId, rhEmbeddedPanelBtn);
+                return;
+            }
+
             const rhHDHivePanelBtn = ev.target.closest ? ev.target.closest('[data-sc-rh-hdhive-panel]') : null;
             if (rhHDHivePanelBtn) {
                 openHDHiveConfigPanel(rhHDHivePanelBtn);
@@ -3312,8 +3319,8 @@
                 const prov = state.rhProviders.find(p => p.provider_key === key);
                 const source = state.sources.find(p => p.key === key);
                 if (action === 'config') {
-                    if (key === 'hdhive') {
-                        openHDHiveConfigPanel(rhProvAct);
+                    if (key === 'hdhive' || key === 'aiying') {
+                        openEmbeddedPluginPanel(key, rhProvAct);
                     } else if (prov) {
                         openRHProviderModal(prov);
                     } else if (source && source.legacy) {
@@ -7187,6 +7194,25 @@
         ]);
     }
 
+    const ALLOWED_EMBEDDED_PANELS = Object.freeze({
+        hdhive: Object.freeze({
+            label: '影巢',
+            panelPath: '/api/plugin-center/panels/hdhive',
+            cssPath: '/static/css/plugin-panels/hdhive.css',
+            jsPath: '/static/js/plugin-panels/hdhive.js',
+            modalId: 'hdhive-panel-modal',
+            globalOpenFn: 'openHDHivePanel',
+        }),
+        aiying: Object.freeze({
+            label: '爱影',
+            panelPath: '/api/plugin-center/panels/aiying',
+            cssPath: '/static/css/plugin-panels/aiying.css',
+            jsPath: '/static/js/plugin-panels/aiying.js',
+            modalId: 'aiying-panel-modal',
+            globalOpenFn: 'openAiyingPanel',
+        }),
+    });
+
     function resolveSubscriptionsAssetVersion() {
         try {
             if (global.document && typeof global.document.querySelector === 'function') {
@@ -7196,12 +7222,12 @@
                     const v = u.searchParams.get('v') || '';
                     if (v) {
                         const base = v.split('-bento-')[0];
-                        return (base ? (base + '-bento-v14') : 'bento-v14');
+                        return (base ? (base + '-bento-v15') : 'bento-v15');
                     }
                 }
             }
         } catch (_) {}
-        return 'bento-v14';
+        return 'bento-v15';
     }
 
     function ensureSubscriptionsPluginPanelLoader() {
@@ -7226,11 +7252,19 @@
             }
         }
 
-        function trustedHDHiveAssetUrl(assetPath, type) {
+        function getEmbeddedSpec(pluginId) {
+            assertPluginId(pluginId);
+            const spec = ALLOWED_EMBEDDED_PANELS[pluginId];
+            if (!spec) {
+                throw new Error('仅支持原地打开影巢或爱影配置面板');
+            }
+            return spec;
+        }
+
+        function trustedEmbeddedAssetUrl(pluginId, assetPath, type) {
+            const spec = getEmbeddedSpec(pluginId);
             const origin = (global.location && global.location.origin) || 'http://127.0.0.1';
-            const expectedPath = type === 'script'
-                ? '/static/js/plugin-panels/hdhive.js'
-                : '/static/css/plugin-panels/hdhive.css';
+            const expectedPath = type === 'script' ? spec.jsPath : spec.cssPath;
             const url = new URL(assetPath, origin);
             if (url.origin !== origin || url.pathname !== expectedPath) {
                 throw new Error('插件资源路径未通过安全校验');
@@ -7239,16 +7273,17 @@
             return url.href;
         }
 
-        function loadStyle(assetPath) {
-            const url = trustedHDHiveAssetUrl(assetPath, 'style');
+        function loadStyle(pluginId, assetPath) {
+            const spec = getEmbeddedSpec(pluginId);
+            const url = trustedEmbeddedAssetUrl(pluginId, assetPath, 'style');
             if (loadedStyles.has(url)) return loadedStyles.get(url);
             const promise = new Promise((resolve, reject) => {
                 const link = global.document.createElement('link');
                 link.rel = 'stylesheet';
                 link.href = url;
-                link.dataset.pluginPanelAsset = 'hdhive';
+                link.dataset.pluginPanelAsset = pluginId;
                 link.onload = resolve;
-                link.onerror = () => reject(new Error('影巢样式加载失败'));
+                link.onerror = () => reject(new Error(spec.label + '样式加载失败'));
                 global.document.head.appendChild(link);
             });
             loadedStyles.set(url, promise);
@@ -7256,16 +7291,17 @@
             return promise;
         }
 
-        function loadScript(assetPath) {
-            const url = trustedHDHiveAssetUrl(assetPath, 'script');
+        function loadScript(pluginId, assetPath) {
+            const spec = getEmbeddedSpec(pluginId);
+            const url = trustedEmbeddedAssetUrl(pluginId, assetPath, 'script');
             if (loadedScripts.has(url)) return loadedScripts.get(url);
             const promise = new Promise((resolve, reject) => {
                 const script = global.document.createElement('script');
                 script.src = url;
                 script.async = true;
-                script.dataset.pluginPanelAsset = 'hdhive';
+                script.dataset.pluginPanelAsset = pluginId;
                 script.onload = resolve;
-                script.onerror = () => reject(new Error('影巢脚本加载失败'));
+                script.onerror = () => reject(new Error(spec.label + '脚本加载失败'));
                 global.document.head.appendChild(script);
             });
             loadedScripts.set(url, promise);
@@ -7287,45 +7323,50 @@
             return registrations.get(pluginId) || null;
         }
 
-        async function ensureHDHiveLoaded() {
+        async function ensureEmbeddedPanelLoaded(pluginId) {
+            const spec = getEmbeddedSpec(pluginId);
             const host = byId('plugin-panel-host');
             if (!host) throw new Error('插件面板容器不存在');
+            const rootSelector = '[data-plugin-panel-root="' + pluginId + '"]';
             const alreadyMounted = typeof host.querySelector === 'function'
-                ? Boolean(host.querySelector('[data-plugin-panel-root="hdhive"]'))
-                : Boolean(byId('hdhive-panel-modal'));
-            if (registrations.has('hdhive') && alreadyMounted) return;
-            if (loadingPanels.has('hdhive')) return loadingPanels.get('hdhive');
+                ? Boolean(host.querySelector(rootSelector))
+                : Boolean(byId(spec.modalId));
+            if (registrations.has(pluginId) && alreadyMounted) return;
+            if (loadingPanels.has(pluginId)) return loadingPanels.get(pluginId);
 
             const promise = (async () => {
-                const resp = await global.fetch('/api/plugin-center/panels/hdhive', {
+                const resp = await global.fetch(spec.panelPath, {
                     credentials: 'same-origin',
                     headers: { Accept: 'text/html' },
                 });
                 if (!resp || !resp.ok) {
-                    throw new Error('影巢配置面板加载失败 (' + (resp ? resp.status : 'network') + ')');
+                    throw new Error(spec.label + '配置面板加载失败 (' + (resp ? resp.status : 'network') + ')');
                 }
                 const html = await resp.text();
                 const root = global.document.createElement('div');
-                if (root.dataset) root.dataset.pluginPanelRoot = 'hdhive';
-                else if (typeof root.setAttribute === 'function') root.setAttribute('data-plugin-panel-root', 'hdhive');
+                if (root.dataset) root.dataset.pluginPanelRoot = pluginId;
+                else if (typeof root.setAttribute === 'function') root.setAttribute('data-plugin-panel-root', pluginId);
                 root.innerHTML = html;
                 host.appendChild(root);
                 try {
-                    await loadStyle('/static/css/plugin-panels/hdhive.css');
-                    await loadScript('/static/js/plugin-panels/hdhive.js');
-                    if (!registrations.has('hdhive') && typeof global.openHDHivePanel === 'function') {
-                        register('hdhive', { open: global.openHDHivePanel });
+                    await loadStyle(pluginId, spec.cssPath);
+                    await loadScript(pluginId, spec.jsPath);
+                    const fallbackFn = spec.globalOpenFn && typeof global[spec.globalOpenFn] === 'function'
+                        ? global[spec.globalOpenFn]
+                        : null;
+                    if (!registrations.has(pluginId) && fallbackFn) {
+                        register(pluginId, { open: fallbackFn });
                     }
-                    if (!registrations.has('hdhive')) {
-                        throw new Error('影巢面板未注册启动入口');
+                    if (!registrations.has(pluginId)) {
+                        throw new Error(spec.label + '面板未注册启动入口');
                     }
                 } catch (err) {
                     if (typeof root.remove === 'function') root.remove();
                     throw err;
                 }
-            })().finally(() => loadingPanels.delete('hdhive'));
+            })().finally(() => loadingPanels.delete(pluginId));
 
-            loadingPanels.set('hdhive', promise);
+            loadingPanels.set(pluginId, promise);
             return promise;
         }
 
@@ -7333,24 +7374,29 @@
             register,
             getRegistration,
             open: async (pluginId) => {
-                assertPluginId(pluginId);
-                if (pluginId !== 'hdhive') throw new Error('仅支持原地打开影巢配置面板');
-                await ensureHDHiveLoaded();
-                const lifecycle = registrations.get('hdhive');
+                const spec = getEmbeddedSpec(pluginId);
+                await ensureEmbeddedPanelLoaded(pluginId);
+                const lifecycle = registrations.get(pluginId);
                 if (lifecycle && typeof lifecycle.open === 'function') {
                     return lifecycle.open();
                 }
-                if (typeof global.openHDHivePanel === 'function') {
-                    return global.openHDHivePanel();
+                if (spec.globalOpenFn && typeof global[spec.globalOpenFn] === 'function') {
+                    return global[spec.globalOpenFn]();
                 }
-                throw new Error('影巢面板入口不可用');
+                throw new Error(spec.label + '面板入口不可用');
             },
         });
         global.PluginPanelLoader = loader;
         return loader;
     }
 
-    async function openHDHiveConfigPanel(triggerBtn) {
+    async function openEmbeddedPluginPanel(pluginId, triggerBtn) {
+        const key = String(pluginId || '').trim().toLowerCase();
+        const spec = ALLOWED_EMBEDDED_PANELS[key];
+        if (!spec) {
+            notify('error', '打开配置面板失败', '不支持的内置面板：' + key);
+            return false;
+        }
         const origHTML = triggerBtn ? triggerBtn.innerHTML : undefined;
         if (triggerBtn) {
             triggerBtn.disabled = true;
@@ -7358,23 +7404,24 @@
         }
         try {
             const loader = ensureSubscriptionsPluginPanelLoader();
-            const existing = typeof loader.getRegistration === 'function' ? loader.getRegistration('hdhive') : null;
+            const existing = typeof loader.getRegistration === 'function' ? loader.getRegistration(key) : null;
             const host = byId('plugin-panel-host');
+            const rootSelector = '[data-plugin-panel-root="' + key + '"]';
             const mounted = host && typeof host.querySelector === 'function'
-                ? Boolean(host.querySelector('[data-plugin-panel-root="hdhive"]'))
-                : Boolean(byId('hdhive-panel-modal'));
+                ? Boolean(host.querySelector(rootSelector))
+                : Boolean(byId(spec.modalId));
             if (existing && mounted) {
                 await existing.open();
                 return true;
             }
-            if (typeof global.openHDHivePanel === 'function' && mounted) {
-                await global.openHDHivePanel();
+            if (spec.globalOpenFn && typeof global[spec.globalOpenFn] === 'function' && mounted) {
+                await global[spec.globalOpenFn]();
                 return true;
             }
-            await loader.open('hdhive', triggerBtn);
+            await loader.open(key, triggerBtn);
             return true;
         } catch (err) {
-            notify('error', '打开影巢配置失败', (err && err.message) || '请稍后重试');
+            notify('error', '打开' + spec.label + '配置失败', (err && err.message) || '请稍后重试');
             return false;
         } finally {
             if (triggerBtn && origHTML !== undefined) {
@@ -7384,24 +7431,40 @@
         }
     }
 
+    async function openHDHiveConfigPanel(triggerBtn) {
+        return openEmbeddedPluginPanel('hdhive', triggerBtn);
+    }
+
+    async function openAiyingConfigPanel(triggerBtn) {
+        return openEmbeddedPluginPanel('aiying', triggerBtn);
+    }
+
     function getRHSelectableProviders() {
         const list = (Array.isArray(state.rhProviders) ? state.rhProviders : [])
             .filter(p => p && p.provider_key)
             .map(p => p);
-        const hdSource = (Array.isArray(state.sources) ? state.sources : []).find(s => s && s.key === 'hdhive');
-        if (hdSource && !list.some(p => p.provider_key === 'hdhive')) {
-            const cachedVerify = state.rhVerifyResults.hdhive || null;
-            list.push({
-                provider_key: 'hdhive',
-                display_name: '影巢 (HDHive)',
-                enabled: Boolean(hdSource.enabled),
-                priority: Number.isFinite(Number(hdSource.priority)) ? Number(hdSource.priority) : 20,
-                max_credit: Number(hdSource.max_credit || 0),
-                is_hdhive: true,
-                last_status: (cachedVerify && cachedVerify.status) || '',
-                last_error: (cachedVerify && cachedVerify.message) || '',
-            });
-        }
+        const sourcesArr = Array.isArray(state.sources) ? state.sources : [];
+        const embeddedMeta = [
+            { key: 'aiying', displayName: '爱影 (Aiying)', defaultPriority: 10, flag: 'is_aiying' },
+            { key: 'hdhive', displayName: '影巢 (HDHive)', defaultPriority: 20, flag: 'is_hdhive' },
+        ];
+        embeddedMeta.forEach(meta => {
+            const src = sourcesArr.find(s => s && s.key === meta.key);
+            if (src && !list.some(p => p.provider_key === meta.key)) {
+                const cachedVerify = state.rhVerifyResults[meta.key] || null;
+                const entry = {
+                    provider_key: meta.key,
+                    display_name: meta.displayName,
+                    enabled: Boolean(src.enabled),
+                    priority: Number.isFinite(Number(src.priority)) ? Number(src.priority) : meta.defaultPriority,
+                    max_credit: Number(src.max_credit || 0),
+                    last_status: (cachedVerify && cachedVerify.status) || '',
+                    last_error: (cachedVerify && cachedVerify.message) || '',
+                };
+                entry[meta.flag] = true;
+                list.push(entry);
+            }
+        });
         list.sort((a, b) => {
             const pa = Number.isFinite(Number(a.priority)) ? Number(a.priority) : 100;
             const pb = Number.isFinite(Number(b.priority)) ? Number(b.priority) : 100;
@@ -7450,6 +7513,10 @@
                 return '<span class="sc-chip sc-chip-warning">需凭据/Cookie</span>';
             case 'region_blocked':
                 return '<span class="sc-chip sc-chip-warning">地区受限</span>';
+            case 'rate_limited':
+                return '<span class="sc-chip sc-chip-warning">限流退避</span>';
+            case 'disabled':
+                return '<span class="sc-chip sc-chip-neutral">已停用</span>';
             case 'uncertain':
                 return '<span class="sc-chip sc-chip-warning">结果未知</span>';
             case 'error':
@@ -7553,11 +7620,16 @@
             + '</div>';
 
         const isHDHive = source.key === 'hdhive';
+        const isAiying = source.key === 'aiying';
+        const isEmbedded = isHDHive || isAiying;
+        const embeddedPanelAttrs = isHDHive
+            ? 'data-sc-rh-embedded-panel="hdhive" data-sc-rh-hdhive-panel="1"'
+            : 'data-sc-rh-embedded-panel="aiying"';
         if (isDisabledCompact) {
             const cardTitleAttr = p.last_error ? (' title="' + escapeHTML(p.last_error) + '"') : '';
-            const compactActions = isHDHive
-                ? ('<button type="button" class="ra-act-btn ra-act-btn--violet sc-rh-act-pill" data-sc-rh-hdhive-panel="1"><i class="fa-solid fa-sliders"></i><span>配置</span></button>'
-                    + '<button type="button" class="ra-act-btn ra-act-btn--emerald sc-rh-act-pill" data-sc-rh-toggle-source="hdhive"><i class="fa-solid fa-power-off"></i><span>启用</span></button>')
+            const compactActions = isEmbedded
+                ? ('<button type="button" class="ra-act-btn ra-act-btn--violet sc-rh-act-pill" ' + embeddedPanelAttrs + '><i class="fa-solid fa-sliders"></i><span>配置</span></button>'
+                    + '<button type="button" class="ra-act-btn ra-act-btn--emerald sc-rh-act-pill" data-sc-rh-toggle-source="' + escapeHTML(source.key) + '"><i class="fa-solid fa-power-off"></i><span>启用</span></button>')
                 : '<button type="button" class="ra-act-btn ra-act-btn--violet sc-rh-act-pill" data-sc-rh-action="config" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-sliders"></i><span>配置</span></button>';
             return '<div class="sc-rh-provider-card is-disabled-compact"' + cardTitleAttr + '>'
                 + headHTML
@@ -7580,11 +7652,11 @@
         const checkinBtn = (!source.legacy && caps.checkin)
             ? '<button type="button" class="ra-act-btn ra-act-btn--emerald sc-rh-act-pill" data-sc-rh-action="checkin" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-calendar-check"></i><span>签到</span></button>'
             : '';
-        const primaryConfigBtn = isHDHive
-            ? '<button type="button" class="ra-act-btn ra-act-btn--violet sc-rh-act-pill" data-sc-rh-hdhive-panel="1"><i class="fa-solid fa-sliders"></i><span>配置</span></button>'
+        const primaryConfigBtn = isEmbedded
+            ? '<button type="button" class="ra-act-btn ra-act-btn--violet sc-rh-act-pill" ' + embeddedPanelAttrs + '><i class="fa-solid fa-sliders"></i><span>配置</span></button>'
             : '<button type="button" class="ra-act-btn ra-act-btn--violet sc-rh-act-pill" data-sc-rh-action="config" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-sliders"></i><span>配置</span></button>';
-        const secondaryActions = isHDHive
-            ? '<button type="button" class="ra-act-btn ra-act-btn--slate sc-rh-act-pill" data-sc-rh-toggle-source="hdhive"><i class="fa-solid fa-power-off"></i><span>停用</span></button>'
+        const secondaryActions = isEmbedded
+            ? '<button type="button" class="ra-act-btn ra-act-btn--slate sc-rh-act-pill" data-sc-rh-toggle-source="' + escapeHTML(source.key) + '"><i class="fa-solid fa-power-off"></i><span>停用</span></button>'
             : (source.legacy
                 ? '<a href="/plugins" class="ra-act-btn ra-act-btn--slate sc-rh-act-pill sc-rh-plugin-link"><i class="fa-solid fa-puzzle-piece"></i><span>插件中心</span></a>'
                 : '<button type="button" class="ra-act-btn ra-act-btn--slate sc-rh-act-pill" data-sc-rh-action="ping" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-plug"></i><span>测试</span></button>' + checkinBtn);
@@ -7661,6 +7733,10 @@
                 return { dotCls: 'is-warn', label: '需Cookie', chipCls: 'sc-chip-warning' };
             case 'region_blocked':
                 return { dotCls: 'is-warn', label: '地区受限', chipCls: 'sc-chip-warning' };
+            case 'rate_limited':
+                return { dotCls: 'is-warn', label: '限流退避', chipCls: 'sc-chip-warning' };
+            case 'disabled':
+                return { dotCls: 'is-unknown', label: '已停用', chipCls: 'sc-chip-neutral' };
             case 'error':
                 return { dotCls: 'is-danger', label: '异常', chipCls: 'sc-chip-danger' };
             default:
@@ -7769,10 +7845,12 @@
             const sm = rhChipStatusMeta(v.status);
             if (v.ok || v.status === 'ok' || v.status === 'already_checked') okCount++;
             else failCount++;
-            const needsConfig = v.status === 'auth_required' || v.status === 'blocked';
+            const needsConfig = v.status === 'auth_required' || v.status === 'blocked' || (key === 'aiying' && v.status === 'disabled');
             const cfgBtnHTML = key === 'hdhive'
-                ? '<div class="sc-rh-verify-foot"><button type="button" class="sc-mini-btn sc-rh-verify-cfg-btn" data-sc-rh-hdhive-panel="1">去配置</button></div>'
-                : '<div class="sc-rh-verify-foot"><button type="button" class="sc-mini-btn sc-rh-verify-cfg-btn" data-sc-rh-action="config" data-sc-rh-key="' + escapeHTML(key) + '">去配置</button></div>';
+                ? '<div class="sc-rh-verify-foot"><button type="button" class="sc-mini-btn sc-rh-verify-cfg-btn" data-sc-rh-embedded-panel="hdhive" data-sc-rh-hdhive-panel="1">去配置</button></div>'
+                : (key === 'aiying'
+                    ? '<div class="sc-rh-verify-foot"><button type="button" class="sc-mini-btn sc-rh-verify-cfg-btn" data-sc-rh-embedded-panel="aiying">去配置</button></div>'
+                    : '<div class="sc-rh-verify-foot"><button type="button" class="sc-mini-btn sc-rh-verify-cfg-btn" data-sc-rh-action="config" data-sc-rh-key="' + escapeHTML(key) + '">去配置</button></div>');
             return '<div class="sc-rh-verify-item">'
                 + '<div class="sc-rh-verify-item-head">'
                 + '<span class="sc-rh-verify-name" title="' + escapeHTML(name) + '">' + escapeHTML(name) + '</span>'
@@ -8683,7 +8761,9 @@
         renderRHSnapshotDetail,
         viewRHSnapshotDetail,
         getRHSelectableProviders,
+        openEmbeddedPluginPanel,
         openHDHiveConfigPanel,
+        openAiyingConfigPanel,
         formatBeijingDateTime,
         formatBeijingTimeHHMM,
         formatRunDuration,

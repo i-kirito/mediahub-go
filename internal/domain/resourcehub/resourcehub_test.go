@@ -1846,3 +1846,209 @@ func TestPR126_ConcurrentHDHiveToggleSerialized(t *testing.T) {
 		t.Fatalf("state drift after concurrent toggles: db enabled=%v != plugin enabled=%v", src.Enabled, gotPlugin)
 	}
 }
+
+type fakeAiyingBridge struct {
+	syncCalls   []bool
+	syncErr     error
+	pingStatus  string
+	pingMsg     string
+	pingOK      bool
+	searchCands []Candidate
+	searchMsg   string
+	searchErr   error
+}
+
+func (f *fakeAiyingBridge) SyncEnabled(_ context.Context, enabled bool) error {
+	f.syncCalls = append(f.syncCalls, enabled)
+	return f.syncErr
+}
+
+func (f *fakeAiyingBridge) Ping(_ context.Context) (string, string, bool) {
+	return f.pingStatus, f.pingMsg, f.pingOK
+}
+
+func (f *fakeAiyingBridge) Search(_ context.Context, _ SearchQuery) ([]Candidate, string, error) {
+	return append([]Candidate(nil), f.searchCands...), f.searchMsg, f.searchErr
+}
+
+func TestAiyingBridgeSyncReconcilePingAndSearchSnapshot(t *testing.T) {
+	ctx := context.Background()
+	bridge := &fakeAiyingBridge{
+		pingStatus: "ok",
+		pingMsg:    "已配置 Telegram 会话，可参与聚合检索",
+		pingOK:     true,
+		searchCands: []Candidate{
+			{
+				ID:           "aiying:slug115",
+				Provider:     "aiying",
+				Title:        "三体 2024 2160p 115分享",
+				LinkType:     "115",
+				URL:          "https://115.com/s/ay115ok01",
+				ShareURL:     "https://115.com/s/ay115ok01",
+				Passcode:     "6688",
+				Transferable: true,
+				SizeGB:       21.4,
+			},
+			{
+				ID:           "aiying:sluged2k",
+				Provider:     "aiying",
+				Title:        "三体 2024 1080p ED2K",
+				LinkType:     "ed2k",
+				URL:          "ed2k://|file|ThreeBody.2024.1080p.mkv|5368709120|ABCDEF0123456789ABCDEF0123456789|/",
+				ED2K:         "ed2k://|file|ThreeBody.2024.1080p.mkv|5368709120|ABCDEF0123456789ABCDEF0123456789|/",
+				Transferable: true,
+				SizeGB:       5.0,
+			},
+		},
+	}
+
+	svc, _, _ := newTestEnv(t, []byte("test-aiying-bridge-key"), WithAiyingBridge(bridge))
+
+	// 1. Contract preserved: 10 site providers and 13 unified sources.
+	views, err := svc.ListProviders(ctx)
+	if err != nil || len(views) != 10 {
+		t.Fatalf("ListProviders: len=%d err=%v", len(views), err)
+	}
+	sources, err := svc.ListSources(ctx)
+	if err != nil || len(sources) != 13 {
+		t.Fatalf("ListSources: len=%d err=%v", len(sources), err)
+	}
+
+	// 2. ReconcileAiyingEnabled(false) tightens default enabled=1 down to enabled=0.
+	if err := svc.ReconcileAiyingEnabled(ctx, false); err != nil {
+		t.Fatalf("ReconcileAiyingEnabled(false): %v", err)
+	}
+	src, err := svc.getLegacySource(ctx, "aiying")
+	if err != nil || src.Enabled {
+		t.Fatalf("expected aiying tightened to disabled, got %+v err=%v", src, err)
+	}
+
+	// 3. ReconcileAiyingEnabled(true) when source is disabled calls bridge.SyncEnabled(false).
+	if err := svc.ReconcileAiyingEnabled(ctx, true); err != nil {
+		t.Fatalf("ReconcileAiyingEnabled(true): %v", err)
+	}
+	if len(bridge.syncCalls) != 1 || bridge.syncCalls[0] != false {
+		t.Fatalf("expected SyncEnabled(false) during reconcile, got %+v", bridge.syncCalls)
+	}
+	bridge.syncCalls = nil
+
+	// 4. SyncEnabled failure rolls back subscription_legacy_sources('aiying').enabled and returns error.
+	bridge.syncErr = errors.New("simulated aiying sync failure")
+	enabled := true
+	if err := svc.updateSources(ctx, []sourceUpdate{{Key: "aiying", Enabled: &enabled}}); err == nil {
+		t.Fatal("expected error when aiyingBridge.SyncEnabled fails")
+	}
+	src, err = svc.getLegacySource(ctx, "aiying")
+	if err != nil || src.Enabled {
+		t.Fatalf("expected aiying rolled back to false on sync failure, got %+v err=%v", src, err)
+	}
+
+	// 5. Enable succeeds cleanly and syncs to plugin bridge.
+	bridge.syncErr = nil
+	if err := svc.updateSources(ctx, []sourceUpdate{{Key: "aiying", Enabled: &enabled}}); err != nil {
+		t.Fatalf("updateSources(aiying=true): %v", err)
+	}
+	if len(bridge.syncCalls) < 1 || bridge.syncCalls[len(bridge.syncCalls)-1] != true {
+		t.Fatalf("expected SyncEnabled(true), got %+v", bridge.syncCalls)
+	}
+
+	// 6. PingProvider("aiying") delegates to bridge.Ping.
+	pingRes, err := svc.PingProvider(ctx, "aiying")
+	if err != nil || pingRes == nil || !pingRes.OK || pingRes.Status != "ok" || pingRes.Provider != "aiying" {
+		t.Fatalf("PingProvider(aiying) unexpected: res=%+v err=%v", pingRes, err)
+	}
+
+	// 7. Aggregated Search includes aiying candidates and writes a Selection Snapshot.
+	searchRes, err := svc.Search(ctx, SearchQuery{
+		Keyword:      "三体",
+		Providers:    []string{"aiying"},
+		SaveSnapshot: true,
+	})
+	if err != nil {
+		t.Fatalf("Search(aiying): %v", err)
+	}
+	if len(searchRes.ProviderStatuses) != 1 || searchRes.ProviderStatuses[0].Provider != "aiying" || searchRes.ProviderStatuses[0].Status != "ok" || searchRes.ProviderStatuses[0].Count != 2 {
+		t.Fatalf("unexpected provider statuses: %+v", searchRes.ProviderStatuses)
+	}
+	if searchRes.Total != 2 || searchRes.SnapshotID <= 0 {
+		t.Fatalf("expected 2 candidates and saved snapshot, got total=%d snapshot_id=%d", searchRes.Total, searchRes.SnapshotID)
+	}
+	snap, err := svc.GetSnapshot(ctx, searchRes.SnapshotID)
+	if err != nil || snap == nil || len(snap.Decisions) != 2 {
+		t.Fatalf("expected persisted snapshot with 2 decisions, got %+v err=%v", snap, err)
+	}
+}
+
+type concurrentAiyingSyncBridge struct {
+	mu          sync.Mutex
+	pluginState bool
+}
+
+func (b *concurrentAiyingSyncBridge) SyncEnabled(_ context.Context, enabled bool) error {
+	time.Sleep(time.Millisecond)
+	b.mu.Lock()
+	b.pluginState = enabled
+	b.mu.Unlock()
+	return nil
+}
+
+func (b *concurrentAiyingSyncBridge) Ping(_ context.Context) (string, string, bool) {
+	return "ok", "ok", true
+}
+
+func (b *concurrentAiyingSyncBridge) Search(_ context.Context, _ SearchQuery) ([]Candidate, string, error) {
+	return nil, "", nil
+}
+
+func TestConcurrentAiyingAndHDHiveToggleSerialized(t *testing.T) {
+	ctx := context.Background()
+	ayBridge := &concurrentAiyingSyncBridge{pluginState: true}
+	hdBridge := &concurrentHDHiveSyncBridge{pluginState: true}
+	svc, _, _ := newTestEnv(t, []byte("test-aiying-race"), WithAiyingBridge(ayBridge), WithHDHiveBridge(hdBridge))
+
+	const workers = 16
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		want := i%2 == 0
+		wg.Add(1)
+		go func(v bool) {
+			defer wg.Done()
+			enAy := v
+			enHD := !v
+			if err := svc.updateSources(ctx, []sourceUpdate{
+				{Key: "aiying", Enabled: &enAy},
+				{Key: "hdhive", Enabled: &enHD},
+			}); err != nil {
+				errCh <- err
+			}
+		}(want)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent updateSources failed: %v", err)
+	}
+
+	aySrc, err := svc.getLegacySource(ctx, "aiying")
+	if err != nil {
+		t.Fatalf("getLegacySource(aiying): %v", err)
+	}
+	ayBridge.mu.Lock()
+	gotAy := ayBridge.pluginState
+	ayBridge.mu.Unlock()
+	if aySrc.Enabled != gotAy {
+		t.Fatalf("aiying state drift after concurrent toggles: db=%v != plugin=%v", aySrc.Enabled, gotAy)
+	}
+
+	hdSrc, err := svc.getLegacySource(ctx, "hdhive")
+	if err != nil {
+		t.Fatalf("getLegacySource(hdhive): %v", err)
+	}
+	hdBridge.mu.Lock()
+	gotHD := hdBridge.pluginState
+	hdBridge.mu.Unlock()
+	if hdSrc.Enabled != gotHD {
+		t.Fatalf("hdhive state drift after concurrent toggles: db=%v != plugin=%v", hdSrc.Enabled, gotHD)
+	}
+}

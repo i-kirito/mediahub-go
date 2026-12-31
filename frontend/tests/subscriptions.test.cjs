@@ -574,7 +574,7 @@ test('Subscription Center template, CSS and layout sidebar entry exist with 5 ta
   assert.equal(js.includes(retiredApi), false, 'retired automation API must be absent from JS');
   assert.doesNotMatch(js, /['"`]\/automation\//);
 
-  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v14/);
+  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v15/);
   assert.doesNotMatch(tpl, /\/api\/download-center/);
   assert.match(css, /var\(--ra-card\)/);
   assert.match(css, /var\(--ra-subtle\)/);
@@ -687,9 +687,9 @@ test('Apple Bento rewrite regression: CSS load order, zero missing CSS classes, 
 
   // 1. requests-admin.css MUST be loaded BEFORE subscriptions.css
   const raIdx = tpl.indexOf('/static/css/requests-admin.css?v={{ asset_version }}-20261223-full');
-  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-v14');
+  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-v15');
   assert.ok(raIdx !== -1, 'requests-admin.css link must exist');
-  assert.ok(subIdx !== -1, 'subscriptions.css bento-v14 link must exist');
+  assert.ok(subIdx !== -1, 'subscriptions.css bento-v15 link must exist');
   assert.ok(raIdx < subIdx, 'requests-admin.css must be loaded before subscriptions.css');
 
   // 2. Zero missing Tailwind/CSS classes across subscriptions.html and subscriptions.js
@@ -2418,7 +2418,8 @@ test('PR #70 + PR #72 fusion regression: Tab 1 source filter, 115 auto-runner, p
   assert.doesNotMatch(provHTML, /data-sc-rh-action="priority"/);
   assert.match(provHTML, /data-sc-rh-action="config" data-sc-rh-key="framehdr"/);
   assert.match(provHTML, /data-sc-rh-action="config" data-sc-rh-key="hhkan"/, 'hhkan is now a native resourcehub provider with config button');
-  assert.match(provHTML, /data-sc-rh-action="config" data-sc-rh-key="aiying"/, 'legacy source opens compact plugin-source config modal');
+  assert.match(provHTML, /data-sc-rh-embedded-panel="aiying"/, 'aiying opens inline embedded panel directly in Tab 5');
+  assert.match(provHTML, /data-sc-rh-toggle-source="aiying"/, 'aiying exposes inline toggle source button');
   assert.match(provHTML, />P10</);
 
   const fakeBtn = { disabled: false };

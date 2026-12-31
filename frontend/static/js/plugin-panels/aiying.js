@@ -20,6 +20,17 @@
     };
 
     let currentTab = 'overview';
+    let sourceLoadSeq = 0;
+    let sourceLoadInFlight = 0;
+    let sourceSaving = false;
+
+    function setSourceControlsDisabled(disabled) {
+        const flag = Boolean(disabled);
+        if (configForm?.elements?.priority) configForm.elements.priority.disabled = flag;
+        if (configForm?.elements?.enabled) configForm.elements.enabled.disabled = flag;
+        const saveBtn = configForm?.querySelector('button[type="submit"]');
+        if (saveBtn) saveBtn.disabled = flag;
+    }
 
     function showNotice(type, title, message) {
         if (!noticeBox) return;
@@ -161,17 +172,48 @@
     }
 
     async function loadConfig() {
-        const { config: values } = await request('config');
-        for (const field of configForm.elements) {
-            if (field.type === 'checkbox') field.checked = Boolean(values[field.name]);
-            else if (field.name) field.value = field.name === 'api_hash' ? '' : (values[field.name] ?? '');
+        const seq = ++sourceLoadSeq;
+        sourceLoadInFlight += 1;
+        setSourceControlsDisabled(true);
+        try {
+            const [cfgBody, srcBody] = await Promise.all([
+                request('config'),
+                fetch('/api/subscription-center/sources', { credentials: 'same-origin', cache: 'no-store' })
+                    .then(r => (r && r.ok ? r.json() : null))
+                    .catch(() => null),
+            ]);
+            if (seq !== sourceLoadSeq) return;
+            const values = (cfgBody && cfgBody.config) || {};
+            for (const field of configForm.elements) {
+                if (!field.name || field.name === 'priority') continue;
+                if (field.type === 'checkbox') field.checked = Boolean(values[field.name]);
+                else field.value = field.name === 'api_hash' ? '' : (values[field.name] ?? '');
+            }
+            if (configForm.elements.api_hash) {
+                configForm.elements.api_hash.placeholder = values.has_api_hash
+                    ? '已加密保存（留空保留原值）'
+                    : '输入 Telegram API Hash';
+            }
+            const items = Array.isArray(srcBody?.items) ? srcBody.items : (Array.isArray(srcBody?.data) ? srcBody.data : []);
+            const rec = items.find(item => item && item.key === 'aiying');
+            if (rec) {
+                if (configForm.elements.priority) {
+                    const p = Number(rec.priority);
+                    configForm.elements.priority.value = String(Number.isFinite(p) ? p : 10);
+                }
+                if (configForm.elements.enabled && typeof rec.enabled === 'boolean') {
+                    configForm.elements.enabled.checked = rec.enabled;
+                }
+            } else if (configForm.elements.priority && !configForm.elements.priority.value) {
+                configForm.elements.priority.value = '10';
+            }
+            syncConfigChips();
+        } finally {
+            sourceLoadInFlight = Math.max(0, sourceLoadInFlight - 1);
+            if (sourceLoadInFlight === 0 && !sourceSaving) {
+                setSourceControlsDisabled(false);
+            }
         }
-        if (configForm.elements.api_hash) {
-            configForm.elements.api_hash.placeholder = values.has_api_hash
-                ? '已加密保存（留空保留原值）'
-                : '输入 Telegram API Hash';
-        }
-        syncConfigChips();
     }
 
     async function run(action, successTitle) {
@@ -212,6 +254,9 @@
             loginForm?.reset();
             importForm?.reset();
         }, 180);
+        if (window.SubscriptionCenter && typeof window.SubscriptionCenter.loadRHProviders === 'function') {
+            Promise.resolve(window.SubscriptionCenter.loadRHProviders({ preserveSelection: true })).catch(() => {});
+        }
     }
 
     modal.addEventListener('click', e => {
@@ -236,17 +281,50 @@
 
     configForm.addEventListener('submit', event => {
         event.preventDefault();
+        if (sourceSaving || sourceLoadInFlight > 0) return;
         run(async () => {
-            const values = Object.fromEntries(new FormData(configForm));
-            for (const key of ['api_id', 'timeout_seconds', 'max_pages', 'min_interval_seconds']) {
-                values[key] = Number(values[key]);
+            sourceSaving = true;
+            setSourceControlsDisabled(true);
+            try {
+                const values = Object.fromEntries(new FormData(configForm));
+                const rawPriority = parseInt(String(configForm.elements.priority?.value ?? values.priority ?? '10'), 10);
+                const priority = Number.isFinite(rawPriority) ? Math.max(0, Math.min(9999, rawPriority)) : 10;
+                delete values.priority;
+                for (const key of ['api_id', 'timeout_seconds', 'max_pages', 'min_interval_seconds']) {
+                    values[key] = Number(values[key]);
+                }
+                values.enabled = configForm.elements.enabled.checked;
+                values.allow_whole_season_for_partial = configForm.elements.allow_whole_season_for_partial.checked;
+                await request('config', values);
+                const srcResp = await fetch('/api/subscription-center/sources', {
+                    method: 'PUT',
+                    credentials: 'same-origin',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ key: 'aiying', enabled: values.enabled, priority }),
+                });
+                const srcBody = srcResp ? await srcResp.json().catch(() => ({})) : {};
+                if (!srcResp || !srcResp.ok || (srcBody.status && srcBody.status !== 'success')) {
+                    throw new Error(srcBody.message || srcBody.error || '同步订阅中心资源源优先级失败');
+                }
+                configForm.elements.api_hash.value = '';
+                if (window.SubscriptionCenter) {
+                    const draftKeys = window.SubscriptionCenter.state?.rhDraftSelectedKeys;
+                    if (draftKeys && typeof draftKeys.add === 'function' && typeof draftKeys.delete === 'function') {
+                        if (values.enabled) draftKeys.add('aiying');
+                        else draftKeys.delete('aiying');
+                    }
+                    if (typeof window.SubscriptionCenter.loadRHProviders === 'function') {
+                        Promise.resolve(window.SubscriptionCenter.loadRHProviders({ preserveSelection: true })).catch(() => {});
+                    }
+                }
+                if (typeof window.loadPlugins === 'function') await window.loadPlugins();
+                return `搜索配置与凭据已保存（${values.enabled ? '已启用' : '已停用'} · 优先级 P${priority}）`;
+            } finally {
+                sourceSaving = false;
+                if (sourceLoadInFlight === 0) {
+                    setSourceControlsDisabled(false);
+                }
             }
-            values.enabled = configForm.elements.enabled.checked;
-            values.allow_whole_season_for_partial = configForm.elements.allow_whole_season_for_partial.checked;
-            await request('config', values);
-            configForm.elements.api_hash.value = '';
-            if (typeof window.loadPlugins === 'function') await window.loadPlugins();
-            return '搜索配置与凭据已保存';
         }, '配置已保存');
     });
 
@@ -331,18 +409,21 @@
         return '本机 Telegram 会话已清除';
     }, '已退出登录'));
 
-    window.PluginPanelLoader.register('aiying', {
-        open: async () => {
-            hideNotice();
-            resultsEl.replaceChildren();
-            switchTab('overview');
-            openModal();
-            try {
-                await loadConfig();
-                await refreshStatus();
-            } catch (err) {
-                showNotice('error', '初始化失败', err.message || '读取爱影配置失败');
-            }
+    async function openAiyingPanel() {
+        hideNotice();
+        resultsEl.replaceChildren();
+        switchTab('overview');
+        openModal();
+        try {
+            await loadConfig();
+            await refreshStatus();
+        } catch (err) {
+            showNotice('error', '初始化失败', err.message || '读取爱影配置失败');
         }
+    }
+
+    window.openAiyingPanel = openAiyingPanel;
+    window.PluginPanelLoader.register('aiying', {
+        open: openAiyingPanel
     });
 })();
