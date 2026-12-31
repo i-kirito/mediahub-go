@@ -1,5 +1,12 @@
 # MediaHub 更新日志
 
+## [2.1.62] - 2026-12-31
+
+> 2.1.62 版本：订阅中心 Tab 3 榜单运行记录标题与详情弹窗直接展示具体榜单名称并支持历史记录中文回填，同时修复爱影引擎时钟接线消除时间敏感测试偶发失败（PR #137）。
+
+- **功能 · Tab 3 榜单运行记录标题展示榜单名称（PR #137）**：在 `popular_subscription_runs` 通过幂等 `EnsureSchema` 迁移新增 `source_keys_json` 与 `source_names_json` 列，持久化每次执行覆盖的榜单键与显示名称（含 0 命中运行）；`ListPopularRuns` 与 `GetPopularRun` 对历史记录执行单次批量 SQL 回填（无 N+1），优先取缓存的 FBZ 榜单名称并提供 `tmdb_trending_*`、`douban_*`、`bangumi_calendar` 等内置中文兜底；Tab 3 运行列表行直接展示 `#id 榜单名称` / `A · B` / `A · B 等 N 榜`（悬停 `title` 查看完整清单），详情弹窗同步展示榜单名称与元数据胶囊，静态资源版本号递增 `-poptitle1` 且保持 `subscriptions.css` 零活跃 `backdrop-filter`。
+- **修复 · 爱影引擎时钟接线（PR #137）**：为 `internal/gateway/aiying/engine.go` 新增 `Engine.SetClock`，并在 `internal/domain/plugins/service.go` 应用全部 Option 后将 `Service.nowFn` 同步写入引擎时钟，修复 `TestPingAiyingStates` 在 `2026-12-31 10:15 UTC` 后因使用真实系统时间导致的失败。
+
 ## [2.1.61] - 2026-12-31
 
 > 2.1.61 版本：精简系统设置移除「排行黑名单」卡片、实现顶部操作栏自然自适应同行排布并将全部 4 个页签双栏卡片统一为 780px 断点严格 50/50 等宽等高对齐（PR #135）；同时移除仪表盘「下载概览」弹窗与卡片中重复的 PT 推种展示并统一美化顶部「订阅概览 / 下载概览」两张 Apple Bento 卡片（PR #136）。

@@ -12,6 +12,14 @@ import (
 
 const defaultFBZChartsCacheTTL = 60 * time.Second
 
+var legacyPopularChartNames = map[string]string{
+	"tmdb_trending_movie": "TMDB 热门电影",
+	"tmdb_trending_tv":    "TMDB 热门剧集",
+	"douban_movie":        "豆瓣热门电影",
+	"douban_tv":           "豆瓣热门剧集",
+	"bangumi_calendar":    "Bangumi 每日放送",
+}
+
 var popularCronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
 
 func isTMDBPosterPath(raw string) bool {
@@ -169,6 +177,73 @@ func (s *Service) InvalidateFBZChartsCache() {
 	s.fbzChartsCacheMu.Unlock()
 }
 
+func (s *Service) loadPopularChartNameMap(ctx context.Context) map[string]string {
+	s.fbzChartsCacheMu.Lock()
+	loaded := s.fbzChartsCacheLoaded
+	charts := append([]FBZRankingChart(nil), s.fbzChartsCache...)
+	s.fbzChartsCacheMu.Unlock()
+
+	if !loaded && s.fbzRankings != nil && s.fbzRankings.Configured() && (ctx == nil || ctx.Err() == nil) {
+		listCtx := ctx
+		if listCtx == nil {
+			listCtx = context.Background()
+		}
+		_, _ = s.ListPopularCharts(listCtx, false)
+		s.fbzChartsCacheMu.Lock()
+		charts = append([]FBZRankingChart(nil), s.fbzChartsCache...)
+		s.fbzChartsCacheMu.Unlock()
+	}
+
+	chartMap := make(map[string]string, len(charts))
+	for _, ch := range charts {
+		k := strings.TrimSpace(ch.ChartKey)
+		n := strings.TrimSpace(ch.Name)
+		if k != "" && n != "" {
+			chartMap[k] = n
+		}
+	}
+	return chartMap
+}
+
+func resolvePopularSourceNamesWithMap(keys []string, chartMap map[string]string) []string {
+	cleaned := dedupeNonEmptyStrings(keys)
+	if len(cleaned) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(cleaned))
+	seen := make(map[string]struct{}, len(cleaned))
+	for _, key := range cleaned {
+		name := ""
+		if chartMap != nil {
+			name = strings.TrimSpace(chartMap[key])
+		}
+		if name == "" {
+			name = legacyPopularChartNames[key]
+		}
+		if name == "" {
+			name = key
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func (s *Service) resolvePopularSourceNames(ctx context.Context, keys []string) []string {
+	cleaned := dedupeNonEmptyStrings(keys)
+	if len(cleaned) == 0 {
+		return nil
+	}
+	chartMap := s.loadPopularChartNameMap(ctx)
+	return resolvePopularSourceNamesWithMap(cleaned, chartMap)
+}
+
 // TogglePopularChart atomically persists a single FBZ chart's enabled switch (and optional thresholds).
 // When enabling a chart while the global popular scheduler is disabled (and auto_enable_scheduler is not false),
 // it automatically enables the global scheduler and triggers a live scheduler reload.
@@ -302,6 +377,7 @@ func (s *Service) RunPopularOnce(ctx context.Context, req PopularRunRequest) (*P
 		if !entry.cfg.Enabled {
 			continue
 		}
+		run.SourceKeys = append(run.SourceKeys, entry.key)
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			run.Warnings = append(run.Warnings, fmt.Sprintf("执行被取消或超时: %v", ctxErr))
 			break
@@ -561,12 +637,20 @@ func (s *Service) RunPopularOnce(ctx context.Context, req PopularRunRequest) (*P
 	// never leaves a popular_subscription_runs row stuck in "running".
 	finishCtx, cancelFinish := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancelFinish()
+	run.SourceKeys = dedupeNonEmptyStrings(run.SourceKeys)
+	run.SourceNames = s.resolvePopularSourceNames(finishCtx, run.SourceKeys)
 	if err := s.store.FinishPopularRun(finishCtx, run, items); err != nil {
 		return nil, err
 	}
 	saved, err := s.store.GetPopularRun(finishCtx, runID)
 	if err != nil {
 		return nil, err
+	}
+	if len(saved.SourceKeys) == 0 && len(run.SourceKeys) > 0 {
+		saved.SourceKeys = append([]string(nil), run.SourceKeys...)
+	}
+	if len(saved.SourceNames) == 0 && len(run.SourceNames) > 0 {
+		saved.SourceNames = append([]string(nil), run.SourceNames...)
 	}
 	saved.Warnings = run.Warnings
 	return saved, nil

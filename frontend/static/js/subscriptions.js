@@ -1987,12 +1987,78 @@
         return parts.join(' · ');
     }
 
+    const LEGACY_POPULAR_CHART_NAMES = {
+        tmdb_trending_movie: 'TMDB 热门电影',
+        tmdb_trending_tv: 'TMDB 热门剧集',
+        douban_movie: '豆瓣热门电影',
+        douban_tv: '豆瓣热门剧集',
+        bangumi_calendar: 'Bangumi 每日放送',
+    };
+
     function popularChartNameMap() {
         const map = Object.create(null);
+        Object.keys(LEGACY_POPULAR_CHART_NAMES).forEach(k => {
+            map[k] = LEGACY_POPULAR_CHART_NAMES[k];
+        });
         (state.popularCharts || []).forEach(ch => {
             if (ch && ch.chart_key) map[ch.chart_key] = ch.name || ch.chart_key;
         });
         return map;
+    }
+
+    function formatPopularRunChartSummary(run, nameMap) {
+        const resolvedMap = nameMap || popularChartNameMap();
+        const collectUnique = list => {
+            const out = [];
+            const seen = Object.create(null);
+            if (!Array.isArray(list)) return out;
+            list.forEach(raw => {
+                const v = String(raw || '').trim();
+                if (!v || seen[v]) return;
+                seen[v] = true;
+                out.push(v);
+            });
+            return out;
+        };
+
+        let names = [];
+        if (run && Array.isArray(run.source_names) && run.source_names.length > 0) {
+            names = collectUnique(run.source_names);
+        }
+        if (names.length === 0 && run && Array.isArray(run.source_keys) && run.source_keys.length > 0) {
+            names = collectUnique(run.source_keys.map(k => {
+                const key = String(k || '').trim();
+                return key ? (resolvedMap[key] || key) : '';
+            }));
+        }
+        if (names.length === 0 && run && Array.isArray(run.items) && run.items.length > 0) {
+            names = collectUnique(run.items.map(it => {
+                const key = String((it && it.source) || '').trim();
+                return key ? (resolvedMap[key] || key) : '';
+            }));
+        }
+
+        const count = names.length;
+        if (count === 0) {
+            return { shortText: '', fullText: '', names: [], count: 0 };
+        }
+        if (count === 1) {
+            return { shortText: names[0], fullText: names[0], names, count: 1 };
+        }
+        if (count === 2) {
+            return {
+                shortText: names[0] + ' · ' + names[1],
+                fullText: names.join('、'),
+                names,
+                count: 2,
+            };
+        }
+        return {
+            shortText: names[0] + ' · ' + names[1] + ' 等 ' + count + ' 榜',
+            fullText: names.join('、'),
+            names,
+            count,
+        };
     }
 
     function computePopularChartStats() {
@@ -2783,11 +2849,16 @@
             tbody.innerHTML = '<tr><td colspan="4" class="text-center py-8 sc-muted">暂无有效运行记录，可点击下方「查看全部」浏览历史空跑记录</td></tr>';
             return;
         }
+        const nameMap = popularChartNameMap();
         tbody.innerHTML = displayRuns.map(run => {
             const stMeta = popularRunStatusMeta(run);
             const bjTime = formatBeijingDateTime(run.started_at);
             const dur = formatRunDuration(run.started_at, run.finished_at);
             const dryBadge = run.dry_run ? '<span class="sc-chip sc-chip-neutral sc-pop-run-dry-badge">演练</span>' : '';
+            const chartSummary = formatPopularRunChartSummary(run, nameMap);
+            const chartTitleHTML = chartSummary.shortText
+                ? '<span class="sc-pop-run-charts" title="' + escapeHTML(chartSummary.fullText) + '">' + escapeHTML(chartSummary.shortText) + '</span>'
+                : '';
             const isValid = isValidPopularRun(run);
             let statsHTML = '';
             if (!isValid) {
@@ -2808,7 +2879,7 @@
                 statsHTML = '<div class="sc-pop-run-stats">' + pills.join('') + '</div>';
             }
             return '<tr>'
-                + '<td><div class="sc-pop-run-id-row"><span class="font-bold">#' + escapeHTML(run.id) + '</span>' + dryBadge + '</div>'
+                + '<td><div class="sc-pop-run-id-row"><span class="font-bold sc-pop-run-id-num">#' + escapeHTML(run.id) + '</span>' + chartTitleHTML + dryBadge + '</div>'
                 + '<div class="sc-pop-run-time-row"><span class="font-mono">' + escapeHTML(bjTime || '-') + '</span>'
                 + (dur ? '<span class="sc-pop-run-duration">耗时 ' + escapeHTML(dur) + '</span>' : '') + '</div></td>'
                 + '<td><span class="sc-chip ' + stMeta.cls + '">' + escapeHTML(stMeta.label) + '</span></td>'
@@ -2823,12 +2894,20 @@
             const res = await apiFetch('/popular/runs/' + runID);
             const run = res.data || {};
             const nameMap = popularChartNameMap();
+            const chartSummary = formatPopularRunChartSummary(run, nameMap);
             const bjTime = formatBeijingDateTime(run.started_at);
             const dur = formatRunDuration(run.started_at, run.finished_at);
             const stMeta = popularRunStatusMeta(run);
-            if (byId('sc-pop-run-modal-title')) byId('sc-pop-run-modal-title').textContent = '运行 #' + run.id + ' 判定明细';
+            if (byId('sc-pop-run-modal-title')) {
+                byId('sc-pop-run-modal-title').textContent = chartSummary.shortText
+                    ? ('运行 #' + run.id + ' · ' + chartSummary.shortText)
+                    : ('运行 #' + run.id + ' 判定明细');
+            }
             if (byId('sc-pop-run-modal-meta')) {
                 byId('sc-pop-run-modal-meta').innerHTML = ''
+                    + (chartSummary.count > 0
+                        ? '<span class="sc-chip sc-chip-neutral sc-pop-run-modal-charts" title="' + escapeHTML(chartSummary.fullText) + '">' + escapeHTML(chartSummary.count <= 4 ? chartSummary.fullText : chartSummary.shortText) + '</span>'
+                        : '')
                     + (bjTime ? '<span class="sc-chip sc-chip-neutral font-mono">' + escapeHTML(bjTime) + ' (北京时间)</span>' : '')
                     + (dur ? '<span class="sc-chip sc-chip-neutral">耗时 ' + escapeHTML(dur) + '</span>' : '')
                     + '<span class="sc-chip ' + stMeta.cls + '">' + escapeHTML(stMeta.label) + '</span>'

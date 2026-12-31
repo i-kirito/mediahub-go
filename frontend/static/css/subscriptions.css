@@ -7008,6 +7008,36 @@ html.dark .sc-pop-runs-seg-btn.is-active {
     display: flex;
     align-items: center;
     gap: 6px;
+    min-width: 0;
+}
+
+.sc-pop-run-id-num {
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
+}
+
+.sc-pop-run-charts {
+    font-weight: 600;
+    font-size: 13px;
+    color: var(--ra-text-1);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 340px;
+    min-width: 0;
+}
+
+.sc-pop-run-modal-charts {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+    .sc-pop-run-charts {
+        max-width: 180px;
+    }
 }
 
 .sc-pop-run-dry-badge {

@@ -4926,8 +4926,8 @@ test('Wash strategy Bento card, wash_pending quick actions, CSS completeness & z
       `wash card select must render option ${val} -> ${label}`
     );
   }
-  assert.match(tpl, /subscriptions\.css\?v=\{\{\s*asset_version\s*\}\}-bento-v16-upload115-fbzsub1-rhua1-washcond1/);
-  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v16-upload115-fbzsub1-rhua1-washcond1/);
+  assert.match(tpl, /subscriptions\.css\?v=\{\{\s*asset_version\s*\}\}-bento-v16-upload115-fbzsub1-rhua1-poptitle1-washcond1/);
+  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v16-upload115-fbzsub1-rhua1-poptitle1-washcond1/);
 
   // 2. CSS audit: ZERO active non-none backdrop-filter & all new sc-wash-* / sc-poster-wash-* classes defined
   const bfMatches = [...css.matchAll(/backdrop-filter\s*:\s*([^;]+);/gi)];

@@ -69,6 +69,16 @@ func (e *Engine) SetQuotaRecorder(record func(context.Context, Snapshot, time.Ti
 // SetLogger wires quota diagnostics before the engine is published.
 func (e *Engine) SetLogger(logger *logx.Logger) { e.logger = logger }
 
+// SetClock wires the service clock so tests and runtime share one time source.
+func (e *Engine) SetClock(fn func() time.Time) {
+	if e == nil || fn == nil {
+		return
+	}
+	e.mu.Lock()
+	e.now = fn
+	e.mu.Unlock()
+}
+
 func (e *Engine) RestoreQuota(state Snapshot, last time.Time) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
