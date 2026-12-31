@@ -4906,9 +4906,28 @@ test('Wash strategy Bento card, wash_pending quick actions, CSS completeness & z
   for (const src of ['cloud', 'pt', 'cloud_first', 'pt_first']) {
     assert.ok(contentsPanel.includes(`data-sc-wash-source="${src}"`), `wash card must include source option ${src}`);
   }
-  for (const tq of ['4k', '4k_remux', '1080p_remux', 'any_higher']) {
+  for (const tq of ['dual_remux', '4k_remux', '1080p_remux', 'dual_best', 'best_4k', 'best_1080p', '4k', 'any_higher']) {
     assert.ok(contentsPanel.includes(`value="${tq}"`), `wash card must include target_quality option ${tq}`);
   }
+  assert.ok(contentsPanel.includes('aria-label="洗版完成条件"'), '#sc-wash-target-quality must use aria-label="洗版完成条件"');
+  for (const [val, label] of [
+    ['dual_remux', '双版本 REMUX'],
+    ['4k_remux', '4K REMUX'],
+    ['1080p_remux', '1080p REMUX'],
+    ['dual_best', '双版本最高画质'],
+    ['best_4k', '4K 最高画质'],
+    ['best_1080p', '1080p 最高画质'],
+    ['4k', '4K'],
+    ['any_higher', '任意更高'],
+  ]) {
+    assert.ok(
+      contentsPanel.includes(`<option value="${val}">${label}</option>`) ||
+      contentsPanel.includes(`<option value="${val}" selected>${label}</option>`),
+      `wash card select must render option ${val} -> ${label}`
+    );
+  }
+  assert.match(tpl, /subscriptions\.css\?v=\{\{\s*asset_version\s*\}\}-bento-v16-upload115-fbzsub1-rhua1-washcond1/);
+  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v16-upload115-fbzsub1-rhua1-washcond1/);
 
   // 2. CSS audit: ZERO active non-none backdrop-filter & all new sc-wash-* / sc-poster-wash-* classes defined
   const bfMatches = [...css.matchAll(/backdrop-filter\s*:\s*([^;]+);/gi)];
@@ -5117,13 +5136,29 @@ test('Wash strategy Bento card, wash_pending quick actions, CSS completeness & z
     max_per_run: 10,
   });
   assert.equal(elements['sc-wash-summary-source'].textContent, 'PT 优先');
-  assert.equal(elements['sc-wash-summary-quality'].textContent, '4K 原盘');
+  assert.equal(elements['sc-wash-summary-quality'].textContent, '4K REMUX');
   assert.equal(elements['sc-wash-summary-auto'].textContent, '自动洗版');
+
+  // Verify new completion condition labels render cleanly in #sc-wash-summary-quality
+  for (const [tq, expectedLabel] of [
+    ['dual_remux', '双版本 REMUX'],
+    ['dual_best', '双版本最高画质'],
+    ['best_4k', '4K 最高画质'],
+    ['best_1080p', '1080p 最高画质'],
+    ['1080p_remux', '1080p REMUX'],
+  ]) {
+    elements['sc-wash-target-quality'].value = tq;
+    await sc.saveWashConfig();
+    assert.equal(elements['sc-wash-summary-quality'].textContent, expectedLabel, `summary pill should render ${expectedLabel} for ${tq}`);
+  }
+  elements['sc-wash-target-quality'].value = '4k_remux';
+  await sc.saveWashConfig();
 
   // When server returned custom interval/max_per_run, subsequent saveWashConfig preserves them without DOM inputs
   sc.state.washConfig = { enabled: true, source: 'pt_first', target_quality: '4k_remux', interval_minutes: 90, max_per_run: 15 };
   await sc.saveWashConfig();
-  const putWash2 = apiCalls.filter(c => c.url.endsWith('/wash/config') && c.method === 'PUT')[1];
+  const putWashCalls = apiCalls.filter(c => c.url.endsWith('/wash/config') && c.method === 'PUT');
+  const putWash2 = putWashCalls[putWashCalls.length - 1];
   assert.equal(putWash2.body.interval_minutes, 90);
   assert.equal(putWash2.body.max_per_run, 15);
 

@@ -20,12 +20,13 @@ type AutoRunnerConfig struct {
 }
 
 type SeasonInventory struct {
-	Present []int
-	Heights map[int]int
-	Aired   []int
-	Total   int
-	Ended   bool
-	Ongoing bool
+	Present          []int
+	Heights          map[int]int
+	EpisodeQualities map[int]LibraryQuality
+	Aired            []int
+	Total            int
+	Ended            bool
+	Ongoing          bool
 }
 
 type AutoRunnerHandlers struct {
@@ -180,6 +181,9 @@ func (s *Service) runScheduledContentCheck(ctx context.Context, cfg AutoRunnerCo
 func (s *Service) reconcileOnWake(ctx context.Context, requestsOnly bool) {
 	if err := s.reconcileSubscriptionsWithLibrary(ctx, requestsOnly); err != nil && ctx.Err() == nil && s.logger != nil {
 		s.logger.Warn("订阅入库核销失败", "error", err)
+	}
+	if !requestsOnly && ctx.Err() == nil {
+		s.reconcileWashPendingCompletion(ctx)
 	}
 }
 

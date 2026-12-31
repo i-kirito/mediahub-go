@@ -5,7 +5,7 @@
 
 {% block head %}
 <link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261223-full">
-<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v16-upload115-fbzsub1-rhua1">
+<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v16-upload115-fbzsub1-rhua1-washcond1">
 {% endblock %}
 
 {% block content %}
@@ -134,10 +134,14 @@
                         <button type="button" class="sc-wash-seg-btn is-active" data-sc-wash-source="cloud_first" role="radio" aria-checked="true">网盘优先</button>
                         <button type="button" class="sc-wash-seg-btn" data-sc-wash-source="pt_first" role="radio" aria-checked="false">PT 优先</button>
                     </div>
-                    <select id="sc-wash-target-quality" class="ra-select sc-wash-quality-select" aria-label="洗版目标画质">
+                    <select id="sc-wash-target-quality" class="ra-select sc-wash-quality-select" aria-label="洗版完成条件">
+                        <option value="dual_remux">双版本 REMUX</option>
+                        <option value="4k_remux">4K REMUX</option>
+                        <option value="1080p_remux">1080p REMUX</option>
+                        <option value="dual_best">双版本最高画质</option>
+                        <option value="best_4k">4K 最高画质</option>
+                        <option value="best_1080p">1080p 最高画质</option>
                         <option value="4k" selected>4K</option>
-                        <option value="4k_remux">4K 原盘</option>
-                        <option value="1080p_remux">1080p+</option>
                         <option value="any_higher">任意更高</option>
                     </select>
                     <label class="sc-wash-switch" for="sc-wash-enabled" title="开启后默认每 3 小时自动巡检，单轮上限 10 条">
@@ -1883,6 +1887,6 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v16-upload115-fbzsub1-rhua1"></script>
+<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v16-upload115-fbzsub1-rhua1-washcond1"></script>
 <script src="/static/js/pt-custom-rss.js?v={{ asset_version }}-crss-v1"></script>
 {% endblock %}

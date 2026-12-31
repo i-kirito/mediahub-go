@@ -304,10 +304,17 @@ func (c *HTTPClient) FBZRequestMissingSeasons(ctx context.Context, req FBZReques
 	}), nil
 }
 
+// EpisodeMediaVariant captures one playable source/variant for an episode in Emby/FBZ.
+type EpisodeMediaVariant struct {
+	Episode int
+	Height  int
+	Label   string
+}
+
 // PresentSeasonEpisodes returns sorted, deduplicated non-virtual episode numbers
 // currently present in Emby/FBZ for the given TV series TMDB ID and season.
 func (c *HTTPClient) PresentSeasonEpisodes(ctx context.Context, tmdbID int64, season int) ([]int, error) {
-	heights, err := c.presentSeasonEpisodesWithHeights(ctx, tmdbID, season, false)
+	heights, _, err := c.presentSeasonEpisodesWithDetails(ctx, tmdbID, season, false)
 	if err != nil {
 		return nil, err
 	}
@@ -322,15 +329,22 @@ func (c *HTTPClient) PresentSeasonEpisodes(ctx context.Context, tmdbID int64, se
 // PresentSeasonEpisodeHeights returns a map of present episode number -> max video
 // height (e.g. 2160, 1080, 720, or 0 when unknown) for the given TV series season.
 func (c *HTTPClient) PresentSeasonEpisodeHeights(ctx context.Context, tmdbID int64, season int) (map[int]int, error) {
-	return c.presentSeasonEpisodesWithHeights(ctx, tmdbID, season, true)
+	heights, _, err := c.presentSeasonEpisodesWithDetails(ctx, tmdbID, season, true)
+	return heights, err
 }
 
-func (c *HTTPClient) presentSeasonEpisodesWithHeights(ctx context.Context, tmdbID int64, season int, includeStreams bool) (map[int]int, error) {
+// PresentSeasonEpisodeDetails returns both episode max heights and per-episode
+// media source variants in a single Emby/FBZ query pass.
+func (c *HTTPClient) PresentSeasonEpisodeDetails(ctx context.Context, tmdbID int64, season int) (map[int]int, map[int][]EpisodeMediaVariant, error) {
+	return c.presentSeasonEpisodesWithDetails(ctx, tmdbID, season, true)
+}
+
+func (c *HTTPClient) presentSeasonEpisodesWithDetails(ctx context.Context, tmdbID int64, season int, includeStreams bool) (map[int]int, map[int][]EpisodeMediaVariant, error) {
 	if !c.Configured() {
-		return nil, ErrNotConfigured
+		return nil, nil, ErrNotConfigured
 	}
 	if tmdbID <= 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if season <= 0 {
 		season = 1
@@ -344,9 +358,13 @@ func (c *HTTPClient) presentSeasonEpisodesWithHeights(ctx context.Context, tmdbI
 		"AnyProviderIdEquals": {"tmdb." + id}, "Fields": {"ProviderIds"},
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	present := make(map[int]int)
+	var variants map[int][]EpisodeMediaVariant
+	if includeStreams {
+		variants = make(map[int][]EpisodeMediaVariant)
+	}
 	for _, item := range items {
 		if item.ID == "" || !strings.EqualFold(item.Type, "Series") || item.Missing || strings.EqualFold(item.LocationType, "Virtual") {
 			continue
@@ -369,7 +387,7 @@ func (c *HTTPClient) presentSeasonEpisodesWithHeights(ctx context.Context, tmdbI
 		}
 		episodes, err := client.fbzInventory(ctx, epQuery)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, ep := range episodes {
 			if ep.Missing || !strings.EqualFold(ep.Type, "Episode") || strings.EqualFold(ep.LocationType, "Virtual") {
@@ -381,45 +399,96 @@ func (c *HTTPClient) presentSeasonEpisodesWithHeights(ctx context.Context, tmdbI
 			if ep.Season == nil || *ep.Season != season || ep.Episode == nil || *ep.Episode <= 0 {
 				continue
 			}
+			epNum := *ep.Episode
 			h := 0
 			if includeStreams {
-				h = inventoryItemVideoHeight(ep.MediaItem)
+				var epVars []EpisodeMediaVariant
+				h, epVars = inventoryItemVariants(epNum, ep.MediaItem)
+				if len(epVars) > 0 {
+					variants[epNum] = append(variants[epNum], epVars...)
+				}
 			}
-			if prev, exists := present[*ep.Episode]; !exists || h > prev {
-				present[*ep.Episode] = h
+			if prev, exists := present[epNum]; !exists || h > prev {
+				present[epNum] = h
 			}
 		}
 	}
-	return present, nil
+	return present, variants, nil
 }
 
-func inventoryItemVideoHeight(item MediaItem) int {
+func streamsVideoHeight(streams []MediaStream) int {
 	best := 0
-	checkStreams := func(streams []MediaStream) {
-		for _, st := range streams {
-			if !strings.EqualFold(st.Type, "Video") {
-				continue
-			}
-			if h := normalizeVideoHeight(st.Width, st.Height); h > best {
-				best = h
-			}
+	for _, st := range streams {
+		if !strings.EqualFold(st.Type, "Video") {
+			continue
 		}
-	}
-	checkStreams(item.MediaStreams)
-	for _, src := range item.MediaSources {
-		checkStreams(src.MediaStreams)
-	}
-	if best == 0 && item.Path != "" {
-		switch {
-		case hasBoundedPathMatch(item.Path, pathRes2160Re):
-			best = 2160
-		case hasBoundedPathMatch(item.Path, pathRes1080Re):
-			best = 1080
-		case hasBoundedPathMatch(item.Path, pathRes720Re):
-			best = 720
+		if h := normalizeVideoHeight(st.Width, st.Height); h > best {
+			best = h
 		}
 	}
 	return best
+}
+
+func pathVideoHeight(s string) int {
+	if s == "" {
+		return 0
+	}
+	switch {
+	case hasBoundedPathMatch(s, pathRes2160Re):
+		return 2160
+	case hasBoundedPathMatch(s, pathRes1080Re):
+		return 1080
+	case hasBoundedPathMatch(s, pathRes720Re):
+		return 720
+	default:
+		return 0
+	}
+}
+
+func inventoryItemVariants(epNum int, item MediaItem) (int, []EpisodeMediaVariant) {
+	itemBest := streamsVideoHeight(item.MediaStreams)
+	fallbackLabel := strings.TrimSpace(item.Path + " " + item.Name)
+	if len(item.MediaSources) > 0 {
+		out := make([]EpisodeMediaVariant, 0, len(item.MediaSources))
+		for _, src := range item.MediaSources {
+			srcH := streamsVideoHeight(src.MediaStreams)
+			label := strings.TrimSpace(src.Path + " " + src.Name)
+			if label == "" {
+				label = fallbackLabel
+			}
+			if srcH == 0 {
+				srcH = pathVideoHeight(label)
+			}
+			if srcH == 0 && len(item.MediaSources) == 1 {
+				srcH = itemBest
+			}
+			if srcH > itemBest {
+				itemBest = srcH
+			}
+			out = append(out, EpisodeMediaVariant{
+				Episode: epNum,
+				Height:  srcH,
+				Label:   label,
+			})
+		}
+		if itemBest == 0 && item.Path != "" {
+			itemBest = pathVideoHeight(item.Path)
+		}
+		return itemBest, out
+	}
+	if itemBest == 0 && item.Path != "" {
+		itemBest = pathVideoHeight(item.Path)
+	}
+	return itemBest, []EpisodeMediaVariant{{
+		Episode: epNum,
+		Height:  itemBest,
+		Label:   fallbackLabel,
+	}}
+}
+
+func inventoryItemVideoHeight(item MediaItem) int {
+	h, _ := inventoryItemVariants(0, item)
+	return h
 }
 
 func hasBoundedPathMatch(s string, re *regexp.Regexp) bool {

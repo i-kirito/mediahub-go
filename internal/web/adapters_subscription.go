@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -681,6 +682,7 @@ func NewSubscriptionWashPTHandler(ptSvc *ptsub.Service) func(context.Context, su
 		if err != nil {
 			return subscription.WashChannelOutcome{}, err
 		}
+		libQuality, hasQuality := subscription.WashLibraryQualityFromContext(ctx)
 		var qualified []*ptsub.TorrentCandidate
 		for i := range res.Candidates {
 			cand := &res.Candidates[i]
@@ -691,8 +693,14 @@ func NewSubscriptionWashPTHandler(ptSvc *ptsub.Service) func(context.Context, su
 				continue
 			}
 			evalText := strings.TrimSpace(cand.Title + " " + cand.Subtitle)
-			if !subscription.WashCandidateQualifiesWithMax(evalText, minHeight, maxPresentHeight, targetQuality) {
-				continue
+			if hasQuality {
+				if !subscription.WashCandidateQualifiesForLibrary(evalText, libQuality, minHeight, maxPresentHeight, targetQuality) {
+					continue
+				}
+			} else {
+				if !subscription.WashCandidateQualifiesWithMax(evalText, minHeight, maxPresentHeight, targetQuality) {
+					continue
+				}
 			}
 			if sub.MediaType == "tv" && sub.Season > 0 {
 				cov := resources.ParseEpisodeCoverage(evalText, sub.Season)
@@ -702,12 +710,19 @@ func NewSubscriptionWashPTHandler(ptSvc *ptsub.Service) func(context.Context, su
 				if cand.Episode > 0 || cov.IsPartialIndicator || (len(cov.Episodes) == 1 && !cov.IsFullSeason) {
 					continue
 				}
-				if tvInv != nil && resources.WouldDowngradePresentEpisodes(cov, resources.ParseResolutionHeight(evalText), tvInv.Present, tvInv.Heights) {
+				candHeight := resources.ParseResolutionHeight(evalText)
+				if tvInv != nil && !(hasQuality && subscription.AllowDual1080pSlotBackfill(targetQuality, libQuality, candHeight)) &&
+					resources.WouldDowngradePresentEpisodes(cov, candHeight, tvInv.Present, tvInv.Heights) {
 					continue
 				}
 			}
 			qualified = append(qualified, cand)
 		}
+		sort.SliceStable(qualified, func(i, j int) bool {
+			ti := subscription.WashQualityTier(strings.TrimSpace(qualified[i].Title + " " + qualified[i].Subtitle))
+			tj := subscription.WashQualityTier(strings.TrimSpace(qualified[j].Title + " " + qualified[j].Subtitle))
+			return ti > tj
+		})
 		if len(qualified) == 0 {
 			return subscription.WashChannelOutcome{
 				Matched: false,

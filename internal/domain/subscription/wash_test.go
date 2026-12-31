@@ -966,3 +966,402 @@ func TestWashPTSearchReceivesMaxPresentHeightAndSeasonInventory(t *testing.T) {
 		t.Fatalf("expected full tvInv forwarded to WashPTSearch, got %+v", gotInv)
 	}
 }
+
+func TestWashQualityTierAndContextRoundtrip(t *testing.T) {
+	cases := []struct {
+		text string
+		want int
+	}{
+		{"Dune.2021.2160p.UHD.BluRay.REMUX.HEVC.mkv", WashTierRemux},
+		{"Dune.2021.1080p.BDRemux.AVC.mkv", WashTierRemux},
+		{"Dune.2021.2160p.原盘", WashTierRemux},
+		{"Dune.2021.2160p.UHD.BluRay.iso", WashTierRemux},
+		{"Dune.2021.2160p.UHD.BluRay.x265.10bit.mkv", WashTierBluRay},
+		{"Dune.2021.1080p.Blu-Ray.x264.mkv", WashTierBluRay},
+		{"Dune.2021.1080p.BDRip.HEVC.mkv", WashTierBluRay},
+		{"Dune.2021.2160p.WEB-DL.H265.mkv", WashTierWeb},
+		{"Dune.2021.1080p.WEBRip.x264.mkv", WashTierWeb},
+		{"Dune.2021.1080p.mkv", WashTierWeb},
+		{"Dune.2021.Trailer.mkv", WashTierNone},
+	}
+	for _, tc := range cases {
+		if got := WashQualityTier(tc.text); got != tc.want {
+			t.Errorf("WashQualityTier(%q) = %d, want %d", tc.text, got, tc.want)
+		}
+	}
+
+	if _, ok := WashLibraryQualityFromContext(nil); ok {
+		t.Fatal("nil context should not report LibraryQuality")
+	}
+	if _, ok := WashLibraryQualityFromContext(context.Background()); ok {
+		t.Fatal("bare context should not report LibraryQuality")
+	}
+	in := LibraryQuality{
+		Exists:        true,
+		MinHeight:     1080,
+		MaxHeight:     2160,
+		Has1080p:      true,
+		Has1080pBest:  true,
+		Max1080pTier:  WashTierBluRay,
+		Has4K:         true,
+		Has4KBest:     true,
+		Has4KRemux:    true,
+		Max4KTier:     WashTierRemux,
+		IsRemux:       true,
+	}
+	ctx := WithWashLibraryQuality(context.Background(), in)
+	got, ok := WashLibraryQualityFromContext(ctx)
+	if !ok || got != in {
+		t.Fatalf("context roundtrip mismatch: ok=%v got=%+v want=%+v", ok, got, in)
+	}
+}
+
+func TestWashCompletionConditionsMatrixAndTVBackfill(t *testing.T) {
+	ctx := context.Background()
+
+	// Validate all 8 target qualities via HTTP PUT /wash/config.
+	t.Run("all 8 target_quality enums accepted by PUT wash/config", func(t *testing.T) {
+		_, r, _ := newTestService(t)
+		for _, tq := range []string{
+			WashQualityDualRemux, WashQuality4KRemux, WashQuality1080pRemux,
+			WashQualityDualBest, WashQualityBest4K, WashQualityBest1080p,
+			WashQuality4K, WashQualityAnyHigher,
+		} {
+			rec := doSubReq(t, r, http.MethodPut, "/api/subscription-center/wash/config", map[string]any{
+				"target_quality": tq,
+			})
+			if rec.Code != http.StatusOK {
+				t.Fatalf("PUT target_quality=%q returned %d: %s", tq, rec.Code, rec.Body.String())
+			}
+		}
+	})
+
+	t.Run("dual_remux requires both 1080p REMUX and 4K REMUX", func(t *testing.T) {
+		// 1. 4K REMUX only -> NOT satisfied, accepts 1080p backfill, rejects 4K duplicate.
+		q4KRemuxOnly := LibraryQuality{Exists: true, MinHeight: 2160, MaxHeight: 2160, Has4K: true, Has4KBest: true, Has4KRemux: true, Max4KTier: WashTierRemux, IsRemux: true}
+		if isLibraryQualitySatisfiedWithDetails(WashQualityDualRemux, q4KRemuxOnly, 2160, true) {
+			t.Fatal("4K REMUX only must not satisfy dual_remux")
+		}
+		if !WashCandidateQualifiesForLibrary("Film 2025 1080p WEB-DL", q4KRemuxOnly, 2160, 2160, WashQualityDualRemux) {
+			t.Fatal("dual_remux must allow 1080p WEB-DL slot backfill when only 4K REMUX exists")
+		}
+		if !WashCandidateQualifiesForLibrary("Film 2025 1080p REMUX", q4KRemuxOnly, 2160, 2160, WashQualityDualRemux) {
+			t.Fatal("dual_remux must allow 1080p REMUX slot backfill when only 4K REMUX exists")
+		}
+		if WashCandidateQualifiesForLibrary("Film 2025 2160p REMUX", q4KRemuxOnly, 2160, 2160, WashQualityDualRemux) {
+			t.Fatal("dual_remux must reject 4K REMUX duplicate when 4K REMUX already exists")
+		}
+
+		// 2. 1080p BluRay + 4K REMUX -> NOT satisfied, accepts 1080p REMUX, rejects 1080p BluRay & 4K.
+		q1080BR4KRemux := LibraryQuality{
+			Exists: true, MinHeight: 1080, MaxHeight: 2160,
+			Has1080p: true, Has1080pBest: true, Max1080pTier: WashTierBluRay,
+			Has4K: true, Has4KBest: true, Has4KRemux: true, Max4KTier: WashTierRemux, IsRemux: true,
+		}
+		if isLibraryQualitySatisfiedWithDetails(WashQualityDualRemux, q1080BR4KRemux, 2160, true) {
+			t.Fatal("1080p BluRay + 4K REMUX must not satisfy dual_remux")
+		}
+		if WashCandidateQualifiesForLibrary("Film 2025 1080p BluRay x265", q1080BR4KRemux, 2160, 2160, WashQualityDualRemux) {
+			t.Fatal("1080p BluRay must not re-wash 1080p BluRay under dual_remux")
+		}
+		if !WashCandidateQualifiesForLibrary("Film 2025 1080p REMUX", q1080BR4KRemux, 2160, 2160, WashQualityDualRemux) {
+			t.Fatal("1080p REMUX must upgrade 1080p BluRay under dual_remux")
+		}
+
+		// 3. 1080p REMUX + 4K REMUX -> auto-completed via RunWash.
+		svc, _, _ := newTestService(t)
+		sub, err := svc.CreateContent(ctx, ContentUpsertRequest{
+			Title: "双原盘电影", MediaType: "movie", TMDBID: 81001, Year: 2025, Status: StatusWashPending,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.UpdateWashConfig(ctx, WashConfig{
+			Enabled: false, Source: WashSourceCloud, TargetQuality: WashQualityDualRemux, IntervalMinutes: 180, MaxPerRun: 10,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		svc.autoHandlers = AutoRunnerHandlers{
+			MovieQuality: func(context.Context, int64) (LibraryQuality, error) {
+				return LibraryQuality{
+					Exists: true, MinHeight: 1080, MaxHeight: 2160,
+					Has1080p: true, Has1080pBest: true, Has1080pRemux: true, Max1080pTier: WashTierRemux,
+					Has4K: true, Has4KBest: true, Has4KRemux: true, Max4KTier: WashTierRemux, IsRemux: true,
+				}, nil
+			},
+		}
+		res, err := svc.RunWash(ctx, WashRunRequest{SubscriptionID: sub.ID})
+		if err != nil || res.SatisfiedCount != 1 || res.Items[0].Action != WashActionAlreadySatisfied {
+			t.Fatalf("expected dual_remux already_satisfied, got %+v err=%v", res, err)
+		}
+		if res.Items[0].Message != "媒体库已同时满足 1080p REMUX 与 4K REMUX，已自动标记为已完成" {
+			t.Fatalf("unexpected dual_remux message: %q", res.Items[0].Message)
+		}
+		got, _ := svc.GetContent(ctx, sub.ID)
+		if got.Status != StatusCompleted || got.Enabled {
+			t.Fatalf("expected completed subscription, got %+v", got)
+		}
+	})
+
+	t.Run("4k_remux and 1080p_remux auto-complete only at WashTierRemux", func(t *testing.T) {
+		q4KBluRay := LibraryQuality{Exists: true, MinHeight: 2160, MaxHeight: 2160, Has4K: true, Has4KBest: true, Max4KTier: WashTierBluRay}
+		q4KRemux := LibraryQuality{Exists: true, MinHeight: 2160, MaxHeight: 2160, Has4K: true, Has4KBest: true, Has4KRemux: true, Max4KTier: WashTierRemux}
+		if isLibraryQualitySatisfiedWithDetails(WashQuality4KRemux, q4KBluRay, 2160, true) {
+			t.Fatal("4K BluRay tier 2 must NOT satisfy 4k_remux")
+		}
+		if !isLibraryQualitySatisfiedWithDetails(WashQuality4KRemux, q4KRemux, 2160, true) {
+			t.Fatal("4K REMUX tier 3 must satisfy 4k_remux")
+		}
+
+		q1080BluRay := LibraryQuality{Exists: true, MinHeight: 1080, MaxHeight: 1080, Has1080p: true, Has1080pBest: true, Max1080pTier: WashTierBluRay}
+		q1080Remux := LibraryQuality{Exists: true, MinHeight: 1080, MaxHeight: 1080, Has1080p: true, Has1080pBest: true, Has1080pRemux: true, Max1080pTier: WashTierRemux}
+		if isLibraryQualitySatisfiedWithDetails(WashQuality1080pRemux, q1080BluRay, 1080, true) {
+			t.Fatal("1080p BluRay tier 2 must NOT satisfy 1080p_remux")
+		}
+		if !isLibraryQualitySatisfiedWithDetails(WashQuality1080pRemux, q1080Remux, 1080, true) {
+			t.Fatal("1080p REMUX tier 3 must satisfy 1080p_remux")
+		}
+
+		svc, _, _ := newTestService(t)
+		sub4K, _ := svc.CreateContent(ctx, ContentUpsertRequest{Title: "4K原盘片", MediaType: "movie", TMDBID: 81002, Year: 2025, Status: StatusWashPending})
+		sub1080, _ := svc.CreateContent(ctx, ContentUpsertRequest{Title: "1080原盘片", MediaType: "movie", TMDBID: 81003, Year: 2025, Status: StatusWashPending})
+		svc.autoHandlers = AutoRunnerHandlers{
+			MovieQuality: func(_ context.Context, tmdbID int64) (LibraryQuality, error) {
+				if tmdbID == 81002 {
+					return q4KRemux, nil
+				}
+				return q1080Remux, nil
+			},
+		}
+		_, _ = svc.UpdateWashConfig(ctx, WashConfig{Source: WashSourceCloud, TargetQuality: WashQuality4KRemux, IntervalMinutes: 180, MaxPerRun: 10})
+		res4K, err := svc.RunWash(ctx, WashRunRequest{SubscriptionID: sub4K.ID})
+		if err != nil || res4K.SatisfiedCount != 1 || res4K.Items[0].Message != "媒体库已满足 4K REMUX，已自动标记为已完成" {
+			t.Fatalf("unexpected 4k_remux result: %+v err=%v", res4K, err)
+		}
+		_, _ = svc.UpdateWashConfig(ctx, WashConfig{Source: WashSourceCloud, TargetQuality: WashQuality1080pRemux, IntervalMinutes: 180, MaxPerRun: 10})
+		res1080, err := svc.RunWash(ctx, WashRunRequest{SubscriptionID: sub1080.ID})
+		if err != nil || res1080.SatisfiedCount != 1 || res1080.Items[0].Message != "媒体库已满足 1080p REMUX，已自动标记为已完成" {
+			t.Fatalf("unexpected 1080p_remux result: %+v err=%v", res1080, err)
+		}
+	})
+
+	t.Run("dual_best satisfies at BluRay tier 2, backfills missing 1080p on TV even with 4K episodes, and fails when 1 episode misses slot", func(t *testing.T) {
+		svc, _, _ := newTestService(t)
+		total2 := FlexInt(2)
+		tvSub, err := svc.CreateContent(ctx, ContentUpsertRequest{
+			Title: "双版本剧集", MediaType: "tv", TMDBID: 81010, Season: 1, TotalEpisodes: &total2, Status: StatusWashPending,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.UpdateWashConfig(ctx, WashConfig{
+			Source: WashSourceCloud, TargetQuality: WashQualityDualBest, IntervalMinutes: 180, MaxPerRun: 10,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Ep1 has 1080p REMUX + 4K REMUX, Ep2 has 4K REMUX ONLY -> season NOT satisfied;
+		// cloud returns 1080p BluRay + 1080p REMUX -> MUST accept 1080p REMUX without being blocked by 4K height.
+		var transferredSlug string
+		svc.autoHandlers = AutoRunnerHandlers{
+			SeasonInventory: func(context.Context, int64, int) (SeasonInventory, error) {
+				return SeasonInventory{
+					Present: []int{1, 2},
+					Heights: map[int]int{1: 2160, 2: 2160},
+					EpisodeQualities: map[int]LibraryQuality{
+						1: {Exists: true, MinHeight: 1080, MaxHeight: 2160, Has1080p: true, Has1080pBest: true, Has1080pRemux: true, Max1080pTier: WashTierRemux, Has4K: true, Has4KBest: true, Has4KRemux: true, Max4KTier: WashTierRemux},
+						2: {Exists: true, MinHeight: 2160, MaxHeight: 2160, Has4K: true, Has4KBest: true, Has4KRemux: true, Max4KTier: WashTierRemux},
+					},
+					Total: 2,
+				}, nil
+			},
+		}
+		svc.AttachUnifiedResourcePipeline(UnifiedResourcePipeline{
+			Search: func(context.Context, resources.Query) resources.Result {
+				return resources.Result{
+					AttemptedProviders: []string{"hdhive"},
+					Items: []map[string]any{
+						{"provider": "hdhive", "slug": "tv-4k-dup", "title": "双版本剧集 S01 全2集 2160p REMUX", "check_115_status": "valid"},
+						{"provider": "hdhive", "slug": "tv-1080-web", "title": "双版本剧集 S01 全2集 1080p WEB-DL", "check_115_status": "valid"},
+						{"provider": "hdhive", "slug": "tv-1080-br", "title": "双版本剧集 S01 全2集 1080p BluRay x265", "check_115_status": "valid"},
+						{"provider": "hdhive", "slug": "tv-1080-remux", "title": "双版本剧集 S01 全2集 1080p REMUX", "check_115_status": "valid"},
+					},
+				}
+			},
+			Transfer: func(_ context.Context, req TransferRequest) (*TransferOutcome, error) {
+				transferredSlug = req.Candidate.Slug
+				return &TransferOutcome{Success: true, Provider: "hdhive", Candidate: req.Candidate.Title}, nil
+			},
+		})
+
+		res, err := svc.RunWash(ctx, WashRunRequest{SubscriptionID: tvSub.ID})
+		if err != nil || res.WashedCount != 1 {
+			t.Fatalf("expected TV dual_best 1080p backfill to wash, got %+v err=%v", res, err)
+		}
+		if transferredSlug != "tv-1080-remux" {
+			t.Fatalf("expected REMUX tier 3 prioritized first for 1080p backfill, got %q", transferredSlug)
+		}
+
+		// Once both episodes reach BluRay (tier 2) on both 1080p and 4K, dual_best auto-completes.
+		svc.autoHandlers.SeasonInventory = func(context.Context, int64, int) (SeasonInventory, error) {
+			bothBR := LibraryQuality{
+				Exists: true, MinHeight: 1080, MaxHeight: 2160,
+				Has1080p: true, Has1080pBest: true, Max1080pTier: WashTierBluRay,
+				Has4K: true, Has4KBest: true, Max4KTier: WashTierBluRay,
+			}
+			return SeasonInventory{
+				Present:          []int{1, 2},
+				Heights:          map[int]int{1: 2160, 2: 2160},
+				EpisodeQualities: map[int]LibraryQuality{1: bothBR, 2: bothBR},
+				Total:            2,
+			}, nil
+		}
+		resDone, err := svc.RunWash(ctx, WashRunRequest{SubscriptionID: tvSub.ID})
+		if err != nil || resDone.SatisfiedCount != 1 || resDone.Items[0].Message != "媒体库已同时满足 1080p 最高画质与 4K 最高画质，已自动标记为已完成" {
+			t.Fatalf("expected dual_best TV auto-complete at BluRay tier 2, got %+v err=%v", resDone, err)
+		}
+	})
+
+	t.Run("best_1080p and best_4k slot isolation, tier upgrade, and REMUX priority sort", func(t *testing.T) {
+		q1080Web := LibraryQuality{Exists: true, MinHeight: 1080, MaxHeight: 1080, Has1080p: true, Max1080pTier: WashTierWeb}
+		q1080BR := LibraryQuality{Exists: true, MinHeight: 1080, MaxHeight: 1080, Has1080p: true, Has1080pBest: true, Max1080pTier: WashTierBluRay}
+		// best_1080p rejects 4K, rejects 1080p WEB-DL over WEB-DL, accepts 1080p BluRay & REMUX.
+		if WashCandidateQualifiesForLibrary("Film 2025 2160p REMUX", q1080Web, 1080, 1080, WashQualityBest1080p) {
+			t.Fatal("best_1080p must reject 4K candidate")
+		}
+		if WashCandidateQualifiesForLibrary("Film 2025 1080p WEB-DL", q1080Web, 1080, 1080, WashQualityBest1080p) {
+			t.Fatal("best_1080p must reject same-tier 1080p WEB-DL")
+		}
+		if !WashCandidateQualifiesForLibrary("Film 2025 1080p BluRay x265", q1080Web, 1080, 1080, WashQualityBest1080p) {
+			t.Fatal("best_1080p must accept 1080p BluRay upgrade")
+		}
+		if !WashCandidateQualifiesForLibrary("Film 2025 1080p REMUX", q1080Web, 1080, 1080, WashQualityBest1080p) {
+			t.Fatal("best_1080p must accept 1080p REMUX upgrade")
+		}
+		if !isLibraryQualitySatisfiedWithDetails(WashQualityBest1080p, q1080BR, 1080, true) {
+			t.Fatal("best_1080p must auto-complete once Has1080pBest is true")
+		}
+
+		q4KWeb := LibraryQuality{Exists: true, MinHeight: 2160, MaxHeight: 2160, Has4K: true, Max4KTier: WashTierWeb}
+		q4KBR := LibraryQuality{Exists: true, MinHeight: 2160, MaxHeight: 2160, Has4K: true, Has4KBest: true, Max4KTier: WashTierBluRay}
+		if WashCandidateQualifiesForLibrary("Film 2025 1080p REMUX", q1080Web, 1080, 1080, WashQualityBest4K) {
+			t.Fatal("best_4k must reject 1080p-only candidate")
+		}
+		if WashCandidateQualifiesForLibrary("Film 2025 2160p WEB-DL", q4KWeb, 2160, 2160, WashQualityBest4K) {
+			t.Fatal("best_4k must reject same-tier 4K WEB-DL")
+		}
+		if !WashCandidateQualifiesForLibrary("Film 2025 2160p UHD BluRay x265", q4KWeb, 2160, 2160, WashQualityBest4K) {
+			t.Fatal("best_4k must accept 4K BluRay upgrade")
+		}
+		if !WashCandidateQualifiesForLibrary("Film 2025 2160p REMUX", q4KWeb, 2160, 2160, WashQualityBest4K) {
+			t.Fatal("best_4k must accept 4K REMUX upgrade")
+		}
+		if !isLibraryQualitySatisfiedWithDetails(WashQualityBest4K, q4KBR, 2160, true) {
+			t.Fatal("best_4k must auto-complete once Has4KBest is true")
+		}
+
+		// Given [4K WEB-DL, 4K BluRay, 4K REMUX] in that exact order, cloud wash MUST pick 4K REMUX first!
+		svc, _, _ := newTestService(t)
+		sub, _ := svc.CreateContent(ctx, ContentUpsertRequest{
+			Title: "优先级测试电影", MediaType: "movie", TMDBID: 81020, Year: 2025, Status: StatusWashPending,
+		})
+		_, _ = svc.UpdateWashConfig(ctx, WashConfig{Source: WashSourceCloud, TargetQuality: WashQualityBest4K, IntervalMinutes: 180, MaxPerRun: 10})
+		svc.autoHandlers = AutoRunnerHandlers{
+			MovieQuality: func(context.Context, int64) (LibraryQuality, error) {
+				return q1080Web, nil
+			},
+		}
+		var pickedSlug string
+		svc.AttachUnifiedResourcePipeline(UnifiedResourcePipeline{
+			Search: func(context.Context, resources.Query) resources.Result {
+				return resources.Result{
+					AttemptedProviders: []string{"hdhive"},
+					Items: []map[string]any{
+						{"provider": "hdhive", "slug": "c-web", "title": "优先级测试电影 2025 2160p WEB-DL HEVC", "check_115_status": "valid"},
+						{"provider": "hdhive", "slug": "c-br", "title": "优先级测试电影 2025 2160p UHD BluRay x265", "check_115_status": "valid"},
+						{"provider": "hdhive", "slug": "c-remux", "title": "优先级测试电影 2025 2160p UHD BluRay REMUX HEVC", "check_115_status": "valid"},
+					},
+				}
+			},
+			Transfer: func(_ context.Context, req TransferRequest) (*TransferOutcome, error) {
+				pickedSlug = req.Candidate.Slug
+				return &TransferOutcome{Success: true, Provider: "hdhive", Candidate: req.Candidate.Title}, nil
+			},
+		})
+		res, err := svc.RunWash(ctx, WashRunRequest{SubscriptionID: sub.ID})
+		if err != nil || res.WashedCount != 1 || pickedSlug != "c-remux" {
+			t.Fatalf("expected cloud wash to pick 4K REMUX first, picked=%q res=%+v err=%v", pickedSlug, res, err)
+		}
+	})
+}
+
+func TestReconcileWashPendingCompletionOnIngestWake(t *testing.T) {
+	ctx := context.Background()
+	svc, _, _ := newTestService(t)
+
+	if _, err := svc.UpdateWashConfig(ctx, WashConfig{
+		Enabled: false, Source: WashSourceCloud, TargetQuality: WashQuality4KRemux, IntervalMinutes: 180, MaxPerRun: 10,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	satisfiedSub, err := svc.CreateContent(ctx, ContentUpsertRequest{
+		Title: "入库即达标电影", MediaType: "movie", TMDBID: 82001, Year: 2025, Status: StatusWashPending,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unsatisfiedSub, err := svc.CreateContent(ctx, ContentUpsertRequest{
+		Title: "仅蓝光压制未达标", MediaType: "movie", TMDBID: 82002, Year: 2025, Status: StatusWashPending,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	activeReadySub, err := svc.CreateContent(ctx, ContentUpsertRequest{
+		Title: "追更入库直通完成", MediaType: "movie", TMDBID: 82003, Year: 2025, Status: StatusActive,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	searchCalled := false
+	svc.autoHandlers = AutoRunnerHandlers{
+		MovieInLibrary: func(_ context.Context, tmdbID int64) (bool, error) {
+			return tmdbID == 82003, nil
+		},
+		MovieQuality: func(_ context.Context, tmdbID int64) (LibraryQuality, error) {
+			switch tmdbID {
+			case 82001, 82003:
+				return LibraryQuality{Exists: true, MinHeight: 2160, MaxHeight: 2160, Has4K: true, Has4KBest: true, Has4KRemux: true, Max4KTier: WashTierRemux, IsRemux: true}, nil
+			case 82002:
+				return LibraryQuality{Exists: true, MinHeight: 2160, MaxHeight: 2160, Has4K: true, Has4KBest: true, Max4KTier: WashTierBluRay}, nil
+			default:
+				return LibraryQuality{}, nil
+			}
+		},
+	}
+	svc.AttachUnifiedResourcePipeline(UnifiedResourcePipeline{
+		Search: func(context.Context, resources.Query) resources.Result {
+			searchCalled = true
+			return resources.Result{}
+		},
+	})
+
+	svc.reconcileOnWake(ctx, false)
+
+	if searchCalled {
+		t.Fatal("reconcileOnWake / reconcileWashPendingCompletion must NEVER trigger resource search")
+	}
+	gotSatisfied, _ := svc.GetContent(ctx, satisfiedSub.ID)
+	if gotSatisfied.Status != StatusCompleted || gotSatisfied.Enabled {
+		t.Fatalf("satisfied wash_pending item should transition to completed, got %+v", gotSatisfied)
+	}
+	gotUnsatisfied, _ := svc.GetContent(ctx, unsatisfiedSub.ID)
+	if gotUnsatisfied.Status != StatusWashPending {
+		t.Fatalf("unsatisfied wash_pending item must stay wash_pending, got %+v", gotUnsatisfied)
+	}
+	gotActiveReady, _ := svc.GetContent(ctx, activeReadySub.ID)
+	if gotActiveReady.Status != StatusCompleted || gotActiveReady.Enabled {
+		t.Fatalf("active item ingested with 4K REMUX should promote straight to completed on ingest wake, got %+v", gotActiveReady)
+	}
+}
