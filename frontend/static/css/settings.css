@@ -975,6 +975,71 @@
         }
     }
 
+    /* === 下载器配置卡片双页签与 115 本地直传窄栏（426px 1 列）适配 === */
+    #downloader-clients,
+    .dl-card {
+        content-visibility: visible;
+        scroll-margin-top: 5.5rem;
+    }
+    .dl-card .dl-tabs {
+        width: 100%;
+        display: flex;
+        flex-wrap: nowrap;
+        margin-bottom: 14px;
+    }
+    .dl-card .dl-tabs .s115-tab {
+        flex: 1 1 0;
+        justify-content: center;
+        min-width: 0;
+        padding: 7px 10px;
+    }
+    .dl-card .dl-tabs .s115-tab.is-active {
+        color: #0284c7;
+    }
+    html.dark .dl-card .dl-tabs {
+        background: #2C2C2E;
+        border-color: rgba(255, 255, 255, 0.08);
+    }
+    html.dark .dl-card .dl-tabs .s115-tab.is-active {
+        background: #3A3A3C;
+        color: #7dd3fc;
+    }
+    #downloader-clients .s115-panel,
+    #downloader-clients #upload115-config-form,
+    #downloader-clients .s115-inherit-banner,
+    #downloader-clients .u115-cfg-summary,
+    #downloader-clients .u115-cfg-advanced {
+        min-width: 0;
+    }
+    #downloader-clients .s115-upload-summary-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    #downloader-clients .s115-upload-toggles-grid {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+    }
+    #downloader-clients .s115-inherit-banner {
+        flex-wrap: wrap;
+        align-items: flex-start;
+    }
+    #downloader-clients .u115-cfg-input {
+        min-width: 0;
+        max-width: 100%;
+        box-sizing: border-box;
+    }
+    #downloader-clients .dl-upload-fields-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 12px;
+    }
+    #downloader-clients .dl-upload-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+    }
+
     /* === 云盘目录选择弹窗（零 backdrop-filter） === */
     .s115-dir-modal {
         position: fixed;

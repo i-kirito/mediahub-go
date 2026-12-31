@@ -149,7 +149,13 @@
     // ---------------- Tab Navigation & Hash Sync ----------------
 
     function switchTab(tabName) {
-        const normalized = ['routing', 'account', 'upload'].includes(tabName) ? tabName : 'routing';
+        if (tabName === 'upload') {
+            if (window.SettingsDownloaders && typeof window.SettingsDownloaders.switchTab === 'function') {
+                window.SettingsDownloaders.switchTab('upload');
+            }
+            return;
+        }
+        const normalized = ['routing', 'account'].includes(tabName) ? tabName : 'routing';
         state.activeTab = normalized;
         document.querySelectorAll('[data-s115-tab]').forEach(btn => {
             const active = btn.dataset && btn.dataset.s115Tab === normalized;
@@ -169,7 +175,6 @@
 
     function resolveTabFromHash(rawHash) {
         const h = String(rawHash == null ? (window.location ? window.location.hash : '') : rawHash).trim().toLowerCase();
-        if (h === '#upload115-settings-card' || h === '#cloud115-upload') return 'upload';
         if (h === '#cloud115-account') return 'account';
         if (h === '#cloud115-unified-card' || h === '#cloud115-routing') return 'routing';
         return '';

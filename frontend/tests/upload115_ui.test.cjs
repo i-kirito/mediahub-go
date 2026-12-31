@@ -778,8 +778,10 @@ test('Static assets audit: zero active backdrop-filter across dashboard/subscrip
 
   const settingsHtml = read('templates/settings.html');
   assert.match(settingsHtml, /settings\.css\?v=\{\{\s*asset_version\s*\}\}-cloud115-unified/);
-  assert.match(settingsHtml, /settings-upload115\.js\?v=\{\{\s*asset_version\s*\}\}-cloud115-unified/);
-  assert.match(settingsHtml, /settings-cloud115\.js\?v=\{\{\s*asset_version\s*\}\}-cloud115-unified/);
+  assert.match(settingsHtml, /settings-downloaders\.js\?v=\{\{\s*asset_version\s*\}\}-dl-u115/);
+  assert.match(settingsHtml, /settings-upload115\.js\?v=\{\{\s*asset_version\s*\}\}-cloud115-unified-dl-u115/);
+  assert.match(settingsHtml, /settings-cloud115\.js\?v=\{\{\s*asset_version\s*\}\}-cloud115-unified-dl-u115/);
+  assert.match(settingsHtml, /id="downloader-clients"/);
   assert.match(settingsHtml, /id="cloud115-unified-card"/);
   assert.match(settingsHtml, /id="upload115-settings-card"/);
   assert.match(settingsHtml, /id="s115-dir-picker-modal"/);
@@ -790,10 +792,12 @@ test('Static assets audit: zero active backdrop-filter across dashboard/subscrip
   assert.match(read('static/css/subscriptions.css'), /\.sc-u115-metric-chip\s*\{[^}]*font-variant-numeric:\s*tabular-nums/);
   assert.match(read('static/css/settings.css'), /\.u115-cfg-num\s*\{[^}]*font-variant-numeric:\s*tabular-nums/);
 
-  // Settings card must not use uncompiled Tailwind classes and must match backend input bounds
+  // Settings cards must not use uncompiled Tailwind classes and must place #upload115-settings-card inside #downloader-clients
+  const dlStart = settingsHtml.indexOf('id="downloader-clients"');
   const cardStart = settingsHtml.indexOf('id="cloud115-unified-card"');
   const nextCard = settingsHtml.indexOf('数据库管理中心', cardStart);
-  assert.ok(cardStart > 0 && nextCard > cardStart, 'must locate #cloud115-unified-card block');
+  assert.ok(dlStart > 0 && cardStart > dlStart && nextCard > cardStart, 'must locate #downloader-clients and #cloud115-unified-card blocks');
+  const dlHtml = settingsHtml.slice(dlStart, cardStart);
   const cardHtml = settingsHtml.slice(cardStart, nextCard);
   const forbiddenClasses = [
     'hover:bg-sky-100',
@@ -805,22 +809,28 @@ test('Static assets audit: zero active backdrop-filter across dashboard/subscrip
     'xl:col-span-3',
   ];
   for (const cls of forbiddenClasses) {
+    assert.equal(dlHtml.includes(cls), false, `#downloader-clients must not contain uncompiled class ${cls}`);
     assert.equal(cardHtml.includes(cls), false, `#cloud115-unified-card must not contain uncompiled class ${cls}`);
   }
+  assert.match(dlHtml, /data-dl-tab="clients"/);
+  assert.match(dlHtml, /data-dl-tab="upload"/);
+  assert.match(dlHtml, /id="upload115-settings-card"/);
+  assert.match(dlHtml, /id="u115-unified-dirs-banner"/);
+  assert.match(dlHtml, /id="u115-goto-routing-btn"/);
+  assert.match(dlHtml, /<details id="u115-advanced-cid-details"/);
+  assert.doesNotMatch(dlHtml, /<details id="u115-advanced-cid-details"[^>]*\bopen\b/i, 'advanced CID details must be collapsed by default');
+  assert.match(dlHtml, /id="u115-custom-cid-toggle"/);
+  assert.match(dlHtml, /id="u115-scan-btn"[^>]*class="[^"]*u115-cfg-btn-scan/);
+  assert.match(dlHtml, /class="[^"]*u115-cfg-toggle-desc/);
+  assert.match(dlHtml, /id="u115-max-concurrency"[^>]*max="3"/);
+  assert.match(dlHtml, /id="u115-upload-delay"[^>]*max="300"/);
+  assert.match(dlHtml, /id="u115-max-retries"[^>]*max="10"/);
+
   assert.match(cardHtml, /115 网盘与默认存储路由/);
   assert.match(cardHtml, /data-s115-tab="routing"/);
   assert.match(cardHtml, /data-s115-tab="account"/);
-  assert.match(cardHtml, /data-s115-tab="upload"/);
-  assert.match(cardHtml, /id="u115-unified-dirs-banner"/);
-  assert.match(cardHtml, /id="u115-goto-routing-btn"/);
-  assert.match(cardHtml, /<details id="u115-advanced-cid-details"/);
-  assert.doesNotMatch(cardHtml, /<details id="u115-advanced-cid-details"[^>]*\bopen\b/i, 'advanced CID details must be collapsed by default');
-  assert.match(cardHtml, /id="u115-custom-cid-toggle"/);
-  assert.match(cardHtml, /id="u115-scan-btn"[^>]*class="[^"]*u115-cfg-btn-scan/);
-  assert.match(cardHtml, /class="[^"]*u115-cfg-toggle-desc/);
-  assert.match(cardHtml, /id="u115-max-concurrency"[^>]*max="3"/);
-  assert.match(cardHtml, /id="u115-upload-delay"[^>]*max="300"/);
-  assert.match(cardHtml, /id="u115-max-retries"[^>]*max="10"/);
+  assert.doesNotMatch(cardHtml, /data-s115-tab="upload"/);
+  assert.doesNotMatch(cardHtml, /id="upload115-settings-card"/);
 
   const settingsCss = read('static/css/settings.css');
   assert.match(settingsCss, /\.u115-cfg-btn-scan\s*\{/);
@@ -828,24 +838,38 @@ test('Static assets audit: zero active backdrop-filter across dashboard/subscrip
   assert.match(settingsCss, /\.u115-cfg-toggle-desc\s*\{[^}]*font-size:\s*10\.5px/);
   assert.match(settingsCss, /\.s115-unified-card\s*\{/);
   assert.match(settingsCss, /\.s115-dir-modal\s*\{/);
+  assert.match(settingsCss, /\.dl-card\s+\.dl-tabs\s*\{/);
+  assert.match(settingsCss, /#downloader-clients\s+\.s115-upload-summary-grid\s*\{[^}]*repeat\(2,\s*minmax\(0,\s*1fr\)\)/);
+  assert.match(settingsCss, /#downloader-clients\s+\.s115-upload-toggles-grid\s*\{[^}]*flex-direction:\s*column/);
 });
 
-test('Unified 115 settings card: 3 tabs, hash routing, FBZ storage routing + dir picker syncs upload115, account secret clear & test, and auto-inherit vs custom override', async () => {
+test('Downloader & 115 settings cards: dual tabs, hash routing, add-btn visibility, goto-routing scrollIntoView, switchTab delegation, FBZ routing sync, account secret clear & custom override', async () => {
   const dom = createRichMiniDOM();
-  dom.makeEl('div', 'cloud115-unified-card');
+  const dlCard = dom.makeEl('div', 'downloader-clients', 'apple-card dl-card');
+  const dlAddBtn = dom.makeEl('button', 'settings-downloaders-add-btn');
+  dom.makeEl('span', 'settings-downloaders-count');
+  dom.makeEl('div', 'settings-downloaders-list');
+  const tabDlClients = dom.makeEl('button', 'tab-dl-clients', 's115-tab is-active');
+  tabDlClients.dataset.dlTab = 'clients';
+  const tabDlUpload = dom.makeEl('button', 'tab-dl-upload', 's115-tab');
+  tabDlUpload.dataset.dlTab = 'upload';
+  const panelDlClients = dom.makeEl('section', 'panel-dl-clients', 's115-panel');
+  panelDlClients.dataset.dlPanel = 'clients';
+  const panelUpload = dom.makeEl('section', 'upload115-settings-card', 's115-panel hidden');
+  panelUpload.dataset.dlPanel = 'upload';
+
+  const cloud115Card = dom.makeEl('div', 'cloud115-unified-card');
+  const cloud115ScrollCalls = [];
+  cloud115Card.scrollIntoView = (opts) => { cloud115ScrollCalls.push(opts); };
   const tabRouting = dom.makeEl('button', 'tab-routing', 's115-tab is-active');
   tabRouting.dataset.s115Tab = 'routing';
   const tabAccount = dom.makeEl('button', 'tab-account', 's115-tab');
   tabAccount.dataset.s115Tab = 'account';
-  const tabUpload = dom.makeEl('button', 'tab-upload', 's115-tab');
-  tabUpload.dataset.s115Tab = 'upload';
 
   const panelRouting = dom.makeEl('section', 'panel-routing', 's115-panel');
   panelRouting.dataset.s115Panel = 'routing';
   const panelAccount = dom.makeEl('section', 'cloud115-account', 's115-panel hidden');
   panelAccount.dataset.s115Panel = 'account';
-  const panelUpload = dom.makeEl('section', 'upload115-settings-card', 's115-panel hidden');
-  panelUpload.dataset.s115Panel = 'upload';
 
   dom.makeEl('div', 's115-routing-status', 's115-routing-notice hidden');
   dom.makeEl('div', 's115-routing-body');
@@ -887,7 +911,7 @@ test('Unified 115 settings card: 3 tabs, hash routing, FBZ storage routing + dir
   dom.makeEl('button', 's115-test-relay-btn');
   dom.makeEl('button', 's115-test-all-btn');
 
-  // Upload115 Tab 3 elements
+  // Upload115 elements (now inside #downloader-clients Tab 2)
   dom.makeEl('form', 'upload115-config-form');
   dom.makeEl('span', 'u115-status-pill');
   dom.makeEl('input', 'u115-enabled');
@@ -926,16 +950,24 @@ test('Unified 115 settings card: 3 tabs, hash routing, FBZ storage routing + dir
   let unifiedTVCID = '3557633689993086216';
   let unifiedTVName = '/115转存/剧集';
 
+  const docEl = dom.makeEl('html');
   const ctx = {
     console, URL, URLSearchParams, Date, Math, Number, String, JSON, Promise, Error, Set, Array, Object,
+    setTimeout(fn) { return setTimeout(fn, 999999).unref(); },
+    clearTimeout,
+    requestAnimationFrame: fn => fn(),
     location: { hash: '#upload115-settings-card' },
     document: {
       readyState: 'complete',
       cookie: 'ep_csrf=csrf-unified-115',
+      documentElement: docEl,
+      body: new dom.MiniElement('body'),
       getElementById: id => dom.byId.get(id) || null,
       querySelectorAll: sel => {
-        if (sel === '[data-s115-tab]') return [tabRouting, tabAccount, tabUpload];
-        if (sel === '[data-s115-panel]') return [panelRouting, panelAccount, panelUpload];
+        if (sel === '[data-dl-tab]') return [tabDlClients, tabDlUpload];
+        if (sel === '[data-dl-panel]') return [panelDlClients, panelUpload];
+        if (sel === '[data-s115-tab]') return [tabRouting, tabAccount];
+        if (sel === '[data-s115-panel]') return [panelRouting, panelAccount];
         return [];
       },
       addEventListener() {},
@@ -946,6 +978,10 @@ test('Unified 115 settings card: 3 tabs, hash routing, FBZ storage routing + dir
       const method = (opts.method || 'GET').toUpperCase();
       const body = opts.body ? JSON.parse(opts.body) : null;
       calls.push({ url, method, headers: opts.headers || {}, body });
+      if (url.startsWith('/api/download-center/clients')) {
+        const resPayload = { status: 'success', clients: [] };
+        return { ok: true, status: 200, text: async () => JSON.stringify(resPayload), json: async () => resPayload };
+      }
       if (url === '/api/plugins/hdhive/storage-routing' && method === 'GET') {
         return {
           ok: true, status: 200,
@@ -1054,21 +1090,41 @@ test('Unified 115 settings card: 3 tabs, hash routing, FBZ storage routing + dir
   };
   ctx.window = ctx;
   vm.createContext(ctx);
+  vm.runInContext(read('static/js/settings-downloaders.js'), ctx);
   vm.runInContext(read('static/js/settings-upload115.js'), ctx);
   vm.runInContext(read('static/js/settings-cloud115.js'), ctx);
   await new Promise(r => setImmediate(r));
   await new Promise(r => setImmediate(r));
 
-  // 1. Hash #upload115-settings-card opens Tab 3 automatically
-  assert.equal(ctx.SettingsCloud115.state.activeTab, 'upload');
+  // 1. Hash #upload115-settings-card activates SettingsDownloaders 'upload' tab and hides add button
+  assert.equal(ctx.SettingsDownloaders.state.activeTab, 'upload');
   assert.equal(panelUpload.classList.contains('hidden'), false);
-  assert.equal(panelRouting.classList.contains('hidden'), true);
+  assert.equal(panelDlClients.classList.contains('hidden'), true);
+  assert.equal(dlAddBtn.classList.contains('hidden'), true, 'add downloader button must hide on upload tab');
+  assert.equal(ctx.SettingsDownloaders.resolveTabFromHash('#cloud115-upload'), 'upload');
+  assert.equal(ctx.SettingsDownloaders.resolveTabFromHash('#downloader-clients'), 'clients');
+  assert.equal(ctx.SettingsCloud115.resolveTabFromHash('#upload115-settings-card'), '', 'SettingsCloud115 must not intercept #upload115-settings-card');
+  assert.equal(ctx.SettingsCloud115.resolveTabFromHash('#cloud115-upload'), '', 'SettingsCloud115 must not intercept #cloud115-upload');
+  assert.equal(ctx.SettingsCloud115.state.activeTab, 'routing');
   assert.match(unifiedDirsText.textContent, /\/115转存\/电影 \(3557633629712549451\)/);
   assert.equal(customCidToggle.checked, false);
   assert.equal(movieCidInput.disabled, true);
   assert.equal(dirsModeBadge.textContent, '自动继承');
 
-  // 2. Saving Tab 3 in inherit mode sends use_unified_dirs: true without requiring manual CID input
+  // Switching back to 'clients' restores add button; SettingsCloud115.switchTab('upload') delegates back to SettingsDownloaders
+  ctx.SettingsDownloaders.switchTab('clients');
+  assert.equal(ctx.SettingsDownloaders.state.activeTab, 'clients');
+  assert.equal(dlAddBtn.classList.contains('hidden'), false, 'add downloader button must reappear on clients tab');
+  assert.equal(panelUpload.classList.contains('hidden'), true);
+  assert.equal(panelDlClients.classList.contains('hidden'), false);
+
+  ctx.SettingsCloud115.switchTab('upload');
+  await new Promise(r => setImmediate(r));
+  assert.equal(ctx.SettingsDownloaders.state.activeTab, 'upload', 'SettingsCloud115.switchTab(upload) must delegate to SettingsDownloaders');
+  assert.equal(dlAddBtn.classList.contains('hidden'), true);
+  assert.equal(panelUpload.classList.contains('hidden'), false);
+
+  // 2. Saving upload tab in inherit mode sends use_unified_dirs: true without requiring manual CID input
   watchDirInput.value = '/media/待上传/';
   movieCidInput.value = '';
   tvCidInput.value = '';
@@ -1078,10 +1134,15 @@ test('Unified 115 settings card: 3 tabs, hash routing, FBZ storage routing + dir
   assert.equal(inheritPut.body.use_unified_dirs, true);
   assert.equal(inheritPut.body.movie_target_cid, undefined);
 
-  // 3. Clicking "去修改目录" switches back to Tab 1
+  // 3. Clicking "去修改目录" switches SettingsCloud115 to 'routing' and scrolls #cloud115-unified-card into view
+  ctx.SettingsCloud115.switchTab('account');
+  assert.equal(ctx.SettingsCloud115.state.activeTab, 'account');
   gotoRoutingBtn.dispatch('click');
   assert.equal(ctx.SettingsCloud115.state.activeTab, 'routing');
   assert.equal(panelRouting.classList.contains('hidden'), false);
+  assert.equal(cloud115ScrollCalls.length, 1, 'goto-routing click must scroll #cloud115-unified-card into view');
+  assert.equal(cloud115ScrollCalls[0].behavior, 'smooth');
+  assert.equal(cloud115ScrollCalls[0].block, 'center');
   assert.match(routingChannels.innerHTML, /115 网盘/);
   assert.match(routingChannels.innerHTML, /离线下载（ED2K \/ 磁力）/);
 
@@ -1094,12 +1155,15 @@ test('Unified 115 settings card: 3 tabs, hash routing, FBZ storage routing + dir
   ctx.SettingsCloud115.confirmDirPicker();
   assert.equal(dirModal.classList.contains('hidden'), true);
 
+  const uploadConfigCallsBefore = calls.filter(c => c.url === '/api/upload115/config' && c.method === 'GET').length;
   await ctx.SettingsCloud115.saveRouting();
   const routingPut = calls.find(c => c.url === '/api/plugins/hdhive/storage-routing' && c.method === 'PUT');
   assert.ok(routingPut);
   assert.equal(routingPut.headers['X-CSRF-Token'], 'csrf-unified-115');
   assert.equal(routingPut.body.channels['115'].movieDirId, '88888888');
-  assert.match(unifiedDirsText.textContent, /\/新收件箱\/新电影 \(88888888\)/, 'Tab 3 summary must immediately reflect saved unified routing');
+  const uploadConfigCallsAfter = calls.filter(c => c.url === '/api/upload115/config' && c.method === 'GET').length;
+  assert.ok(uploadConfigCallsAfter > uploadConfigCallsBefore, 'saveRouting() must trigger SettingsUpload115.loadAll()');
+  assert.match(unifiedDirsText.textContent, /\/新收件箱\/新电影 \(88888888\)/, 'upload115 summary must immediately reflect saved unified routing');
 
   // 5. Tab 2 account test + secret clear + PUT /api/plugins/cloud115/config
   ctx.SettingsCloud115.switchTab('account');
@@ -1119,7 +1183,7 @@ test('Unified 115 settings card: 3 tabs, hash routing, FBZ storage routing + dir
   assert.equal(acctPut.headers['X-CSRF-Token'], 'csrf-unified-115');
   assert.equal(acctPut.body.clear_cookie, true);
 
-  // 6. Custom override mode in Tab 3 sends use_unified_dirs: false with numeric CIDs
+  // 6. Custom override mode in upload tab sends use_unified_dirs: false with numeric CIDs
   customCidToggle.checked = true;
   customCidToggle.dispatch('change');
   assert.equal(movieCidInput.disabled, false);
@@ -1131,7 +1195,7 @@ test('Unified 115 settings card: 3 tabs, hash routing, FBZ storage routing + dir
   assert.equal(customPut.body.movie_target_cid, '999000111');
   assert.equal(customPut.body.tv_target_cid, '999000222');
 
-  void routingWake; void routingPrefer; void relayCookieInput;
+  void dlCard; void routingWake; void routingPrefer; void relayCookieInput;
 });
 
 test('Regression: settings-upload115 validatePayload aligns with backend bounds', () => {
