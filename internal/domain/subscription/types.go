@@ -614,6 +614,8 @@ type PopularRun struct {
 	FailedCount          int           `json:"failed_count"`
 	ErrorMessage         string        `json:"error_message,omitempty"`
 	Warnings             []string      `json:"warnings,omitempty"`
+	SourceKeys           []string      `json:"source_keys,omitempty"`
+	SourceNames          []string      `json:"source_names,omitempty"`
 	StartedAt            string        `json:"started_at"`
 	FinishedAt           string        `json:"finished_at"`
 	Items                []PopularItem `json:"items,omitempty"`

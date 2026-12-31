@@ -873,9 +873,35 @@ func (s *Service) UpdatePopularConfig(ctx context.Context, cfg PopularConfig) (*
 }
 
 func (s *Service) ListPopularRuns(ctx context.Context, limit int) ([]PopularRun, error) {
-	return s.store.ListPopularRuns(ctx, limit)
+	runs, err := s.store.ListPopularRuns(ctx, limit)
+	if err != nil {
+		return nil, err
+	}
+	needResolve := false
+	for i := range runs {
+		if len(runs[i].SourceKeys) > 0 && len(runs[i].SourceNames) == 0 {
+			needResolve = true
+			break
+		}
+	}
+	if needResolve {
+		chartMap := s.loadPopularChartNameMap(ctx)
+		for i := range runs {
+			if len(runs[i].SourceKeys) > 0 && len(runs[i].SourceNames) == 0 {
+				runs[i].SourceNames = resolvePopularSourceNamesWithMap(runs[i].SourceKeys, chartMap)
+			}
+		}
+	}
+	return runs, nil
 }
 
 func (s *Service) GetPopularRun(ctx context.Context, id int64) (*PopularRun, error) {
-	return s.store.GetPopularRun(ctx, id)
+	run, err := s.store.GetPopularRun(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if len(run.SourceKeys) > 0 && len(run.SourceNames) == 0 {
+		run.SourceNames = s.resolvePopularSourceNames(ctx, run.SourceKeys)
+	}
+	return run, nil
 }

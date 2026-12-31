@@ -1940,3 +1940,182 @@ test('ResourceHub provider modal capability matrix, browser UA fill, extra.user_
     for (const id of spec.hide) assert.equal(isHidden(id), true, `${k} must hide ${id}`);
   }
 });
+
+test('Tab 3 popular run title chart names: cache token poptitle1, run row summaries, legacy fallback, detail modal & zero backdrop-filter', async () => {
+  const tpl = read('templates/subscriptions.html');
+  const css = read('static/css/subscriptions.css');
+  const jsSource = read('static/js/subscriptions.js');
+
+  // 1. Verify poptitle1 cache token appended cleanly after existing prefix
+  assert.match(tpl, /subscriptions\.css\?v=\{\{\s*asset_version\s*\}\}-bento-v16-upload115-fbzsub1-rhua1-poptitle1/);
+  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v16-upload115-fbzsub1-rhua1-poptitle1/);
+
+  // 2. Verify zero active non-none backdrop-filter in subscriptions.css
+  const activeBackdrop = [...css.matchAll(/backdrop-filter\s*:\s*([^;]+);/gi)]
+    .map(m => m[1].trim().toLowerCase())
+    .filter(v => v !== 'none');
+  assert.deepEqual(activeBackdrop, [], 'subscriptions.css must keep zero active non-none backdrop-filter');
+  assert.match(css, /\.sc-pop-run-charts\s*\{/);
+  assert.match(css, /\.sc-pop-run-modal-charts\s*\{/);
+
+  const ids = [
+    'sc-pop-runs-tbody', 'sc-pop-runs-fold-bar',
+    'sc-pop-run-modal', 'sc-pop-run-modal-title', 'sc-pop-run-modal-meta', 'sc-pop-run-items-tbody',
+  ];
+  const elements = {};
+  ids.forEach(id => { elements[id] = makeElement(id); });
+
+  const detailByID = {
+    101: {
+      id: 101,
+      status: 'completed',
+      dry_run: false,
+      fetched_count: 10,
+      added_count: 2,
+      filtered_count: 1,
+      source_keys: ['douban_movie', 'tmdb_trending_tv'],
+      started_at: '2026-12-31T04:00:00Z',
+      finished_at: '2026-12-31T04:00:15Z',
+      items: [
+        { source: 'douban_movie', title: '豆瓣历史片A', year: 2026, rating: 8.4, decision: 'added', reason: '已自动创建订阅 #1' },
+        { source: 'tmdb_trending_tv', title: 'TMDB历史剧B', year: 2026, rating: 8.6, decision: 'filtered', reason: '评分过滤' },
+      ],
+    },
+    102: {
+      id: 102,
+      status: 'completed',
+      dry_run: false,
+      fetched_count: 25,
+      added_count: 3,
+      filtered_count: 0,
+      source_names: ['国内院线票房榜', '国内剧集播放榜', 'Bangumi 今日放送', '豆瓣热门电影', 'TMDB 热门剧集'],
+      started_at: '2026-12-31T05:00:00Z',
+      finished_at: '2026-12-31T05:00:20Z',
+      items: [],
+    },
+    103: {
+      id: 103,
+      status: 'completed',
+      dry_run: false,
+      fetched_count: 0,
+      added_count: 0,
+      filtered_count: 0,
+      started_at: '2026-12-31T06:00:00Z',
+      finished_at: '2026-12-31T06:00:01Z',
+      items: [],
+    },
+  };
+
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast() {},
+    document: {
+      readyState: 'complete',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    async fetch(url) {
+      const m = /\/popular\/runs\/(\d+)$/.exec(url);
+      if (m && detailByID[Number(m[1])]) {
+        return { ok: true, json: async () => ({ status: 'success', data: detailByID[Number(m[1])] }) };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: {} }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+
+  const sc = ctx.SubscriptionCenter;
+  sc.state.popularCharts = [
+    { chart_key: 'lighthouse_movie_now', name: '国内院线票房榜' },
+  ];
+  sc.state.popularRunsFilterExplicit = true;
+  sc.state.popularRunsFilter = 'all';
+  sc.state.popularRuns = [
+    {
+      id: 501,
+      status: 'completed',
+      fetched_count: 10,
+      added_count: 1,
+      source_names: ['国内院线票房榜'],
+      started_at: '2026-12-31T01:00:00Z',
+      finished_at: '2026-12-31T01:00:05Z',
+    },
+    {
+      id: 502,
+      status: 'completed',
+      fetched_count: 20,
+      added_count: 2,
+      source_names: ['国内院线票房榜', '国内剧集播放榜'],
+      started_at: '2026-12-31T02:00:00Z',
+      finished_at: '2026-12-31T02:00:08Z',
+    },
+    {
+      id: 503,
+      status: 'completed',
+      fetched_count: 30,
+      added_count: 3,
+      source_names: ['国内院线票房榜', '国内剧集播放榜', 'Bangumi 今日放送', '豆瓣新片榜'],
+      started_at: '2026-12-31T03:00:00Z',
+      finished_at: '2026-12-31T03:00:12Z',
+    },
+    {
+      id: 504,
+      status: 'completed',
+      fetched_count: 15,
+      added_count: 1,
+      source_keys: ['douban_movie', 'tmdb_trending_tv'],
+      started_at: '2026-12-31T04:00:00Z',
+      finished_at: '2026-12-31T04:00:10Z',
+    },
+    {
+      id: 505,
+      status: 'completed',
+      fetched_count: 0,
+      added_count: 0,
+      started_at: '2026-12-31T05:00:00Z',
+      finished_at: '2026-12-31T05:00:01Z',
+    },
+  ];
+
+  sc.renderPopularRuns();
+  const rows = elements['sc-pop-runs-tbody'].innerHTML.match(/<tr>[\s\S]*?<\/tr>/g) || [];
+  assert.equal(rows.length, 5);
+
+  // 1 chart -> exact chart name inside div.sc-pop-run-id-row
+  assert.match(rows[0], /<div class="sc-pop-run-id-row"><span class="font-bold sc-pop-run-id-num">#501<\/span><span class="sc-pop-run-charts" title="国内院线票房榜">国内院线票房榜<\/span>/);
+
+  // 2 charts -> "A · B" with title="A、B"
+  assert.match(rows[1], /<span class="sc-pop-run-charts" title="国内院线票房榜、国内剧集播放榜">国内院线票房榜 · 国内剧集播放榜<\/span>/);
+
+  // 3+ charts -> "A · B 等 N 榜" with full title listing all names
+  assert.match(rows[2], /<span class="sc-pop-run-charts" title="国内院线票房榜、国内剧集播放榜、Bangumi 今日放送、豆瓣新片榜">国内院线票房榜 · 国内剧集播放榜 等 4 榜<\/span>/);
+
+  // Historical run with only legacy source_keys -> mapped to Chinese fallback names
+  assert.match(rows[3], /<span class="sc-pop-run-charts" title="豆瓣热门电影、TMDB 热门剧集">豆瓣热门电影 · TMDB 热门剧集<\/span>/);
+
+  // Empty run with 0 charts -> NO sc-pop-run-charts span
+  assert.match(rows[4], /#505/);
+  assert.doesNotMatch(rows[4], /sc-pop-run-charts/, 'empty run with 0 charts must not render sc-pop-run-charts');
+
+  // Detail modal: legacy source_keys -> title + meta chip + localized item source label
+  await sc.openPopularRunDetail(101);
+  assert.equal(elements['sc-pop-run-modal-title'].textContent, '运行 #101 · 豆瓣热门电影 · TMDB 热门剧集');
+  assert.match(elements['sc-pop-run-modal-meta'].innerHTML, /<span class="sc-chip sc-chip-neutral sc-pop-run-modal-charts" title="豆瓣热门电影、TMDB 热门剧集">豆瓣热门电影、TMDB 热门剧集<\/span>/);
+  assert.match(elements['sc-pop-run-items-tbody'].innerHTML, /title="douban_movie">豆瓣热门电影</);
+  assert.match(elements['sc-pop-run-items-tbody'].innerHTML, /title="tmdb_trending_tv">TMDB 热门剧集</);
+
+  // Detail modal: 5 charts -> meta chip uses shortText with fullText in title
+  await sc.openPopularRunDetail(102);
+  assert.equal(elements['sc-pop-run-modal-title'].textContent, '运行 #102 · 国内院线票房榜 · 国内剧集播放榜 等 5 榜');
+  assert.match(elements['sc-pop-run-modal-meta'].innerHTML, /<span class="sc-chip sc-chip-neutral sc-pop-run-modal-charts" title="国内院线票房榜、国内剧集播放榜、Bangumi 今日放送、豆瓣热门电影、TMDB 热门剧集">国内院线票房榜 · 国内剧集播放榜 等 5 榜<\/span>/);
+
+  // Detail modal: 0 charts -> falls back cleanly to default title and no chart chip
+  await sc.openPopularRunDetail(103);
+  assert.equal(elements['sc-pop-run-modal-title'].textContent, '运行 #103 判定明细');
+  assert.doesNotMatch(elements['sc-pop-run-modal-meta'].innerHTML, /sc-pop-run-modal-charts/);
+});

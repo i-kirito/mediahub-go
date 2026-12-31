@@ -126,6 +126,8 @@ func (st *Store) EnsureSchema(ctx context.Context) error {
 			filtered_count INTEGER NOT NULL DEFAULT 0,
 			failed_count INTEGER NOT NULL DEFAULT 0,
 			error_message TEXT NOT NULL DEFAULT '',
+			source_keys_json TEXT NOT NULL DEFAULT '[]',
+			source_names_json TEXT NOT NULL DEFAULT '[]',
 			started_at TEXT NOT NULL DEFAULT '',
 			finished_at TEXT NOT NULL DEFAULT ''
 		)`,
@@ -155,6 +157,10 @@ func (st *Store) EnsureSchema(ctx context.Context) error {
 		if _, err := st.writer.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("subscription schema exec: %w", err)
 		}
+	}
+
+	if err := st.ensurePopularRunSourcesColumns(ctx); err != nil {
+		return err
 	}
 
 	if err := st.ensureAutomationSchema(ctx); err != nil {
@@ -1221,8 +1227,57 @@ func (st *Store) CreatePopularRun(ctx context.Context, triggerMode string, dryRu
 	return id, now, err
 }
 
+func (st *Store) ensurePopularRunSourcesColumns(ctx context.Context) error {
+	infoRows, err := st.writer.QueryContext(ctx, `PRAGMA table_info(popular_subscription_runs)`)
+	if err != nil {
+		return fmt.Errorf("inspect popular_subscription_runs columns: %w", err)
+	}
+	hasSourceKeys := false
+	hasSourceNames := false
+	for infoRows.Next() {
+		var cid, notNull, pk int
+		var name, colType string
+		var dflt sql.NullString
+		if err := infoRows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			infoRows.Close()
+			return fmt.Errorf("scan popular_subscription_runs column info: %w", err)
+		}
+		if strings.EqualFold(name, "source_keys_json") {
+			hasSourceKeys = true
+		} else if strings.EqualFold(name, "source_names_json") {
+			hasSourceNames = true
+		}
+	}
+	if err := infoRows.Err(); err != nil {
+		infoRows.Close()
+		return fmt.Errorf("iterate popular_subscription_runs column info: %w", err)
+	}
+	if err := infoRows.Close(); err != nil {
+		return fmt.Errorf("close popular_subscription_runs column info: %w", err)
+	}
+	if !hasSourceKeys {
+		if _, err := st.writer.ExecContext(ctx, `ALTER TABLE popular_subscription_runs ADD COLUMN source_keys_json TEXT NOT NULL DEFAULT '[]'`); err != nil {
+			return fmt.Errorf("add source_keys_json column: %w", err)
+		}
+	}
+	if !hasSourceNames {
+		if _, err := st.writer.ExecContext(ctx, `ALTER TABLE popular_subscription_runs ADD COLUMN source_names_json TEXT NOT NULL DEFAULT '[]'`); err != nil {
+			return fmt.Errorf("add source_names_json column: %w", err)
+		}
+	}
+	return nil
+}
+
 func (st *Store) FinishPopularRun(ctx context.Context, run PopularRun, items []PopularItem) error {
 	now := st.nowText()
+	sourceKeysBytes, err := json.Marshal(nonNilStringSlice(run.SourceKeys))
+	if err != nil {
+		return err
+	}
+	sourceNamesBytes, err := json.Marshal(nonNilStringSlice(run.SourceNames))
+	if err != nil {
+		return err
+	}
 	tx, err := st.writer.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -1233,12 +1288,12 @@ func (st *Store) FinishPopularRun(ctx context.Context, run PopularRun, items []P
 		UPDATE popular_subscription_runs
 		SET status = ?, fetched_count = ?, added_count = ?, would_add_count = ?,
 			skipped_library_count = ?, skipped_existing_count = ?, filtered_count = ?,
-			failed_count = ?, error_message = ?, finished_at = ?
+			failed_count = ?, error_message = ?, source_keys_json = ?, source_names_json = ?, finished_at = ?
 		WHERE id = ?
 	`,
 		run.Status, run.FetchedCount, run.AddedCount, run.WouldAddCount,
 		run.SkippedLibraryCount, run.SkippedExistingCount, run.FilteredCount,
-		run.FailedCount, run.ErrorMessage, now, run.ID,
+		run.FailedCount, run.ErrorMessage, string(sourceKeysBytes), string(sourceNamesBytes), now, run.ID,
 	)
 	if err != nil {
 		return err
@@ -1273,7 +1328,8 @@ func (st *Store) ListPopularRuns(ctx context.Context, limit int) ([]PopularRun, 
 	}
 	rows, err := st.reader.QueryContext(ctx, `
 		SELECT id, trigger_mode, dry_run, status, fetched_count, added_count, would_add_count,
-			skipped_library_count, skipped_existing_count, filtered_count, failed_count, error_message, started_at, finished_at
+			skipped_library_count, skipped_existing_count, filtered_count, failed_count, error_message,
+			source_keys_json, source_names_json, started_at, finished_at
 		FROM popular_subscription_runs
 		ORDER BY id DESC
 		LIMIT ?
@@ -1284,20 +1340,79 @@ func (st *Store) ListPopularRuns(ctx context.Context, limit int) ([]PopularRun, 
 	defer rows.Close()
 
 	out := make([]PopularRun, 0)
+	missingIdxByID := make(map[int64]int)
+	missingIDs := make([]any, 0)
 	for rows.Next() {
 		run, err := scanPopularRun(rows)
 		if err != nil {
 			return nil, err
 		}
+		if len(run.SourceKeys) == 0 {
+			missingIdxByID[run.ID] = len(out)
+			missingIDs = append(missingIDs, run.ID)
+		}
 		out = append(out, run)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	if len(missingIDs) > 0 {
+		placeholders := make([]string, len(missingIDs))
+		for i := range missingIDs {
+			placeholders[i] = "?"
+		}
+		srcRows, err := st.reader.QueryContext(ctx, `
+			SELECT run_id, source
+			FROM popular_subscription_items
+			WHERE run_id IN (`+strings.Join(placeholders, ",")+`) AND TRIM(source) != ''
+			GROUP BY run_id, source
+			ORDER BY run_id ASC, MIN(id) ASC
+		`, missingIDs...)
+		if err != nil {
+			return nil, err
+		}
+		defer srcRows.Close()
+
+		seenByRun := make(map[int64]map[string]struct{}, len(missingIDs))
+		for srcRows.Next() {
+			var runID int64
+			var rawSource string
+			if err := srcRows.Scan(&runID, &rawSource); err != nil {
+				return nil, err
+			}
+			src := strings.TrimSpace(rawSource)
+			if src == "" {
+				continue
+			}
+			idx, ok := missingIdxByID[runID]
+			if !ok {
+				continue
+			}
+			seen := seenByRun[runID]
+			if seen == nil {
+				seen = make(map[string]struct{})
+				seenByRun[runID] = seen
+			}
+			if _, dup := seen[src]; dup {
+				continue
+			}
+			seen[src] = struct{}{}
+			out[idx].SourceKeys = append(out[idx].SourceKeys, src)
+		}
+		if err := srcRows.Err(); err != nil {
+			return nil, err
+		}
+	}
+
+	return out, nil
 }
 
 func (st *Store) GetPopularRun(ctx context.Context, id int64) (*PopularRun, error) {
 	row := st.reader.QueryRowContext(ctx, `
 		SELECT id, trigger_mode, dry_run, status, fetched_count, added_count, would_add_count,
-			skipped_library_count, skipped_existing_count, filtered_count, failed_count, error_message, started_at, finished_at
+			skipped_library_count, skipped_existing_count, filtered_count, failed_count, error_message,
+			source_keys_json, source_names_json, started_at, finished_at
 		FROM popular_subscription_runs
 		WHERE id = ?
 	`, id)
@@ -1339,23 +1454,81 @@ func (st *Store) GetPopularRun(ctx context.Context, id int64) (*PopularRun, erro
 	if err := itemRows.Err(); err != nil {
 		return nil, err
 	}
+	if len(run.SourceKeys) == 0 && len(run.Items) > 0 {
+		rawKeys := make([]string, 0, len(run.Items))
+		for _, it := range run.Items {
+			if s := strings.TrimSpace(it.Source); s != "" {
+				rawKeys = append(rawKeys, s)
+			}
+		}
+		if cleaned := dedupeNonEmptyStrings(rawKeys); len(cleaned) > 0 {
+			run.SourceKeys = cleaned
+		}
+	}
 	return &run, nil
 }
 
 func scanPopularRun(row rowScanner) (PopularRun, error) {
 	var run PopularRun
 	var dryInt int
+	var sourceKeysJSON, sourceNamesJSON string
 	err := row.Scan(
 		&run.ID, &run.TriggerMode, &dryInt, &run.Status, &run.FetchedCount,
 		&run.AddedCount, &run.WouldAddCount, &run.SkippedLibraryCount,
 		&run.SkippedExistingCount, &run.FilteredCount, &run.FailedCount,
-		&run.ErrorMessage, &run.StartedAt, &run.FinishedAt,
+		&run.ErrorMessage, &sourceKeysJSON, &sourceNamesJSON, &run.StartedAt, &run.FinishedAt,
 	)
 	if err != nil {
 		return run, err
 	}
 	run.DryRun = dryInt != 0
+	if trimmed := strings.TrimSpace(sourceKeysJSON); trimmed != "" && trimmed != "[]" {
+		var keys []string
+		if uErr := json.Unmarshal([]byte(trimmed), &keys); uErr == nil {
+			if cleaned := dedupeNonEmptyStrings(keys); len(cleaned) > 0 {
+				run.SourceKeys = cleaned
+			}
+		}
+	}
+	if trimmed := strings.TrimSpace(sourceNamesJSON); trimmed != "" && trimmed != "[]" {
+		var names []string
+		if uErr := json.Unmarshal([]byte(trimmed), &names); uErr == nil {
+			if cleaned := dedupeNonEmptyStrings(names); len(cleaned) > 0 {
+				run.SourceNames = cleaned
+			}
+		}
+	}
 	return run, nil
+}
+
+func nonNilStringSlice(in []string) []string {
+	if len(in) == 0 {
+		return []string{}
+	}
+	return in
+}
+
+func dedupeNonEmptyStrings(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(in))
+	seen := make(map[string]struct{}, len(in))
+	for _, raw := range in {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if _, dup := seen[s]; dup {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func boolToInt(v bool) int {
