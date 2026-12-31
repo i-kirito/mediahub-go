@@ -119,6 +119,7 @@ func (s *Service) aiyingConfig(ctx context.Context) (aiying.Config, error) {
 		Timeout:     time.Duration(intValue("timeout_seconds")) * time.Second,
 		MinInterval: time.Duration(intValue("min_interval_seconds")) * time.Second,
 		MaxPages:    intValue("max_pages"),
+		Logger:      s.logger,
 	}, nil
 }
 
@@ -588,14 +589,47 @@ func (s *Service) handleAiyingLogin(action string) http.HandlerFunc {
 			}
 		}
 		if err != nil {
+			errKind := "login_failed"
 			message := "爱影会话操作失败，请检查插件配置与登录信息"
-			if errors.Is(err, aiying.ErrPasswordRequired) || errors.Is(err, aiying.ErrSession) {
+			switch {
+			case errors.Is(err, aiying.ErrPasswordRequired):
+				errKind = "password_required"
 				message = err.Error()
+			case errors.Is(err, aiying.ErrSession):
+				errKind = "invalid_session"
+				message = err.Error()
+			case errors.Is(err, ErrInvalidArgument):
+				errKind = "invalid_argument"
+			}
+			if s.logger != nil {
+				s.logger.WarnContext(r.Context(), "Aiying login action failed",
+					"action", action,
+					"err_kind", errKind,
+				)
 			}
 			writeErrorJSON(w, http.StatusBadRequest, "aiying_session", message)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "success"})
+	}
+}
+
+func aiyingSearchErrorMessage(code resources.Code) string {
+	switch code {
+	case resources.Disabled:
+		return "爱影插件未启用"
+	case resources.Unauthorized:
+		return "爱影 Telegram 会话未授权或已失效，请重新登录"
+	case resources.RateLimited:
+		return "爱影搜索触发限流退避，请稍后重试"
+	case resources.QuotaExhausted:
+		return "爱影今日搜索额度已耗尽，暂缓检索"
+	case resources.MonthlyQuotaExhausted:
+		return "爱影本月搜索额度已耗尽，下月恢复"
+	case resources.Timeout:
+		return "爱影机器人回复超时，请稍后重试"
+	default:
+		return "爱影搜索失败，请检查代理连通性与机器人回复"
 	}
 }
 
@@ -607,9 +641,23 @@ func (s *Service) handleAiyingSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query.Limit = min(50, max(0, query.Limit))
+	started := s.nowFn()
 	items, err := s.SearchAiying(r.Context(), query)
 	if err != nil && !errors.Is(err, resources.NoMatch) {
-		writeErrorJSON(w, http.StatusBadRequest, string(resources.Reason(err)), "爱影搜索暂不可用")
+		code := resources.Reason(err)
+		if s.logger != nil {
+			elapsedMs := s.nowFn().Sub(started).Milliseconds()
+			if elapsedMs < 0 {
+				elapsedMs = 0
+			}
+			s.logger.WarnContext(r.Context(), "Aiying search failed",
+				"code", code,
+				"elapsed_ms", elapsedMs,
+				"media_type", strings.TrimSpace(query.MediaType),
+				"has_tmdb_id", query.TMDBID > 0,
+			)
+		}
+		writeErrorJSON(w, http.StatusBadRequest, string(code), aiyingSearchErrorMessage(code))
 		return
 	}
 	if items == nil {

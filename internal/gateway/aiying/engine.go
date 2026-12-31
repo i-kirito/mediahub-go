@@ -21,6 +21,7 @@ type Config struct {
 	Timeout, MinInterval         time.Duration
 	MaxPages                     int
 	AllowPack                    bool
+	Logger                       *logx.Logger
 }
 
 type Conversation interface {
@@ -69,6 +70,13 @@ func (e *Engine) SetQuotaRecorder(record func(context.Context, Snapshot, time.Ti
 // SetLogger wires quota diagnostics before the engine is published.
 func (e *Engine) SetLogger(logger *logx.Logger) { e.logger = logger }
 
+func (e *Engine) log(cfg Config) *logx.Logger {
+	if cfg.Logger != nil {
+		return cfg.Logger
+	}
+	return e.logger
+}
+
 // SetClock wires the service clock so tests and runtime share one time source.
 func (e *Engine) SetClock(fn func() time.Time) {
 	if e == nil || fn == nil {
@@ -113,12 +121,19 @@ var (
 	impliedMonthlyQuota = regexp.MustCompile(`(?:请求|查询)次数已?(?:用尽|用完|耗尽)`)
 	quotaExhaustion     = regexp.MustCompile(`(?:额度|限额|配额|次数|上限|月限|限制)[^\r\n，。；,;!?！？]{0,12}(?:用尽|用完|耗尽|不足|已满|受限|已达|达到|超过|超出)|(?:已达|达到|超过|超出|触及|已满|用尽|用完|耗尽)[^\r\n，。；,;!?！？]{0,12}(?:额度|限额|配额|次数|上限|月限|限制)`)
 	quotaNotExhausted   = regexp.MustCompile(`未(?:达到?|用尽|用完|耗尽|超过|超出)|没有(?:达到?|用尽|用完|耗尽|超过|超出)|尚未(?:受限|耗尽)`)
-	rateNotice          = regexp.MustCompile(`^(?:❌|🚫|⛔|⚠️?)?\s*(?:操作|请求|搜索)?(?:太频繁|过于频繁|频率过高|限流|请勿频繁|请稍后再试)[^\r\n]{0,80}$`)
+	rateNotice          = regexp.MustCompile(`(?:操作|请求|搜索|查询)?(?:太频繁|过于频繁|频率过高|限流|请勿频繁|请稍后再试|冷却中)`)
 	rateSeconds         = regexp.MustCompile(`([0-9]+)\s*秒`)
-	noResults           = regexp.MustCompile(`没有找到(?:相关)?资源|未找到(?:相关)?资源|暂无(?:相关)?资源|没有找到匹配`)
+	noResults           = regexp.MustCompile(`没有找到(?:相关)?(?:资源|结果|内容|影片|剧集|匹配)|未找到(?:相关)?(?:资源|结果|内容|影片|剧集|匹配)|暂无(?:相关)?(?:资源|结果|内容|数据)|没有搜索到|未搜索到|未查询到|暂未收录|搜索结果为空|无相关资源|未匹配到`)
 	pageNumber          = regexp.MustCompile(`第\s*([0-9]+)\s*页`)
 	pageData            = regexp.MustCompile(`^page:([0-9a-fA-F]{16}):([0-9]+)$`)
 )
+
+func isRateNotice(text string) bool {
+	if shareLink.MatchString(text) || ed2kLink.MatchString(text) {
+		return false
+	}
+	return rateNotice.MatchString(text)
+}
 
 func quotaNoticeReason(text string) resources.Code {
 	if shareLink.MatchString(text) || ed2kLink.MatchString(text) {
@@ -255,7 +270,16 @@ func (e *Engine) Search(ctx context.Context, cfg Config, q resources.Query) ([]C
 	rows, err := e.exchange(ctx, cfg, q, title)
 	var flood FloodWait
 	if errors.As(err, &flood) {
-		e.block(e.now().Add(time.Duration(flood)), resources.RateLimited)
+		waitDur := time.Duration(flood)
+		until := e.now().Add(waitDur)
+		e.block(until, resources.RateLimited)
+		if logger := e.log(cfg); logger != nil {
+			logger.InfoContext(ctx, "Aiying flood wait backoff started",
+				"backoff_reason", resources.RateLimited,
+				"backoff_until", until,
+				"wait_seconds", int(waitDur/time.Second),
+			)
+		}
 		err = resources.RateLimited
 	}
 	accountingCtx, done := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
@@ -273,8 +297,21 @@ func (e *Engine) Search(ctx context.Context, cfg Config, q resources.Query) ([]C
 }
 
 func (e *Engine) exchange(ctx context.Context, cfg Config, q resources.Query, title string) ([]Candidate, error) {
+	usedTMDBID := q.TMDBID > 0
+	queryLen := len([]rune(title))
+	logStageErr := func(stage string, err error) {
+		if logger := e.log(cfg); logger != nil {
+			logger.WarnContext(ctx, "Aiying exchange stage failed",
+				"stage", stage,
+				"reason", resources.Reason(err),
+				"used_tmdb_id", usedTMDBID,
+				"query_len", queryLen,
+			)
+		}
+	}
 	conv, err := e.open(ctx, cfg)
 	if err != nil {
+		logStageErr("open", err)
 		return nil, err
 	}
 	defer conv.Close()
@@ -291,6 +328,7 @@ func (e *Engine) exchange(ctx context.Context, cfg Config, q resources.Query, ti
 
 	sent, err := conv.Send(ctx, title)
 	if err != nil {
+		logStageErr("send", err)
 		return nil, err
 	}
 	if sent <= 0 {
@@ -307,12 +345,13 @@ func (e *Engine) exchange(ctx context.Context, cfg Config, q resources.Query, ti
 	for page := 1; page <= min(cfg.MaxPages, 20); page++ {
 		m, err := conv.Next(ctx, sent, previous)
 		if err != nil {
+			logStageErr("next", err)
 			return out, err
 		}
 		if m.ID <= sent {
 			return out, resources.Failed
 		}
-		if err := e.observe(ctx, cfg, m.Text); err != nil {
+		if err := e.observe(ctx, cfg, m); err != nil {
 			if err == resources.NoMatch && len(out) > 0 {
 				return out, nil
 			}
@@ -329,7 +368,8 @@ func (e *Engine) exchange(ctx context.Context, cfg Config, q resources.Query, ti
 			}
 		}
 
-		for _, c := range Parse(m, q, cfg.AllowPack) {
+		parsed := Parse(m, q, cfg.AllowPack)
+		for _, c := range parsed {
 			key := c.URL
 			if c.Kind == "ed2k" {
 				key = strings.ToLower(strings.Split(c.URL, "|")[4])
@@ -343,10 +383,24 @@ func (e *Engine) exchange(ctx context.Context, cfg Config, q resources.Query, ti
 			}
 		}
 		button, key, ok := nextButton(m, page)
+		if page == 1 && len(parsed) == 0 && !ok {
+			if logger := e.log(cfg); logger != nil {
+				logger.WarnContext(ctx, "Aiying page 1 reply yielded no candidates",
+					"msg_id", m.ID,
+					"sent_id", sent,
+					"query_len", queryLen,
+					"used_tmdb_id", usedTMDBID,
+					"entities_count", len(m.Entities),
+					"buttons_count", len(m.Buttons),
+					"excerpt", logx.UpstreamExcerpt(m.Text, 160, cfg.AppHash, cfg.Session, cfg.Proxy),
+				)
+			}
+		}
 		if !ok || (paginationKey != "" && key != paginationKey) || page >= min(cfg.MaxPages, 20) {
 			break
 		}
 		if err := conv.Click(ctx, m, button); err != nil {
+			logStageErr("click", err)
 			return out, err
 		}
 		paginationKey = key
@@ -386,8 +440,8 @@ func nextButton(m Message, page int) (Button, string, bool) {
 	return found, key, key != ""
 }
 
-func (e *Engine) observe(ctx context.Context, cfg Config, text string) error {
-	text = strings.TrimSpace(text)
+func (e *Engine) observe(ctx context.Context, cfg Config, m Message) error {
+	text := strings.TrimSpace(m.Text)
 	now := e.now().In(china)
 	if match := remainingNotice.FindStringSubmatch(text); match != nil {
 		left, _ := strconv.Atoi(match[1])
@@ -395,28 +449,39 @@ func (e *Engine) observe(ctx context.Context, cfg Config, text string) error {
 		e.state.Remaining = &left
 		e.mu.Unlock()
 	}
-	if reason := quotaNoticeReason(text); reason != "" {
-		until := now.Add(quotaProbeInterval)
-		if reason == resources.MonthlyQuotaExhausted {
-			until = time.Date(now.Year(), now.Month()+1, 1, 0, 5, 0, 0, china)
+	hasLinks := len(m.Entities) > 0 || shareLink.MatchString(text) || ed2kLink.MatchString(text)
+	if !hasLinks {
+		if reason := quotaNoticeReason(text); reason != "" {
+			until := now.Add(quotaProbeInterval)
+			if reason == resources.MonthlyQuotaExhausted {
+				until = time.Date(now.Year(), now.Month()+1, 1, 0, 5, 0, 0, china)
+			}
+			e.block(until, reason)
+			if logger := e.log(cfg); logger != nil {
+				logger.InfoContext(ctx, "Aiying quota backoff started", "backoff_reason", reason, "backoff_until", until,
+					"notice", logx.UpstreamExcerpt(text, 100, cfg.AppHash, cfg.Session, cfg.Proxy))
+			}
+			return reason
 		}
-		e.block(until, reason)
-		if e.logger != nil {
-			e.logger.InfoContext(ctx, "Aiying quota backoff started", "backoff_reason", reason, "backoff_until", until,
-				"notice", logx.UpstreamExcerpt(text, 100, cfg.AppHash, cfg.Session, cfg.Proxy))
+		if rateNotice.MatchString(text) {
+			seconds, _ := strconv.Atoi(firstMatch(rateSeconds, text))
+			if seconds <= 0 {
+				seconds = int(quotaProbeInterval / time.Second)
+			}
+			until := now.Add(time.Duration(min(seconds, int(quotaProbeInterval/time.Second))) * time.Second)
+			e.block(until, resources.RateLimited)
+			if logger := e.log(cfg); logger != nil {
+				logger.InfoContext(ctx, "Aiying rate limit backoff started",
+					"backoff_reason", resources.RateLimited,
+					"backoff_until", until,
+					"notice", logx.UpstreamExcerpt(text, 160, cfg.AppHash, cfg.Session, cfg.Proxy),
+				)
+			}
+			return resources.RateLimited
 		}
-		return reason
-	}
-	if rateNotice.MatchString(text) {
-		seconds, _ := strconv.Atoi(firstMatch(rateSeconds, text))
-		if seconds <= 0 {
-			seconds = int(quotaProbeInterval / time.Second)
+		if noResults.MatchString(text) {
+			return resources.NoMatch
 		}
-		e.block(now.Add(time.Duration(min(seconds, int(quotaProbeInterval/time.Second)))*time.Second), resources.RateLimited)
-		return resources.RateLimited
-	}
-	if noResults.MatchString(text) && !shareLink.MatchString(text) && !ed2kLink.MatchString(text) {
-		return resources.NoMatch
 	}
 	return nil
 }

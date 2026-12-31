@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/net/proxy"
 	"mediahub-go/internal/domain/resources"
+	"mediahub-go/internal/platform/logx"
 )
 
 type dialTelegram func(context.Context, string) (net.Conn, error)
@@ -45,6 +46,21 @@ func (t *tunnelState) report(err error) {
 }
 
 func startTunnel(parent context.Context, upstream *url.URL) (*tunnelState, error) {
+	return startTunnelWithLogger(parent, upstream, nil)
+}
+
+func classifyTunnelError(err error) string {
+	switch {
+	case errors.Is(err, resources.Unauthorized):
+		return "unauthorized_404"
+	case err == nil, errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "eof"
+	default:
+		return "read_error"
+	}
+}
+
+func startTunnelWithLogger(parent context.Context, upstream *url.URL, logger *logx.Logger) (*tunnelState, error) {
 	dialer := &net.Dialer{Timeout: 15 * time.Second}
 	var dial dialTelegram
 	switch {
@@ -131,6 +147,9 @@ func startTunnel(parent context.Context, upstream *url.URL) (*tunnelState, error
 			}()
 			err = copyAbridged(local, peer)
 			if ctx.Err() == nil {
+				if logger != nil {
+					logger.WarnContext(ctx, "Aiying tunnel stream closed", "err_kind", classifyTunnelError(err))
+				}
 				if !errors.Is(err, resources.Unauthorized) {
 					err = resources.Failed
 				}
