@@ -773,8 +773,8 @@ test('Static assets audit: zero active backdrop-filter across dashboard/subscrip
   assert.match(indexHtml, /details\.js\?v=\{\{\s*asset_version\s*\}\}-20261229-extposter-calposter-dlnoflicker-upload115/);
 
   const subsHtml = read('templates/subscriptions.html');
-  assert.match(subsHtml, /subscriptions\.css\?v=\{\{\s*asset_version\s*\}\}-bento-v14-upload115/);
-  assert.match(subsHtml, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v14-upload115/);
+  assert.match(subsHtml, /subscriptions\.css\?v=\{\{\s*asset_version\s*\}\}-bento-v15-upload115/);
+  assert.match(subsHtml, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v15-upload115/);
 
   const settingsHtml = read('templates/settings.html');
   assert.match(settingsHtml, /settings\.css\?v=\{\{\s*asset_version\s*\}\}-upload115/);

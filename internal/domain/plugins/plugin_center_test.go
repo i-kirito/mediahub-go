@@ -23,6 +23,9 @@ func TestPluginCenterListConfigLogsAndPanelShape(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(tplDir, "plugin_panels", "hdhive.html"), []byte(`<div id="hdhive-panel-modal">hdhive-panel-html</div>`), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(tplDir, "plugin_panels", "aiying.html"), []byte(`<div id="aiying-panel-modal">aiying-panel-html</div>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
 	svc := NewService(
 		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
@@ -52,7 +55,7 @@ func TestPluginCenterListConfigLogsAndPanelShape(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
 		t.Fatalf("decode plugins: %v", err)
 	}
-	if list.Status != "success" || len(list.Data) != 8 || len(list.Plugins) != 8 || list.Total != 8 {
+	if list.Status != "success" || len(list.Data) != 7 || len(list.Plugins) != 7 || list.Total != 7 {
 		t.Fatalf("unexpected plugin list envelope: status=%s data=%d plugins=%d total=%d", list.Status, len(list.Data), len(list.Plugins), list.Total)
 	}
 	removedIDs := map[string]bool{
@@ -61,6 +64,7 @@ func TestPluginCenterListConfigLogsAndPanelShape(t *testing.T) {
 		"re0_to_fcloudpan":  true,
 		"hhkan":             true,
 		"hdhive":            true,
+		"aiying":            true,
 	}
 	var quark *PluginDefinition
 	for i := range list.Data {
@@ -134,7 +138,7 @@ func TestPluginCenterListConfigLogsAndPanelShape(t *testing.T) {
 		t.Fatalf("unexpected logs response: %s", rec.Body.String())
 	}
 
-	// Hidden-in-center hdhive plugin remains fully addressable via GetPlugin and its panel HTML route.
+	// Hidden-in-center hdhive & aiying plugins remain fully addressable via GetPlugin and their panel HTML routes.
 	hdhiveDef, err := svc.GetPlugin(context.Background(), "hdhive")
 	if err != nil || hdhiveDef.ID != "hdhive" || !hdhiveDef.HiddenInCenter {
 		t.Fatalf("GetPlugin(hdhive) failed: def=%+v err=%v", hdhiveDef, err)
@@ -142,6 +146,14 @@ func TestPluginCenterListConfigLogsAndPanelShape(t *testing.T) {
 	rec = doJSONReq(t, router, http.MethodGet, "/api/plugin-center/panels/hdhive", nil)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "text/html") || !strings.Contains(rec.Body.String(), "hdhive-panel-modal") {
 		t.Fatalf("hdhive panel route failed: code=%d ct=%q body=%q", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+	}
+	aiyingDef, err := svc.GetPlugin(context.Background(), "aiying")
+	if err != nil || aiyingDef.ID != "aiying" || !aiyingDef.HiddenInCenter {
+		t.Fatalf("GetPlugin(aiying) failed: def=%+v err=%v", aiyingDef, err)
+	}
+	rec = doJSONReq(t, router, http.MethodGet, "/api/plugin-center/panels/aiying", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "text/html") || !strings.Contains(rec.Body.String(), "aiying-panel-modal") {
+		t.Fatalf("aiying panel route failed: code=%d ct=%q body=%q", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
 	}
 
 	// Panel HTML route serves the bundled template.

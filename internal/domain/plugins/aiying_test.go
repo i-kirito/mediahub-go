@@ -320,3 +320,67 @@ func TestAiyingPaginationPublishesBackoffAndRecordsSessionRejection(t *testing.T
 		})
 	}
 }
+
+func TestPingAiyingStates(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	mgr := openTestDB(t)
+	s := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithSecretKey([]byte("ping-aiying-secret-fixture-key32")),
+		WithClock(func() time.Time { return now }),
+	)
+	defer s.CloseAiying()
+	if err := s.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Disabled by default.
+	if st, msg, ok := s.PingAiying(ctx); st != "disabled" || ok || !strings.Contains(msg, "未启用") {
+		t.Fatalf("disabled ping = (%q, %q, %v)", st, msg, ok)
+	}
+
+	// 2. Enabled without credentials -> auth_required.
+	if _, err := s.EnablePlugin(ctx, aiyingID); err != nil {
+		t.Fatal(err)
+	}
+	if st, msg, ok := s.PingAiying(ctx); st != "auth_required" || ok || !strings.Contains(msg, "Telegram API") {
+		t.Fatalf("missing creds ping = (%q, %q, %v)", st, msg, ok)
+	}
+
+	// 3. Configure full credentials -> ok.
+	raw := append([]byte{2}, net.ParseIP("192.0.2.1").To4()...)
+	raw = append(raw, 1, 187)
+	raw = append(raw, []byte(strings.Repeat("k", 256))...)
+	telethon := "1" + base64.RawURLEncoding.EncodeToString(raw)
+	if _, err := s.SavePluginConfig(ctx, aiyingID, map[string]any{
+		"enabled":        true,
+		"api_id":         42,
+		"api_hash":       "fixture-hash",
+		"session_string": telethon,
+	}, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if st, msg, ok := s.PingAiying(ctx); st != "ok" || !ok || !strings.Contains(msg, "可参与聚合检索") {
+		t.Fatalf("ok ping = (%q, %q, %v)", st, msg, ok)
+	}
+
+	// 4. Invalidated session -> auth_required.
+	s.aiying.knownAuthorization.Store(-1)
+	if st, msg, ok := s.PingAiying(ctx); st != "auth_required" || ok || !strings.Contains(msg, "已失效") {
+		t.Fatalf("invalidated session ping = (%q, %q, %v)", st, msg, ok)
+	}
+	s.aiying.knownAuthorization.Store(1)
+
+	// 5. Active backoff window -> rate_limited.
+	until := now.Add(15 * time.Minute)
+	s.aiying.engine.RestoreQuota(aiying.Snapshot{
+		Day:           now.Format(time.DateOnly),
+		Queries:       3,
+		BackoffReason: resources.RateLimited,
+		BackoffUntil:  &until,
+	}, now)
+	if st, msg, ok := s.PingAiying(ctx); st != "rate_limited" || ok || !strings.Contains(msg, "退避") {
+		t.Fatalf("rate_limited ping = (%q, %q, %v)", st, msg, ok)
+	}
+}

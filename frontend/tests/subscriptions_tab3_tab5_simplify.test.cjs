@@ -42,14 +42,14 @@ function makeElement(id, initial) {
   };
 }
 
-test('Tab 3 & Tab 5 simplification: bento-v14 cache bump, zero active backdrop-filter, clean template structure', () => {
+test('Tab 3 & Tab 5 simplification: bento-v15 cache bump, zero active backdrop-filter, clean template structure', () => {
   const tpl = read('templates/subscriptions.html');
   const css = read('static/css/subscriptions.css');
 
-  // 1. Cache-busting version bumped to bento-v14
-  assert.match(tpl, /subscriptions\.css\?v=\{\{\s*asset_version\s*\}\}-bento-v14/);
-  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v14/);
-  assert.doesNotMatch(tpl, /-bento-v13\b/);
+  // 1. Cache-busting version bumped to bento-v15
+  assert.match(tpl, /subscriptions\.css\?v=\{\{\s*asset_version\s*\}\}-bento-v15/);
+  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v15/);
+  assert.doesNotMatch(tpl, /-bento-v14\b/);
 
   // 2. Strictly zero active non-none backdrop-filter in subscriptions.css
   const activeBackdrop = [...css.matchAll(/backdrop-filter\s*:\s*([^;]+);/gi)]
@@ -430,7 +430,7 @@ test('Tab 5 simplification runtime: 0 exposed inputs, enabled pinned, disabled f
   assert.match(enabledRegion, /上限 50 积分/);
   assert.match(enabledRegion, /data-sc-rh-action="ping" data-sc-rh-key="framehdr"/);
   assert.match(enabledRegion, /data-sc-rh-action="checkin" data-sc-rh-key="framehdr"/);
-  assert.match(enabledRegion, /data-sc-rh-action="config" data-sc-rh-key="aiying"/);
+  assert.match(enabledRegion, /data-sc-rh-embedded-panel="aiying"/);
 
   // 4. Disabled cards hide red error text (only keep title tooltip), have ONLY 配置 button for external sites (no ping/checkin)
   assert.doesNotMatch(disabledRegion, /sc-rh-card-error|sc-danger-text/, 'disabled cards must not render visible red error blocks');
@@ -1162,7 +1162,11 @@ test('Tab 5 HDHive panel migration & unified search/snapshots card: no /plugins 
   ids.forEach(id => { elements[id] = makeElement(id); });
   let mountedChildren = [];
   elements['plugin-panel-host'].appendChild = node => { mountedChildren.push(node); };
-  elements['plugin-panel-host'].querySelector = sel => (sel === '[data-plugin-panel-root="hdhive"]' ? mountedChildren[0] || null : null);
+  elements['plugin-panel-host'].querySelector = sel => {
+    const m = sel && sel.match(/data-plugin-panel-root="([^"]+)"/);
+    if (!m) return null;
+    return mountedChildren.find(n => n && n.dataset && n.dataset.pluginPanelRoot === m[1]) || null;
+  };
 
   let sources = [
     { key: 'aiying', name: '爱影', enabled: true, priority: 10, max_credit: 0, legacy: true },
@@ -1178,7 +1182,8 @@ test('Tab 5 HDHive panel migration & unified search/snapshots card: no /plugins 
 
   const apiCalls = [];
   const appendedHead = [];
-  let openedPanelCount = 0;
+  let openedHDHiveCount = 0;
+  let openedAiyingCount = 0;
 
   const ctx = {
     URL,
@@ -1195,17 +1200,28 @@ test('Tab 5 HDHive panel migration & unified search/snapshots card: no /plugins 
         appendChild(el) {
           appendedHead.push(el);
           if (el.src && el.src.includes('hdhive.js')) {
-            ctx.openHDHivePanel = () => { openedPanelCount++; };
+            ctx.openHDHivePanel = () => { openedHDHiveCount++; };
             ctx.PluginPanelLoader.register('hdhive', { open: ctx.openHDHivePanel });
+          }
+          if (el.src && el.src.includes('aiying.js')) {
+            ctx.openAiyingPanel = () => { openedAiyingCount++; };
+            ctx.PluginPanelLoader.register('aiying', { open: ctx.openAiyingPanel });
           }
           if (typeof el.onload === 'function') el.onload();
         },
       },
       createElement(tag) {
-        return { tagName: tag.toUpperCase(), dataset: {}, innerHTML: '', remove() { mountedChildren = []; } };
+        return {
+          tagName: tag.toUpperCase(),
+          dataset: {},
+          innerHTML: '',
+          remove() {
+            mountedChildren = mountedChildren.filter(n => n !== this);
+          },
+        };
       },
       getElementById: id => elements[id] || null,
-      querySelector: sel => (sel.includes('subscriptions.js') ? { src: 'http://127.0.0.1:8080/static/js/subscriptions.js?v=test-bento-v14-upload115-fbzsub1' } : null),
+      querySelector: sel => (sel.includes('subscriptions.js') ? { src: 'http://127.0.0.1:8080/static/js/subscriptions.js?v=test-bento-v15-upload115-fbzsub1' } : null),
       querySelectorAll(sel) {
         if (sel === '[data-sc-rh-search-provider]') {
           return Array.from(ctx.SubscriptionCenter.state.rhDraftSelectedKeys).map(k => ({
@@ -1224,6 +1240,9 @@ test('Tab 5 HDHive panel migration & unified search/snapshots card: no /plugins 
       if (url === '/api/plugin-center/panels/hdhive') {
         return { ok: true, status: 200, text: async () => '<div id="hdhive-panel-modal"></div>' };
       }
+      if (url === '/api/plugin-center/panels/aiying') {
+        return { ok: true, status: 200, text: async () => '<div id="aiying-panel-modal"></div>' };
+      }
       if (url.endsWith('/sources') && method === 'GET') {
         return { ok: true, json: async () => ({ status: 'success', items: sources }) };
       }
@@ -1241,6 +1260,9 @@ test('Tab 5 HDHive panel migration & unified search/snapshots card: no /plugins 
       }
       if (url.endsWith('/providers/hdhive/ping') && method === 'POST') {
         return { ok: true, json: async () => ({ status: 'success', data: { provider: 'hdhive', ok: true, status: 'ok', message: '影巢账号已授权就绪', latency_ms: 15 } }) };
+      }
+      if (url.endsWith('/providers/aiying/ping') && method === 'POST') {
+        return { ok: true, json: async () => ({ status: 'success', data: { provider: 'aiying', ok: false, status: 'auth_required', message: '请先在配置面板填写 Telegram API 凭据并完成登录授权', latency_ms: 5 } }) };
       }
       if (url.endsWith('/providers/search') && method === 'POST') {
         return { ok: true, json: async () => ({ status: 'success', data: { provider_statuses: [{ provider: 'hdhive', status: 'ok', count: 1 }], candidates: [] } }) };
@@ -1273,50 +1295,79 @@ test('Tab 5 HDHive panel migration & unified search/snapshots card: no /plugins 
   const sc = ctx.SubscriptionCenter;
   await sc.loadRHProviders();
 
-  // 2. HDHive card has zero /plugins link, renders [配置] (data-sc-rh-hdhive-panel) + [停用] (data-sc-rh-toggle-source="hdhive")
+  // 2. Both Aiying and HDHive cards have zero /plugins link, render [配置] + [停用]
   const gridHTML = elements['sc-rh-providers-grid'].innerHTML;
+  const aiyingIdx = gridHTML.indexOf('>爱影<');
+  assert.ok(aiyingIdx !== -1, 'aiying card must be rendered');
+  const aiyingBlock = gridHTML.slice(aiyingIdx, gridHTML.indexOf('<div class="sc-rh-provider-card', aiyingIdx));
+  assert.doesNotMatch(aiyingBlock, /href="\/plugins"/, 'aiying card must NOT link to /plugins');
+  assert.match(aiyingBlock, /data-sc-rh-embedded-panel="aiying"/);
+  assert.match(aiyingBlock, /data-sc-rh-toggle-source="aiying"/);
+  assert.match(aiyingBlock, />停用</);
+
   const hdhiveIdx = gridHTML.indexOf('>影巢<');
   assert.ok(hdhiveIdx !== -1, 'hdhive card must be rendered');
   const hdhiveBlock = gridHTML.slice(hdhiveIdx, gridHTML.indexOf('<div class="sc-rh-provider-card', hdhiveIdx));
   assert.doesNotMatch(hdhiveBlock, /href="\/plugins"/, 'hdhive card must NOT link to /plugins');
+  assert.match(hdhiveBlock, /data-sc-rh-embedded-panel="hdhive"/);
   assert.match(hdhiveBlock, /data-sc-rh-hdhive-panel="1"/);
   assert.match(hdhiveBlock, /data-sc-rh-toggle-source="hdhive"/);
   assert.match(hdhiveBlock, />停用</);
 
-  // 3. HDHive is included in selectable chips (sorted by priority: hdhive P20, sidhub P40, mikan P60)
+  // 3. Both Aiying & HDHive are included in selectable chips (sorted by priority: aiying P10, hdhive P20, sidhub P40, mikan P60)
   const selectable = sc.getRHSelectableProviders();
-  assert.deepEqual(selectable.map(p => p.provider_key), ['hdhive', 'sidhub', 'mikan']);
+  assert.deepEqual(selectable.map(p => p.provider_key), ['aiying', 'hdhive', 'sidhub', 'mikan']);
+  assert.match(elements['sc-rh-search-provider-chips'].innerHTML, /data-sc-rh-chip="aiying"/);
+  assert.match(elements['sc-rh-search-provider-chips'].innerHTML, /爱影 \(Aiying\)/);
   assert.match(elements['sc-rh-search-provider-chips'].innerHTML, /data-sc-rh-chip="hdhive"/);
   assert.match(elements['sc-rh-search-provider-chips'].innerHTML, /影巢 \(HDHive\)/);
-  assert.equal(elements['sc-rh-selected-count'].textContent, '已选 2 / 3 站 · 可用 0 站');
+  assert.equal(elements['sc-rh-selected-count'].textContent, '已选 3 / 4 站 · 可用 0 站');
 
-  // 4. Ping hdhive chip calls POST /providers/hdhive/ping
-  await sc.verifySelectedRHProviders(['hdhive']);
+  // 4. Ping hdhive & aiying chips call POST /providers/{key}/ping, and auth_required aiying verify card offers inline 去配置
+  await sc.verifySelectedRHProviders(['hdhive', 'aiying']);
   assert.ok(apiCalls.some(c => c.url.endsWith('/providers/hdhive/ping') && c.method === 'POST'));
+  assert.ok(apiCalls.some(c => c.url.endsWith('/providers/aiying/ping') && c.method === 'POST'));
   assert.match(elements['sc-rh-selected-count'].textContent, /可用 1 站/);
+  assert.match(elements['sc-rh-verify-summary'].innerHTML, /data-sc-rh-embedded-panel="aiying">去配置<\/button>/);
 
-  // 5. Save selection submits hdhive along with site providers to PUT /sources
+  // 5. Save selection submits aiying & hdhive along with site providers to PUT /sources
   sc.state.rhDraftSelectedKeys.delete('hdhive');
+  sc.state.rhDraftSelectedKeys.delete('aiying');
   assert.equal(sc.isRHSelectionDirty(), true);
   await sc.saveRHProviderSelection();
   const putSrc = apiCalls.filter(c => c.url.endsWith('/sources') && c.method === 'PUT').pop();
   assert.deepEqual(putSrc.body.items.find(i => i.key === 'hdhive'), { key: 'hdhive', enabled: false });
+  assert.deepEqual(putSrc.body.items.find(i => i.key === 'aiying'), { key: 'aiying', enabled: false });
 
-  // 6. Search submits hdhive when selected
+  // 6. Search submits aiying & hdhive when selected
   sc.state.rhDraftSelectedKeys.add('hdhive');
+  sc.state.rhDraftSelectedKeys.add('aiying');
   elements['sc-rh-search-keyword'].value = '沙丘2';
   await sc.runRHSearch();
   const searchCall = apiCalls.find(c => c.url.endsWith('/providers/search'));
   assert.ok(searchCall.body.providers.includes('hdhive'));
+  assert.ok(searchCall.body.providers.includes('aiying'));
 
-  // 7. Inline HDHive panel loader fetches HTML once, loads same-origin CSS/JS with bento-v14, and reuses registration on second open
+  // 7. Inline panel loader fetches HTML once per panel, loads same-origin CSS/JS with bento-v15, and reuses registration on second open
   await sc.openHDHiveConfigPanel();
-  assert.equal(openedPanelCount, 1);
-  assert.ok(appendedHead.some(el => el.href && el.href.includes('/static/css/plugin-panels/hdhive.css?v=test-bento-v14')));
-  assert.ok(appendedHead.some(el => el.src && el.src.includes('/static/js/plugin-panels/hdhive.js?v=test-bento-v14')));
+  assert.equal(openedHDHiveCount, 1);
+  assert.ok(appendedHead.some(el => el.href && el.href.includes('/static/css/plugin-panels/hdhive.css?v=test-bento-v15')));
+  assert.ok(appendedHead.some(el => el.src && el.src.includes('/static/js/plugin-panels/hdhive.js?v=test-bento-v15')));
   await sc.openHDHiveConfigPanel();
-  assert.equal(openedPanelCount, 2);
-  assert.equal(apiCalls.filter(c => c.url === '/api/plugin-center/panels/hdhive').length, 1, 'second open must reuse mounted panel');
+  assert.equal(openedHDHiveCount, 2);
+  assert.equal(apiCalls.filter(c => c.url === '/api/plugin-center/panels/hdhive').length, 1, 'second hdhive open must reuse mounted panel');
+
+  await sc.openAiyingConfigPanel();
+  assert.equal(openedAiyingCount, 1);
+  assert.ok(appendedHead.some(el => el.href && el.href.includes('/static/css/plugin-panels/aiying.css?v=test-bento-v15')));
+  assert.ok(appendedHead.some(el => el.src && el.src.includes('/static/js/plugin-panels/aiying.js?v=test-bento-v15')));
+  await sc.openAiyingConfigPanel();
+  assert.equal(openedAiyingCount, 2);
+  assert.equal(apiCalls.filter(c => c.url === '/api/plugin-center/panels/aiying').length, 1, 'second aiying open must reuse mounted panel');
+
+  // Non-whitelisted panel ID is rejected safely
+  const badOpen = await sc.openEmbeddedPluginPanel('tg_monitor');
+  assert.equal(badOpen, false);
 
   // 8. Snapshots counter, Beijing time, and localized outcome labels
   await sc.loadRHSnapshots();
@@ -1370,6 +1421,9 @@ test('PR #126 P1-1 regression: ensureSubscriptionsPluginPanelLoader fallbacks fo
     async fetch(url) {
       if (url === '/api/plugin-center/panels/hdhive') {
         return { ok: true, status: 200, text: async () => '<div id="hdhive-panel-modal"></div>' };
+      }
+      if (url === '/api/plugin-center/panels/aiying') {
+        return { ok: true, status: 200, text: async () => '<div id="aiying-panel-modal"></div>' };
       }
       return { ok: true, json: async () => ({ status: 'success', data: {} }) };
     },
@@ -1475,4 +1529,234 @@ test('PR #126 P2-2 regression: unlockRHCandidate classifies 115 vs non-115 share
   assert.equal(sc.state.rhCandidates[1].link_type, 'other');
   assert.equal(sc.state.rhCandidates[1].transferable, false);
   assert.match(toasts[1].msg, /不支持直接转存 115/);
+});
+
+test('Aiying migration: panel priority sync, race-safe loadConfig, close refresh, CSS MISSING 0, and zero active backdrop-filter', async () => {
+  const aiyingHtml = read('templates/plugin_panels/aiying.html');
+  const aiyingJs = read('static/js/plugin-panels/aiying.js');
+  const aiyingCss = read('static/css/plugin-panels/aiying.css');
+  const subCss = read('static/css/subscriptions.css');
+  const twCss = read('static/css/tailwind.min.css');
+
+  // 1. Strictly zero active non-none backdrop-filter in both aiying.css and subscriptions.css
+  for (const [name, css] of [['aiying.css', aiyingCss], ['subscriptions.css', subCss]]) {
+    const activeBF = [...css.matchAll(/(?:-webkit-)?backdrop-filter\s*:\s*([^;]+);/gi)]
+      .map(m => m[1].trim().toLowerCase())
+      .filter(v => v !== 'none');
+    assert.deepEqual(activeBF, [], `${name} must have zero active non-none backdrop-filter`);
+  }
+
+  // 2. CSS MISSING 0: every aiying-* class referenced in class="..." or className in aiying.html/aiying.js exists in aiying.css
+  const referenced = new Set();
+  for (const m of aiyingHtml.matchAll(/\bclass="([^"]+)"/g)) {
+    for (const tok of m[1].split(/\s+/)) {
+      if (tok.startsWith('aiying-')) referenced.add(tok);
+    }
+  }
+  for (const m of aiyingJs.matchAll(/className\s*=\s*['"]([^'"]+)['"]/g)) {
+    for (const tok of m[1].split(/\s+/)) {
+      if (tok.startsWith('aiying-')) referenced.add(tok);
+    }
+  }
+  const missingAiyingClasses = [...referenced].filter(cls => !aiyingCss.includes('.' + cls)).sort();
+  assert.deepEqual(missingAiyingClasses, [], 'Expected 0 missing aiying CSS classes, got: ' + missingAiyingClasses.join(', '));
+  // Verify Tailwind utilities added on the priority block exist in compiled tailwind.min.css
+  for (const util of ['mt-3', 'pt-3', 'border-t', 'border-gray-100', 'grid', 'grid-cols-1', 'gap-3', 'items-end', 'pb-2']) {
+    assert.ok(twCss.includes('.' + util + '{') || twCss.includes('.' + util + ' '), `Expected utility .${util} in tailwind.min.css`);
+  }
+
+  // 3. Priority input exists in aiying.html
+  assert.match(aiyingHtml, /id="aiying-sub-priority"[^>]*name="priority"/);
+
+  // 4. Runtime verification of aiying.js: loadConfig priority backfill, submit dual-sync, and closeModal refresh
+  const listeners = {};
+  const makeField = (name, type, value, checked) => ({
+    name,
+    type,
+    value: value ?? '',
+    checked: Boolean(checked),
+    disabled: false,
+    placeholder: '',
+  });
+  const fields = {
+    api_id: makeField('api_id', 'number', '42'),
+    api_hash: makeField('api_hash', 'password', ''),
+    bot_username: makeField('bot_username', 'text', 'ayclub_bot'),
+    proxy_url: makeField('proxy_url', 'text', ''),
+    timeout_seconds: makeField('timeout_seconds', 'number', '45'),
+    max_pages: makeField('max_pages', 'number', '3'),
+    min_interval_seconds: makeField('min_interval_seconds', 'number', '5'),
+    enabled: makeField('enabled', 'checkbox', '', false),
+    allow_whole_season_for_partial: makeField('allow_whole_season_for_partial', 'checkbox', '', true),
+    priority: makeField('priority', 'number', '10'),
+  };
+  const fieldList = Object.values(fields);
+  const saveBtn = { disabled: false };
+  const closeBtn = {
+    addEventListener(ev, fn) { listeners['close:' + ev] = fn; },
+  };
+  const configForm = {
+    elements: Object.assign(fieldList, fields),
+    querySelector: sel => (sel === 'button[type="submit"]' ? saveBtn : null),
+    addEventListener(ev, fn) { listeners['config:' + ev] = fn; },
+    reset() {},
+  };
+  const resultsEl = { replaceChildren() {}, append() {} };
+  const modal = {
+    classList: makeElement('aiying-panel-modal').classList,
+    querySelector(sel) {
+      if (sel === '[data-aiying-form="config"]') return configForm;
+      if (sel === '[data-aiying-results]') return resultsEl;
+      if (sel === '[data-aiying-close]') return closeBtn;
+      return null;
+    },
+    querySelectorAll() { return []; },
+    addEventListener() {},
+  };
+  const content = makeElement('aiying-panel-content');
+  const bodyClassList = makeElement('body').classList;
+
+  const calls = [];
+  let rhReloadCount = 0;
+  const draftSelectedKeys = new Set();
+  const registered = {};
+  let slowFirstSourcesResolve = null;
+  let sourcesGetCount = 0;
+
+  const ctx = {
+    console,
+    setTimeout: fn => { fn(); return 1; },
+    clearTimeout() {},
+    requestAnimationFrame: fn => fn(),
+    __formEntriesJson: () => JSON.stringify(Object.values(fields).map(f => [f.name, String(f.value ?? '')])),
+    PluginPanelLoader: {
+      register(id, lifecycle) { registered[id] = lifecycle; },
+    },
+    SubscriptionCenter: {
+      state: { rhDraftSelectedKeys: draftSelectedKeys },
+      async loadRHProviders(opts) {
+        rhReloadCount++;
+        assert.equal(opts && opts.preserveSelection, true);
+      },
+    },
+    document: {
+      body: { classList: bodyClassList },
+      getElementById(id) {
+        if (id === 'aiying-panel-modal') return modal;
+        if (id === 'aiying-panel-content') return content;
+        return null;
+      },
+      addEventListener() {},
+    },
+    async fetch(url, opts) {
+      const method = (opts && opts.method) || 'GET';
+      const body = opts && opts.body ? JSON.parse(opts.body) : null;
+      calls.push({ url, method, body });
+      if (url === '/api/plugins/aiying/config' && method === 'GET') {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            config: {
+              api_id: 42,
+              has_api_hash: true,
+              bot_username: 'ayclub_bot',
+              proxy_url: '',
+              timeout_seconds: 45,
+              max_pages: 3,
+              min_interval_seconds: 5,
+              enabled: false,
+              allow_whole_season_for_partial: true,
+            },
+          }),
+        };
+      }
+      if (url === '/api/subscription-center/sources' && method === 'GET') {
+        sourcesGetCount++;
+        if (sourcesGetCount === 1) {
+          // Simulate slow stale response returning priority=99
+          return new Promise(resolve => {
+            slowFirstSourcesResolve = () => resolve({
+              ok: true,
+              json: async () => ({
+                status: 'success',
+                items: [{ key: 'aiying', enabled: true, priority: 99, max_credit: 0, legacy: true }],
+              }),
+            });
+          });
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            items: [{ key: 'aiying', enabled: false, priority: 18, max_credit: 0, legacy: true }],
+          }),
+        };
+      }
+      if (url === '/api/plugins/aiying/status') {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: { enabled: fields.enabled.checked, authorization: 'authorized', connected: false, quota: { queries_today: 0 } },
+          }),
+        };
+      }
+      if (url === '/api/plugins/aiying/config' && method === 'POST') {
+        return { ok: true, json: async () => ({ status: 'success' }) };
+      }
+      if (url === '/api/subscription-center/sources' && method === 'PUT') {
+        return { ok: true, json: async () => ({ status: 'success', items: [{ key: 'aiying', enabled: body.enabled, priority: body.priority }] }) };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: {} }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(
+    'class FormData { [Symbol.iterator]() { return JSON.parse(__formEntriesJson())[Symbol.iterator](); } }\n' + aiyingJs,
+    ctx
+  );
+
+  assert.equal(typeof registered.aiying?.open, 'function');
+  assert.equal(typeof ctx.openAiyingPanel, 'function');
+
+  // Race-safe loadConfig: 1st call hangs with stale priority=99, 2nd call completes with priority=18 and enabled=false;
+  // inputs stay disabled while loading and late 1st response is discarded!
+  const firstOpen = registered.aiying.open();
+  assert.equal(fields.priority.disabled, true, 'priority input must be disabled while loading');
+  const secondOpen = registered.aiying.open();
+  await secondOpen;
+  assert.equal(fields.priority.value, '18');
+  assert.equal(fields.enabled.checked, false);
+  slowFirstSourcesResolve();
+  await firstOpen;
+  assert.equal(fields.priority.value, '18', 'stale out-of-order response must be discarded');
+  assert.equal(fields.enabled.checked, false, 'stale enabled state must be discarded');
+  assert.equal(fields.priority.disabled, false, 'priority input must re-enable after all loads settle');
+
+  // User enables Aiying from disabled state & changes priority to 5, then submits
+  fields.enabled.checked = true;
+  fields.priority.value = '5';
+  let submitDone;
+  const submitWait = new Promise(resolve => { submitDone = resolve; });
+  const origReload = ctx.SubscriptionCenter.loadRHProviders;
+  ctx.SubscriptionCenter.loadRHProviders = async opts => {
+    await origReload(opts);
+    submitDone();
+  };
+  listeners['config:submit']({ preventDefault() {} });
+  await submitWait;
+
+  const postCfg = calls.find(c => c.url === '/api/plugins/aiying/config' && c.method === 'POST');
+  const putSrc = calls.find(c => c.url === '/api/subscription-center/sources' && c.method === 'PUT');
+  assert.ok(postCfg, 'submit must POST /api/plugins/aiying/config');
+  assert.equal(postCfg.body.enabled, true);
+  assert.equal('priority' in postCfg.body, false, 'plugin config payload must not include priority');
+  assert.deepEqual(putSrc.body, { key: 'aiying', enabled: true, priority: 5 });
+  assert.equal(draftSelectedKeys.has('aiying'), true);
+
+  // Closing modal triggers silent loadRHProviders({ preserveSelection: true })
+  const beforeCloseReloads = rhReloadCount;
+  listeners['close:click']();
+  assert.equal(rhReloadCount, beforeCloseReloads + 1);
 });
