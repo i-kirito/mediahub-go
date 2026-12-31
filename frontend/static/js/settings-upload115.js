@@ -488,6 +488,12 @@
                 if (window.SettingsCloud115 && typeof window.SettingsCloud115.switchTab === 'function') {
                     window.SettingsCloud115.switchTab('routing');
                 }
+                const card = document.getElementById('cloud115-unified-card');
+                if (card && typeof card.scrollIntoView === 'function') {
+                    try {
+                        card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    } catch (_) {}
+                }
             });
         }
 

@@ -5,6 +5,9 @@
     window.__epSettingsDownloadersLoaded = true;
 
     const API_BASE = '/api/download-center/clients';
+    const state = {
+        activeTab: 'clients',
+    };
     let clients = [];
     let modalOpen = false;
     let highlightTimer = null;
@@ -389,40 +392,102 @@
         }
     }
 
+    function switchTab(tabName) {
+        const normalized = tabName === 'upload' ? 'upload' : 'clients';
+        state.activeTab = normalized;
+        if (typeof document.querySelectorAll === 'function') {
+            document.querySelectorAll('[data-dl-tab]').forEach((btn) => {
+                const active = Boolean(btn.dataset && btn.dataset.dlTab === normalized);
+                btn.classList.toggle('is-active', active);
+                btn.setAttribute('aria-selected', active ? 'true' : 'false');
+            });
+            document.querySelectorAll('[data-dl-panel]').forEach((panel) => {
+                const active = Boolean(panel.dataset && panel.dataset.dlPanel === normalized);
+                panel.classList.toggle('hidden', !active);
+            });
+        }
+        const addBtn = document.getElementById('settings-downloaders-add-btn');
+        if (addBtn) {
+            if (normalized === 'upload') {
+                addBtn.classList.add('hidden');
+            } else {
+                addBtn.classList.remove('hidden');
+            }
+        }
+        if (normalized === 'upload' && window.SettingsUpload115 && typeof window.SettingsUpload115.loadAll === 'function') {
+            Promise.resolve(window.SettingsUpload115.loadAll()).catch(() => {});
+        }
+    }
+
+    function resolveTabFromHash(rawHash) {
+        const h = String(rawHash == null ? (window.location ? window.location.hash : '') : rawHash).trim().toLowerCase();
+        if (h === '#upload115-settings-card' || h === '#cloud115-upload') return 'upload';
+        if (h === '#downloader-clients') return 'clients';
+        return '';
+    }
+
+    function applyHashTab(rawHash) {
+        const target = resolveTabFromHash(rawHash);
+        if (!target) return false;
+        switchTab(target);
+        const card = document.getElementById('downloader-clients');
+        if (card) {
+            scrollCardToCenter(card, false);
+        }
+        return true;
+    }
+
     function scrollCardToCenter(card, instant) {
         if (!card) return;
-        document.documentElement.classList.add('dl-anchor-focus');
+        if (document.documentElement && document.documentElement.classList) {
+            document.documentElement.classList.add('dl-anchor-focus');
+        }
         let scroller = card.parentElement;
         while (scroller && scroller !== document.body) {
-            const style = window.getComputedStyle(scroller);
-            if ((style.overflowY === 'auto' || style.overflowY === 'scroll') && scroller.scrollHeight > scroller.clientHeight) {
+            const style = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(scroller) : null;
+            if (style && (style.overflowY === 'auto' || style.overflowY === 'scroll') && scroller.scrollHeight > scroller.clientHeight) {
                 break;
             }
             scroller = scroller.parentElement;
         }
-        if (scroller && scroller !== document.body) {
+        if (scroller && scroller !== document.body && typeof scroller.scrollTo === 'function') {
             const scrollerRect = scroller.getBoundingClientRect();
             const cardRect = card.getBoundingClientRect();
             const targetTop = scroller.scrollTop + (cardRect.top - scrollerRect.top) - Math.max(88, (scrollerRect.height - cardRect.height) / 2);
             scroller.scrollTo({ top: Math.max(0, targetTop), behavior: instant ? 'auto' : 'smooth' });
-        } else {
-            card.scrollIntoView({ behavior: instant ? 'auto' : 'smooth', block: 'center' });
+        } else if (typeof card.scrollIntoView === 'function') {
+            try {
+                card.scrollIntoView({ behavior: instant ? 'auto' : 'smooth', block: 'center' });
+            } catch (_) {}
         }
     }
 
-    function highlightAnchorIfNeeded(instant) {
-        if (window.location.hash !== '#downloader-clients') return;
+    function highlightAnchorIfNeeded(instant, rawHash) {
+        const targetTab = resolveTabFromHash(rawHash);
+        if (!targetTab) return false;
+        switchTab(targetTab);
         const card = document.getElementById('downloader-clients');
-        if (!card) return;
+        if (!card) return true;
         scrollCardToCenter(card, instant);
         card.classList.add('dl-anchor-highlight');
         if (highlightTimer) clearTimeout(highlightTimer);
         highlightTimer = setTimeout(() => {
             card.classList.remove('dl-anchor-highlight');
         }, 2200);
+        return true;
     }
 
     function bindEvents() {
+        if (typeof document.querySelectorAll === 'function') {
+            document.querySelectorAll('[data-dl-tab]').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    if (btn.dataset && btn.dataset.dlTab) {
+                        switchTab(btn.dataset.dlTab);
+                    }
+                });
+            });
+        }
+
         const card = document.getElementById('downloader-clients');
         if (card) {
             card.addEventListener('click', (event) => {
@@ -503,33 +568,55 @@
             });
         }
 
-        document.addEventListener('keydown', (event) => {
-            if (event.key === 'Escape' && modalOpen) {
-                closeModal();
-            }
-        });
+        if (typeof document.addEventListener === 'function') {
+            document.addEventListener('keydown', (event) => {
+                if (event.key === 'Escape' && modalOpen) {
+                    closeModal();
+                }
+            });
+        }
 
-        window.addEventListener('hashchange', () => highlightAnchorIfNeeded(false));
-        window.addEventListener('load', () => {
-            if (window.location.hash === '#downloader-clients') {
-                requestAnimationFrame(() => highlightAnchorIfNeeded(true));
-            }
-        });
+        if (typeof window.addEventListener === 'function') {
+            window.addEventListener('hashchange', () => highlightAnchorIfNeeded(false));
+            window.addEventListener('load', () => {
+                if (resolveTabFromHash()) {
+                    if (typeof requestAnimationFrame === 'function') {
+                        requestAnimationFrame(() => highlightAnchorIfNeeded(true));
+                    } else {
+                        highlightAnchorIfNeeded(true);
+                    }
+                }
+            });
+        }
     }
 
     function init() {
         bindEvents();
+        const hashApplied = highlightAnchorIfNeeded(true);
+        if (!hashApplied) {
+            switchTab('clients');
+        }
         void loadClients().then(() => {
-            if (window.location.hash === '#downloader-clients') {
-                requestAnimationFrame(() => highlightAnchorIfNeeded(true));
+            if (resolveTabFromHash()) {
+                if (typeof requestAnimationFrame === 'function') {
+                    requestAnimationFrame(() => highlightAnchorIfNeeded(true));
+                } else {
+                    highlightAnchorIfNeeded(true);
+                }
                 // Run after app-runtime.js's 350ms page-memory scroll restoration so hash anchor wins.
                 setTimeout(() => highlightAnchorIfNeeded(true), 400);
             }
         });
-        highlightAnchorIfNeeded(true);
     }
 
     window.reloadSettingsDownloaders = loadClients;
+    window.SettingsDownloaders = {
+        state,
+        switchTab,
+        resolveTabFromHash,
+        applyHashTab,
+        loadClients,
+    };
 
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', init);
