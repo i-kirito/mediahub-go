@@ -336,6 +336,153 @@ type HDHiveCheckinRecord struct {
 	CreatedAt    string `json:"created_at"`
 }
 
+// HDHiveFBZSlot mirrors an FBZ v0.2.70+ HDHive multi-account slot.
+type HDHiveFBZSlot struct {
+	ID                 string `json:"id"`
+	PluginID           string `json:"pluginId,omitempty"`
+	SlotKey            string `json:"slotKey,omitempty"`
+	Label              string `json:"label"`
+	IsPrimary          bool   `json:"isPrimary"`
+	Priority           int    `json:"priority"`
+	AutoCheckinMode    string `json:"autoCheckinMode"`
+	CheckinHour        int    `json:"checkinHour"`
+	CheckinMinute      int    `json:"checkinMinute"`
+	NotifyCheckin      bool   `json:"notifyCheckin"`
+	Bound              bool   `json:"bound"`
+	LastNickname       string `json:"lastNickname,omitempty"`
+	LastUsername       string `json:"lastUsername,omitempty"`
+	LastPoints         *int   `json:"lastPoints,omitempty"`
+	IsVIP              bool   `json:"isVip"`
+	CheckedInToday     bool   `json:"checkedInToday"`
+	LastCheckinDate    string `json:"lastCheckinDate,omitempty"`
+	LastCheckinSummary string `json:"lastCheckinSummary,omitempty"`
+	LastCheckinAt      string `json:"lastCheckinAt,omitempty"`
+}
+
+// HDHiveFBZCreateSlotRequest creates a new FBZ multi-account slot.
+type HDHiveFBZCreateSlotRequest struct {
+	Label           string `json:"label"`
+	AutoCheckinMode string `json:"autoCheckinMode,omitempty"`
+	NotifyCheckin   *bool  `json:"notifyCheckin,omitempty"`
+}
+
+// HDHiveFBZUpdateSlotRequest partially patches an FBZ multi-account slot.
+type HDHiveFBZUpdateSlotRequest struct {
+	Label           *string `json:"label,omitempty"`
+	IsPrimary       *bool   `json:"isPrimary,omitempty"`
+	Priority        *int    `json:"priority,omitempty"`
+	AutoCheckinMode *string `json:"autoCheckinMode,omitempty"`
+	CheckinHour     *int    `json:"checkinHour,omitempty"`
+	CheckinMinute   *int    `json:"checkinMinute,omitempty"`
+	NotifyCheckin   *bool   `json:"notifyCheckin,omitempty"`
+}
+
+// HDHiveFBZCheckinAllOutcome summarizes a multi-slot check-in run on FBZ.
+type HDHiveFBZCheckinAllOutcome struct {
+	CheckedCount int             `json:"checkedCount"`
+	Summary      string          `json:"summary"`
+	Items        []HDHiveFBZSlot `json:"items"`
+}
+
+// HDHiveFBZAuthStartOutcome holds OAuth start state for a slot.
+type HDHiveFBZAuthStartOutcome struct {
+	SessionID    string         `json:"sessionId"`
+	AuthorizeURL string         `json:"authorizeUrl"`
+	ExpiresAt    string         `json:"expiresAt,omitempty"`
+	Status       string         `json:"status,omitempty"`
+	Data         map[string]any `json:"data,omitempty"`
+}
+
+// HDHiveFBZAuthPollOutcome holds OAuth poll state for a slot.
+type HDHiveFBZAuthPollOutcome struct {
+	Status    string         `json:"status"`
+	Completed bool           `json:"completed"`
+	Bound     bool           `json:"bound"`
+	Connected bool           `json:"connected"`
+	Message   string         `json:"message,omitempty"`
+	Data      map[string]any `json:"data,omitempty"`
+}
+
+// HDHiveFBZStorageRoutingChannel describes one channel routing target.
+type HDHiveFBZStorageRoutingChannel struct {
+	AccountRefKind  string `json:"accountRefKind,omitempty"`
+	AccountID       string `json:"accountId,omitempty"`
+	AccountProvider string `json:"accountProvider,omitempty"`
+	AccountName     string `json:"accountName,omitempty"`
+	MovieDirID      string `json:"movieDirId,omitempty"`
+	MovieDirName    string `json:"movieDirName,omitempty"`
+	TVDirID         string `json:"tvDirId,omitempty"`
+	TVDirName       string `json:"tvDirName,omitempty"`
+	CreateSubfolder bool   `json:"createSubfolder"`
+}
+
+// HDHiveFBZStorageRoutingConfig holds FBZ storage routing settings.
+type HDHiveFBZStorageRoutingConfig struct {
+	DefaultDeliveryAction     string                                    `json:"defaultDeliveryAction"`
+	DefaultMovieLibraryID     string                                    `json:"defaultMovieLibraryId,omitempty"`
+	DefaultTVLibraryID        string                                    `json:"defaultTvLibraryId,omitempty"`
+	AutoWakeOrganizer         bool                                      `json:"autoWakeOrganizer"`
+	PreferSeriesDirForMissing bool                                      `json:"preferSeriesDirForMissing"`
+	Channels                  map[string]HDHiveFBZStorageRoutingChannel `json:"channels,omitempty"`
+}
+
+// HDHiveFBZStorageRouting bundles config and monitorHints returned by FBZ.
+type HDHiveFBZStorageRouting struct {
+	Config       HDHiveFBZStorageRoutingConfig `json:"config"`
+	MonitorHints []any                         `json:"monitorHints"`
+}
+
+// HDHiveFBZStorageAccount describes a sanitized FBZ storage account for UI selection.
+type HDHiveFBZStorageAccount struct {
+	RefKind                string `json:"refKind"`
+	ID                     string `json:"id"`
+	PanType                string `json:"panType"`
+	Provider               string `json:"provider"`
+	Name                   string `json:"name"`
+	Status                 string `json:"status"`
+	Ownership              string `json:"ownership,omitempty"`
+	SupportsTransfer       bool   `json:"supportsTransfer"`
+	SupportsUnpackTransfer bool   `json:"supportsUnpackTransfer"`
+	SupportsDirectShare    bool   `json:"supportsDirectShare"`
+	SupportsEd2kOffline    bool   `json:"supportsEd2kOffline"`
+}
+
+// HDHiveFBZCloudDir describes one cloud directory entry returned by FBZ.
+type HDHiveFBZCloudDir struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Path     string `json:"path,omitempty"`
+	ParentID string `json:"parentId,omitempty"`
+	IsDir    *bool  `json:"isDir,omitempty"`
+}
+
+// HDHivePreviewFilesRequest requests a 0-point file list preview for an HDHive resource.
+type HDHivePreviewFilesRequest struct {
+	Slug            string   `json:"slug"`
+	Refresh         bool     `json:"refresh,omitempty"`
+	MissingEpisodes []string `json:"missing_episodes,omitempty"`
+}
+
+// HDHivePreviewFile describes one file inside a 0-point file preview response.
+type HDHivePreviewFile struct {
+	FileID   string   `json:"fileId"`
+	Name     string   `json:"name"`
+	Path     string   `json:"path,omitempty"`
+	Size     int64    `json:"size"`
+	SizeText string   `json:"sizeText,omitempty"`
+	SHA1     string   `json:"sha1,omitempty"`
+	Episodes []string `json:"episodes,omitempty"`
+}
+
+// HDHivePreviewFilesOutcome holds the 0-point file list preview returned by FBZ.
+type HDHivePreviewFilesOutcome struct {
+	Files               []HDHivePreviewFile `json:"files"`
+	MatchedMissingCount int                 `json:"matchedMissingCount"`
+	TotalFiles          int                 `json:"totalFiles"`
+	PanType             string              `json:"panType,omitempty"`
+	Message             string              `json:"message,omitempty"`
+}
+
 // ---------------- emby_restart ----------------
 
 // EmbyRestartTriggerRequest triggers a manual or scheduled Emby restart.

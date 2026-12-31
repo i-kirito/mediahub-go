@@ -23,12 +23,13 @@ func ValidFBZOrganizerMappingID(id string) bool {
 }
 
 type FBZOrganizerMapping struct {
-	ID         FBZID  `json:"id"`
-	Name       string `json:"name"`
-	SourceMode string `json:"sourceMode"`
-	SourcePath string `json:"sourcePath"`
-	TargetPath string `json:"targetPath"`
-	Enabled    bool   `json:"enabled"`
+	ID                  FBZID  `json:"id"`
+	Name                string `json:"name"`
+	SourceMode          string `json:"sourceMode"`
+	SourcePath          string `json:"sourcePath"`
+	TargetPath          string `json:"targetPath"`
+	Enabled             bool   `json:"enabled"`
+	DedupeIdenticalSha1 bool   `json:"dedupeIdenticalSha1"`
 }
 
 type FBZOrganizerScanResult struct {

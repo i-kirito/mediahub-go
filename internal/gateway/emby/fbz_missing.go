@@ -134,6 +134,24 @@ func (c *HTTPClient) FBZTriggerMissingScan(ctx context.Context) error {
 	return err
 }
 
+// FBZIgnoreMissingSeason ignores an entire season of missing episodes on FBZ v0.2.70+.
+func (c *HTTPClient) FBZIgnoreMissingSeason(ctx context.Context, seriesID string, seasonNumber int) error {
+	if !c.Configured() {
+		return errors.New("请配置 EMBY_HOST 和 EMBY_API_KEY 后使用 FBZ 原生缺集")
+	}
+	sid := strings.TrimSpace(seriesID)
+	if sid == "" || sid == "." || sid == ".." || strings.Contains(sid, "/") || strings.Contains(sid, "\\") || strings.Contains(sid, "..") || seasonNumber < 0 {
+		return ErrInvalidArgument
+	}
+	root := c.fbzNoRedirect(strings.TrimSuffix(c.baseURL, "/emby"))
+	path := "/api/admin/missing-episodes/series/" + url.PathEscape(sid) + "/ignore-season"
+	body := struct {
+		SeasonNumber int `json:"seasonNumber"`
+	}{SeasonNumber: seasonNumber}
+	_, err := root.doRaw(ctx, http.MethodPost, path, nil, body, true)
+	return err
+}
+
 func (c *HTTPClient) fbzMissingRequest(ctx context.Context, suffix string, query url.Values) ([]byte, error) {
 	if !c.Configured() {
 		return nil, errors.New("请配置 EMBY_HOST 和 EMBY_API_KEY 后使用 FBZ 原生缺集")

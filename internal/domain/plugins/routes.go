@@ -73,7 +73,7 @@ func (s *Service) MountRoutes(r chi.Router) {
 	r.Post("/api/plugins/quark115/submit", s.handleQuarkSubmit)
 	r.Post("/api/plugins/quark115/parse", s.handleQuarkParse)
 
-	// hdhive: 管理面（签到 / 解锁历史 / 设置）继续 admin-only
+	// hdhive: 管理面（签到 / 解锁历史 / 设置 / FBZ v0.2.70+ 槽位与存储路由与文件预览）继续 admin-only
 	r.Post("/api/plugins/hdhive/checkin", s.handleHDHiveCheckin)
 	r.Post("/api/plugins/hdhive/auto-checkin", s.handleHDHiveAutoCheckin)
 	r.Get("/api/plugins/hdhive/checkins", s.handleHDHiveCheckins)
@@ -82,6 +82,20 @@ func (s *Service) MountRoutes(r chi.Router) {
 	r.Post("/api/plugins/hdhive/unlock", s.handleHDHiveUnlock)
 	r.Get("/api/plugins/hdhive/settings", s.handleNamedConfigGet("hdhive"))
 	r.Post("/api/plugins/hdhive/settings", s.handleNamedConfigSave("hdhive"))
+	r.Get("/api/plugins/hdhive/fbz-slots", s.handleHDHiveListFBZSlots)
+	r.Post("/api/plugins/hdhive/fbz-slots", s.handleHDHiveCreateFBZSlot)
+	r.Post("/api/plugins/hdhive/fbz-slots/checkin-all", s.handleHDHiveCheckinAllFBZSlots)
+	r.Patch("/api/plugins/hdhive/fbz-slots/{slot_id}", s.handleHDHiveUpdateFBZSlot)
+	r.Delete("/api/plugins/hdhive/fbz-slots/{slot_id}", s.handleHDHiveDeleteFBZSlot)
+	r.Post("/api/plugins/hdhive/fbz-slots/{slot_id}/auth/start", s.handleHDHiveFBZSlotAuthStart)
+	r.Post("/api/plugins/hdhive/fbz-slots/{slot_id}/auth/poll", s.handleHDHiveFBZSlotAuthPoll)
+	r.Post("/api/plugins/hdhive/fbz-slots/{slot_id}/auth/revoke", s.handleHDHiveFBZSlotAuthRevoke)
+	r.Post("/api/plugins/hdhive/fbz-slots/{slot_id}/checkin", s.handleHDHiveFBZSlotCheckin)
+	r.Get("/api/plugins/hdhive/storage-routing", s.handleHDHiveGetStorageRouting)
+	r.Put("/api/plugins/hdhive/storage-routing", s.handleHDHiveUpdateStorageRouting)
+	r.Get("/api/plugins/hdhive/accounts", s.handleHDHiveListFBZAccounts)
+	r.Get("/api/plugins/hdhive/account-dirs", s.handleHDHiveListFBZAccountDirs)
+	r.Post("/api/plugins/hdhive/preview-files", s.handleHDHivePreviewFiles)
 
 	// notify_template
 	r.Get("/api/plugins/notify_template/config", s.handleNamedConfigGet("notify_template"))

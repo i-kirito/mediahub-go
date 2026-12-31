@@ -4,7 +4,7 @@
     let _currentConfigValues = {};
     const _pendingSecretClears = new Set();
 
-    const PLUGIN_ASSET_VERSION = String(window.EMBYPULSE_PLUGIN_CONFIG?.version || 'dev') + '-cover-studio-v6';
+    const PLUGIN_ASSET_VERSION = String(window.EMBYPULSE_PLUGIN_CONFIG?.version || 'dev') + '-cover-studio-v6-fbz0270';
 
     // Explicit allowlist keeps server metadata from becoming arbitrary CSS classes and
     // also makes every dynamic hover class visible to Tailwind's build-time scanner.

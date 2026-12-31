@@ -230,6 +230,34 @@ type HDHiveFBZFulfiller interface {
 	FulfillHDHive(ctx context.Context, req HDHiveFBZFulfillRequest) (*HDHiveFBZFulfillOutcome, error)
 }
 
+// HDHiveFBZSlotManager is an optional extension implemented by FBZ v0.2.70+ HDHive
+// adapters that support multi-account slots, OAuth binding per slot, and batch check-in.
+type HDHiveFBZSlotManager interface {
+	ListFBZSlots(ctx context.Context) ([]HDHiveFBZSlot, bool, error)
+	CreateFBZSlot(ctx context.Context, req HDHiveFBZCreateSlotRequest) (*HDHiveFBZSlot, []HDHiveFBZSlot, error)
+	UpdateFBZSlot(ctx context.Context, slotID string, req HDHiveFBZUpdateSlotRequest) ([]HDHiveFBZSlot, error)
+	DeleteFBZSlot(ctx context.Context, slotID string) ([]HDHiveFBZSlot, error)
+	CheckinAllFBZSlots(ctx context.Context) (*HDHiveFBZCheckinAllOutcome, error)
+	StartFBZSlotAuth(ctx context.Context, slotID string) (*HDHiveFBZAuthStartOutcome, error)
+	PollFBZSlotAuth(ctx context.Context, slotID, sessionID string) (*HDHiveFBZAuthPollOutcome, error)
+	RevokeFBZSlotAuth(ctx context.Context, slotID string) error
+}
+
+// HDHiveFBZStorageRoutingManager is an optional extension implemented by FBZ v0.2.70+
+// adapters for default inbox storage routing, storage account listing, and cloud directory browsing.
+type HDHiveFBZStorageRoutingManager interface {
+	GetFBZStorageRouting(ctx context.Context) (*HDHiveFBZStorageRouting, error)
+	UpdateFBZStorageRouting(ctx context.Context, cfg HDHiveFBZStorageRoutingConfig) (*HDHiveFBZStorageRouting, error)
+	ListFBZAccounts(ctx context.Context) ([]HDHiveFBZStorageAccount, error)
+	ListFBZAccountDirs(ctx context.Context, refKind, accountID, parentID string) ([]HDHiveFBZCloudDir, error)
+}
+
+// HDHiveFBZFilePreviewer is an optional extension implemented by FBZ v0.2.70+ adapters
+// for 0-point file list preview before unlocking a resource.
+type HDHiveFBZFilePreviewer interface {
+	PreviewFiles(ctx context.Context, slug string, refresh bool, missingEpisodes []string) (*HDHivePreviewFilesOutcome, error)
+}
+
 // HDHiveAccountProvider returns a display-safe snapshot of the active RE0 account.
 type HDHiveAccountProvider interface {
 	AccountInfo(ctx context.Context) (map[string]any, error)

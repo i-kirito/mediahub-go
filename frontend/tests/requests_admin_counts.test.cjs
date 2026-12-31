@@ -125,7 +125,7 @@ test('requests_admin.html binds KPI subtitle and filter pills to requestCounts.n
   );
   assert.match(
     tpl,
-    /src="\/static\/js\/requests-admin\.js\?v=\{\{ asset_version \}\}-20261231-hdhive-unlock"/,
+    /src="\/static\/js\/requests-admin\.js\?v=\{\{ asset_version \}\}-20261231-fbz0270"/,
     'requests-admin.js cache-busting query must be updated'
   );
 });

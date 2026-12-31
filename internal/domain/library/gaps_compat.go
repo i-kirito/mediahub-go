@@ -809,8 +809,8 @@ func (s *Service) handleGapIgnore(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "无效的 series_id"})
 		return
 	}
+	sid := strings.TrimSpace(body.SeriesID)
 	if s.dbWriter != nil {
-		sid := strings.TrimSpace(body.SeriesID)
 		if body.SeasonNumber >= 0 && body.EpisodeNumber == 0 {
 			_, _ = s.dbWriter.ExecContext(r.Context(),
 				`UPDATE gap_records SET status = 1 WHERE series_id = ? AND season_number = ?`,
@@ -830,11 +830,15 @@ func (s *Service) handleGapIgnore(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	fbzSynced := false
+	if body.SeasonNumber >= 0 && body.EpisodeNumber == 0 {
+		fbzSynced = s.syncFBZIgnoreSeason(r.Context(), sid, body.SeasonNumber)
+	}
 	msg := "已忽略该缺集"
 	if body.SeasonNumber >= 0 && body.EpisodeNumber == 0 {
 		msg = fmt.Sprintf("已忽略 S%02d 整季", body.SeasonNumber)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "message": msg})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "message": msg, "fbz_synced": fbzSynced})
 }
 
 func (s *Service) handleGapIgnoreSeries(w http.ResponseWriter, r *http.Request) {

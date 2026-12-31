@@ -515,3 +515,31 @@ func TestLegacySessionsRejectedAndCleaned(t *testing.T) {
 		t.Fatalf("expected stale cookie rejected, got %v", err)
 	}
 }
+
+func TestFBZ0270HDHiveRoutesStayStrictlyAdminOnly(t *testing.T) {
+	pluginsPerm := []string{"plugins", "requests_admin", "requests_approve", "gaps"}
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/plugins/hdhive/fbz-slots"},
+		{http.MethodPost, "/api/plugins/hdhive/fbz-slots"},
+		{http.MethodPatch, "/api/plugins/hdhive/fbz-slots/slot-1"},
+		{http.MethodDelete, "/api/plugins/hdhive/fbz-slots/slot-1"},
+		{http.MethodPost, "/api/plugins/hdhive/fbz-slots/checkin-all"},
+		{http.MethodPost, "/api/plugins/hdhive/fbz-slots/slot-1/auth/start"},
+		{http.MethodPost, "/api/plugins/hdhive/fbz-slots/slot-1/auth/poll"},
+		{http.MethodPost, "/api/plugins/hdhive/fbz-slots/slot-1/auth/revoke"},
+		{http.MethodPost, "/api/plugins/hdhive/fbz-slots/slot-1/checkin"},
+		{http.MethodGet, "/api/plugins/hdhive/storage-routing"},
+		{http.MethodPut, "/api/plugins/hdhive/storage-routing"},
+		{http.MethodGet, "/api/plugins/hdhive/accounts"},
+		{http.MethodGet, "/api/plugins/hdhive/account-dirs"},
+		{http.MethodPost, "/api/plugins/hdhive/preview-files"},
+	} {
+		pages, action, ok := subAdminRoutePermission(tc.method, tc.path)
+		if ok && subAdminAllows(pluginsPerm, pages, action) {
+			t.Fatalf("expected %s %s to be strictly admin-only, but sub-admin was allowed (pages=%v action=%q)", tc.method, tc.path, pages, action)
+		}
+	}
+}

@@ -595,3 +595,352 @@ body.hdhive-panel-open .mobile-dock {
     font-size: 11px !important;
     min-height: 32px !important;
 }
+
+/* FBZ v0.2.70+ 多账号槽位、存储路由、云盘目录选择与 0 积分文件预览 */
+.hdhive-compact-btn {
+    min-height: 36px !important;
+    padding: 7px 13px !important;
+    font-size: 11px !important;
+    border-radius: 9999px !important;
+}
+
+.hdhive-slot-create-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.hdhive-slot-mode-select {
+    width: auto;
+    min-width: 148px;
+}
+
+.hdhive-inline-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 11px;
+    border-radius: 9999px;
+    border: 1px solid #e5e7eb;
+    background: #f9fafb;
+    font-size: 11px;
+    font-weight: 700;
+    color: #4b5563;
+    cursor: pointer;
+}
+
+.dark .hdhive-inline-check {
+    border-color: rgba(255, 255, 255, .1);
+    background: rgba(0, 0, 0, .2);
+    color: #d1d5db;
+}
+
+.hdhive-slot-card {
+    background: #fff;
+    border: 1px solid #eef0f3;
+    border-radius: 20px;
+    padding: 15px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+}
+
+.hdhive-slot-card.is-primary {
+    border-color: rgba(245, 158, 11, .45);
+}
+
+.dark .hdhive-slot-card {
+    background: #2c2c2e;
+    border-color: rgba(255, 255, 255, .08);
+}
+
+.dark .hdhive-slot-card.is-primary {
+    border-color: rgba(251, 191, 36, .35);
+}
+
+.hdhive-slot-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 9999px;
+    font-size: 9px;
+    font-weight: 900;
+}
+
+.hdhive-slot-badge.is-primary { background: rgba(245, 158, 11, .14); color: #b45309; }
+.hdhive-slot-badge.is-vip { background: rgba(139, 92, 246, .14); color: #6d28d9; }
+.hdhive-slot-badge.is-bound { background: rgba(16, 185, 129, .14); color: #047857; }
+.hdhive-slot-badge.is-unbound { background: rgba(239, 68, 68, .12); color: #b91c1c; }
+.hdhive-slot-badge.is-checked { background: rgba(59, 130, 246, .12); color: #1d4ed8; }
+
+.dark .hdhive-slot-badge.is-primary { color: #fcd34d; }
+.dark .hdhive-slot-badge.is-vip { color: #c4b5fd; }
+.dark .hdhive-slot-badge.is-bound { color: #6ee7b7; }
+.dark .hdhive-slot-badge.is-unbound { color: #fca5a5; }
+.dark .hdhive-slot-badge.is-checked { color: #93c5fd; }
+
+.hdhive-slot-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+}
+
+.hdhive-slot-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-top: 10px;
+    border-top: 1px solid #f3f4f6;
+}
+
+.dark .hdhive-slot-actions {
+    border-top-color: rgba(255, 255, 255, .06);
+}
+
+.hdhive-mini-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 6px 10px;
+    border-radius: 9999px;
+    font-size: 10px;
+    font-weight: 800;
+    border: 1px solid transparent;
+    transition: background .15s ease, opacity .15s ease;
+}
+
+.hdhive-mini-btn:disabled { opacity: .55; cursor: wait; }
+.hdhive-mini-btn.is-emerald { background: rgba(16, 185, 129, .12); color: #047857; }
+.hdhive-mini-btn.is-amber { background: rgba(245, 158, 11, .14); color: #b45309; }
+.hdhive-mini-btn.is-blue { background: rgba(59, 130, 246, .12); color: #1d4ed8; }
+.hdhive-mini-btn.is-red { background: rgba(239, 68, 68, .12); color: #b91c1c; }
+.hdhive-mini-btn.is-slate { background: rgba(100, 116, 139, .12); color: #475569; }
+
+.dark .hdhive-mini-btn.is-emerald { color: #6ee7b7; }
+.dark .hdhive-mini-btn.is-amber { color: #fcd34d; }
+.dark .hdhive-mini-btn.is-blue { color: #93c5fd; }
+.dark .hdhive-mini-btn.is-red { color: #fca5a5; }
+.dark .hdhive-mini-btn.is-slate { color: #cbd5e1; }
+
+.hdhive-routing-channel {
+    border: 1px solid #eef0f3;
+    border-radius: 16px;
+    padding: 12px;
+    background: #f9fafb;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+}
+
+.dark .hdhive-routing-channel {
+    border-color: rgba(255, 255, 255, .07);
+    background: rgba(0, 0, 0, .2);
+}
+
+.hdhive-dir-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.hdhive-dir-pill {
+    flex: 1;
+    min-width: 0;
+    padding: 7px 10px;
+    border-radius: 10px;
+    border: 1px solid #e5e7eb;
+    background: #fff;
+    font-size: 11px;
+    font-weight: 700;
+    color: #374151;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.dark .hdhive-dir-pill {
+    border-color: rgba(255, 255, 255, .1);
+    background: rgba(28, 28, 30, .9);
+    color: #e5e7eb;
+}
+
+.hdhive-dir-modal {
+    position: fixed;
+    inset: 0;
+    z-index: 260;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: rgba(0, 0, 0, .55);
+}
+
+.hdhive-dir-modal.hidden {
+    display: none;
+}
+
+.hdhive-dir-modal-panel {
+    width: 100%;
+    max-width: 520px;
+    max-height: 80dvh;
+    background: #fff;
+    border: 1px solid #e5e7eb;
+    border-radius: 24px;
+    box-shadow: 0 24px 56px -16px rgba(15, 23, 42, .4);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.dark .hdhive-dir-modal-panel {
+    background: #1c1c1e;
+    border-color: rgba(255, 255, 255, .1);
+}
+
+.hdhive-dir-modal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 14px 16px;
+    border-bottom: 1px solid #f3f4f6;
+}
+
+.dark .hdhive-dir-modal-head {
+    border-bottom-color: rgba(255, 255, 255, .06);
+}
+
+.hdhive-dir-breadcrumbs {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 10px 16px;
+    background: #f9fafb;
+    border-bottom: 1px solid #f3f4f6;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.dark .hdhive-dir-breadcrumbs {
+    background: rgba(0, 0, 0, .2);
+    border-bottom-color: rgba(255, 255, 255, .06);
+}
+
+.hdhive-dir-crumb {
+    padding: 3px 8px;
+    border-radius: 9999px;
+    color: #047857;
+    background: rgba(16, 185, 129, .1);
+}
+
+.dark .hdhive-dir-crumb {
+    color: #6ee7b7;
+}
+
+.hdhive-dir-list {
+    padding: 10px 16px;
+    overflow-y: auto;
+    min-height: 180px;
+    max-height: 360px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.hdhive-dir-item {
+    width: 100%;
+    text-align: left;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    border: 1px solid #eef0f3;
+    background: #f9fafb;
+    font-size: 12px;
+    font-weight: 700;
+    color: #374151;
+}
+
+.hdhive-dir-item:hover {
+    border-color: rgba(16, 185, 129, .45);
+    background: #ecfdf5;
+}
+
+.dark .hdhive-dir-item {
+    border-color: rgba(255, 255, 255, .08);
+    background: rgba(255, 255, 255, .03);
+    color: #e5e7eb;
+}
+
+.dark .hdhive-dir-item:hover {
+    border-color: rgba(52, 211, 153, .4);
+    background: rgba(16, 185, 129, .12);
+}
+
+.hdhive-dir-modal-foot {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 16px;
+    border-top: 1px solid #f3f4f6;
+}
+
+.dark .hdhive-dir-modal-foot {
+    border-top-color: rgba(255, 255, 255, .06);
+}
+
+.hdhive-pan-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 9999px;
+    font-size: 9px;
+    font-weight: 900;
+    flex-shrink: 0;
+}
+
+.hdhive-pan-badge.is-115 { background: rgba(16, 185, 129, .14); color: #047857; }
+.hdhive-pan-badge.is-ed2k { background: rgba(245, 158, 11, .16); color: #b45309; }
+.hdhive-pan-badge.is-quark { background: rgba(14, 165, 233, .14); color: #0369a1; }
+.hdhive-pan-badge.is-other { background: rgba(99, 102, 241, .14); color: #4338ca; }
+
+.dark .hdhive-pan-badge.is-115 { color: #6ee7b7; }
+.dark .hdhive-pan-badge.is-ed2k { color: #fcd34d; }
+.dark .hdhive-pan-badge.is-quark { color: #7dd3fc; }
+.dark .hdhive-pan-badge.is-other { color: #a5b4fc; }
+
+.hdhive-preview-box {
+    margin-top: 8px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    border: 1px solid #e5e7eb;
+    background: #f9fafb;
+    font-size: 11px;
+}
+
+.dark .hdhive-preview-box {
+    border-color: rgba(255, 255, 255, .08);
+    background: rgba(0, 0, 0, .24);
+}
+
+.hdhive-preview-file {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 0;
+    border-bottom: 1px dashed #e5e7eb;
+}
+
+.hdhive-preview-file:last-child {
+    border-bottom: none;
+}
+
+.dark .hdhive-preview-file {
+    border-bottom-color: rgba(255, 255, 255, .08);
+}

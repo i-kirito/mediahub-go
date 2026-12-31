@@ -388,43 +388,61 @@ func (s *Service) buildHDHiveDashboard(ctx context.Context, refreshed bool) (map
 		primary = &cp
 	}
 
+	var fbzSlots []HDHiveFBZSlot
+	fbzSlotsSupported := false
+	if accountSource == "fbz" && configured {
+		if slotMgr, ok := client.(HDHiveFBZSlotManager); ok {
+			if slots, supported, sErr := slotMgr.ListFBZSlots(ctx); sErr == nil {
+				fbzSlots = slots
+				fbzSlotsSupported = supported
+			}
+		}
+	}
+	if fbzSlots == nil {
+		fbzSlots = []HDHiveFBZSlot{}
+	}
+
 	payload := map[string]any{
-		"plugin_id":         def.ID,
-		"enabled":           def.Enabled,
-		"dry_run":           s.resolveDryRun(nil) || s.configBool(ctx, "hdhive", "dry_run", true),
-		"configured":        configured,
-		"authorized":        authorized,
-		"account_source":    accountSource,
-		"account_provider":  providerLabel,
-		"oauth_configured":  true,
-		"accounts":          accounts,
-		"primary_account":   primary,
-		"cms_account":       cmsAccount,
-		"cms_account_error": cmsAccountErr,
-		"checkins":          checkins,
-		"recent_checkins":   checkins,
-		"unlock_jobs":       unlocks,
-		"recent_unlocks":    unlocks,
-		"refreshing":        []any{},
-		"settings":          cfgView.Config, // already sanitized: no plaintext tokens/cookies/secrets
-		"config":            cfgView.Config,
-		"refreshed_at":      refreshedAt,
+		"plugin_id":           def.ID,
+		"enabled":             def.Enabled,
+		"dry_run":             s.resolveDryRun(nil) || s.configBool(ctx, "hdhive", "dry_run", true),
+		"configured":          configured,
+		"authorized":          authorized,
+		"account_source":      accountSource,
+		"account_provider":    providerLabel,
+		"oauth_configured":    true,
+		"accounts":            accounts,
+		"primary_account":     primary,
+		"cms_account":         cmsAccount,
+		"cms_account_error":   cmsAccountErr,
+		"fbz_slots":           fbzSlots,
+		"fbz_slots_supported": fbzSlotsSupported,
+		"checkins":            checkins,
+		"recent_checkins":     checkins,
+		"unlock_jobs":         unlocks,
+		"recent_unlocks":      unlocks,
+		"refreshing":          []any{},
+		"settings":            cfgView.Config, // already sanitized: no plaintext tokens/cookies/secrets
+		"config":              cfgView.Config,
+		"refreshed_at":        refreshedAt,
 	}
 	return map[string]any{
-		"status":            "success",
-		"success":           true,
-		"authorized":        authorized,
-		"data":              payload,
-		"accounts":          accounts,
-		"primary_account":   primary,
-		"cms_account":       cmsAccount,
-		"cms_account_error": cmsAccountErr,
-		"checkins":          checkins,
-		"unlock_jobs":       unlocks,
-		"settings":          cfgView.Config,
-		"config":            cfgView.Config,
-		"dry_run":           payload["dry_run"],
-		"refreshed_at":      refreshedAt,
+		"status":              "success",
+		"success":             true,
+		"authorized":          authorized,
+		"data":                payload,
+		"accounts":            accounts,
+		"primary_account":     primary,
+		"cms_account":         cmsAccount,
+		"cms_account_error":   cmsAccountErr,
+		"fbz_slots":           fbzSlots,
+		"fbz_slots_supported": fbzSlotsSupported,
+		"checkins":            checkins,
+		"unlock_jobs":         unlocks,
+		"settings":            cfgView.Config,
+		"config":              cfgView.Config,
+		"dry_run":             payload["dry_run"],
+		"refreshed_at":        refreshedAt,
 	}, nil
 }
 

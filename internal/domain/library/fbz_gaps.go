@@ -39,6 +39,10 @@ type fbzMissingScanner interface {
 	FBZTriggerMissingScan(context.Context) error
 }
 
+type fbzMissingSeasonIgnorer interface {
+	FBZIgnoreMissingSeason(context.Context, string, int) error
+}
+
 type fbzGapCache struct {
 	refreshMu sync.Mutex
 	mu        sync.Mutex
@@ -142,6 +146,34 @@ func (s *Service) triggerFBZMissingScan(ctx context.Context) error {
 		return nil
 	}
 	return fbzError(err)
+}
+
+// syncFBZIgnoreSeason forwards whole-season ignores to FBZ v0.2.70+ when fbz_native is active.
+// Older FBZ builds returning 404/405/501 (or transient errors) degrade gracefully to local ignore.
+func (s *Service) syncFBZIgnoreSeason(ctx context.Context, seriesID string, seasonNumber int) bool {
+	if s == nil || !s.nativeGaps(ctx) || !s.fbzClientAvailable() || seasonNumber < 0 {
+		return false
+	}
+	ignorer, ok := s.fbz.(fbzMissingSeasonIgnorer)
+	if !ok {
+		return false
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	err := ignorer.FBZIgnoreMissingSeason(callCtx, seriesID, seasonNumber)
+	if err == nil {
+		s.invalidateFBZCache()
+		return true
+	}
+	var upstream *emby.APIError
+	if errors.As(err, &upstream) && (upstream.StatusCode == http.StatusNotFound || upstream.StatusCode == http.StatusMethodNotAllowed || upstream.StatusCode == http.StatusNotImplemented) {
+		// Older FBZ builds do not support /ignore-season: smoothly fall back to local ignore only.
+		return false
+	}
+	if s.logger != nil {
+		s.logger.WarnContext(ctx, "FBZ 整季忽略透传失败，已降级为仅本地忽略", "series_id", seriesID, "season", seasonNumber, "error", err.Error())
+	}
+	return false
 }
 
 func (s *Service) gapExcludedLibraryIDs(ctx context.Context) []string {

@@ -59,6 +59,34 @@
                     <div><h4 class="text-[14px] font-black text-gray-800 dark:text-gray-200">影巢账号</h4><p id="hdhive-account-subtitle" class="text-[10px] text-gray-400 mt-1">主账号用于搜索、解锁和转存，其他账号可以独立签到。</p></div>
                     <button id="hdhive-add-account-btn" onclick="hdhiveAuthorize()" class="w-full sm:w-auto min-h-11 px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 text-white text-[12px] font-bold shadow-md shadow-emerald-500/20"><i class="fa-solid fa-user-plus mr-1.5"></i>添加账号</button>
                 </div>
+                <div id="hdhive-fbz-slots-section" class="hidden space-y-4">
+                    <div class="hdhive-setting-card space-y-3">
+                        <div class="flex flex-wrap items-center justify-between gap-3">
+                            <div class="flex items-center gap-2.5 min-w-0">
+                                <div class="hdhive-setting-icon is-emerald"><i class="fa-solid fa-layer-group"></i></div>
+                                <div class="min-w-0">
+                                    <h5 class="hdhive-setting-title">FBZ 多账号槽位管理</h5>
+                                    <p class="hdhive-setting-sub">支持绑定多个影巢账号、独立 OAuth 授权与普通/赌狗错峰自动签到。</p>
+                                </div>
+                            </div>
+                            <button type="button" id="hdhive-fbz-checkin-all-btn" onclick="hdhiveCheckinAllFBZSlots()" class="hdhive-primary-btn hdhive-compact-btn"><i class="fa-solid fa-calendar-check"></i>一键全槽位签到</button>
+                        </div>
+                        <div class="hdhive-slot-create-bar">
+                            <input id="hdhive-fbz-slot-label" type="text" placeholder="新槽位名称（例如：备用号 2）" class="hdhive-input hdhive-input-inline flex-1">
+                            <select id="hdhive-fbz-slot-mode" class="hdhive-input hdhive-input-inline hdhive-slot-mode-select">
+                                <option value="normal">自动签到：普通</option>
+                                <option value="gambler">自动签到：赌狗</option>
+                                <option value="off">自动签到：关闭</option>
+                            </select>
+                            <label class="hdhive-inline-check">
+                                <input id="hdhive-fbz-slot-notify" type="checkbox" checked class="ep-checkbox">
+                                <span>签到推送</span>
+                            </label>
+                            <button type="button" id="hdhive-fbz-slot-create-btn" onclick="hdhiveCreateFBZSlot()" class="hdhive-secondary-btn hdhive-compact-btn shrink-0"><i class="fa-solid fa-plus"></i>新增槽位</button>
+                        </div>
+                    </div>
+                    <div id="hdhive-fbz-slot-list" class="grid grid-cols-1 lg:grid-cols-2 gap-3"></div>
+                </div>
                 <div id="hdhive-account-list" class="grid grid-cols-1 lg:grid-cols-2 gap-3"></div>
             </section>
 
@@ -137,6 +165,43 @@
                         <p class="hdhive-setting-note" data-hdhive-fbz-field><i class="fa-solid fa-circle-info mr-1"></i>由 FBZ 原生插件（<code>community.source.hdhive</code>）统一托管影巢 OAuth 授权、账号与解锁入库；如需授权或换绑账号，请前往 <strong>FBZ → 插件中心 → HDHive (RE:0)</strong>。</p>
                         <p class="hdhive-setting-note hidden" data-hdhive-direct-field><i class="fa-solid fa-circle-info mr-1"></i>推荐使用自建 RE0 中转网关（<code>cmd/re0-relay</code>），服务端托管 Secret 且固定出口 IP，客户端只需填网关地址即可 OAuth 授权与自动续期；未填中转地址时自动走原生直连。已保存的凭据留空即可保留。</p>
                         <p class="hdhive-setting-note hidden" data-hdhive-symedia-field><i class="fa-solid fa-circle-info mr-1"></i>可选：填写 Symedia 登录账密后，可同步影巢账号名、今日签到状态、签到历史并支持触发签到。总积分与 VIP 仍受 Symedia 代理接口限制，需原生直连获取。</p>
+                    </div>
+
+                    <div class="hdhive-setting-card lg:col-span-2" id="hdhive-fbz-routing-card" data-hdhive-fbz-field>
+                        <div class="hdhive-setting-head">
+                            <div class="hdhive-setting-icon is-teal"><i class="fa-solid fa-route"></i></div>
+                            <div class="min-w-0 flex-1">
+                                <h5 class="hdhive-setting-title">默认存储路由（收件箱模式）</h5>
+                                <p class="hdhive-setting-sub">配置 FBZ v0.2.70+ 影巢转存默认投递方式、各网盘通道账号及电影/剧集收件箱目录。</p>
+                            </div>
+                            <button type="button" onclick="hdhiveLoadStorageRouting(true)" class="hdhive-secondary-btn hdhive-compact-btn"><i class="fa-solid fa-rotate"></i>刷新路由</button>
+                        </div>
+                        <div id="hdhive-routing-status" class="hidden text-[11px] text-gray-500 dark:text-gray-400 mb-3"></div>
+                        <div id="hdhive-routing-body" class="space-y-3">
+                            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                <label class="hdhive-field">
+                                    <span class="hdhive-field-label">默认投递方式</span>
+                                    <select id="hdhive-routing-action" class="hdhive-input">
+                                        <option value="save_inbox">收件箱模式（save_inbox）</option>
+                                        <option value="save_and_mount">转存并挂载（save_and_mount）</option>
+                                        <option value="direct_share">直连分享（direct_share）</option>
+                                    </select>
+                                </label>
+                                <label class="hdhive-toggle-row self-end">
+                                    <span><strong>自动唤醒整理器</strong><small>收件箱入库后自动触发整理</small></span>
+                                    <input id="hdhive-routing-auto-wake" type="checkbox" class="ep-checkbox">
+                                </label>
+                                <label class="hdhive-toggle-row self-end">
+                                    <span><strong>缺集优先剧集目录</strong><small>补缺时优先落到已有剧集目录</small></span>
+                                    <input id="hdhive-routing-prefer-series" type="checkbox" class="ep-checkbox">
+                                </label>
+                            </div>
+                            <div id="hdhive-routing-channels" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+                            <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-gray-100 dark:border-white/5">
+                                <span class="text-[10px] text-gray-400"><i class="fa-solid fa-folder-tree mr-1"></i>收件箱模式下优先写入各通道电影/剧集目标目录并交由 FBZ 实时整理。</span>
+                                <button type="button" id="hdhive-routing-save-btn" onclick="hdhiveSaveStorageRouting()" class="hdhive-primary-btn hdhive-compact-btn"><i class="fa-solid fa-floppy-disk"></i>保存存储路由</button>
+                            </div>
+                        </div>
                     </div>
 
                     <div class="hdhive-setting-card lg:col-span-2">
@@ -279,6 +344,25 @@
                 </div>
                 <div id="hdhive-search-results" class="space-y-2"></div>
             </section>
+        </div>
+    </div>
+
+    <div id="hdhive-dir-picker-modal" class="hdhive-dir-modal hidden" role="dialog" aria-modal="true" aria-labelledby="hdhive-dir-picker-title" onclick="if(event.target===this) hdhiveCloseDirPicker()">
+        <div class="hdhive-dir-modal-panel">
+            <div class="hdhive-dir-modal-head">
+                <div class="min-w-0">
+                    <h4 id="hdhive-dir-picker-title" class="text-[14px] font-black text-gray-800 dark:text-gray-100 truncate">选择云盘目标目录</h4>
+                    <p id="hdhive-dir-picker-subtitle" class="text-[10px] text-gray-400 mt-0.5 truncate"></p>
+                </div>
+                <button type="button" onclick="hdhiveCloseDirPicker()" class="w-8 h-8 rounded-lg flex items-center justify-center bg-gray-100 dark:bg-white/10 text-gray-500 hover:text-gray-800 dark:hover:text-white" aria-label="关闭目录选择"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div id="hdhive-dir-picker-breadcrumbs" class="hdhive-dir-breadcrumbs"></div>
+            <div id="hdhive-dir-picker-list" class="hdhive-dir-list mac-scrollbar"></div>
+            <div class="hdhive-dir-modal-foot">
+                <span id="hdhive-dir-picker-selected" class="text-[11px] font-bold text-gray-500 dark:text-gray-300 truncate flex-1">根目录</span>
+                <button type="button" onclick="hdhiveCloseDirPicker()" class="hdhive-secondary-btn hdhive-compact-btn">取消</button>
+                <button type="button" onclick="hdhiveConfirmDirPicker()" class="hdhive-primary-btn hdhive-compact-btn"><i class="fa-solid fa-check"></i>选定当前目录</button>
+            </div>
         </div>
     </div>
 </div>

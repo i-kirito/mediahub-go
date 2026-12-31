@@ -58,14 +58,15 @@ func (s *Service) handleFBZOrganizerMappings(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	type mappingOption struct {
-		ID         string `json:"id"`
-		Name       string `json:"name"`
-		SourceMode string `json:"sourceMode"`
-		Enabled    bool   `json:"enabled"`
+		ID                  string `json:"id"`
+		Name                string `json:"name"`
+		SourceMode          string `json:"sourceMode"`
+		Enabled             bool   `json:"enabled"`
+		DedupeIdenticalSha1 bool   `json:"dedupeIdenticalSha1"`
 	}
 	items := make([]mappingOption, 0, len(mappings))
 	for _, mapping := range mappings {
-		items = append(items, mappingOption{string(mapping.ID), mapping.Name, mapping.SourceMode, mapping.Enabled})
+		items = append(items, mappingOption{string(mapping.ID), mapping.Name, mapping.SourceMode, mapping.Enabled, mapping.DedupeIdenticalSha1})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }

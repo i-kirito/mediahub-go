@@ -2,6 +2,9 @@ package community
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -189,5 +192,39 @@ func TestFBZOrganizerStopCancelsActiveScan(t *testing.T) {
 	s.StopFBZOrganizer()
 	if err := <-done; err != context.Canceled {
 		t.Fatalf("stopped scan: got %v", err)
+	}
+}
+
+func TestFBZOrganizerMappingsRouteExposesDedupeIdenticalSha1(t *testing.T) {
+	f := organizerFixture{
+		mappings: []emby.FBZOrganizerMapping{
+			{ID: "intake-sha1", Name: "收件箱整理", SourceMode: "cloud115", Enabled: true, DedupeIdenticalSha1: true},
+			{ID: "intake-plain", Name: "普通整理", SourceMode: "local", Enabled: false, DedupeIdenticalSha1: false},
+		},
+	}
+	s := NewService()
+	s.StartFBZOrganizer(context.Background(), f, nil)
+	defer s.StopFBZOrganizer()
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/manage/requests/fbz-organizer/mappings", nil)
+	s.handleFBZOrganizerMappings(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		Items []struct {
+			ID                  string `json:"id"`
+			Name                string `json:"name"`
+			SourceMode          string `json:"sourceMode"`
+			Enabled             bool   `json:"enabled"`
+			DedupeIdenticalSha1 bool   `json:"dedupeIdenticalSha1"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode mappings: %v", err)
+	}
+	if len(payload.Items) != 2 || !payload.Items[0].DedupeIdenticalSha1 || payload.Items[1].DedupeIdenticalSha1 {
+		t.Fatalf("unexpected dedupeIdenticalSha1 passthrough: %+v", payload.Items)
 	}
 }
