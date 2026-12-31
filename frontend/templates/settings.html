@@ -3,7 +3,7 @@
 
 {% block head %}
 <link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261223-full">
-<link rel="stylesheet" href="/static/css/settings.css?v={{ asset_version }}-cloud115-unified-dbwh1-bento-v2">
+<link rel="stylesheet" href="/static/css/settings.css?v={{ asset_version }}-cloud115-unified-dbwh1-bento-v3">
 <link rel="stylesheet" href="/static/css/settings-extra.css?v={{ asset_version }}">
 {% endblock %}
 
@@ -954,132 +954,90 @@
                 </div>
             </div>
 
-            <!-- 右列：本地账号管理 + 排行黑名单 -->
-            <div class="st-col-stack">
-                <!-- 本地账号管理 -->
-                <div id="local-auth-card" class="apple-card st-card">
-                    <div class="st-card-head">
-                        <div class="st-card-head-main">
-                            <div class="st-card-icon st-card-icon--teal">
-                                <i class="fa-solid fa-user-shield"></i>
-                            </div>
-                            <div class="min-w-0">
-                                <h3 class="st-card-title">本地账号管理</h3>
-                                <p class="st-card-sub">独立管理员、子账号权限与两步验证</p>
-                            </div>
+            <!-- 右列：本地账号管理 -->
+            <div id="local-auth-card" class="apple-card st-card">
+                <div class="st-card-head">
+                    <div class="st-card-head-main">
+                        <div class="st-card-icon st-card-icon--teal">
+                            <i class="fa-solid fa-user-shield"></i>
                         </div>
-                    </div>
-
-                    <div class="st-card-body">
-                        <!-- 启用本地认证开关 -->
-                        <label class="st-toggle-card" for="enable_local_auth">
-                            <div class="min-w-0">
-                                <div class="st-toggle-title">
-                                    <i class="fa-solid fa-key text-teal-500"></i>
-                                    <span>启用本地认证</span>
-                                    <span class="setting-tip">
-                                        <i class="fa-solid fa-circle-question setting-tip-icon"></i>
-                                        <span class="setting-tooltip">开启后可创建独立管理员账号，不依赖媒体服务器（FBZ / Emby / Jellyfin）登录，支持子账号权限控制</span>
-                                    </span>
-                                </div>
-                                <span class="st-toggle-desc">开启后可创建独立管理员账号，不依赖媒体服务器（FBZ / Emby / Jellyfin）登录，支持子账号权限控制</span>
-                            </div>
-                            <span class="st-switch-wrap">
-                                <input type="checkbox" id="enable_local_auth" class="sr-only" onchange="toggleLocalAuth()">
-                                <span class="st-switch-track" aria-hidden="true"></span>
-                            </span>
-                        </label>
-
-                        <!-- 禁用媒体服务器管理员登录开关 -->
-                        <label id="disable-emby-auth-row" class="hidden st-toggle-card" for="disable_emby_auth">
-                            <div class="min-w-0">
-                                <div class="st-toggle-title">
-                                    <i class="fa-solid fa-ban text-rose-500"></i>
-                                    <span id="disable-emby-auth-label">禁用 Emby 登录</span>
-                                    <span class="setting-tip">
-                                        <i class="fa-solid fa-circle-question setting-tip-icon"></i>
-                                        <span id="disable-emby-auth-tooltip" class="setting-tooltip">开启后只能使用本地账号登录，Emby 管理员账号将无法登录后台</span>
-                                    </span>
-                                </div>
-                                <span id="disable-emby-auth-desc" class="st-toggle-desc">仅允许本地账号登录，Emby 管理员账号将无法登录后台</span>
-                            </div>
-                            <span class="st-switch-wrap st-switch-wrap--danger">
-                                <input type="checkbox" id="disable_emby_auth" class="sr-only" onchange="toggleDisableEmbyAuth()">
-                                <span class="st-switch-track" aria-hidden="true"></span>
-                            </span>
-                        </label>
-
-                        <!-- 账号列表 -->
-                        <div id="local-users-container" class="st-users-list mac-scrollbar">
-                            <div class="text-center py-4 text-gray-400 text-xs">
-                                <i class="fa-solid fa-spinner fa-spin mr-1"></i> 加载中...
-                            </div>
-                        </div>
-
-                        <!-- 添加账号按钮 -->
-                        <button type="button" onclick="openAddUserModal()" id="add-local-user-btn" class="hidden st-btn st-btn--full st-btn--soft-teal">
-                            <i class="fa-solid fa-plus"></i>
-                            <span>添加账号</span>
-                        </button>
-
-                        <!-- 两步验证管理（仅本地账号可见） -->
-                        <div id="totp-section" class="hidden st-totp-box">
-                            <div class="st-toggle-card">
-                                <div class="min-w-0">
-                                    <div class="st-toggle-title">
-                                        <i class="fa-solid fa-shield-halved text-indigo-500"></i>
-                                        <span>两步验证</span>
-                                        <span class="setting-tip">
-                                            <i class="fa-solid fa-circle-question setting-tip-icon"></i>
-                                            <span class="setting-tooltip">使用验证器应用（如 Google Authenticator）增强账号安全性，登录时需输入验证码</span>
-                                        </span>
-                                    </div>
-                                    <span class="st-toggle-desc" id="totp-status-text">未启用</span>
-                                </div>
-                                <button type="button" onclick="openTOTPModal()" id="totp-toggle-btn" class="st-btn st-btn--sm">
-                                    设置
-                                </button>
-                            </div>
+                        <div class="min-w-0">
+                            <h3 class="st-card-title">本地账号管理</h3>
+                            <p class="st-card-sub">独立管理员、子账号权限与两步验证</p>
                         </div>
                     </div>
                 </div>
 
-                <!-- 排行黑名单 -->
-                <div id="ranking-blacklist-card" class="apple-card st-card">
-                    <div class="st-card-head">
-                        <div class="st-card-head-main">
-                            <div class="st-card-icon st-card-icon--slate">
-                                <i class="fa-solid fa-user-ninja"></i>
+                <div class="st-card-body">
+                    <!-- 启用本地认证开关 -->
+                    <label class="st-toggle-card" for="enable_local_auth">
+                        <div class="min-w-0">
+                            <div class="st-toggle-title">
+                                <i class="fa-solid fa-key text-teal-500"></i>
+                                <span>启用本地认证</span>
+                                <span class="setting-tip">
+                                    <i class="fa-solid fa-circle-question setting-tip-icon"></i>
+                                    <span class="setting-tooltip">开启后可创建独立管理员账号，不依赖媒体服务器（FBZ / Emby / Jellyfin）登录，支持子账号权限控制</span>
+                                </span>
                             </div>
-                            <div class="min-w-0">
-                                <h3 class="st-card-title">排行黑名单</h3>
-                                <p class="st-card-sub">排除指定用户不参与大盘与排行榜展示</p>
+                            <span class="st-toggle-desc">开启后可创建独立管理员账号，不依赖媒体服务器（FBZ / Emby / Jellyfin）登录，支持子账号权限控制</span>
+                        </div>
+                        <span class="st-switch-wrap">
+                            <input type="checkbox" id="enable_local_auth" class="sr-only" onchange="toggleLocalAuth()">
+                            <span class="st-switch-track" aria-hidden="true"></span>
+                        </span>
+                    </label>
+
+                    <!-- 禁用媒体服务器管理员登录开关 -->
+                    <label id="disable-emby-auth-row" class="hidden st-toggle-card" for="disable_emby_auth">
+                        <div class="min-w-0">
+                            <div class="st-toggle-title">
+                                <i class="fa-solid fa-ban text-rose-500"></i>
+                                <span id="disable-emby-auth-label">禁用 Emby 登录</span>
+                                <span class="setting-tip">
+                                    <i class="fa-solid fa-circle-question setting-tip-icon"></i>
+                                    <span id="disable-emby-auth-tooltip" class="setting-tooltip">开启后只能使用本地账号登录，Emby 管理员账号将无法登录后台</span>
+                                </span>
                             </div>
+                            <span id="disable-emby-auth-desc" class="st-toggle-desc">仅允许本地账号登录，Emby 管理员账号将无法登录后台</span>
+                        </div>
+                        <span class="st-switch-wrap st-switch-wrap--danger">
+                            <input type="checkbox" id="disable_emby_auth" class="sr-only" onchange="toggleDisableEmbyAuth()">
+                            <span class="st-switch-track" aria-hidden="true"></span>
+                        </span>
+                    </label>
+
+                    <!-- 账号列表 -->
+                    <div id="local-users-container" class="st-users-list mac-scrollbar">
+                        <div class="text-center py-4 text-gray-400 text-xs">
+                            <i class="fa-solid fa-spinner fa-spin mr-1"></i> 加载中...
                         </div>
                     </div>
 
-                    <div class="st-card-body">
-                        <p class="st-subbox-desc flex items-center gap-1.5">
-                            <span>隐藏指定用户，不显示在大盘与排行榜中</span>
-                            <span class="setting-tip">
-                                <i class="fa-solid fa-circle-question setting-tip-icon"></i>
-                                <span class="setting-tooltip">被加入黑名单的用户将不会出现在播放排行榜、用户统计等公开页面中</span>
-                            </span>
-                        </p>
-                        <div class="st-blacklist-row">
-                            <div class="custom-select flex-1" id="user-selector-dropdown">
-                                <div class="custom-select-trigger" onclick="toggleCustomSelect('user-selector')">
-                                    <span id="user-selector-display">选择用户...</span>
-                                    <i class="fa-solid fa-chevron-down custom-select-trigger-icon"></i>
+                    <!-- 添加账号按钮 -->
+                    <button type="button" onclick="openAddUserModal()" id="add-local-user-btn" class="hidden st-btn st-btn--full st-btn--soft-teal">
+                        <i class="fa-solid fa-plus"></i>
+                        <span>添加账号</span>
+                    </button>
+
+                    <!-- 两步验证管理（仅本地账号可见） -->
+                    <div id="totp-section" class="hidden st-totp-box">
+                        <div class="st-toggle-card">
+                            <div class="min-w-0">
+                                <div class="st-toggle-title">
+                                    <i class="fa-solid fa-shield-halved text-indigo-500"></i>
+                                    <span>两步验证</span>
+                                    <span class="setting-tip">
+                                        <i class="fa-solid fa-circle-question setting-tip-icon"></i>
+                                        <span class="setting-tooltip">使用验证器应用（如 Google Authenticator）增强账号安全性，登录时需输入验证码</span>
+                                    </span>
                                 </div>
-                                <div class="custom-select-menu" id="user-selector-menu">
-                                    <div class="custom-select-option active" data-value="" onclick="selectCustomOption('user-selector', '', '选择用户...')"><span>选择用户...</span></div>
-                                </div>
+                                <span class="st-toggle-desc" id="totp-status-text">未启用</span>
                             </div>
-                            <input type="hidden" id="user-selector" value="">
-                            <button type="button" onclick="addHiddenUser()" class="st-btn st-btn--dark shrink-0">拦截</button>
+                            <button type="button" onclick="openTOTPModal()" id="totp-toggle-btn" class="st-btn st-btn--sm">
+                                设置
+                            </button>
                         </div>
-                        <div id="hidden-users-container" class="st-blacklist-tags"></div>
                     </div>
                 </div>
             </div>
@@ -1802,7 +1760,7 @@
     </div>
 </div>
 
-<script src="/static/js/settings.js?v={{ asset_version }}-dbwh1-bento-v2"></script>
+<script src="/static/js/settings.js?v={{ asset_version }}-dbwh1-bento-v3"></script>
 <script src="/static/js/settings-downloaders.js?v={{ asset_version }}-dl-u115-bento-v2"></script>
 <script src="/static/js/settings-upload115.js?v={{ asset_version }}-cloud115-unified-dl-u115-bento-v2"></script>
 <script src="/static/js/settings-cloud115.js?v={{ asset_version }}-cloud115-unified-dl-u115-bento-v2"></script>
