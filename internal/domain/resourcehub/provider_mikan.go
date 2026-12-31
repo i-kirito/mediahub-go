@@ -68,7 +68,7 @@ func (p *mikanProvider) login(ctx context.Context, client *http.Client, base *ur
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", redactError(err, cfg.Password, cfg.Cookie)
@@ -120,7 +120,7 @@ func (p *mikanProvider) login(ctx context.Context, client *http.Client, base *ur
 		return "", err
 	}
 	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	postReq.Header.Set("User-Agent", defaultUserAgent)
+	postReq.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	postReq.Header.Set("Referer", loginURL.String())
 	postReq.Header.Set("Origin", base.Scheme+"://"+base.Host)
 	postResp, err := client.Do(postReq)
@@ -136,7 +136,7 @@ func (p *mikanProvider) login(ctx context.Context, client *http.Client, base *ur
 	if err != nil {
 		return "", err
 	}
-	checkReq.Header.Set("User-Agent", defaultUserAgent)
+	checkReq.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	checkResp, err := client.Do(checkReq)
 	if err != nil {
 		return "", redactError(err, cfg.Password, cfg.Cookie)
@@ -212,7 +212,7 @@ func (p *mikanProvider) Ping(ctx context.Context, cfg ProviderConfig) (*PingResu
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	applyScopedCookie(req, cfg.Cookie, []*url.URL{base})
 	resp, err := client.Do(req)
 	if err != nil {
@@ -281,7 +281,7 @@ func (p *mikanProvider) Search(ctx context.Context, cfg ProviderConfig, q Search
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	applyScopedCookie(req, cfg.Cookie, []*url.URL{base})
 	resp, err := client.Do(req)
 	if err != nil {
@@ -502,7 +502,7 @@ func (p *mikanProvider) enrichDetail(ctx context.Context, client *http.Client, b
 	if err != nil {
 		return
 	}
-	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	applyScopedCookie(req, cfg.Cookie, []*url.URL{base})
 	resp, err := client.Do(req)
 	if err != nil {

@@ -115,7 +115,7 @@ func (p *sidhubProvider) Ping(ctx context.Context, cfg ProviderConfig) (*PingRes
 			lastErr = err
 			continue
 		}
-		req.Header.Set("User-Agent", defaultUserAgent)
+		req.Header.Set("User-Agent", effectiveUserAgent(cfg))
 		applyScopedCookie(req, cfg.Cookie, []*url.URL{base})
 		resp, err := client.Do(req)
 		if err != nil {
@@ -195,7 +195,7 @@ func (p *sidhubProvider) Search(ctx context.Context, cfg ProviderConfig, q Searc
 			lastErr = err
 			continue
 		}
-		req.Header.Set("User-Agent", defaultUserAgent)
+		req.Header.Set("User-Agent", effectiveUserAgent(cfg))
 		applyScopedCookie(req, cfg.Cookie, []*url.URL{base})
 		resp, err := client.Do(req)
 		if err != nil {
@@ -278,7 +278,7 @@ func (p *sidhubProvider) Search(ctx context.Context, cfg ProviderConfig, q Searc
 			if err != nil {
 				continue
 			}
-			dReq.Header.Set("User-Agent", defaultUserAgent)
+			dReq.Header.Set("User-Agent", effectiveUserAgent(cfg))
 			applyScopedCookie(dReq, cfg.Cookie, []*url.URL{base})
 			dResp, err := client.Do(dReq)
 			if err != nil {
@@ -439,7 +439,7 @@ func (p *sidhubProvider) resolveLinkStart(ctx context.Context, client *http.Clie
 	if err != nil {
 		return ""
 	}
-	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	applyScopedCookie(req, cfg.Cookie, []*url.URL{base})
 	resp, err := client.Do(req)
 	if err != nil {

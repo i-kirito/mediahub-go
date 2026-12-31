@@ -2052,3 +2052,153 @@ func TestConcurrentAiyingAndHDHiveToggleSerialized(t *testing.T) {
 		t.Fatalf("hdhive state drift after concurrent toggles: db=%v != plugin=%v", hdSrc.Enabled, gotHD)
 	}
 }
+
+func TestEffectiveUserAgentSanitizationAndCap(t *testing.T) {
+	if got := effectiveUserAgent(ProviderConfig{}); got != defaultUserAgent {
+		t.Fatalf("empty config should fallback to defaultUserAgent, got %q", got)
+	}
+	if got := effectiveUserAgent(ProviderConfig{Extra: map[string]any{"user_agent": "  \r\n\t  "}}); got != defaultUserAgent {
+		t.Fatalf("whitespace/control-only UA should fallback to defaultUserAgent, got %q", got)
+	}
+	injected := "  Mozilla/5.0\r\nX-Test: 1\x07\x7f Safari/537.36  "
+	wantSanitized := "Mozilla/5.0X-Test: 1 Safari/537.36"
+	if got := effectiveUserAgent(ProviderConfig{Extra: map[string]any{"user_agent": injected}}); got != wantSanitized {
+		t.Fatalf("sanitized UA = %q, want %q", got, wantSanitized)
+	}
+	longUA := strings.Repeat("A", 600)
+	gotLong := effectiveUserAgent(ProviderConfig{Extra: map[string]any{"user_agent": longUA}})
+	if len(gotLong) != maxCustomUserAgentBytes {
+		t.Fatalf("capped UA length = %d, want %d", len(gotLong), maxCustomUserAgentBytes)
+	}
+}
+
+func TestDetectAntiBotHTTP200TightenedAndRealSignals(t *testing.T) {
+	htmlHdr := http.Header{"Content-Type": []string{"text/html; charset=utf-8"}}
+	jsonHdr := http.Header{"Content-Type": []string{"application/json"}}
+
+	// Normal HTTP 200 HTML containing Turnstile widget & JS strings mentioning challenge words must NOT trigger ErrBlocked.
+	normalHTML := `<!doctype html><html><head><title>站内搜索</title>` +
+		`<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script>` +
+		`<script>window.ERR = { a: "browser_proof_invalid", b: "just a moment", c: "browser-challenge" };</script>` +
+		`</head><body><div class="cf-turnstile"></div><div class="g-recaptcha"></div><main>正常影片列表</main></body></html>`
+	if err := detectAntiBot(http.StatusOK, htmlHdr, normalHTML, "https://example.com/"); err != nil {
+		t.Fatalf("normal HTTP 200 HTML should not be blocked, got: %v", err)
+	}
+
+	// Normal HTTP 200 JSON must not be blocked.
+	if err := detectAntiBot(http.StatusOK, jsonHdr, `{"ok":true,"data":{"items":[{"title":"Just a moment"}]}}`, "https://example.com/api"); err != nil {
+		t.Fatalf("normal HTTP 200 JSON should not be blocked, got: %v", err)
+	}
+
+	blockedCases := []struct {
+		name       string
+		status     int
+		headers    http.Header
+		body       string
+		wantSignal string
+	}{
+		{
+			name:       "cf-mitigated challenge header",
+			status:     http.StatusForbidden,
+			headers:    http.Header{"Cf-Mitigated": []string{"challenge"}},
+			body:       `<html><body>blocked</body></html>`,
+			wantSignal: "cf-mitigated",
+		},
+		{
+			name:       "HTTP 429 rate limit",
+			status:     http.StatusTooManyRequests,
+			headers:    jsonHdr,
+			body:       `{"error":"too many requests"}`,
+			wantSignal: "HTTP 429",
+		},
+		{
+			name:       "CF 403",
+			status:     http.StatusForbidden,
+			headers:    htmlHdr,
+			body:       `<html><body>Access Denied by Cloudflare</body></html>`,
+			wantSignal: "HTTP 403",
+		},
+		{
+			name:       "CF 503",
+			status:     http.StatusServiceUnavailable,
+			headers:    htmlHdr,
+			body:       `<html><body>Checking your browser before accessing - Cloudflare</body></html>`,
+			wantSignal: "HTTP 503",
+		},
+		{
+			name:       "HTTP 200 challenge title",
+			status:     http.StatusOK,
+			headers:    htmlHdr,
+			body:       `<html><head><title>Just a moment...</title></head><body>Wait</body></html>`,
+			wantSignal: "title",
+		},
+		{
+			name:       "HTTP 200 interstitial window._cf_chl_opt",
+			status:     http.StatusOK,
+			headers:    htmlHdr,
+			body:       `<html><head><title>Loading</title></head><body><script>window._cf_chl_opt={cvId:'3'};</script></body></html>`,
+			wantSignal: "interstitial",
+		},
+		{
+			name:       "HTTP 200 JSON browser_proof_invalid",
+			status:     http.StatusOK,
+			headers:    jsonHdr,
+			body:       `{"error":"browser_proof_invalid"}`,
+			wantSignal: "browser_proof_invalid",
+		},
+		{
+			name:       "HTTP 200 short plain browser-challenge",
+			status:     http.StatusOK,
+			headers:    http.Header{"Content-Type": []string{"text/plain"}},
+			body:       `browser-challenge`,
+			wantSignal: "browser-challenge",
+		},
+	}
+	for _, tc := range blockedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := detectAntiBot(tc.status, tc.headers, tc.body, "https://example.com/")
+			if !errors.Is(err, ErrBlocked) {
+				t.Fatalf("expected ErrBlocked, got %v", err)
+			}
+			if !strings.Contains(err.Error(), tc.wantSignal) {
+				t.Fatalf("expected signal %q in %q", tc.wantSignal, err.Error())
+			}
+			if !strings.Contains(err.Error(), "User-Agent") {
+				t.Fatalf("expected UA/Cookie/proxy diagnostic hint in %q", err.Error())
+			}
+		})
+	}
+}
+
+func TestCustomUserAgentPropagationAcrossProviders(t *testing.T) {
+	ctx := context.Background()
+	customUA := "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) CustomTestUA/1.0"
+
+	var gotSidhubUA string
+	shSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotSidhubUA = r.Header.Get("User-Agent")
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<html><head><title>SeedHub</title></head><body>OK</body></html>`))
+	}))
+	defer shSrv.Close()
+
+	svc, _, _ := newTestEnv(t, []byte("ua-prop-key"))
+	en := true
+	base := shSrv.URL + "/"
+	_, err := svc.UpdateProvider(ctx, "sidhub", ProviderConfigUpdateRequest{
+		Enabled:    &en,
+		BaseURL:    &base,
+		MirrorURLs: []string{base},
+		Extra:      map[string]any{"user_agent": customUA},
+	})
+	if err != nil {
+		t.Fatalf("UpdateProvider(sidhub): %v", err)
+	}
+	ping, err := svc.PingProvider(ctx, "sidhub")
+	if err != nil || !ping.OK {
+		t.Fatalf("PingProvider(sidhub) failed: res=%+v err=%v", ping, err)
+	}
+	if gotSidhubUA != customUA {
+		t.Fatalf("sidhub User-Agent = %q, want %q", gotSidhubUA, customUA)
+	}
+}

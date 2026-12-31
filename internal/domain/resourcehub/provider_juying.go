@@ -170,7 +170,7 @@ func (p *juyingProvider) doJSON(
 		return nil, appToken, err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	if bodyObj != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -306,7 +306,7 @@ func (p *juyingProvider) fetchCSRFToken(ctx context.Context, client *http.Client
 		return "", err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	if appToken != "" {
 		req.Header.Set("x-app-user-token", appToken)
 	}

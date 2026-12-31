@@ -754,3 +754,182 @@ func TestDian115SecretRedaction(t *testing.T) {
 		t.Fatalf("Ping error leaked secret: %v", pingErr)
 	}
 }
+
+func TestDian115CustomUserAgentAndHTTP200AntiBotDiagnostics(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("extra.user_agent applies to Ping Search Checkin and strips control chars", func(t *testing.T) {
+		var (
+			mu     sync.Mutex
+			gotUAs []string
+		)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			gotUAs = append(gotUAs, r.Header.Get("User-Agent"))
+			mu.Unlock()
+			switch r.URL.Path {
+			case "/":
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				_, _ = w.Write([]byte(`<html><head><title>癫影首页</title></head><body><div data-user-name="测试用户">欢迎</div></body></html>`))
+			case "/search":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"data":{"items":[{"title":"Interstellar 4K","share_code":"sw3ua1234","receive_code":"ok11"}]}}`))
+			case "/api/portal/signin":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"success":true,"award":5,"streak":2,"message":"签到成功"}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		rawUA := "  Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)\r\nX-Injected: evil\x00 Chrome/133.0.0.0  "
+		wantUA := "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)X-Injected: evil Chrome/133.0.0.0"
+
+		p := newDian115Provider(providerRuntime{allowPrivate: true})
+		cfg := ProviderConfig{
+			BaseURL: srv.URL,
+			Cookie:  "session=valid-ua-cookie",
+			Extra:   map[string]any{"user_agent": rawUA},
+		}
+
+		if res, err := p.Ping(ctx, cfg); err != nil || !res.OK {
+			t.Fatalf("Ping failed: res=%+v err=%v", res, err)
+		}
+		if res, err := p.Search(ctx, cfg, SearchQuery{Keyword: "Interstellar"}); err != nil || len(res.Candidates) != 1 {
+			t.Fatalf("Search failed: res=%+v err=%v", res, err)
+		}
+		if res, err := p.Checkin(ctx, cfg); err != nil || !res.OK {
+			t.Fatalf("Checkin failed: res=%+v err=%v", res, err)
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(gotUAs) != 3 {
+			t.Fatalf("expected 3 requests (Ping/Search/Checkin), got %d", len(gotUAs))
+		}
+		for i, ua := range gotUAs {
+			if ua != wantUA {
+				t.Fatalf("request %d User-Agent = %q, want %q", i, ua, wantUA)
+			}
+			if strings.ContainsAny(ua, "\r\n\x00") {
+				t.Fatalf("request %d User-Agent still contains control characters: %q", i, ua)
+			}
+		}
+	})
+
+	t.Run("HTTP 200 normal HTML with Turnstile script and JS challenge strings is NOT misclassified", func(t *testing.T) {
+		normalHTML := `<!doctype html><html><head><title>癫影 - 影视资源</title>` +
+			`<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script>` +
+			`<script>const ERR_CODE="browser_proof_invalid"; const HINT="just a moment"; const ROUTE="browser-challenge";</script>` +
+			`</head><body><div class="cf-turnstile"></div><div class="g-recaptcha"></div>` +
+			`<div data-user-name="正常用户">欢迎回来</div>` +
+			`<div class="resource-card"><h3 class="title">Dune 4K</h3><a href="https://115.com/s/sw3norm200?password=ab12">115</a></div>` +
+			`</body></html>`
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(normalHTML))
+		}))
+		defer srv.Close()
+
+		p := newDian115Provider(providerRuntime{allowPrivate: true})
+		cfg := ProviderConfig{BaseURL: srv.URL, Cookie: "session=normal-200"}
+
+		pingRes, err := p.Ping(ctx, cfg)
+		if err != nil || !pingRes.OK || pingRes.Username != "正常用户" {
+			t.Fatalf("expected normal HTTP 200 HTML Ping to succeed, got res=%+v err=%v", pingRes, err)
+		}
+		searchRes, err := p.Search(ctx, cfg, SearchQuery{Keyword: "Dune"})
+		if err != nil || len(searchRes.Candidates) != 1 {
+			t.Fatalf("expected normal HTTP 200 HTML Search to succeed, got res=%+v err=%v", searchRes, err)
+		}
+	})
+
+	t.Run("real challenge signals return ErrBlocked with sanitized diagnostics and no cookie leak", func(t *testing.T) {
+		secretCookie := "cf_clearance=super_secret_cf_token_999"
+		cases := []struct {
+			name        string
+			status      int
+			headers     map[string]string
+			contentType string
+			body        string
+			wantSignal  string
+		}{
+			{
+				name:        "cf-mitigated challenge header",
+				status:      http.StatusForbidden,
+				headers:     map[string]string{"cf-mitigated": "challenge"},
+				contentType: "text/html; charset=utf-8",
+				body:        `<html><body>blocked</body></html>`,
+				wantSignal:  "cf-mitigated",
+			},
+			{
+				name:        "CF 403 page",
+				status:      http.StatusForbidden,
+				contentType: "text/html; charset=utf-8",
+				body:        `<html><body>Cloudflare Access Denied</body></html>`,
+				wantSignal:  "HTTP 403",
+			},
+			{
+				name:        "CF 503 page",
+				status:      http.StatusServiceUnavailable,
+				contentType: "text/html; charset=utf-8",
+				body:        `<html><head><title>Just a moment...</title></head><body>Checking your browser before accessing</body></html>`,
+				wantSignal:  "HTTP 503",
+			},
+			{
+				name:        "HTTP 200 Just a moment title",
+				status:      http.StatusOK,
+				contentType: "text/html; charset=utf-8",
+				body:        `<html><head><title>Just a moment...</title></head><body>Please wait</body></html>`,
+				wantSignal:  "title",
+			},
+			{
+				name:        "HTTP 200 Cloudflare interstitial script",
+				status:      http.StatusOK,
+				contentType: "text/html; charset=utf-8",
+				body:        `<html><head><title>Verify</title></head><body><script src="/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1"></script></body></html>`,
+				wantSignal:  "interstitial",
+			},
+			{
+				name:        "HTTP 200 JSON browser_proof_invalid",
+				status:      http.StatusOK,
+				contentType: "application/json",
+				body:        `{"error":"browser_proof_invalid"}`,
+				wantSignal:  "browser_proof_invalid",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					for k, v := range tc.headers {
+						w.Header().Set(k, v)
+					}
+					w.Header().Set("Content-Type", tc.contentType)
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(tc.body))
+				}))
+				defer srv.Close()
+
+				p := newDian115Provider(providerRuntime{allowPrivate: true})
+				res, err := p.Ping(ctx, ProviderConfig{BaseURL: srv.URL, Cookie: secretCookie})
+				if !errors.Is(err, ErrBlocked) {
+					t.Fatalf("expected ErrBlocked, got err=%v res=%+v", err, res)
+				}
+				if res == nil || res.OK || res.Status != "blocked" {
+					t.Fatalf("unexpected PingResult: %+v", res)
+				}
+				if !strings.Contains(err.Error(), tc.wantSignal) {
+					t.Fatalf("expected diagnostic signal %q in error %q", tc.wantSignal, err.Error())
+				}
+				if !strings.Contains(err.Error(), "User-Agent") {
+					t.Fatalf("expected UA/Cookie/proxy hint in error %q", err.Error())
+				}
+				if strings.Contains(err.Error(), "super_secret_cf_token_999") {
+					t.Fatalf("error leaked cookie: %q", err.Error())
+				}
+			})
+		}
+	})
+}

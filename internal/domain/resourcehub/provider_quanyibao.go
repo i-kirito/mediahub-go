@@ -89,7 +89,7 @@ func (p *quanyibaoProvider) doRPC(ctx context.Context, client *http.Client, base
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Origin", base.Scheme+"://"+base.Host)
 	req.Header.Set("Referer", base.String())
-	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	applyScopedCookie(req, cfg.Cookie, []*url.URL{base})
 
 	resp, err := client.Do(req)
@@ -430,7 +430,7 @@ func (p *quanyibaoProvider) Checkin(ctx context.Context, cfg ProviderConfig) (*C
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	applyScopedCookie(req, cfg.Cookie, []*url.URL{base})
 	resp, err := client.Do(req)
 	if err != nil {
@@ -502,7 +502,7 @@ func (p *quanyibaoProvider) Search(ctx context.Context, cfg ProviderConfig, q Se
 		return nil, err
 	}
 	catReq.Header.Set("Accept", "application/json")
-	catReq.Header.Set("User-Agent", defaultUserAgent)
+	catReq.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	applyScopedCookie(catReq, cfg.Cookie, []*url.URL{base})
 
 	catResp, err := client.Do(catReq)
@@ -541,7 +541,7 @@ func (p *quanyibaoProvider) Search(ctx context.Context, cfg ProviderConfig, q Se
 		return nil, err
 	}
 	tReq.Header.Set("Accept", "application/json")
-	tReq.Header.Set("User-Agent", defaultUserAgent)
+	tReq.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	applyScopedCookie(tReq, cfg.Cookie, []*url.URL{base})
 
 	tResp, err := client.Do(tReq)

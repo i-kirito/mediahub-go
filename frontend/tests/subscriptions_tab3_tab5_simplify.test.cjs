@@ -503,14 +503,24 @@ test('Tab 5 simplification runtime: 0 exposed inputs, enabled pinned, disabled f
   sc.openRHProviderModal(mikanProv);
   assert.equal(elements['sc-rh-legacy-fields'].classList.contains('hidden'), true);
   assert.equal(elements['sc-rh-wrap-base-url'].classList.contains('hidden'), false);
-  assert.equal(elements['sc-rh-wrap-creds'].classList.contains('hidden'), false);
+  assert.equal(elements['sc-rh-wrap-creds'].classList.contains('hidden'), true, 'mikan must hide entire credentials container');
   assert.equal(elements['sc-rh-wrap-advanced'].classList.contains('hidden'), false);
   assert.equal(elements['sc-rh-hhkan-fields'].classList.contains('hidden'), true);
   for (const id of ['sc-rh-wrap-mirrors', 'sc-rh-wrap-username', 'sc-rh-wrap-max-credit', 'sc-rh-wrap-cookie', 'sc-rh-wrap-password', 'sc-rh-wrap-api-creds']) {
-    assert.equal(elements[id].classList.contains('hidden'), false, `${id} must be restored when switching back to external provider`);
+    assert.equal(elements[id].classList.contains('hidden'), true, `${id} must stay hidden for mikan`);
   }
   assert.equal(elements['sc-rh-modal-error-banner'].classList.contains('hidden'), false, 'config modal must display last_error for errored provider');
   assert.match(elements['sc-rh-modal-error-banner'].textContent, /Cloudflare 522/);
+
+  const framehdrProv = providersData.find(p => p.provider_key === 'framehdr');
+  sc.openRHProviderModal(framehdrProv);
+  assert.equal(elements['sc-rh-wrap-creds'].classList.contains('hidden'), false);
+  for (const id of ['sc-rh-wrap-cookie', 'sc-rh-wrap-password', 'sc-rh-wrap-username', 'sc-rh-wrap-max-credit']) {
+    assert.equal(elements[id].classList.contains('hidden'), false, `${id} must be restored when switching back to framehdr`);
+  }
+  for (const id of ['sc-rh-wrap-mirrors', 'sc-rh-wrap-api-creds', 'sc-rh-hhkan-fields']) {
+    assert.equal(elements[id].classList.contains('hidden'), true, `${id} must stay hidden for framehdr`);
+  }
 });
 
 test('PR #113 P1 #1 regression: popularParamDrafts isolates unsaved inputs, close clears draft, failed save never pollutes persisted state or badges', async () => {
@@ -1759,4 +1769,174 @@ test('Aiying migration: panel priority sync, race-safe loadConfig, close refresh
   const beforeCloseReloads = rhReloadCount;
   listeners['close:click']();
   assert.equal(rhReloadCount, beforeCloseReloads + 1);
+});
+
+test('ResourceHub provider modal capability matrix, browser UA fill, extra.user_agent merge, and hidden-field save protection', async () => {
+  const tpl = read('templates/subscriptions.html');
+  const css = read('static/css/subscriptions.css');
+  const jsSource = read('static/js/subscriptions.js');
+
+  // 1. Template & CSS assertions: rhua1 cache suffix, UA input + fill button, app-token wrapper, zero missing sc-rh-ua-* CSS
+  assert.match(tpl, /subscriptions\.css\?v=\{\{\s*asset_version\s*\}\}-bento-v16-upload115-fbzsub1-rhua1/);
+  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v16-upload115-fbzsub1-rhua1/);
+  assert.match(tpl, /id="sc-rh-wrap-user-agent"/);
+  assert.match(tpl, /id="sc-rh-f-user-agent"/);
+  assert.match(tpl, /id="sc-rh-btn-fill-browser-ua"/);
+  assert.match(tpl, /使用当前浏览器 UA/);
+  assert.match(tpl, /id="sc-rh-wrap-app-token"/);
+  for (const cls of ['sc-rh-ua-row', 'sc-rh-ua-input', 'sc-rh-ua-btn']) {
+    assert.ok(css.includes('.' + cls), `subscriptions.css must define .${cls}`);
+  }
+
+  const ids = [
+    'sc-root',
+    'sc-rh-provider-modal', 'sc-rh-modal-title', 'sc-rh-modal-error-banner',
+    'sc-rh-f-key', 'sc-rh-f-enabled', 'sc-rh-f-enabled-label',
+    'sc-rh-wrap-base-url', 'sc-rh-f-base-url', 'sc-rh-f-base-url-label',
+    'sc-rh-wrap-creds', 'sc-rh-wrap-advanced',
+    'sc-rh-legacy-fields', 'sc-rh-f-legacy-priority', 'sc-rh-wrap-legacy-credit', 'sc-rh-f-legacy-credit',
+    'sc-rh-wrap-cookie', 'sc-rh-f-cookie', 'sc-rh-f-clear-cookie', 'sc-rh-f-cookie-hint',
+    'sc-rh-wrap-user-agent', 'sc-rh-f-user-agent', 'sc-rh-btn-fill-browser-ua',
+    'sc-rh-wrap-password', 'sc-rh-f-password', 'sc-rh-f-clear-password', 'sc-rh-f-password-hint',
+    'sc-rh-wrap-api-creds', 'sc-rh-f-api-id', 'sc-rh-f-clear-api-id', 'sc-rh-f-api-id-hint',
+    'sc-rh-f-api-key', 'sc-rh-f-clear-api-key', 'sc-rh-f-api-key-hint',
+    'sc-rh-wrap-app-token', 'sc-rh-f-app-token', 'sc-rh-f-clear-app-token', 'sc-rh-f-app-token-hint', 'sc-rh-f-app-token-label',
+    'sc-rh-wrap-proxy-url', 'sc-rh-f-proxy-url',
+    'sc-rh-wrap-mirrors', 'sc-rh-f-mirrors',
+    'sc-rh-wrap-username', 'sc-rh-f-username',
+    'sc-rh-wrap-priority', 'sc-rh-f-priority',
+    'sc-rh-wrap-max-credit', 'sc-rh-f-max-credit',
+    'sc-rh-hhkan-fields', 'sc-rh-f-hhkan-limit', 'sc-rh-f-hhkan-probe-max', 'sc-rh-f-hhkan-timeout',
+    'sc-rh-f-hhkan-cid', 'sc-rh-f-hhkan-dry-run', 'sc-rh-f-hhkan-whole-season',
+  ];
+  const elements = {};
+  const clickHandlers = {};
+  ids.forEach(id => {
+    const el = makeElement(id);
+    el.addEventListener = (ev, fn) => {
+      if (ev === 'click') clickHandlers[id] = fn;
+    };
+    elements[id] = el;
+  });
+
+  const browserUA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36';
+  const putRequests = [];
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast() {},
+    navigator: { userAgent: browserUA },
+    document: {
+      readyState: 'complete',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    async fetch(url, opts) {
+      const method = (opts && opts.method) || 'GET';
+      const body = opts && opts.body ? JSON.parse(opts.body) : null;
+      if (method === 'PUT') putRequests.push({ url, body });
+      return { ok: true, json: async () => ({ status: 'success', data: [], items: [] }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+
+  const sc = ctx.SubscriptionCenter;
+  const isHidden = id => elements[id].classList.contains('hidden');
+
+  // 2. dian115: shows cookie + user_agent + proxy_url + mirrors + priority + max_credit; hides api-creds / password / username / app-token / hhkan-fields
+  sc.openRHProviderModal({
+    provider_key: 'dian115',
+    display_name: '癫影',
+    base_url: 'https://m.dian115.com/',
+    enabled: true,
+    priority: 90,
+    max_credit: 10,
+    extra: { preserve_flag: 'keep-me', user_agent: 'OldUA/1.0' },
+  });
+  assert.equal(isHidden('sc-rh-wrap-creds'), false);
+  assert.equal(isHidden('sc-rh-wrap-cookie'), false);
+  assert.equal(isHidden('sc-rh-wrap-user-agent'), false);
+  assert.equal(isHidden('sc-rh-wrap-api-creds'), true);
+  assert.equal(isHidden('sc-rh-wrap-password'), true);
+  assert.equal(isHidden('sc-rh-wrap-app-token'), true);
+  assert.equal(isHidden('sc-rh-wrap-username'), true);
+  assert.equal(isHidden('sc-rh-wrap-mirrors'), false);
+  assert.equal(isHidden('sc-rh-wrap-max-credit'), false);
+  assert.equal(isHidden('sc-rh-hhkan-fields'), true);
+  assert.equal(elements['sc-rh-f-user-agent'].value, 'OldUA/1.0');
+
+  // 3. Click #sc-rh-btn-fill-browser-ua fills navigator.userAgent and save persists extra.user_agent without clobbering existing extra or hidden credentials
+  assert.equal(typeof clickHandlers['sc-rh-btn-fill-browser-ua'], 'function', 'fill browser UA button click listener must be bound');
+  clickHandlers['sc-rh-btn-fill-browser-ua']();
+  assert.equal(elements['sc-rh-f-user-agent'].value, browserUA);
+
+  // Dirty hidden controls in DOM to prove save omits hidden credentials / clear_* / username
+  elements['sc-rh-f-clear-password'].checked = true;
+  elements['sc-rh-f-clear-api-id'].checked = true;
+  elements['sc-rh-f-clear-api-key'].checked = true;
+  elements['sc-rh-f-clear-app-token'].checked = true;
+  elements['sc-rh-f-password'].value = 'leaked-hidden-pw';
+  elements['sc-rh-f-username'].value = 'leaked-hidden-user';
+  await sc.saveRHProviderFromModal();
+
+  const dianPut = putRequests.pop();
+  assert.ok(dianPut && dianPut.url.endsWith('/providers/dian115'));
+  assert.deepEqual(dianPut.body.extra, { preserve_flag: 'keep-me', user_agent: browserUA });
+  for (const forbiddenKey of ['password', 'clear_password', 'api_id', 'clear_api_id', 'api_key', 'clear_api_key', 'app_token', 'clear_app_token', 'username']) {
+    assert.equal(forbiddenKey in dianPut.body, false, `dian115 PUT payload must omit hidden field ${forbiddenKey}`);
+  }
+  assert.equal('cookie' in dianPut.body, true);
+  assert.equal('clear_cookie' in dianPut.body, true);
+  assert.equal('mirror_urls' in dianPut.body, true);
+  assert.equal('max_credit' in dianPut.body, true);
+
+  // 4. juying: shows api-creds + cookie + app-token + password + username; hides user_agent + mirrors + max_credit + hhkan-fields
+  sc.openRHProviderModal({ provider_key: 'juying', display_name: '聚影', enabled: true, priority: 60 });
+  assert.equal(isHidden('sc-rh-wrap-creds'), false);
+  assert.equal(isHidden('sc-rh-wrap-api-creds'), false);
+  assert.equal(isHidden('sc-rh-wrap-cookie'), false);
+  assert.equal(isHidden('sc-rh-wrap-app-token'), false);
+  assert.equal(isHidden('sc-rh-wrap-password'), false);
+  assert.equal(isHidden('sc-rh-wrap-user-agent'), true);
+  assert.equal(isHidden('sc-rh-wrap-username'), false);
+  assert.equal(isHidden('sc-rh-wrap-mirrors'), true);
+  assert.equal(isHidden('sc-rh-wrap-max-credit'), true);
+  assert.equal(isHidden('sc-rh-hhkan-fields'), true);
+
+  // 5. mikan: hides entire #sc-rh-wrap-creds and saves without any credential/clear/mirror/username/max_credit/extra overwrite
+  sc.openRHProviderModal({ provider_key: 'mikan', display_name: '蜜柑计划', base_url: 'https://mikanani.me/', enabled: true, priority: 10 });
+  assert.equal(isHidden('sc-rh-wrap-creds'), true);
+  assert.equal(isHidden('sc-rh-wrap-advanced'), false);
+  assert.equal(isHidden('sc-rh-wrap-proxy-url'), false);
+  assert.equal(isHidden('sc-rh-wrap-priority'), false);
+  assert.equal(isHidden('sc-rh-wrap-mirrors'), true);
+  assert.equal(isHidden('sc-rh-wrap-username'), true);
+  assert.equal(isHidden('sc-rh-wrap-max-credit'), true);
+  elements['sc-rh-f-clear-cookie'].checked = true;
+  elements['sc-rh-f-clear-app-token'].checked = true;
+  await sc.saveRHProviderFromModal();
+  const mikanPut = putRequests.pop();
+  assert.ok(mikanPut && mikanPut.url.endsWith('/providers/mikan'));
+  for (const forbiddenKey of ['cookie', 'clear_cookie', 'password', 'clear_password', 'api_id', 'clear_api_id', 'api_key', 'clear_api_key', 'app_token', 'clear_app_token', 'mirror_urls', 'username', 'max_credit', 'extra']) {
+    assert.equal(forbiddenKey in mikanPut.body, false, `mikan PUT payload must omit hidden field ${forbiddenKey}`);
+  }
+
+  // 6. Spot-check remaining profiles (sidhub, gimy, guanying, quanyibao, wn4k, unknown fallback)
+  const expected = {
+    sidhub: { show: ['sc-rh-wrap-cookie', 'sc-rh-wrap-user-agent', 'sc-rh-wrap-mirrors'], hide: ['sc-rh-wrap-password', 'sc-rh-wrap-api-creds', 'sc-rh-wrap-app-token', 'sc-rh-wrap-username', 'sc-rh-wrap-max-credit'] },
+    gimy: { show: ['sc-rh-wrap-cookie', 'sc-rh-wrap-user-agent', 'sc-rh-wrap-max-credit'], hide: ['sc-rh-wrap-password', 'sc-rh-wrap-api-creds', 'sc-rh-wrap-app-token', 'sc-rh-wrap-username', 'sc-rh-wrap-mirrors'] },
+    guanying: { show: ['sc-rh-wrap-cookie', 'sc-rh-wrap-user-agent', 'sc-rh-wrap-password', 'sc-rh-wrap-mirrors', 'sc-rh-wrap-username'], hide: ['sc-rh-wrap-api-creds', 'sc-rh-wrap-app-token', 'sc-rh-wrap-max-credit'] },
+    quanyibao: { show: ['sc-rh-wrap-cookie', 'sc-rh-wrap-user-agent', 'sc-rh-wrap-password', 'sc-rh-wrap-username', 'sc-rh-wrap-max-credit'], hide: ['sc-rh-wrap-api-creds', 'sc-rh-wrap-app-token', 'sc-rh-wrap-mirrors'] },
+    wn4k: { show: ['sc-rh-wrap-cookie', 'sc-rh-wrap-user-agent', 'sc-rh-wrap-password', 'sc-rh-wrap-username'], hide: ['sc-rh-wrap-api-creds', 'sc-rh-wrap-app-token', 'sc-rh-wrap-mirrors', 'sc-rh-wrap-max-credit'] },
+    unknown_custom_site: { show: ['sc-rh-wrap-cookie', 'sc-rh-wrap-user-agent', 'sc-rh-wrap-proxy-url', 'sc-rh-wrap-priority'], hide: ['sc-rh-wrap-password', 'sc-rh-wrap-api-creds', 'sc-rh-wrap-app-token', 'sc-rh-wrap-mirrors', 'sc-rh-wrap-username', 'sc-rh-wrap-max-credit', 'sc-rh-hhkan-fields'] },
+  };
+  for (const [k, spec] of Object.entries(expected)) {
+    sc.openRHProviderModal({ provider_key: k, display_name: k, enabled: true, priority: 50 });
+    for (const id of spec.show) assert.equal(isHidden(id), false, `${k} must show ${id}`);
+    for (const id of spec.hide) assert.equal(isHidden(id), true, `${k} must hide ${id}`);
+  }
 });

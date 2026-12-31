@@ -30,18 +30,6 @@ var (
 	dianResourceIDJSONRe = regexp.MustCompile(`"resource_id"\s*:\s*(?:"([^"]+)"|(\d+))`)
 	dianUnlockCostJSONRe = regexp.MustCompile(`"(?:unlock_cost|cost|points)"\s*:\s*(?:"(\d+)"|(\d+))`)
 
-	dianBlockedTokens = []string{
-		"browser_proof_invalid",
-		"browser-challenge",
-		"attention required",
-		"cf-mitigated",
-		"sorry, you have been blocked",
-		"just a moment",
-		"checking your browser",
-		"verify you are human",
-		"challenge-platform",
-	}
-
 	dianLoginPhrases = []string{
 		"请先登录",
 		"需要登录",
@@ -163,20 +151,16 @@ func (p *dian115Provider) redactMsg(msg string, cfg ProviderConfig) string {
 	return truncateRunes(redactSecretsText(msg, cfg.Cookie, p.rt.effectiveProxy(cfg)), 400)
 }
 
-func isDianBlocked(status int, body string, headers http.Header) bool {
+func detectDianBlockedSignal(status int, body string, headers http.Header) (string, bool) {
 	if headers != nil && strings.TrimSpace(headers.Get("cf-mitigated")) != "" {
-		return true
+		return "cf-mitigated", true
 	}
-	if detectAntiBot(status, headers, body, "") != nil {
-		return true
-	}
-	lower := strings.ToLower(body)
-	for _, tok := range dianBlockedTokens {
-		if strings.Contains(lower, tok) {
-			return true
-		}
-	}
-	return false
+	return detectAntiBotSignal(status, headers, body, "")
+}
+
+func isDianBlocked(status int, body string, headers http.Header) bool {
+	_, blocked := detectDianBlockedSignal(status, body, headers)
+	return blocked
 }
 
 func isDianRegionBlocked(body string) bool {
@@ -190,8 +174,8 @@ func isDianRegionBlocked(body string) bool {
 }
 
 func classifyDianHTTPFailure(status int, finalURL *url.URL, body string, headers http.Header, action string) error {
-	if isDianBlocked(status, body, headers) {
-		return fmt.Errorf("%w: 癫影%s触发人机验证或风控拦截（HTTP %d），请在浏览器通过验证后更新 Cookie", ErrBlocked, action, status)
+	if signal, blocked := detectDianBlockedSignal(status, body, headers); blocked {
+		return fmt.Errorf("%w: 癫影%s触发人机验证或风控拦截（诊断信号: HTTP %d / %s；请核对浏览器 Cookie、匹配 User-Agent 与相同出口代理 IP）", ErrBlocked, action, status, signal)
 	}
 	if isDianRegionBlocked(body) {
 		return fmt.Errorf("%w: 癫影%s受地区限制（HTTP %d），请配置合适代理后重试", ErrRegionBlocked, action, status)
@@ -285,7 +269,7 @@ func (p *dian115Provider) Ping(ctx context.Context, cfg ProviderConfig) (*PingRe
 			lastErr = p.redact(err, cfg)
 			continue
 		}
-		req.Header.Set("User-Agent", defaultUserAgent)
+		req.Header.Set("User-Agent", effectiveUserAgent(cfg))
 		req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
 		req.Header.Set("Referer", base.String())
 		applyScopedCookie(req, cfg.Cookie, []*url.URL{base})
@@ -859,7 +843,7 @@ func (p *dian115Provider) fetchDetailPage(ctx context.Context, client *http.Clie
 	if err != nil {
 		return nil, nil
 	}
-	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	req.Header.Set("Accept", "application/json, text/html;q=0.9, */*;q=0.8")
 	req.Header.Set("Referer", base.String())
 	applyScopedCookie(req, cfg.Cookie, []*url.URL{base})
@@ -1010,7 +994,7 @@ func (p *dian115Provider) Search(ctx context.Context, cfg ProviderConfig, q Sear
 			if err != nil {
 				continue
 			}
-			req.Header.Set("User-Agent", defaultUserAgent)
+			req.Header.Set("User-Agent", effectiveUserAgent(cfg))
 			req.Header.Set("Accept", "application/json, text/html;q=0.9, */*;q=0.8")
 			req.Header.Set("Referer", base.String())
 			applyScopedCookie(req, cfg.Cookie, []*url.URL{base})
@@ -1128,7 +1112,7 @@ func (p *dian115Provider) Checkin(ctx context.Context, cfg ProviderConfig) (*Che
 	if err != nil {
 		return nil, p.redact(err, cfg)
 	}
-	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/plain, */*")
 	req.Header.Set("X-Requested-With", "XMLHttpRequest")
@@ -1369,7 +1353,7 @@ func (p *dian115Provider) Unlock(ctx context.Context, cfg ProviderConfig, req Un
 	if err != nil {
 		return nil, p.redact(err, cfg)
 	}
-	httpReq.Header.Set("User-Agent", defaultUserAgent)
+	httpReq.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json, text/plain, */*")
 	httpReq.Header.Set("X-Requested-With", "XMLHttpRequest")

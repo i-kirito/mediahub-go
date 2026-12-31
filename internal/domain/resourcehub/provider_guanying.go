@@ -252,7 +252,7 @@ func (p *guanyingProvider) solvePoW(ctx context.Context, client *http.Client, ba
 		return err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	applyScopedCookie(req, cfg.Cookie, []*url.URL{base})
 
 	start := time.Now()
@@ -305,7 +305,7 @@ func (p *guanyingProvider) solvePoW(ctx context.Context, client *http.Client, ba
 	}
 	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	postReq.Header.Set("Accept", "application/json")
-	postReq.Header.Set("User-Agent", defaultUserAgent)
+	postReq.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	applyScopedCookie(postReq, cfg.Cookie, []*url.URL{base})
 
 	postResp, err := client.Do(postReq)
@@ -349,7 +349,7 @@ func (p *guanyingProvider) login(ctx context.Context, client *http.Client, base 
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("X-Requested-With", "XMLHttpRequest")
-	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	req.Header.Set("Referer", base.String())
 	applyScopedCookie(req, cfg.Cookie, []*url.URL{base})
 
@@ -396,7 +396,7 @@ func (p *guanyingProvider) fetchPageWithPoW(ctx context.Context, client *http.Cl
 		if err != nil {
 			return "", 0, nil, err
 		}
-		req.Header.Set("User-Agent", defaultUserAgent)
+		req.Header.Set("User-Agent", effectiveUserAgent(cfg))
 		applyScopedCookie(req, cfg.Cookie, []*url.URL{base})
 		resp, err := client.Do(req)
 		if err != nil {

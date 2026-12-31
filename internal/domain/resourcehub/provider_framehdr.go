@@ -74,7 +74,7 @@ func (p *framehdrProvider) ensureLogin(ctx context.Context, client *http.Client,
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	resp, err := client.Do(req)
 	if err != nil {
 		return redactError(err, cfg.Password, cfg.Cookie)
@@ -116,7 +116,7 @@ func (p *framehdrProvider) ensureLogin(ctx context.Context, client *http.Client,
 	}
 	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	postReq.Header.Set("Referer", loginURL.String())
-	postReq.Header.Set("User-Agent", defaultUserAgent)
+	postReq.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	postResp, err := client.Do(postReq)
 	if err != nil {
 		return redactError(err, cfg.Password, cfg.Cookie)
@@ -152,7 +152,7 @@ func (p *framehdrProvider) Ping(ctx context.Context, cfg ProviderConfig) (*PingR
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	applyScopedCookie(req, cfg.Cookie, []*url.URL{base})
 	resp, err := client.Do(req)
 	if err != nil {
@@ -216,7 +216,7 @@ func (p *framehdrProvider) Checkin(ctx context.Context, cfg ProviderConfig) (*Ch
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	req.Header.Set("X-Requested-With", "XMLHttpRequest")
 	applyScopedCookie(req, cfg.Cookie, []*url.URL{base})
 	resp, err := client.Do(req)
@@ -270,7 +270,7 @@ func (p *framehdrProvider) Checkin(ctx context.Context, cfg ProviderConfig) (*Ch
 	}
 	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	postReq.Header.Set("X-Requested-With", "XMLHttpRequest")
-	postReq.Header.Set("User-Agent", defaultUserAgent)
+	postReq.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	applyScopedCookie(postReq, cfg.Cookie, []*url.URL{base})
 
 	postResp, err := client.Do(postReq)
@@ -336,7 +336,7 @@ func (p *framehdrProvider) Search(ctx context.Context, cfg ProviderConfig, q Sea
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	applyScopedCookie(req, cfg.Cookie, []*url.URL{base})
 	resp, err := client.Do(req)
 	if err != nil {
@@ -449,7 +449,7 @@ func (p *framehdrProvider) fetchDetailLinks(ctx context.Context, client *http.Cl
 	if err != nil {
 		return nil
 	}
-	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	applyScopedCookie(req, cfg.Cookie, []*url.URL{base})
 	resp, err := client.Do(req)
 	if err != nil {
@@ -648,7 +648,7 @@ func (p *framehdrProvider) Unlock(ctx context.Context, cfg ProviderConfig, req U
 	if err != nil {
 		return nil, err
 	}
-	getReq.Header.Set("User-Agent", defaultUserAgent)
+	getReq.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	applyScopedCookie(getReq, cfg.Cookie, []*url.URL{base})
 	getResp, err := client.Do(getReq)
 	if err != nil {
@@ -673,7 +673,7 @@ func (p *framehdrProvider) Unlock(ctx context.Context, cfg ProviderConfig, req U
 	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	postReq.Header.Set("X-Requested-With", "XMLHttpRequest")
 	postReq.Header.Set("Referer", detailURL.String())
-	postReq.Header.Set("User-Agent", defaultUserAgent)
+	postReq.Header.Set("User-Agent", effectiveUserAgent(cfg))
 	applyScopedCookie(postReq, cfg.Cookie, []*url.URL{base})
 
 	postResp, err := client.Do(postReq)

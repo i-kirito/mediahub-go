@@ -14,15 +14,55 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"golang.org/x/net/html"
 )
 
 const (
-	defaultUserAgent      = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-	defaultMaxBodyBytes   = 4 << 20 // 4 MiB
-	quanyibaoMaxBodyBytes = 2 << 20 // 2 MiB
-	whitelistMaxBodyBytes = 1 << 20 // 1 MiB
-	maxRedirectHops       = 10
+	defaultUserAgent        = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	maxCustomUserAgentBytes = 512
+	defaultMaxBodyBytes     = 4 << 20 // 4 MiB
+	quanyibaoMaxBodyBytes   = 2 << 20 // 2 MiB
+	whitelistMaxBodyBytes   = 1 << 20 // 1 MiB
+	maxRedirectHops         = 10
 )
+
+// effectiveUserAgent resolves cfg.Extra["user_agent"], trimming whitespace, stripping
+// CR/LF and control characters to prevent header injection, and capping length to 512 bytes.
+func effectiveUserAgent(cfg ProviderConfig) string {
+	if cfg.Extra == nil {
+		return defaultUserAgent
+	}
+	raw, ok := cfg.Extra["user_agent"].(string)
+	if !ok {
+		return defaultUserAgent
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return defaultUserAgent
+	}
+	var b strings.Builder
+	if len(raw) < maxCustomUserAgentBytes {
+		b.Grow(len(raw))
+	} else {
+		b.Grow(maxCustomUserAgentBytes)
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		if b.Len()+utf8.RuneLen(r) > maxCustomUserAgentBytes {
+			break
+		}
+		b.WriteRune(r)
+	}
+	ua := strings.TrimSpace(b.String())
+	if ua == "" {
+		return defaultUserAgent
+	}
+	return ua
+}
 
 var sensitiveRedirectHeaders = []string{
 	"Cookie",
@@ -462,36 +502,232 @@ func looksLikeHTMLDocument(headers http.Header, body string) bool {
 		strings.HasPrefix(trimmed, "<title")
 }
 
-// detectAntiBot detects Cloudflare / Turnstile / captcha / 429 anti-bot challenges without bypassing.
-func detectAntiBot(statusCode int, headers http.Header, body string, finalURL string) error {
+var (
+	antiBotTitleMarkers = []string{
+		"just a moment",
+		"attention required",
+		"checking your browser",
+		"verify you are human",
+		"browser-challenge",
+	}
+	antiBotInterstitialMarkers = []string{
+		"cdn-cgi/challenge-platform",
+		"cf-browser-verification",
+		"_cf_chl_opt",
+		"window._cf_chl_opt",
+	}
+	antiBotBrowserProofMarkers = []string{
+		"browser_proof_invalid",
+		"browser-challenge",
+	}
+	antiBotNon2xxMarkers = []string{
+		"cf-chl-",
+		"challenge-platform",
+		"cf-browser-verification",
+		"cdn-cgi/challenge",
+		"_cf_chl_opt",
+		"just a moment...",
+		"challenges.cloudflare.com",
+		"attention required! | cloudflare",
+		"checking your browser before accessing",
+		"sorry, you have been blocked",
+		"verify you are human",
+		"cf-turnstile",
+		"g-recaptcha",
+		"browser_proof_invalid",
+		"browser-challenge",
+	}
+)
+
+func extractHTMLTitleLower(body string) string {
+	if !strings.Contains(strings.ToLower(body), "<title") {
+		return ""
+	}
+	doc := parseHTML(body)
+	if doc == nil {
+		return ""
+	}
+	titleNode := findFirstNode(doc, func(n *html.Node) bool {
+		return n.Type == html.ElementNode && strings.EqualFold(n.Data, "title")
+	})
+	if titleNode == nil {
+		return ""
+	}
+	return strings.ToLower(nodeText(titleNode))
+}
+
+func extractVisibleHTMLTextLower(body string) string {
+	doc := parseHTML(body)
+	if doc == nil {
+		return strings.ToLower(strings.TrimSpace(body))
+	}
+	var b strings.Builder
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode {
+			switch strings.ToLower(n.Data) {
+			case "head", "script", "style", "noscript", "template":
+				return
+			}
+		}
+		if n.Type == html.TextNode {
+			b.WriteString(n.Data)
+			b.WriteByte(' ')
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(doc)
+	return strings.ToLower(strings.TrimSpace(strings.Join(strings.Fields(b.String()), " ")))
+}
+
+func detectJSONBrowserProofRejection(body string) (string, bool) {
+	trimmed := strings.TrimSpace(strings.TrimPrefix(body, "\uFEFF"))
+	if !strings.HasPrefix(trimmed, "{") {
+		return "", false
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil || obj == nil {
+		return "", false
+	}
+	if okVal, exists := obj["ok"].(bool); exists && okVal {
+		return "", false
+	}
+	if okVal, exists := obj["success"].(bool); exists && okVal {
+		return "", false
+	}
+	checkMap := func(m map[string]any) (string, bool) {
+		if m == nil {
+			return "", false
+		}
+		for _, field := range []string{"error", "code", "reason", "status", "msg", "message", "type", "detail", "err"} {
+			v, ok := m[field].(string)
+			if !ok {
+				continue
+			}
+			lv := strings.ToLower(strings.TrimSpace(v))
+			for _, marker := range antiBotBrowserProofMarkers {
+				if strings.Contains(lv, marker) {
+					return marker, true
+				}
+			}
+		}
+		return "", false
+	}
+	if sig, hit := checkMap(obj); hit {
+		return sig, true
+	}
+	if nested, ok := obj["data"].(map[string]any); ok {
+		if sig, hit := checkMap(nested); hit {
+			return sig, true
+		}
+	}
+	return "", false
+}
+
+func detectShortNonAppRejection(headers http.Header, body string) (string, bool) {
+	if looksLikeJSON(headers, body) {
+		return detectJSONBrowserProofRejection(body)
+	}
+	trimmed := strings.TrimSpace(strings.TrimPrefix(body, "\uFEFF"))
+	if trimmed == "" {
+		return "", false
+	}
+	if !looksLikeHTMLDocument(headers, trimmed) {
+		if len(trimmed) > 1024 {
+			return "", false
+		}
+		lower := strings.ToLower(trimmed)
+		for _, marker := range antiBotBrowserProofMarkers {
+			if strings.Contains(lower, marker) {
+				return marker, true
+			}
+		}
+		return "", false
+	}
+	visible := extractVisibleHTMLTextLower(trimmed)
+	if visible == "" || len(visible) > 256 {
+		return "", false
+	}
+	for _, marker := range antiBotBrowserProofMarkers {
+		if strings.Contains(visible, marker) {
+			return marker, true
+		}
+	}
+	return "", false
+}
+
+// detectAntiBotSignal classifies Cloudflare / Turnstile / browser-proof anti-bot blocks
+// and returns a sanitized diagnostic signal name without echoing cookies or raw response text.
+func detectAntiBotSignal(statusCode int, headers http.Header, body string, finalURL string) (string, bool) {
+	_ = finalURL
 	if headers != nil && strings.EqualFold(strings.TrimSpace(headers.Get("cf-mitigated")), "challenge") {
-		return fmt.Errorf("%w（检测到 cf-mitigated: challenge，请手动获取 Cookie 或配置代理）", ErrBlocked)
+		return "cf-mitigated", true
 	}
 	if statusCode == http.StatusTooManyRequests {
-		return fmt.Errorf("%w（HTTP 429 触发限流/人机校验，请稍后重试或更新 Cookie）", ErrBlocked)
+		return "rate_limit", true
 	}
-	if statusCode >= 200 && statusCode < 300 && looksLikeJSON(headers, body) {
+
+	// JSON explicit browser_proof_invalid / browser-challenge rejection applies on any status code.
+	if looksLikeJSON(headers, body) {
+		if sig, hit := detectJSONBrowserProofRejection(body); hit {
+			return sig, true
+		}
+		if statusCode >= 200 && statusCode < 300 {
+			return "", false
+		}
+	}
+
+	// Strong HTML <title> challenge page detection (ignores <title> strings inside <script>).
+	if title := extractHTMLTitleLower(body); title != "" {
+		for _, marker := range antiBotTitleMarkers {
+			if strings.Contains(title, marker) {
+				return "title", true
+			}
+		}
+	}
+
+	// Strong Cloudflare interstitial markers.
+	lower := strings.ToLower(body)
+	for _, marker := range antiBotInterstitialMarkers {
+		if strings.Contains(lower, marker) {
+			return "interstitial", true
+		}
+	}
+
+	// On HTTP 2xx without cf-mitigated, avoid false positives on normal HTML pages that embed
+	// Turnstile/reCAPTCHA widgets or frontend JS strings mentioning "just a moment" / "browser-challenge".
+	if statusCode >= 200 && statusCode < 300 {
+		if sig, hit := detectShortNonAppRejection(headers, body); hit {
+			return sig, true
+		}
+		return "", false
+	}
+
+	// Non-2xx (including HTTP 403 / 503): retain broader Cloudflare / Turnstile / captcha detection.
+	for _, marker := range antiBotNon2xxMarkers {
+		if strings.Contains(lower, marker) {
+			if marker == "browser_proof_invalid" || marker == "browser-challenge" {
+				return marker, true
+			}
+			return "interstitial", true
+		}
+	}
+	if (statusCode == http.StatusForbidden || statusCode == http.StatusServiceUnavailable) &&
+		(strings.Contains(lower, "cloudflare") || strings.Contains(lower, "access denied")) {
+		return "cloudflare", true
+	}
+	return "", false
+}
+
+// detectAntiBot detects Cloudflare / Turnstile / captcha / 429 anti-bot challenges without bypassing.
+func detectAntiBot(statusCode int, headers http.Header, body string, finalURL string) error {
+	signal, blocked := detectAntiBotSignal(statusCode, headers, body, finalURL)
+	if !blocked {
 		return nil
 	}
-	lower := strings.ToLower(body)
-	if strings.Contains(lower, "cf-chl-") ||
-		strings.Contains(lower, "challenge-platform") ||
-		strings.Contains(lower, "cf-browser-verification") ||
-		strings.Contains(lower, "cdn-cgi/challenge") ||
-		strings.Contains(lower, "<title>just a moment") ||
-		strings.Contains(lower, "just a moment...") ||
-		strings.Contains(lower, "challenges.cloudflare.com") ||
-		strings.Contains(lower, "attention required! | cloudflare") ||
-		strings.Contains(lower, "checking your browser before accessing") ||
-		strings.Contains(lower, "cf-turnstile") ||
-		strings.Contains(lower, "g-recaptcha") {
-		return fmt.Errorf("%w（检测到 Cloudflare / Turnstile / 验证码拦截，请在浏览器完成验证后填入有效 Cookie）", ErrBlocked)
-	}
-	if statusCode == http.StatusForbidden && (strings.Contains(lower, "cloudflare") || strings.Contains(lower, "access denied")) {
-		return fmt.Errorf("%w（HTTP 403 访问被站方防护拦截，请检查 Cookie 或代理）", ErrBlocked)
-	}
-	_ = finalURL
-	return nil
+	return fmt.Errorf("%w（诊断信号: HTTP %d / %s；请核对浏览器 Cookie、匹配 User-Agent 与相同出口代理 IP）", ErrBlocked, statusCode, signal)
 }
 
 // rejectUnexpectedHTML ensures JSON API calls reject reverse-proxy 200 HTML error/landing pages cleanly.

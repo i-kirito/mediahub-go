@@ -4324,6 +4324,26 @@ html.dark .sc-rh-clear-row {
     color: #fda4af;
 }
 
+.sc-rh-ua-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.sc-rh-ua-input {
+    flex: 1 1 260px;
+    min-width: 0;
+}
+
+.sc-rh-ua-btn {
+    flex: 0 0 auto;
+    height: 36px;
+    padding: 0 12px;
+    border-radius: 9999px;
+    white-space: nowrap;
+}
+
 .sc-tmdb-pick-btn {
     width: 100%;
     text-align: left;
