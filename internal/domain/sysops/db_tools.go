@@ -44,6 +44,21 @@ func (s *Service) dbTargets(selector string) ([]dbTarget, error) {
 	}
 }
 
+func buildDBHealthCompatSummary(d DBHealthDetail) *DBHealthCompatSummary {
+	return &DBHealthCompatSummary{
+		Exists:        d.Configured,
+		Healthy:       d.Healthy,
+		QuickCheck:    d.QuickCheck,
+		JournalMode:   d.JournalMode,
+		SizeBytes:     d.FileSizeBytes,
+		SizeMB:        bytesToMB(d.FileSizeBytes),
+		WALSizeMB:     bytesToMB(d.WALSizeBytes),
+		TableCount:    d.TableCount,
+		SchemaVersion: d.SchemaVersion,
+		Error:         d.Error,
+	}
+}
+
 // GetDBHealth inspects PRAGMA quick_check, journal_mode, page metrics, and file/WAL sizes
 // for both mediahub.db and telemetry.db.
 func (s *Service) GetDBHealth(ctx context.Context) (DBHealthResponse, error) {
@@ -55,10 +70,19 @@ func (s *Service) GetDBHealth(ctx context.Context) (DBHealthResponse, error) {
 	})
 	healthy := (!mh.Configured || mh.Healthy) && (!tel.Configured || tel.Healthy) && (mh.Configured || tel.Configured)
 	return DBHealthResponse{
-		Status:    "success",
-		Healthy:   healthy,
-		MediaHub:  mh,
-		Telemetry: tel,
+		Status:      "success",
+		Healthy:     healthy,
+		MediaHub:    mh,
+		Telemetry:   tel,
+		SystemDB:    buildDBHealthCompatSummary(mh),
+		TelemetryDB: buildDBHealthCompatSummary(tel),
+		TableCheck: &DBTableCheckSummary{
+			Healthy:         healthy,
+			TotalTables:     mh.TableCount + tel.TableCount,
+			MediaHubTables:  mh.TableCount,
+			TelemetryTables: tel.TableCount,
+			MissingTables:   []string{},
+		},
 	}, nil
 }
 
@@ -80,6 +104,7 @@ func inspectSingleDBHealth(ctx context.Context, t dbTarget) DBHealthDetail {
 	_ = t.reader.QueryRowContext(ctx, `PRAGMA page_size`).Scan(&d.PageSize)
 	_ = t.reader.QueryRowContext(ctx, `PRAGMA page_count`).Scan(&d.PageCount)
 	_ = t.reader.QueryRowContext(ctx, `PRAGMA freelist_count`).Scan(&d.FreelistCount)
+	_ = t.reader.QueryRowContext(ctx, `SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`).Scan(&d.TableCount)
 	_ = t.reader.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), '') FROM schema_migrations`).Scan(&d.SchemaVersion)
 
 	if t.path != "" {
@@ -328,11 +353,14 @@ func (s *Service) ListBackups(_ context.Context) ([]DBBackupInfo, error) {
 		} else if strings.HasPrefix(name, "telemetry") {
 			dbName = "telemetry"
 		}
+		modAt := formatTimeUTC(fi.ModTime().UTC())
 		out = append(out, DBBackupInfo{
 			Filename:   name,
 			Database:   dbName,
 			SizeBytes:  fi.Size(),
-			ModifiedAt: formatTimeUTC(fi.ModTime().UTC()),
+			SizeMB:     bytesToMB(fi.Size()),
+			ModifiedAt: modAt,
+			CreatedAt:  modAt,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -403,11 +431,14 @@ func (s *Service) CreateBackup(ctx context.Context, req DBBackupRequest) ([]DBBa
 		if err != nil {
 			return nil, err
 		}
+		modAt := formatTimeUTC(fi.ModTime().UTC())
 		created = append(created, DBBackupInfo{
 			Filename:   filepath.Base(destPath),
 			Database:   t.name,
 			SizeBytes:  fi.Size(),
-			ModifiedAt: formatTimeUTC(fi.ModTime().UTC()),
+			SizeMB:     bytesToMB(fi.Size()),
+			ModifiedAt: modAt,
+			CreatedAt:  modAt,
 		})
 	}
 	if len(created) == 0 {
@@ -446,6 +477,7 @@ func (s *Service) RestoreBackup(ctx context.Context, req DBRestoreRequest) (DBRe
 	if effectiveDryRun {
 		return DBRestoreResponse{
 			Status:     "dry_run",
+			Success:    false,
 			Database:   dbSel,
 			Filename:   filepath.Base(resolvedBackup),
 			QuickCheck: qc,
@@ -484,6 +516,7 @@ func (s *Service) RestoreBackup(ctx context.Context, req DBRestoreRequest) (DBRe
 
 	return DBRestoreResponse{
 		Status:     "success",
+		Success:    true,
 		Database:   dbSel,
 		Filename:   filepath.Base(resolvedBackup),
 		QuickCheck: qc,
@@ -578,10 +611,16 @@ func (s *Service) handleDBBackups(w http.ResponseWriter, r *http.Request) {
 		writeDomainError(w, err)
 		return
 	}
+	if backups == nil {
+		backups = []DBBackupInfo{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status": "success",
-		"items":  backups,
-		"total":  len(backups),
+		"status":     "success",
+		"success":    true,
+		"items":      backups,
+		"backups":    backups,
+		"total":      len(backups),
+		"backup_dir": s.backupDir,
 	})
 }
 
@@ -596,12 +635,18 @@ func (s *Service) handleDBBackup(w http.ResponseWriter, r *http.Request) {
 		writeDomainError(w, err)
 		return
 	}
+	if created == nil {
+		created = []DBBackupInfo{}
+	}
 	s.recordAuditFromRequest(r.Context(), r, "db.backup", "database", firstNonEmpty(req.DB, "mediahub"), "success", map[string]any{
 		"created": created,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status": "success",
-		"items":  created,
+		"status":     "success",
+		"success":    true,
+		"items":      created,
+		"backups":    created,
+		"backup_dir": s.backupDir,
 	})
 }
 

@@ -70,12 +70,13 @@ type Dependencies struct {
 	StartedAt        time.Time
 
 	// Stage 1 services
-	Emby           emby.Client
-	PlaybackSyncer *playback.SnapshotSyncer
-	Auth           *auth.Service
-	Analytics      *analytics.Service
-	Notify         *notify.Service
-	Templates      *TemplateEngine
+	Emby              emby.Client
+	PlaybackSyncer    *playback.SnapshotSyncer
+	Auth              *auth.Service
+	Analytics         *analytics.Service
+	Notify            *notify.Service
+	WebhookTokenStore *WebhookTokenStore
+	Templates         *TemplateEngine
 
 	// Stage 2 gateways & domain services
 	CMS        cms.Client

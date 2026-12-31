@@ -148,15 +148,20 @@ async function loadSettings() {
 }
 
 function applySettings(d) {
-    document.getElementById('emby_host').value = d.emby_host || '';
-    document.getElementById('proxy_url').value = d.proxy_url || '';
-    document.getElementById('emby_public_url').value = d.emby_public_url || '';
-    document.getElementById('welcome_message').value = d.welcome_message || '';
-    document.getElementById('client_download_url').value = d.client_download_url || '';
-    document.getElementById('moviepilot_url').value = d.moviepilot_url || '';
-    document.getElementById('pulse_url').value = d.pulse_url || '';
-    document.getElementById('user_portal_url').value = d.user_portal_url || '';
-    document.getElementById('register_redirect_to_community').checked = d.register_redirect_to_community === 'true';
+    const setValue = (id, val) => {
+        const el = document.getElementById(id);
+        if (el) el.value = val;
+    };
+    setValue('emby_host', d.emby_host || '');
+    setValue('proxy_url', d.proxy_url || '');
+    setValue('emby_public_url', d.emby_public_url || '');
+    setValue('welcome_message', d.welcome_message || '');
+    setValue('client_download_url', d.client_download_url || '');
+    setValue('moviepilot_url', d.moviepilot_url || '');
+    setValue('pulse_url', d.pulse_url || '');
+    setValue('user_portal_url', d.user_portal_url || '');
+    const regRedirectEl = document.getElementById('register_redirect_to_community');
+    if (regRedirectEl) regRedirectEl.checked = d.register_redirect_to_community === 'true';
 
     const notifyUserLoginEl = document.getElementById('notify_user_login');
     if (notifyUserLoginEl) notifyUserLoginEl.checked = d.notify_user_login || false;
@@ -174,28 +179,37 @@ function applySettings(d) {
     if (radio) radio.checked = true;
 
     hiddenUsers = d.hidden_users || [];
-    renderHiddenUsers();
-    updateWebhookPreview();
-    updateWelcomePreview();
+    if (document.getElementById('hidden-users-container')) renderHiddenUsers();
+    if (document.getElementById('welcome-preview') && document.getElementById('welcome_message')) updateWelcomePreview();
 
-    if(typeof initRoutes === 'function') initRoutes();
+    if (typeof initRoutes === 'function' && document.getElementById('emby_public_url') && document.getElementById('routes-container')) initRoutes();
 
-    // 🔒 敏感字段处理（环境变量 + 配置文件）
+    // 敏感字段处理（环境变量 + 配置文件）：先填充全部敏感字段，再刷新 Webhook 预览
     const sensitiveFields = [
         {key: 'emby_api_key', envKey: 'EMBY_API_KEY'},
         {key: 'tmdb_api_key', envKey: 'TMDB_API_KEY'},
         {key: 'moviepilot_token', envKey: 'MOVIEPILOT_TOKEN'},
-        {key: 'webhook_token', envKey: 'WEBHOOK_TOKEN'}
+        {key: 'webhook_token', envKey: 'EP_WEBHOOK_TOKEN'}
     ];
 
     sensitiveFields.forEach(field => {
         const inputEl = document.getElementById(field.key);
         const isReadonly = d[field.key + '_readonly'] === true;
-        const source = d[field.key + '_source'] || 'config';
         const value = d[field.key] || '';
 
         if (inputEl) {
             inputEl.value = value;
+            if (field.key === 'webhook_token') {
+                inputEl.type = 'password';
+                const whIcon = document.getElementById('icon-webhook_token');
+                if (whIcon) {
+                    whIcon.classList.remove('fa-eye-slash');
+                    whIcon.classList.add('fa-eye');
+                }
+            }
+
+            const tipHost = (field.key === 'webhook_token' && document.getElementById('webhook-token-field'))
+                || (typeof inputEl.closest === 'function' ? inputEl.closest('div') : inputEl.parentElement);
 
             if (isReadonly) {
                 inputEl.disabled = true;
@@ -203,23 +217,69 @@ function applySettings(d) {
                 inputEl.classList.remove('bg-gray-100', 'hover:bg-gray-200', 'dark:bg-[#2C2C2E]', 'dark:hover:bg-[#3A3A3C]');
                 inputEl.classList.add('bg-gray-200', 'dark:bg-[#3A3A3C]');
 
-                const eyeBtn = inputEl.parentElement.querySelector('button');
-                if (eyeBtn) eyeBtn.style.display = 'none';
+                const eyeBtn = field.key === 'webhook_token'
+                    ? document.getElementById('webhook_token_toggle_btn')
+                    : (inputEl.parentElement && inputEl.parentElement.querySelector('button'));
+                if (eyeBtn) {
+                    eyeBtn.disabled = true;
+                    eyeBtn.style.display = 'none';
+                    eyeBtn.classList.add('hidden');
+                }
 
-                const parentDiv = inputEl.closest('div');
-                if (parentDiv && !parentDiv.querySelector('.env-readonly-tip')) {
+                if (field.key === 'webhook_token') {
+                    ['webhook-generate-btn', 'webhook-copy-token-btn'].forEach(btnId => {
+                        const btn = document.getElementById(btnId);
+                        if (btn) {
+                            btn.disabled = true;
+                            btn.style.display = 'none';
+                            btn.classList.add('hidden');
+                        }
+                    });
+                }
+
+                if (tipHost && !tipHost.querySelector('.env-readonly-tip')) {
                     const tipEl = document.createElement('p');
                     tipEl.className = 'env-readonly-tip text-[11px] text-amber-500 dark:text-amber-400 mt-1.5 flex items-center gap-1.5';
                     tipEl.innerHTML = `<i class="fa-solid fa-lock text-[10px]"></i> 此字段由环境变量 <code class="px-1 py-0.5 bg-amber-100 dark:bg-amber-900/30 rounded text-amber-600 dark:text-amber-300 font-mono">${field.envKey}</code> 设置，无法在界面修改`;
-                    parentDiv.appendChild(tipEl);
+                    tipHost.appendChild(tipEl);
                 }
             } else {
                 inputEl.disabled = false;
                 inputEl.classList.remove('cursor-not-allowed', 'opacity-60', 'bg-gray-200', 'dark:bg-[#3A3A3C]');
-                inputEl.classList.add('bg-gray-100', 'hover:bg-gray-200', 'dark:bg-[#2C2C2E]', 'dark:hover:bg-[#3A3A3C]');
+                if (field.key !== 'webhook_token') {
+                    inputEl.classList.add('bg-gray-100', 'hover:bg-gray-200', 'dark:bg-[#2C2C2E]', 'dark:hover:bg-[#3A3A3C]');
+                }
+
+                const eyeBtn = field.key === 'webhook_token'
+                    ? document.getElementById('webhook_token_toggle_btn')
+                    : (inputEl.parentElement && inputEl.parentElement.querySelector('button'));
+                if (eyeBtn) {
+                    eyeBtn.disabled = false;
+                    eyeBtn.style.display = '';
+                    eyeBtn.classList.remove('hidden');
+                }
+
+                if (field.key === 'webhook_token') {
+                    ['webhook-generate-btn', 'webhook-copy-token-btn'].forEach(btnId => {
+                        const btn = document.getElementById(btnId);
+                        if (btn) {
+                            btn.disabled = false;
+                            btn.style.display = '';
+                            btn.classList.remove('hidden');
+                        }
+                    });
+                }
+
+                const oldTip = tipHost && tipHost.querySelector('.env-readonly-tip');
+                if (oldTip) oldTip.remove();
             }
         }
     });
+
+    updateWebhookStatusBadge(d);
+    const pendingTip = document.getElementById('webhook-token-pending-tip');
+    if (pendingTip) pendingTip.classList.add('hidden');
+    updateWebhookPreview(d);
 }
 
 function escapeHtml(unsafe) {
@@ -394,10 +454,128 @@ function removeHiddenUser(uid) {
     renderHiddenUsers();
 }
 
-function updateWebhookPreview() {
-    const token = document.getElementById('webhook_token').value;
-    const host = window.location.origin;
-    document.getElementById('webhook-url-preview').textContent = `${host}/api/v1/webhook?token=${token}`;
+function updateWebhookStatusBadge(d) {
+    const badge = document.getElementById('webhook-status-badge');
+    if (!badge) return;
+    const isReadonly = Boolean(d && d.webhook_token_readonly === true);
+    const isConfigured = Boolean(d && (d.webhook_token_configured === true || String(d.webhook_token || '').trim() !== ''));
+    if (isReadonly) {
+        badge.textContent = '环境变量只读';
+        badge.className = 'dbwh-badge is-amber';
+    } else if (isConfigured) {
+        badge.textContent = '已配置';
+        badge.className = 'dbwh-badge is-emerald';
+    } else {
+        badge.textContent = '未配置';
+        badge.className = 'dbwh-badge is-neutral';
+    }
+}
+
+function updateWebhookPreview(d) {
+    const previewEl = document.getElementById('webhook-url-preview');
+    const host = (typeof window !== 'undefined' && window.location && window.location.origin) ? window.location.origin : '';
+    if (previewEl) {
+        previewEl.textContent = `${host}/api/v1/webhook`;
+    }
+    const tokenInput = document.getElementById('webhook_token');
+    const pendingTip = document.getElementById('webhook-token-pending-tip');
+    if (pendingTip && tokenInput) {
+        const val = String(tokenInput.value || '').trim();
+        const isPending = !tokenInput.disabled && val !== '' && !val.startsWith('****');
+        pendingTip.classList.toggle('hidden', !isPending);
+    }
+    if (d && typeof d === 'object') {
+        updateWebhookStatusBadge(d);
+    }
+}
+
+async function copyTextWithFallback(text) {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        try {
+            await navigator.clipboard.writeText(text);
+            return;
+        } catch (_) {
+            // Fall through to execCommand fallback
+        }
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try {
+        ok = typeof document.execCommand === 'function' ? Boolean(document.execCommand('copy')) : false;
+    } finally {
+        ta.remove();
+    }
+    if (!ok) {
+        throw new Error('clipboard unavailable');
+    }
+}
+
+function generateWebhookToken() {
+    const input = document.getElementById('webhook_token');
+    if (!input || input.disabled) {
+        showSettingsToast('Webhook Token 当前为环境变量只读状态，无法重新生成', 'error');
+        return;
+    }
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    const bytes = new Uint8Array(24);
+    crypto.getRandomValues(bytes);
+    let token = '';
+    for (let i = 0; i < bytes.length; i += 3) {
+        const n = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
+        token += alphabet[(n >>> 18) & 63];
+        token += alphabet[(n >>> 12) & 63];
+        token += alphabet[(n >>> 6) & 63];
+        token += alphabet[n & 63];
+    }
+    input.value = token;
+    input.type = 'text';
+    const icon = document.getElementById('icon-webhook_token');
+    if (icon) {
+        icon.classList.remove('fa-eye');
+        icon.classList.add('fa-eye-slash');
+    }
+    const pendingTip = document.getElementById('webhook-token-pending-tip');
+    if (pendingTip) pendingTip.classList.remove('hidden');
+    updateWebhookPreview();
+    showSettingsToast('已生成新 Token，请点击保存配置生效', 'success');
+}
+
+async function copyWebhookUrl() {
+    const host = (typeof window !== 'undefined' && window.location && window.location.origin) ? window.location.origin : '';
+    const url = `${host}/api/v1/webhook`;
+    try {
+        await copyTextWithFallback(url);
+        showSettingsToast('Webhook 推送地址已复制', 'success');
+    } catch (_) {
+        showSettingsToast('复制失败，请手动复制推送地址', 'error');
+    }
+}
+
+async function copyWebhookToken() {
+    const input = document.getElementById('webhook_token');
+    if (!input) return;
+    if (input.disabled) {
+        showSettingsToast('当前 Token 由环境变量 EP_WEBHOOK_TOKEN 控制，无法直接复制', 'info');
+        return;
+    }
+    const val = String(input.value || '').trim();
+    if (!val || val.startsWith('****')) {
+        showSettingsToast('已保存的 Token 已脱敏隐藏，无法直接复制；如需更换请点击生成', 'info');
+        return;
+    }
+    try {
+        await copyTextWithFallback(val);
+        showSettingsToast('Webhook Token 已复制', 'success');
+    } catch (_) {
+        showSettingsToast('复制失败，请手动复制 Token', 'error');
+    }
 }
 
 // ==================== 🔥 欢迎语编辑 ====================
@@ -597,18 +775,26 @@ function updateWelcomePreview() {
     previewDiv.innerHTML = content;
 }
 
-document.getElementById('webhook_token').addEventListener('input', updateWebhookPreview);
+document.getElementById('webhook_token')?.addEventListener('input', () => updateWebhookPreview());
 
 // 🔥 重命名为 showSettingsToast，避免被 layout.html 的全局 showToast 覆盖
 function showSettingsToast(msg, type = 'success') {
     const toast = document.getElementById('settings-toast');
     const toastMsg = document.getElementById('settings-toast-msg');
+    if (!toast || !toastMsg) return;
     toastMsg.textContent = msg;
 
     toast.className = toast.className.replace(/bg-white.*?border-\w+-300 text-\w+-600/g, '');
+    toast.classList.remove(
+        'border-green-200', 'text-green-600', 'dark:text-green-400',
+        'border-red-200', 'text-red-600', 'dark:text-red-400',
+        'border-sky-200', 'text-sky-600', 'dark:text-sky-400'
+    );
 
     if (type === 'success') {
         toast.classList.add('bg-white/95', 'dark:bg-[#2C2C2E]/95', 'border-green-200', 'text-green-600', 'dark:border-white/10', 'dark:text-green-400');
+    } else if (type === 'info') {
+        toast.classList.add('bg-white/95', 'dark:bg-[#2C2C2E]/95', 'border-sky-200', 'text-sky-600', 'dark:border-white/10', 'dark:text-sky-400');
     } else {
         toast.classList.add('bg-white/95', 'dark:bg-[#2C2C2E]/95', 'border-red-200', 'text-red-600', 'dark:border-white/10', 'dark:text-red-400');
     }
@@ -680,6 +866,23 @@ async function saveSettings() {
             ApiCache.invalidate('/api/settings');
             ApiCache.invalidate('/api/auth/settings');
             syncMediaServerAuthLabels(data.server_type);
+            const rawWebhookToken = String(data.webhook_token || '').trim();
+            if (rawWebhookToken && !rawWebhookToken.startsWith('****')) {
+                const pendingTip = document.getElementById('webhook-token-pending-tip');
+                if (pendingTip) pendingTip.classList.add('hidden');
+                const whInput = document.getElementById('webhook_token');
+                if (whInput && !whInput.disabled) {
+                    whInput.value = '****';
+                    whInput.type = 'password';
+                    const whIcon = document.getElementById('icon-webhook_token');
+                    if (whIcon) {
+                        whIcon.classList.remove('fa-eye-slash');
+                        whIcon.classList.add('fa-eye');
+                    }
+                }
+                updateWebhookStatusBadge({ webhook_token_configured: true, webhook_token_readonly: false });
+                loadSettings();
+            }
             // 浮动按钮反馈
             const fb = document.getElementById('floating-save-btn');
             if (fb) { fb.querySelector('i').className = 'fa-solid fa-check text-[15px]'; fb.classList.replace('bg-brand-500', 'bg-emerald-500'); fb.classList.replace('hover:bg-brand-600', 'hover:bg-emerald-600'); }
@@ -713,15 +916,20 @@ async function saveSettings() {
 
 function toggleShow(id) {
     const input = document.getElementById(id);
+    if (!input || input.disabled) return;
     const icon = document.getElementById('icon-' + id);
-    if(input.type === 'password') {
+    if (input.type === 'password') {
         input.type = 'text';
-        icon.classList.remove('fa-eye');
-        icon.classList.add('fa-eye-slash');
+        if (icon) {
+            icon.classList.remove('fa-eye');
+            icon.classList.add('fa-eye-slash');
+        }
     } else {
         input.type = 'password';
-        icon.classList.remove('fa-eye-slash');
-        icon.classList.add('fa-eye');
+        if (icon) {
+            icon.classList.remove('fa-eye-slash');
+            icon.classList.add('fa-eye');
+        }
     }
 }
 
@@ -886,52 +1094,90 @@ async function testProxyConnection(btn) {
 // 页面空闲时检测数据库状态，避免与核心设置请求争用首屏资源
 document.addEventListener('DOMContentLoaded', function() {
     if ('requestIdleCallback' in window) {
-        requestIdleCallback(loadDbStatus, { timeout: 1500 });
+        requestIdleCallback(() => loadDbStatus(false), { timeout: 1500 });
     } else {
-        setTimeout(loadDbStatus, 350);
+        setTimeout(() => loadDbStatus(false), 350);
     }
 });
 
-async function loadDbStatus() {
+function formatDbEntryHtml(primary, compat) {
+    const exists = primary ? Boolean(primary.configured) : Boolean(compat && compat.exists);
+    if (!exists) {
+        return '<span class="dbwh-val-warn"><i class="fa-solid fa-circle-minus"></i> 未配置</span>';
+    }
+    const healthy = primary ? Boolean(primary.healthy) : Boolean(compat && compat.healthy);
+    const sizeMB = (compat && typeof compat.size_mb === 'number')
+        ? compat.size_mb
+        : (primary && typeof primary.file_size_bytes === 'number' ? (primary.file_size_bytes / 1048576) : 0);
+    const journalMode = String((primary && primary.journal_mode) || (compat && compat.journal_mode) || '').trim();
+    const journalTag = journalMode ? ` <span class="dbwh-tag">${escapeHtml(journalMode.toUpperCase())}</span>` : '';
+    if (healthy) {
+        return `<span class="dbwh-val-ok"><i class="fa-solid fa-circle-check"></i> 正常</span><span class="dbwh-sep">·</span><span class="dbwh-num">${sizeMB.toFixed(2)} MB</span>${journalTag}`;
+    }
+    const errText = (primary && primary.error) || (compat && compat.error) || (primary && primary.quick_check) || (compat && compat.quick_check) || '异常';
+    return `<span class="dbwh-val-err"><i class="fa-solid fa-circle-xmark"></i> ${escapeHtml(errText)}</span>`;
+}
+
+async function loadDbStatus(forceRefresh = false) {
+    const isForce = forceRefresh === true;
+    const refreshBtn = document.getElementById('db-status-refresh-btn');
+    const refreshIcon = refreshBtn && refreshBtn.querySelector ? refreshBtn.querySelector('i') : null;
+    if (refreshIcon) refreshIcon.classList.add('fa-spin');
     try {
-        const res = await ApiCache.fetch('/api/db/health');
+        let res;
+        if (isForce) {
+            if (typeof ApiCache !== 'undefined' && ApiCache && typeof ApiCache.invalidate === 'function') {
+                ApiCache.invalidate('/api/db/health');
+            }
+            res = await fetch('/api/db/health', { cache: 'no-store' });
+        } else {
+            res = await ApiCache.fetch('/api/db/health');
+        }
+        if (!res || !res.ok) {
+            throw new Error(`HTTP ${res ? res.status : 'unknown'}`);
+        }
         const data = await res.json();
 
-        // 系统数据库状态
         const systemDbEl = document.getElementById('db-status-system');
-        if (data.system_db && data.system_db.exists) {
-            systemDbEl.innerHTML = `<span class="text-emerald-500">✅ 存在</span> <span class="text-gray-400">|</span> ${data.system_db.size_mb || 0} MB`;
-        } else {
-            systemDbEl.innerHTML = `<span class="text-red-500">❌ 不存在</span>`;
+        if (systemDbEl) {
+            systemDbEl.innerHTML = formatDbEntryHtml(data.mediahub || null, data.system_db || null);
         }
 
-        // 播放数据库状态
         const playbackDbEl = document.getElementById('db-status-playback');
-        if (data.old_db && data.old_db.exists) {
-            playbackDbEl.innerHTML = `<span class="text-emerald-500">✅ 已挂载</span>`;
-        } else {
-            playbackDbEl.innerHTML = `<span class="text-amber-500">⚠️ 未挂载(API模式)</span>`;
+        if (playbackDbEl) {
+            playbackDbEl.innerHTML = formatDbEntryHtml(data.telemetry || null, data.telemetry_db || null);
         }
 
-        // 表状态
         const tablesEl = document.getElementById('db-status-tables');
-        if (data.table_check) {
-            const total = Object.keys(data.table_check.table_details || {}).length;
-            const missing = (data.table_check.missing_tables || []).length;
-            if (missing === 0) {
-                tablesEl.innerHTML = `<span class="text-emerald-500">✅ ${total}张表完整</span>`;
+        if (tablesEl) {
+            const tc = data.table_check || null;
+            const mhTables = Number(data.mediahub?.table_count ?? data.system_db?.table_count ?? 0);
+            const telTables = Number(data.telemetry?.table_count ?? data.telemetry_db?.table_count ?? 0);
+            const totalTables = (tc && typeof tc.total_tables === 'number') ? tc.total_tables : (mhTables + telTables);
+            const missingCount = Array.isArray(tc?.missing_tables) ? tc.missing_tables.length : 0;
+            const qcText = String(data.mediahub?.quick_check || data.system_db?.quick_check || 'ok').trim() || 'ok';
+            const overallHealthy = typeof data.healthy === 'boolean' ? data.healthy : (tc ? Boolean(tc.healthy) : true);
+
+            if (missingCount > 0) {
+                tablesEl.innerHTML = `<span class="dbwh-val-warn"><i class="fa-solid fa-triangle-exclamation"></i> 缺 ${missingCount} 张表</span>`;
+            } else if (overallHealthy) {
+                tablesEl.innerHTML = `<span class="dbwh-val-ok"><i class="fa-solid fa-circle-check"></i> ${totalTables} 张表</span><span class="dbwh-sep">·</span><span class="dbwh-num">quick_check=${escapeHtml(qcText)}</span>`;
             } else {
-                tablesEl.innerHTML = `<span class="text-amber-500">⚠️ 缺${missing}张表</span>`;
+                const errHint = data.mediahub?.error || data.telemetry?.error || qcText;
+                tablesEl.innerHTML = `<span class="dbwh-val-err"><i class="fa-solid fa-circle-xmark"></i> 异常 (${escapeHtml(errHint)})</span>`;
             }
         }
     } catch (e) {
         console.error('获取数据库状态失败', e);
+        const errHtml = `<span class="dbwh-val-err"><i class="fa-solid fa-circle-xmark"></i> 检测失败</span>`;
         const systemDbEl = document.getElementById('db-status-system');
-        if (systemDbEl) systemDbEl.innerHTML = '<span class="text-red-500">检测失败</span>';
+        if (systemDbEl) systemDbEl.innerHTML = errHtml;
         const playbackDbEl = document.getElementById('db-status-playback');
-        if (playbackDbEl) playbackDbEl.innerHTML = '<span class="text-red-500">检测失败</span>';
+        if (playbackDbEl) playbackDbEl.innerHTML = errHtml;
         const tablesEl = document.getElementById('db-status-tables');
-        if (tablesEl) tablesEl.innerHTML = '<span class="text-red-500">检测失败</span>';
+        if (tablesEl) tablesEl.innerHTML = errHtml;
+    } finally {
+        if (refreshIcon) refreshIcon.classList.remove('fa-spin');
     }
 }
 
@@ -1055,6 +1301,10 @@ function updateDbScanProgress(data) {
         `);
     } else {
         const summary = data.summary || {};
+        const issues = Array.isArray(summary.issues) ? summary.issues.filter(Boolean) : [];
+        const issuesHtml = issues.length > 0
+            ? `<ul class="mt-2 space-y-1 text-[12px] text-amber-700 dark:text-amber-300 list-disc list-inside">${issues.map(item => `<li>${escapeHtml(item)}</li>`).join('')}</ul>`
+            : '';
         document.getElementById('db-scan-container').insertAdjacentHTML('beforeend', `
             <div class="mt-6 p-4 bg-amber-50 dark:bg-amber-900/20 rounded-xl border border-amber-200 dark:border-amber-800/30">
                 <div class="flex items-center gap-2 text-amber-600 dark:text-amber-400 font-bold">
@@ -1064,6 +1314,7 @@ function updateDbScanProgress(data) {
                 <p class="text-[13px] text-amber-600/70 dark:text-amber-400/70 mt-1">
                     缺失 ${summary.missing_tables || 0} 张表，${summary.missing_columns || 0} 个字段
                 </p>
+                ${issuesHtml}
             </div>
             <div class="mt-4 flex gap-2">
                 <button onclick="runDbRepairFromScan(this)" class="flex-1 px-4 py-2.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-[13px] font-bold transition-colors">
@@ -1241,28 +1492,42 @@ async function runDbRepairFromModal() {
 }
 
 async function runDbBackup(btn) {
-    const originalHtml = btn.innerHTML;
-    btn.innerHTML = '<i class="fa-solid fa-spinner animate-spin"></i> 备份中...';
-    btn.disabled = true;
+    const originalHtml = btn ? btn.innerHTML : '';
+    if (btn) {
+        btn.innerHTML = '<i class="fa-solid fa-spinner animate-spin"></i> 备份中...';
+        btn.disabled = true;
+    }
 
     try {
-        const res = await fetch('/api/db/backup', { method: 'POST' });
+        const res = await fetch('/api/db/backup', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ db: 'all' })
+        });
         const data = await res.json();
 
-        if (data.success) {
-            const backups = Object.entries(data.backups || {})
-                .filter(([k, v]) => v.success)
-                .map(([k, v]) => v.backup_name)
-                .join(', ');
-            showSettingsToast('备份成功: ' + backups, 'success');
+        if (res.ok && (data.success || data.status === 'success')) {
+            const list = Array.isArray(data.items)
+                ? data.items
+                : (Array.isArray(data.backups) ? data.backups : []);
+            const names = list.map(b => b && b.filename).filter(Boolean).join(', ');
+            const totalMB = list.reduce((sum, b) => {
+                if (!b) return sum;
+                const mb = typeof b.size_mb === 'number' ? b.size_mb : (Number(b.size_bytes || 0) / 1048576);
+                return sum + mb;
+            }, 0);
+            const summary = names ? `${names} (共 ${totalMB.toFixed(2)} MB)` : '已完成备份';
+            showSettingsToast('备份成功: ' + summary, 'success');
         } else {
-            showSettingsToast('备份失败', 'error');
+            showSettingsToast('备份失败: ' + (data.message || data.error || ('HTTP ' + res.status)), 'error');
         }
     } catch (e) {
         showSettingsToast('备份失败: ' + e.message, 'error');
     } finally {
-        btn.innerHTML = originalHtml;
-        btn.disabled = false;
+        if (btn) {
+            btn.innerHTML = originalHtml;
+            btn.disabled = false;
+        }
     }
 }
 
@@ -1395,17 +1660,45 @@ async function openBackupManager() {
     await loadBackupList();
 }
 
+function formatBackupTimeCN(raw) {
+    if (!raw) return '--';
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return String(raw);
+    try {
+        return new Intl.DateTimeFormat('zh-CN', {
+            timeZone: 'Asia/Shanghai',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hour12: false
+        }).format(d);
+    } catch (_) {
+        return String(raw);
+    }
+}
+
 async function loadBackupList() {
     const container = document.getElementById('backup-list-container');
     container.innerHTML = '<div class="flex items-center justify-center py-8"><i class="fa-solid fa-spinner animate-spin text-2xl text-gray-400"></i></div>';
 
     try {
         const res = await fetch('/api/db/backups');
+        if (!res.ok) {
+            throw new Error(`HTTP ${res.status}`);
+        }
         const data = await res.json();
 
-        document.getElementById('backup-dir-path').textContent = data.backup_dir || '/workspace/data/backups';
+        const dirEl = document.getElementById('backup-dir-path');
+        if (dirEl) dirEl.textContent = data.backup_dir || 'data/backups';
 
-        if (!data.backups || data.backups.length === 0) {
+        const backups = Array.isArray(data.items)
+            ? data.items
+            : (Array.isArray(data.backups) ? data.backups : []);
+
+        if (backups.length === 0) {
             container.innerHTML = `
                 <div class="bg-gray-50 dark:bg-[#2C2C2E] p-8 rounded-2xl text-center">
                     <i class="fa-solid fa-folder-open text-4xl text-gray-300 dark:text-gray-600 mb-3"></i>
@@ -1417,12 +1710,18 @@ async function loadBackupList() {
         }
 
         let listHtml = '<div class="space-y-2 max-h-[350px] overflow-y-auto mac-scrollbar">';
-        data.backups.forEach((backup, index) => {
-            const isSystemDb = backup.filename.includes('system_db') || backup.filename.includes('system');
-            const dbType = isSystemDb ? '系统库' : '播放库';
-            const badgeClass = isSystemDb
-                ? 'bg-indigo-50 text-indigo-600 dark:bg-indigo-900/20 dark:text-indigo-400 border-indigo-200 dark:border-indigo-800/30'
-                : 'bg-emerald-50 text-emerald-600 dark:bg-emerald-900/20 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800/30';
+        backups.forEach(backup => {
+            const rawDb = String(backup.database || '').toLowerCase();
+            const isTelemetry = rawDb === 'telemetry' || (!rawDb && String(backup.filename || '').startsWith('telemetry'));
+            const targetDb = isTelemetry ? 'telemetry' : 'mediahub';
+            const dbType = isTelemetry ? '遥测库' : '系统主库';
+            const badgeClass = isTelemetry
+                ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-900/20 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800/30'
+                : 'bg-indigo-50 text-indigo-600 dark:bg-indigo-900/20 dark:text-indigo-400 border-indigo-200 dark:border-indigo-800/30';
+            const sizeMB = typeof backup.size_mb === 'number'
+                ? backup.size_mb
+                : (Number(backup.size_bytes || 0) / 1048576);
+            const timeStr = formatBackupTimeCN(backup.modified_at || backup.created_at);
 
             listHtml += `
                 <div class="flex items-center justify-between p-3.5 bg-gray-50 dark:bg-[#2C2C2E] rounded-xl border border-gray-100 dark:border-white/5 hover:bg-gray-100 dark:hover:bg-[#3A3A3C] transition">
@@ -1434,13 +1733,13 @@ async function loadBackupList() {
                             <p class="text-[12px] font-bold text-gray-800 dark:text-gray-200 truncate font-mono">${escapeHtml(backup.filename)}</p>
                             <div class="flex items-center gap-2 mt-1">
                                 <span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${badgeClass} border">${dbType}</span>
-                                <span class="text-[11px] text-gray-400">${backup.size_mb} MB</span>
-                                <span class="text-[11px] text-gray-400">${escapeHtml(backup.created_at)}</span>
+                                <span class="text-[11px] text-gray-400 dbwh-num">${sizeMB.toFixed(2)} MB</span>
+                                <span class="text-[11px] text-gray-400 dbwh-num">${escapeHtml(timeStr)}</span>
                             </div>
                         </div>
                     </div>
                     <div class="flex items-center gap-2 shrink-0 ml-3">
-                        <button onclick="restoreBackup(this.dataset.path, this.dataset.filename)" data-path="${escapeHtml(backup.path)}" data-filename="${escapeHtml(backup.filename)}" class="px-3 py-1.5 bg-rose-50 text-rose-600 hover:bg-rose-100 dark:bg-rose-900/20 dark:text-rose-400 dark:hover:bg-rose-900/40 rounded-lg text-[11px] font-bold transition border border-rose-100 dark:border-rose-800/30">
+                        <button onclick="restoreBackup(this.dataset.filename, this.dataset.database)" data-filename="${escapeHtml(backup.filename)}" data-database="${escapeHtml(targetDb)}" class="px-3 py-1.5 bg-rose-50 text-rose-600 hover:bg-rose-100 dark:bg-rose-900/20 dark:text-rose-400 dark:hover:bg-rose-900/40 rounded-lg text-[11px] font-bold transition border border-rose-100 dark:border-rose-800/30">
                             <i class="fa-solid fa-rotate-left mr-1"></i> 恢复
                         </button>
                         <button onclick="deleteBackup(this.dataset.filename)" data-filename="${escapeHtml(backup.filename)}" class="w-8 h-8 rounded-lg text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 flex items-center justify-center transition">
@@ -1477,10 +1776,14 @@ async function deleteBackup(filename) {
 }
 
 let dbRestoreInProgress = false;
-async function restoreBackup(backupPath, filename) {
+async function restoreBackup(filename, database) {
     if (dbRestoreInProgress) return;
     dbRestoreInProgress = true;
-    if (!await window.showConfirm({type:'danger',title:'恢复数据库备份',message:`备份：${filename}\n系统会校验完整性和表结构，并先备份当前数据；失败时停止或回退。恢复期间暂不可操作，成功后旧登录和 API Token 失效，需要重新登录并重建 Token。建议恢复后重启容器。`,confirmText:'确认恢复'})) {
+    const targetDb = (database === 'telemetry' || database === 'mediahub')
+        ? database
+        : (String(filename || '').startsWith('telemetry') ? 'telemetry' : 'mediahub');
+
+    if (!await window.showConfirm({type:'danger',title:'恢复数据库备份',message:`备份：${filename} (${targetDb === 'telemetry' ? '遥测库' : '系统主库'})\n系统会校验完整性和表结构，并先备份当前数据；失败时停止或回退。恢复期间暂不可操作，成功后旧登录和 API Token 失效，需要重新登录并重建 Token。建议恢复后重启容器。`,confirmText:'确认恢复'})) {
         dbRestoreInProgress = false;
         return;
     }
@@ -1490,16 +1793,18 @@ async function restoreBackup(backupPath, filename) {
         const res = await fetch('/api/db/restore', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ backup_path: backupPath })
+            body: JSON.stringify({ filename: filename, db: targetDb, confirm: true })
         });
         const data = await res.json();
 
-        if (data.success) {
+        if (data.dry_run === true) {
+            showSettingsToast(data.message || 'Dry-Run 校验通过 (quick_check=ok)，未执行实际恢复', 'info');
+        } else if (res.ok && (data.restored || data.success)) {
             showSettingsToast(data.message || '恢复成功，请重新登录', 'success');
             closeDbModal('db-backup-modal');
             setTimeout(() => window.location.assign('/login'), 2000);
         } else {
-            showSettingsToast('恢复失败: ' + (data.error || '未知错误'), 'error');
+            showSettingsToast('恢复失败: ' + (data.message || data.error || ('HTTP ' + res.status)), 'error');
         }
     } catch (e) {
         showSettingsToast('恢复失败: ' + e.message, 'error');

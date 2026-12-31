@@ -2,7 +2,7 @@
 {% block title %}系统设置 - MediaHub{% endblock %}
 
 {% block head %}
-<link rel="stylesheet" href="/static/css/settings.css?v={{ asset_version }}-cloud115-unified">
+<link rel="stylesheet" href="/static/css/settings.css?v={{ asset_version }}-cloud115-unified-dbwh1">
 {% endblock %}
 
 {% block content %}
@@ -713,83 +713,136 @@
             </section>
         </div>
 
-        <!-- 🔥 新增：数据库管理中心 -->
-        <div class="apple-card flex flex-col h-full p-5 md:p-6">
-            <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 mb-6 flex items-center shrink-0">
-                <div class="w-8 h-8 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 text-emerald-500 flex items-center justify-center mr-3 shadow-sm"><i class="fa-solid fa-server text-sm"></i></div> 
-                数据库管理中心
-            </h3>
-            <div class="flex-1 flex flex-col justify-between space-y-4">
-                <div class="bg-gray-50 dark:bg-[#2C2C2E] rounded-xl p-4 space-y-3">
-                    <div class="flex items-center justify-between text-[12px]">
-                        <span class="text-gray-500 dark:text-gray-400">系统数据库</span>
-                        <span id="db-status-system" class="font-mono text-gray-800 dark:text-gray-200 truncate max-w-[180px]">检测中...</span>
+        <!-- 数据库管理中心与系统神经感知 (Webhook) 合并卡片 -->
+        <div id="db-webhook-center-card" class="apple-card dbwh-card flex flex-col h-full p-5 md:p-6">
+            <div class="dbwh-head">
+                <div class="flex items-center min-w-0 gap-3">
+                    <div class="dbwh-head-icon">
+                        <i class="fa-solid fa-database text-sm"></i>
                     </div>
-                    <div class="flex items-center justify-between text-[12px]">
-                        <span class="text-gray-500 dark:text-gray-400">播放数据库</span>
-                        <span id="db-status-playback" class="font-mono text-gray-800 dark:text-gray-200 truncate max-w-[180px]">检测中...</span>
-                    </div>
-                    <div class="flex items-center justify-between text-[12px]">
-                        <span class="text-gray-500 dark:text-gray-400">系统表状态</span>
-                        <span id="db-status-tables" class="font-mono">检测中...</span>
+                    <div class="min-w-0">
+                        <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 truncate">数据库与系统感知</h3>
+                        <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 truncate">SQLite 维护 · Webhook 接入</p>
                     </div>
                 </div>
-                <div class="grid grid-cols-2 gap-3">
-                    <button onclick="runDbBackup(this)" class="flex items-center justify-center gap-2 px-4 py-2.5 bg-amber-50 text-amber-600 hover:bg-amber-100 dark:bg-amber-900/20 dark:text-amber-400 dark:hover:bg-amber-900/40 rounded-xl text-[12px] font-bold transition-all active:scale-95 border border-amber-100 dark:border-amber-800/30">
-                        <i class="fa-solid fa-cloud-arrow-up"></i> 数据备份
-                    </button>
-                    <button onclick="openBackupManager()" class="flex items-center justify-center gap-2 px-4 py-2.5 bg-cyan-50 text-cyan-600 hover:bg-cyan-100 dark:bg-cyan-900/20 dark:text-cyan-400 dark:hover:bg-cyan-900/40 rounded-xl text-[12px] font-bold transition-all active:scale-95 border border-cyan-100 dark:border-cyan-800/30">
-                        <i class="fa-solid fa-clock-rotate-left"></i> 备份管理
-                    </button>
-                </div>
-                <div class="grid grid-cols-2 gap-3">
-                    <button onclick="runDbCheck(this)" class="flex items-center justify-center gap-2 px-4 py-2.5 bg-blue-50 text-blue-600 hover:bg-blue-100 dark:bg-blue-900/20 dark:text-blue-400 dark:hover:bg-blue-900/40 rounded-xl text-[12px] font-bold transition-all active:scale-95 border border-blue-100 dark:border-blue-800/30">
-                        <i class="fa-solid fa-magnifying-glass"></i> 深度检测
-                    </button>
-                    <button onclick="runDbRepair(this)" class="flex items-center justify-center gap-2 px-4 py-2.5 bg-emerald-50 text-emerald-600 hover:bg-emerald-100 dark:bg-emerald-900/20 dark:text-emerald-400 dark:hover:bg-emerald-900/40 rounded-xl text-[12px] font-bold transition-all active:scale-95 border border-emerald-100 dark:border-emerald-800/30">
-                        <i class="fa-solid fa-wrench"></i> 一键修复
-                    </button>
-                </div>
-                <div class="grid grid-cols-1 gap-3">
-                    <button onclick="openMigrationModal()" class="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-purple-50 text-purple-600 hover:bg-purple-100 dark:bg-purple-900/20 dark:text-purple-400 dark:hover:bg-purple-900/40 rounded-xl text-[12px] font-bold transition-all active:scale-95 border border-purple-100 dark:border-purple-800/30">
-                        <i class="fa-solid fa-arrow-right-arrow-left"></i> 数据迁移 (从旧数据库)
-                    </button>
-                </div>
+                <button type="button" id="db-status-refresh-btn" onclick="loadDbStatus(true)" class="dbwh-icon-btn" title="刷新数据库状态" aria-label="刷新数据库状态">
+                    <i class="fa-solid fa-arrows-rotate text-xs"></i>
+                </button>
             </div>
-        </div>
 
-        <div class="apple-card flex flex-col h-full p-5 md:p-6">
-            <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 mb-6 flex items-center shrink-0">
-                <div class="w-8 h-8 rounded-lg bg-orange-50 dark:bg-orange-500/10 text-orange-500 flex items-center justify-center mr-3 shadow-sm"><i class="fa-solid fa-tower-broadcast text-sm"></i></div> 
-                系统神经感知 (Webhook)
-            </h3>
-            <div class="flex-1 flex flex-col justify-between space-y-5">
-                <div class="bg-orange-50/80 dark:bg-orange-500/10 p-3.5 rounded-xl border border-orange-100 dark:border-orange-500/20 shadow-sm">
-                    <p class="text-[11px] text-orange-800 dark:text-orange-300 leading-relaxed font-medium">此接口用于接收播放和入库通知。<strong>必须配置到媒体服务器中！</strong></p>
-                </div>
-                <div>
-                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1 flex items-center gap-1.5">
-                        接口验证 Token
-                        <span class="setting-tip">
-                            <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
-                            <span class="setting-tooltip">用于验证 Webhook 请求来源，防止恶意请求。<br><br>🔒 推荐使用 Header 方式传递 Token（更安全）：<br><code class='text-emerald-600'>X-Webhook-Token: your_token</code><br><br>向后兼容 URL 参数方式：<br><code class='text-gray-500'>?token=your_token</code></span>
+            <div class="dbwh-body flex-1 flex flex-col">
+                <!-- 上半区：数据库管理中心 -->
+                <div class="dbwh-section">
+                    <div class="dbwh-section-head">
+                        <span class="dbwh-section-title">
+                            <i class="fa-solid fa-server text-emerald-500"></i>
+                            <span>数据库管理中心</span>
                         </span>
-                    </label>
-                    <input type="text" id="webhook_token" class="w-full px-4 py-3 rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] font-mono text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-orange-500/50 outline-none transition-all">
+                    </div>
+
+                    <div class="dbwh-status-box">
+                        <div class="dbwh-status-row">
+                            <span class="dbwh-status-label">系统主库 (mediahub.db)</span>
+                            <span id="db-status-system" class="dbwh-status-val">检测中...</span>
+                        </div>
+                        <div class="dbwh-status-row">
+                            <span class="dbwh-status-label">遥测库 (telemetry.db)</span>
+                            <span id="db-status-playback" class="dbwh-status-val">检测中...</span>
+                        </div>
+                        <div class="dbwh-status-row">
+                            <span class="dbwh-status-label">表结构与健康</span>
+                            <span id="db-status-tables" class="dbwh-status-val">检测中...</span>
+                        </div>
+                    </div>
+
+                    <div class="dbwh-action-grid">
+                        <button type="button" onclick="runDbBackup(this)" class="dbwh-action-btn is-amber">
+                            <i class="fa-solid fa-cloud-arrow-up"></i>
+                            <span>数据备份</span>
+                        </button>
+                        <button type="button" onclick="openBackupManager()" class="dbwh-action-btn is-cyan">
+                            <i class="fa-solid fa-clock-rotate-left"></i>
+                            <span>备份管理</span>
+                        </button>
+                        <button type="button" onclick="runDbCheck(this)" class="dbwh-action-btn is-blue">
+                            <i class="fa-solid fa-magnifying-glass"></i>
+                            <span>深度检测</span>
+                        </button>
+                        <button type="button" onclick="runDbRepair(this)" class="dbwh-action-btn is-emerald">
+                            <i class="fa-solid fa-wrench"></i>
+                            <span>一键修复</span>
+                        </button>
+                    </div>
                 </div>
-                <div class="mt-auto">
-                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1 flex items-center gap-1.5">
-                        推送目标地址
-                        <span class="setting-tip">
-                            <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
-                            <span class="setting-tooltip">将此地址配置到媒体服务器 Webhook 设置中，用于接收播放和入库事件。<br><br>⚠️ URL 参数方式会暴露 Token，推荐使用 Header 方式。</span>
+
+                <div class="dbwh-divider" aria-hidden="true"></div>
+
+                <!-- 下半区：系统神经感知 (Webhook) -->
+                <div class="dbwh-section mt-auto">
+                    <div class="dbwh-section-head">
+                        <span class="dbwh-section-title">
+                            <i class="fa-solid fa-tower-broadcast text-orange-500"></i>
+                            <span>系统神经感知 (Webhook)</span>
                         </span>
-                    </label>
-                    <p class="text-[11px] font-mono text-orange-600 dark:text-orange-400 break-all select-all leading-relaxed bg-gray-100 dark:bg-[#2C2C2E] p-3 rounded-xl border border-transparent dark:border-white/5 shadow-inner" id="webhook-url-preview">...</p>
-                    <p class="text-[10px] text-amber-500 dark:text-amber-400 mt-2 flex items-center gap-1">
-                        <i class="fa-solid fa-shield-halved text-[10px]"></i>
-                        推荐使用 Header 方式传递 Token，更安全
-                    </p>
+                        <span id="webhook-status-badge" class="dbwh-badge is-neutral">未配置</span>
+                    </div>
+
+                    <div class="dbwh-field">
+                        <label class="dbwh-field-label">
+                            <span>推送目标地址</span>
+                            <span class="setting-tip">
+                                <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
+                                <span class="setting-tooltip">将此纯净地址配置到媒体服务器 Webhook 中，用于接收播放与入库事件。推荐使用 Header 方式传递 X-Webhook-Token，避免在 URL 参数中暴露密钥。</span>
+                            </span>
+                        </label>
+                        <div class="dbwh-endpoint-row">
+                            <code id="webhook-url-preview" class="dbwh-endpoint-url">...</code>
+                            <button type="button" id="webhook-copy-url-btn" onclick="copyWebhookUrl()" class="dbwh-mini-btn" title="复制推送地址">
+                                <i class="fa-regular fa-copy"></i>
+                                <span>复制地址</span>
+                            </button>
+                        </div>
+                        <p class="dbwh-auth-note">
+                            <i class="fa-solid fa-shield-halved text-amber-500"></i>
+                            <span>Header 鉴权：<code class="dbwh-inline-code">X-Webhook-Token</code></span>
+                            <span class="setting-tip">
+                                <i class="fa-solid fa-circle-question setting-tip-icon text-[11px]"></i>
+                                <span class="setting-tooltip">支持三种鉴权方式：1) 请求头 X-Webhook-Token（推荐）；2) HMAC-SHA256 签名头 X-Webhook-Signature 与 X-Webhook-Timestamp（防重放窗口 ±300 秒）；3) 仅限本机回环地址且开启 EP_WEBHOOK_ALLOW_QUERY_TOKEN 时兼容 ?token= 查询参数。</span>
+                            </span>
+                        </p>
+                    </div>
+
+                    <div class="dbwh-field">
+                        <label for="webhook_token" class="dbwh-field-label">
+                            <span>接口验证 Token</span>
+                            <span class="setting-tip">
+                                <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
+                                <span class="setting-tooltip">长度 8–256 个字符，禁止包含空白或控制字符。点击保存配置后原子写入 config.json 并免重启热生效；若由环境变量 EP_WEBHOOK_TOKEN 指定则界面只读。</span>
+                            </span>
+                        </label>
+                        <div id="webhook-token-field" class="dbwh-token-field">
+                            <div class="dbwh-token-controls">
+                                <div class="dbwh-token-input-wrap">
+                                    <input type="password" id="webhook_token" autocomplete="new-password" class="dbwh-token-input font-mono" placeholder="输入或生成 8–256 位验证 Token">
+                                    <button type="button" id="webhook_token_toggle_btn" onclick="toggleShow('webhook_token')" class="dbwh-eye-btn" title="显示/隐藏 Token" aria-label="显示或隐藏 Token">
+                                        <i id="icon-webhook_token" class="fa-solid fa-eye text-xs"></i>
+                                    </button>
+                                </div>
+                                <button type="button" id="webhook-generate-btn" onclick="generateWebhookToken()" class="dbwh-mini-btn is-accent" title="生成 32 位安全随机 Token">
+                                    <i class="fa-solid fa-wand-magic-sparkles"></i>
+                                    <span>生成</span>
+                                </button>
+                                <button type="button" id="webhook-copy-token-btn" onclick="copyWebhookToken()" class="dbwh-mini-btn" title="复制当前明文 Token">
+                                    <i class="fa-regular fa-copy"></i>
+                                    <span>复制</span>
+                                </button>
+                            </div>
+                            <p id="webhook-token-pending-tip" class="dbwh-pending-tip hidden">
+                                <i class="fa-solid fa-circle-info"></i>
+                                <span>已更新待保存，请点击顶部「保存配置」立即热生效</span>
+                            </p>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>
@@ -1389,7 +1442,7 @@
     <i class="fa-solid fa-floppy-disk text-[15px]"></i>
 </button>
 
-<script src="/static/js/settings.js?v={{ asset_version }}"></script>
+<script src="/static/js/settings.js?v={{ asset_version }}-dbwh1"></script>
 
 <!-- Quill 暗色模式样式 -->
 <link rel="stylesheet" href="/static/css/settings-extra.css?v={{ asset_version }}">

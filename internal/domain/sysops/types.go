@@ -305,16 +305,43 @@ type DBHealthDetail struct {
 	FileSizeBytes int64  `json:"file_size_bytes"`
 	WALSizeBytes  int64  `json:"wal_size_bytes"`
 	SHMSizeBytes  int64  `json:"shm_size_bytes"`
+	TableCount    int    `json:"table_count"`
 	SchemaVersion string `json:"schema_version,omitempty"`
 	Error         string `json:"error,omitempty"`
 }
 
+// DBHealthCompatSummary provides a normalized health summary for frontend compatibility.
+type DBHealthCompatSummary struct {
+	Exists        bool    `json:"exists"`
+	Healthy       bool    `json:"healthy"`
+	QuickCheck    string  `json:"quick_check"`
+	JournalMode   string  `json:"journal_mode"`
+	SizeBytes     int64   `json:"size_bytes"`
+	SizeMB        float64 `json:"size_mb"`
+	WALSizeMB     float64 `json:"wal_size_mb"`
+	TableCount    int     `json:"table_count"`
+	SchemaVersion string  `json:"schema_version,omitempty"`
+	Error         string  `json:"error,omitempty"`
+}
+
+// DBTableCheckSummary summarizes table counts across mediahub.db and telemetry.db.
+type DBTableCheckSummary struct {
+	Healthy         bool     `json:"healthy"`
+	TotalTables     int      `json:"total_tables"`
+	MediaHubTables  int      `json:"mediahub_tables"`
+	TelemetryTables int      `json:"telemetry_tables"`
+	MissingTables   []string `json:"missing_tables"`
+}
+
 // DBHealthResponse is returned by GET /api/db/health.
 type DBHealthResponse struct {
-	Status    string         `json:"status"`
-	Healthy   bool           `json:"healthy"`
-	MediaHub  DBHealthDetail `json:"mediahub"`
-	Telemetry DBHealthDetail `json:"telemetry"`
+	Status      string                 `json:"status"`
+	Healthy     bool                   `json:"healthy"`
+	MediaHub    DBHealthDetail         `json:"mediahub"`
+	Telemetry   DBHealthDetail         `json:"telemetry"`
+	SystemDB    *DBHealthCompatSummary `json:"system_db,omitempty"`
+	TelemetryDB *DBHealthCompatSummary `json:"telemetry_db,omitempty"`
+	TableCheck  *DBTableCheckSummary   `json:"table_check,omitempty"`
 }
 
 // DBTableCount represents row count statistics for one SQLite table.
@@ -341,10 +368,12 @@ type DBCheckpointResult struct {
 
 // DBBackupInfo describes a validated backup file inside backupDir.
 type DBBackupInfo struct {
-	Filename   string `json:"filename"`
-	Database   string `json:"database,omitempty"`
-	SizeBytes  int64  `json:"size_bytes"`
-	ModifiedAt string `json:"modified_at"`
+	Filename   string  `json:"filename"`
+	Database   string  `json:"database,omitempty"`
+	SizeBytes  int64   `json:"size_bytes"`
+	SizeMB     float64 `json:"size_mb"`
+	ModifiedAt string  `json:"modified_at"`
+	CreatedAt  string  `json:"created_at,omitempty"`
 }
 
 // DBBackupRequest configures POST /api/db/backup.
@@ -364,6 +393,7 @@ type DBRestoreRequest struct {
 // DBRestoreResponse summarizes POST /api/db/restore.
 type DBRestoreResponse struct {
 	Status     string `json:"status"`
+	Success    bool   `json:"success"`
 	Database   string `json:"database"`
 	Filename   string `json:"filename"`
 	QuickCheck string `json:"quick_check"`
