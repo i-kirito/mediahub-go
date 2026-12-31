@@ -216,6 +216,7 @@
         if (s === 'failed') return ['推种失败', 'is-rose'];
         if (s === 'skipped_in_library') return ['库中已有', 'is-neutral'];
         if (s === 'skipped_duplicate') return ['已去重', 'is-neutral'];
+        if (s === 'skipped_cloud') return ['网盘优先', 'is-indigo'];
         return [status || '记录', 'is-neutral'];
     }
 

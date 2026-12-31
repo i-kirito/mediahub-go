@@ -151,6 +151,23 @@ func (st *Store) EnsureSchema(ctx context.Context) error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_popular_subscription_items_run
 			ON popular_subscription_items (run_id, id ASC)`,
+		`CREATE TABLE IF NOT EXISTS subscription_cloud_transfers (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			subscription_id INTEGER NOT NULL,
+			media_type TEXT NOT NULL DEFAULT '',
+			tmdb_id INTEGER NOT NULL DEFAULT 0,
+			season INTEGER NOT NULL DEFAULT 0,
+			episodes_json TEXT NOT NULL DEFAULT '[]',
+			full_season INTEGER NOT NULL DEFAULT 0,
+			provider TEXT NOT NULL DEFAULT '',
+			candidate_title TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL DEFAULT '',
+			expires_at TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_sub_cloud_transfers_sub
+			ON subscription_cloud_transfers (subscription_id, season, expires_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_sub_cloud_transfers_tmdb
+			ON subscription_cloud_transfers (media_type, tmdb_id, season, expires_at)`,
 	}
 
 	for _, stmt := range stmts {
@@ -830,6 +847,7 @@ func (st *Store) DeleteContent(ctx context.Context, id int64) error {
 		return ErrNotFound
 	}
 	_, _ = st.writer.ExecContext(ctx, `DELETE FROM subscription_fbz_links WHERE subscription_id = ?`, id)
+	_, _ = st.writer.ExecContext(ctx, `DELETE FROM subscription_cloud_transfers WHERE subscription_id = ?`, id)
 	return nil
 }
 
@@ -911,6 +929,7 @@ func (st *Store) BatchContents(ctx context.Context, req BatchContentRequest) (*B
 		res, err = st.writer.ExecContext(ctx, `DELETE FROM content_subscriptions WHERE id IN `+inClause, idArgs...)
 		if err == nil {
 			_, _ = st.writer.ExecContext(ctx, `DELETE FROM subscription_fbz_links WHERE subscription_id IN `+inClause, idArgs...)
+			_, _ = st.writer.ExecContext(ctx, `DELETE FROM subscription_cloud_transfers WHERE subscription_id IN `+inClause, idArgs...)
 		}
 	default:
 		return nil, fmt.Errorf("%w: 不支持的批量操作 %q", ErrInvalidArgument, req.Action)
@@ -986,4 +1005,282 @@ func isUniqueConstraintErr(err error) bool {
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "unique constraint") || strings.Contains(msg, "constraint failed")
+}
+
+// ---------------- Cloud Transfer Reservations & FBZ In-Flight Guards ----------------
+
+const (
+	defaultCloudTransferTTL = 24 * time.Hour
+	fbzMovieInFlightTTL     = 48 * time.Hour
+	fbzTVInFlightTTL        = 4 * time.Hour
+)
+
+func parseTimestampUTC(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	layouts := []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02T15:04:05.999999999",
+		"2006-01-02 15:04:05.999999999",
+		"2006-01-02 15:04:05",
+	}
+	for _, layout := range layouts {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+// RecordCloudTransfer persists a bounded-TTL in-flight 115 transfer reservation
+// so PT RSS ticks and repeated auto-runner polls do not re-download the same media.
+func (st *Store) RecordCloudTransfer(
+	ctx context.Context,
+	sub ContentSubscription,
+	season int,
+	episodes []int,
+	fullSeason bool,
+	provider, candidateTitle string,
+	ttl time.Duration,
+) error {
+	if st == nil || st.writer == nil {
+		return nil
+	}
+	mt := normalizeMediaType(sub.MediaType)
+	if mt == "movie" {
+		season = 0
+		episodes = []int{}
+		fullSeason = true
+	} else {
+		if season <= 0 {
+			season = sub.Season
+		}
+		if season <= 0 {
+			season = 1
+		}
+		episodes = uniquePositiveInts(episodes)
+		if fullSeason || len(episodes) == 0 {
+			fullSeason = true
+			episodes = []int{}
+		}
+	}
+	if ttl <= 0 {
+		ttl = defaultCloudTransferTTL
+	}
+	now := st.nowFn().UTC()
+	createdAt := now.Format(time.RFC3339Nano)
+	expiresAt := now.Add(ttl).Format(time.RFC3339Nano)
+	epJSON, err := json.Marshal(nonNilIntSlice(episodes))
+	if err != nil {
+		return err
+	}
+
+	// Opportunistically clean expired reservations to keep the table compact.
+	_, _ = st.writer.ExecContext(ctx, `
+		DELETE FROM subscription_cloud_transfers
+		WHERE expires_at != '' AND julianday(expires_at) <= julianday(?)
+	`, createdAt)
+
+	_, err = st.writer.ExecContext(ctx, `
+		INSERT INTO subscription_cloud_transfers (
+			subscription_id, media_type, tmdb_id, season, episodes_json,
+			full_season, provider, candidate_title, created_at, expires_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`,
+		sub.ID, mt, sub.TMDBID, season, string(epJSON),
+		boolToInt(fullSeason), strings.TrimSpace(provider), strings.TrimSpace(candidateTitle),
+		createdAt, expiresAt,
+	)
+	return err
+}
+
+// ClearCloudTransfersForSubscription removes all in-flight cloud transfer reservations
+// for a subscription once it has been reconciled into the media library.
+func (st *Store) ClearCloudTransfersForSubscription(ctx context.Context, subID int64) error {
+	if st == nil || st.writer == nil || subID <= 0 {
+		return nil
+	}
+	_, err := st.writer.ExecContext(ctx, `DELETE FROM subscription_cloud_transfers WHERE subscription_id = ?`, subID)
+	return err
+}
+
+// CheckCloudTransferReservation reports whether an unexpired 115 cloud transfer reservation
+// covers the requested movie or TV season/episode target.
+func (st *Store) CheckCloudTransferReservation(
+	ctx context.Context,
+	sub ContentSubscription,
+	season, ep, epEnd int,
+	now time.Time,
+) (blocked bool, provider string, reason string, err error) {
+	if st == nil || st.reader == nil {
+		return false, "", "", nil
+	}
+	if now.IsZero() {
+		now = st.nowFn().UTC()
+	} else {
+		now = now.UTC()
+	}
+	mt := normalizeMediaType(sub.MediaType)
+	effSeason := 0
+	if mt == "tv" {
+		effSeason = season
+		if effSeason <= 0 {
+			effSeason = sub.Season
+		}
+		if effSeason <= 0 {
+			effSeason = 1
+		}
+	}
+
+	rows, err := st.reader.QueryContext(ctx, `
+		SELECT episodes_json, full_season, provider, expires_at
+		FROM subscription_cloud_transfers
+		WHERE (subscription_id = ? AND season = ?)
+		   OR (? > 0 AND media_type = ? AND tmdb_id = ? AND season = ?)
+		ORDER BY id DESC
+	`, sub.ID, effSeason, sub.TMDBID, mt, sub.TMDBID, effSeason)
+	if err != nil {
+		return false, "", "", err
+	}
+	defer rows.Close()
+
+	reservedEps := make(map[int]string)
+	hasFullSeason := false
+	fullSeasonProvider := ""
+
+	for rows.Next() {
+		var epJSON, prov, expRaw string
+		var fullInt int
+		if scanErr := rows.Scan(&epJSON, &fullInt, &prov, &expRaw); scanErr != nil {
+			return false, "", "", scanErr
+		}
+		expTime, ok := parseTimestampUTC(expRaw)
+		if !ok || !expTime.After(now) {
+			continue
+		}
+		prov = strings.TrimSpace(prov)
+		if mt == "movie" {
+			return true, prov, formatCloudReservationReason(prov, "网盘已转存等待入库"), nil
+		}
+		if fullInt != 0 {
+			hasFullSeason = true
+			if fullSeasonProvider == "" {
+				fullSeasonProvider = prov
+			}
+			continue
+		}
+		var eps []int
+		if strings.TrimSpace(epJSON) != "" {
+			_ = json.Unmarshal([]byte(epJSON), &eps)
+		}
+		for _, e := range eps {
+			if e > 0 {
+				if _, exists := reservedEps[e]; !exists {
+					reservedEps[e] = prov
+				}
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, "", "", err
+	}
+
+	if mt != "tv" {
+		return false, "", "", nil
+	}
+
+	if hasFullSeason {
+		return true, fullSeasonProvider, formatCloudReservationReason(fullSeasonProvider, fmt.Sprintf("网盘已转存 S%02d 全季等待入库", effSeason)), nil
+	}
+
+	// Full-season pack (ep == 0) is only blocked when full_season == 1.
+	if ep <= 0 {
+		return false, "", "", nil
+	}
+
+	// Single episode check.
+	if epEnd <= ep {
+		if prov, ok := reservedEps[ep]; ok {
+			return true, prov, formatCloudReservationReason(prov, fmt.Sprintf("网盘已转存 S%02dE%02d 等待入库", effSeason, ep)), nil
+		}
+		return false, "", "", nil
+	}
+
+	// Multi-episode range check: only block when every episode in [ep, epEnd] is reserved.
+	rangeProv := ""
+	for e := ep; e <= epEnd; e++ {
+		prov, ok := reservedEps[e]
+		if !ok {
+			return false, "", "", nil
+		}
+		if rangeProv == "" && prov != "" {
+			rangeProv = prov
+		}
+	}
+	return true, rangeProv, formatCloudReservationReason(rangeProv, fmt.Sprintf("网盘已转存 S%02dE%02d-E%02d 等待入库", effSeason, ep, epEnd)), nil
+}
+
+func formatCloudReservationReason(provider, prefix string) string {
+	if p := strings.TrimSpace(provider); p != "" {
+		return fmt.Sprintf("%s (%s)，跳过重复下载", prefix, p)
+	}
+	return prefix + "，跳过重复下载"
+}
+
+// CheckFBZFulfilledInFlight checks whether any linked FBZ resource subscription is currently
+// in a fulfilled/in-flight status within the media-type TTL window (48h movie / 4h tv).
+func (st *Store) CheckFBZFulfilledInFlight(
+	ctx context.Context,
+	sub ContentSubscription,
+	now time.Time,
+) (blocked bool, reason string, err error) {
+	if st == nil || st.reader == nil || sub.ID <= 0 {
+		return false, "", nil
+	}
+	if now.IsZero() {
+		now = st.nowFn().UTC()
+	} else {
+		now = now.UTC()
+	}
+
+	rows, err := st.reader.QueryContext(ctx, `
+		SELECT fbz_last_status, fbz_last_message, fbz_fulfilled_at, synced_at
+		FROM subscription_fbz_links
+		WHERE subscription_id = ?
+	`, sub.ID)
+	if err != nil {
+		return false, "", err
+	}
+	defer rows.Close()
+
+	ttl := fbzMovieInFlightTTL
+	if normalizeMediaType(sub.MediaType) == "tv" {
+		ttl = fbzTVInFlightTTL
+	}
+
+	for rows.Next() {
+		var lastStatus, lastMsg, fulfilledAt, syncedAt string
+		if scanErr := rows.Scan(&lastStatus, &lastMsg, &fulfilledAt, &syncedAt); scanErr != nil {
+			return false, "", scanErr
+		}
+		if !isFBZStatusFulfilledOrInFlight(lastStatus) {
+			continue
+		}
+		anchorRaw := strings.TrimSpace(fulfilledAt)
+		if anchorRaw == "" {
+			anchorRaw = strings.TrimSpace(syncedAt)
+		}
+		anchor, ok := parseTimestampUTC(anchorRaw)
+		if !ok {
+			continue
+		}
+		if now.Before(anchor.Add(ttl)) {
+			statusLabel := strings.ToLower(strings.TrimSpace(lastStatus))
+			return true, fmt.Sprintf("FBZ 订阅已在途转存等待入库 (%s)，跳过重复下载", statusLabel), nil
+		}
+	}
+	return false, "", rows.Err()
 }

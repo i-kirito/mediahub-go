@@ -81,11 +81,39 @@ type fbzLinkSnapshot struct {
 	SubscriptionID int64
 	PluginID       string
 	FBZEnabled     bool
+	FBZLastStatus  string
+	FBZLastMessage string
+	FBZFulfilledAt string
 	PendingAction  string
 	Season         int
 	SourceTag      string
 	Status         string
 	Enabled        bool
+}
+
+func isFBZStatusFulfilledOrInFlight(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "fulfilled", "transferred", "completed", "in_progress", "processing", "saving":
+		return true
+	default:
+		return false
+	}
+}
+
+func resolveNextFBZFulfilledAt(prevStatus, prevMessage, prevFulfilledAt, nextStatus, nextMessage, now string) string {
+	if !isFBZStatusFulfilledOrInFlight(nextStatus) {
+		return ""
+	}
+	if !isFBZStatusFulfilledOrInFlight(prevStatus) {
+		return now
+	}
+	if strings.TrimSpace(prevMessage) != strings.TrimSpace(nextMessage) {
+		return now
+	}
+	if strings.TrimSpace(prevFulfilledAt) == "" {
+		return now
+	}
+	return strings.TrimSpace(prevFulfilledAt)
 }
 
 func (s *Service) markFBZDeleted(fbzSubID string, at time.Time) {
@@ -249,6 +277,7 @@ func (s *Service) SyncFBZSubscriptions(ctx context.Context) (*FBZSyncResult, err
 	now := s.store.nowText()
 	seenRemoteIDs := make(map[string]struct{}, len(remoteItems))
 	hasNewOrLinked := false
+	hasNewOrLinkedForAutoCheck := false
 
 	for _, item := range remoteItems {
 		if err := ctx.Err(); err != nil {
@@ -347,6 +376,9 @@ func (s *Service) SyncFBZSubscriptions(ctx context.Context) (*FBZSyncResult, err
 				}
 				result.Created++
 				hasNewOrLinked = true
+				if !isFBZStatusFulfilledOrInFlight(lastStatus) {
+					hasNewOrLinkedForAutoCheck = true
+				}
 				continue
 			}
 
@@ -361,6 +393,9 @@ func (s *Service) SyncFBZSubscriptions(ctx context.Context) (*FBZSyncResult, err
 					result.Resumed++
 				}
 				hasNewOrLinked = true
+				if item.Enabled && ((localSub.Enabled && localSub.Status == StatusActive) || resumed) && !isFBZStatusFulfilledOrInFlight(lastStatus) {
+					hasNewOrLinkedForAutoCheck = true
+				}
 				continue
 			}
 
@@ -397,6 +432,11 @@ func (s *Service) SyncFBZSubscriptions(ctx context.Context) (*FBZSyncResult, err
 
 	if hasNewOrLinked {
 		s.NotifyLibraryAdded()
+	}
+	if hasNewOrLinkedForAutoCheck {
+		if autoCfg, cfgErr := s.GetAutoRunnerConfig(ctx); cfgErr == nil && autoCfg.Enabled {
+			s.WakeAutoContentCheck()
+		}
 	}
 
 	result.Reconciled = s.reconcileFBZSubscriptionStates(ctx)
@@ -444,7 +484,8 @@ func uniquePositiveInts(in []int) []int {
 
 func (s *Service) loadFBZLinkSnapshots(ctx context.Context) (map[string][]fbzLinkSnapshot, error) {
 	rows, err := s.store.reader.QueryContext(ctx, `
-		SELECT l.fbz_sub_id, l.subscription_id, l.plugin_id, l.fbz_enabled, l.pending_action,
+		SELECT l.fbz_sub_id, l.subscription_id, l.plugin_id, l.fbz_enabled,
+			l.fbz_last_status, l.fbz_last_message, l.fbz_fulfilled_at, l.pending_action,
 			c.season, c.source_tag, c.status, c.enabled
 		FROM subscription_fbz_links l
 		JOIN content_subscriptions c ON c.id = l.subscription_id
@@ -459,12 +500,16 @@ func (s *Service) loadFBZLinkSnapshots(ctx context.Context) (map[string][]fbzLin
 		var lk fbzLinkSnapshot
 		var fbzEn, localEn int
 		if err := rows.Scan(
-			&lk.FBZSubID, &lk.SubscriptionID, &lk.PluginID, &fbzEn, &lk.PendingAction,
+			&lk.FBZSubID, &lk.SubscriptionID, &lk.PluginID, &fbzEn,
+			&lk.FBZLastStatus, &lk.FBZLastMessage, &lk.FBZFulfilledAt, &lk.PendingAction,
 			&lk.Season, &lk.SourceTag, &lk.Status, &localEn,
 		); err != nil {
 			return nil, err
 		}
 		lk.FBZEnabled = fbzEn != 0
+		lk.FBZLastStatus = strings.TrimSpace(lk.FBZLastStatus)
+		lk.FBZLastMessage = strings.TrimSpace(lk.FBZLastMessage)
+		lk.FBZFulfilledAt = strings.TrimSpace(lk.FBZFulfilledAt)
 		lk.PendingAction = strings.TrimSpace(lk.PendingAction)
 		lk.Enabled = localEn != 0
 		out[lk.FBZSubID] = append(out[lk.FBZSubID], lk)
@@ -513,17 +558,22 @@ func (s *Service) createFBZLinkedSubscription(
 	if err != nil {
 		return err
 	}
+	fulfilledAt := ""
+	if isFBZStatusFulfilledOrInFlight(lastStatus) {
+		fulfilledAt = now
+	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO subscription_fbz_links
-			(fbz_sub_id, subscription_id, plugin_id, fbz_enabled, fbz_last_status, fbz_last_message, synced_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+			(fbz_sub_id, subscription_id, plugin_id, fbz_enabled, fbz_last_status, fbz_last_message, fbz_fulfilled_at, synced_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(fbz_sub_id, subscription_id) DO UPDATE SET
 			plugin_id = excluded.plugin_id,
 			fbz_enabled = excluded.fbz_enabled,
 			fbz_last_status = excluded.fbz_last_status,
 			fbz_last_message = excluded.fbz_last_message,
+			fbz_fulfilled_at = excluded.fbz_fulfilled_at,
 			synced_at = excluded.synced_at
-	`, fbzSubID, subID, pluginID, boolToInt(fbzEnabled), lastStatus, lastMessage, now); err != nil {
+	`, fbzSubID, subID, pluginID, boolToInt(fbzEnabled), lastStatus, lastMessage, fulfilledAt, now); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -547,17 +597,22 @@ func (s *Service) linkExistingToFBZSubscription(
 		return false, err
 	}
 
+	fulfilledAt := ""
+	if isFBZStatusFulfilledOrInFlight(lastStatus) {
+		fulfilledAt = now
+	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO subscription_fbz_links
-			(fbz_sub_id, subscription_id, plugin_id, fbz_enabled, fbz_last_status, fbz_last_message, synced_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+			(fbz_sub_id, subscription_id, plugin_id, fbz_enabled, fbz_last_status, fbz_last_message, fbz_fulfilled_at, synced_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(fbz_sub_id, subscription_id) DO UPDATE SET
 			plugin_id = excluded.plugin_id,
 			fbz_enabled = excluded.fbz_enabled,
 			fbz_last_status = excluded.fbz_last_status,
 			fbz_last_message = excluded.fbz_last_message,
+			fbz_fulfilled_at = excluded.fbz_fulfilled_at,
 			synced_at = excluded.synced_at
-	`, fbzSubID, localSub.ID, pluginID, boolToInt(fbzEnabled), lastStatus, lastMessage, now); err != nil {
+	`, fbzSubID, localSub.ID, pluginID, boolToInt(fbzEnabled), lastStatus, lastMessage, fulfilledAt, now); err != nil {
 		return false, err
 	}
 
@@ -600,11 +655,19 @@ func (s *Service) updateExistingFBZLink(
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	nextFulfilledAt := resolveNextFBZFulfilledAt(
+		prevLink.FBZLastStatus,
+		prevLink.FBZLastMessage,
+		prevLink.FBZFulfilledAt,
+		lastStatus,
+		lastMessage,
+		now,
+	)
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE subscription_fbz_links
-		SET plugin_id = ?, fbz_enabled = ?, fbz_last_status = ?, fbz_last_message = ?, synced_at = ?
+		SET plugin_id = ?, fbz_enabled = ?, fbz_last_status = ?, fbz_last_message = ?, fbz_fulfilled_at = ?, synced_at = ?
 		WHERE fbz_sub_id = ? AND subscription_id = ?
-	`, pluginID, boolToInt(fbzEnabled), lastStatus, lastMessage, now, fbzSubID, localSub.ID); err != nil {
+	`, pluginID, boolToInt(fbzEnabled), lastStatus, lastMessage, nextFulfilledAt, now, fbzSubID, localSub.ID); err != nil {
 		return false, false, err
 	}
 

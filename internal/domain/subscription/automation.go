@@ -179,6 +179,16 @@ func (s *Service) WakeRequestSubscriptions() {
 	}
 }
 
+func (s *Service) WakeAutoContentCheck() {
+	if s == nil {
+		return
+	}
+	select {
+	case s.autoManualWake <- struct{}{}:
+	default:
+	}
+}
+
 func (s *Service) runScheduledContentCheck(ctx context.Context, cfg AutoRunnerConfig) {
 	if s.autoHandlers.SyncRequests != nil {
 		if err := s.autoHandlers.SyncRequests(ctx); err != nil && s.logger != nil {
@@ -215,7 +225,7 @@ func (s *Service) activeContentIDs(ctx context.Context, due, requestsOnly bool, 
 		query += " AND (next_check_at = '' OR julianday(next_check_at) <= julianday(?))"
 		args = append(args, s.store.nowText())
 	}
-	query += " ORDER BY (source_tag = 'request') DESC, next_check_at, id"
+	query += " ORDER BY (source_tag = 'request') DESC, (source_tag = 'fbz_subscription' AND last_checked_at = '') DESC, next_check_at, id"
 	if limit > 0 {
 		query += " LIMIT ?"
 		args = append(args, limit)
@@ -326,6 +336,9 @@ func (s *Service) completeSubscription(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
+	if clearErr := s.store.ClearCloudTransfersForSubscription(ctx, id); clearErr != nil && s.logger != nil {
+		s.logger.Warn("清理已完成订阅的 115 在途预留失败", "subscription_id", id, "error", clearErr)
+	}
 	s.reconcileFBZSubscriptionStates(ctx)
 	return nil
 }
@@ -422,6 +435,10 @@ func (s *Service) runContentOnce(ctx context.Context, id int64, cfg AutoRunnerCo
 	case sub.MediaType == "tv" && len(inv.missing) == 0:
 		detail = "暂无已开播的缺失集数"
 	default:
+		if blocked, reason := s.CheckCloudFulfilledOrInFlight(ctx, *sub, sub.Season, 0, 0); blocked {
+			detail = reason
+			break
+		}
 		res, searchErr := s.SearchContent(ctx, id, SearchContentRequest{AutoTransfer: true, inspection: &inv})
 		if searchErr != nil {
 			err = searchErr

@@ -135,7 +135,7 @@ func (st *Store) EnsureSchema(ctx context.Context) error {
 			target_client_id INTEGER DEFAULT NULL,
 			target_save_path TEXT NOT NULL DEFAULT '',
 			dry_run INTEGER NOT NULL DEFAULT 1,
-			status TEXT NOT NULL DEFAULT 'would_push' CHECK(status IN ('would_push', 'pushed', 'skipped_duplicate', 'skipped_in_library', 'failed')),
+			status TEXT NOT NULL DEFAULT 'would_push' CHECK(status IN ('would_push', 'pushed', 'skipped_duplicate', 'skipped_in_library', 'skipped_cloud', 'failed')),
 			message TEXT NOT NULL DEFAULT '',
 			created_at TEXT NOT NULL DEFAULT ''
 		)`,
@@ -155,21 +155,156 @@ func (st *Store) EnsureSchema(ctx context.Context) error {
 			prefer_free_only INTEGER NOT NULL DEFAULT 0,
 			max_push_per_tick INTEGER NOT NULL DEFAULT 10,
 			skip_in_library INTEGER NOT NULL DEFAULT 1,
+			cloud_first_enabled INTEGER NOT NULL DEFAULT 1,
 			updated_at TEXT NOT NULL DEFAULT ''
 		)`,
-		`INSERT OR IGNORE INTO pt_engine_config (
-			id, rss_enabled, rss_interval_minutes, dry_run_default,
-			default_client_id, default_save_path, default_category,
-			prefer_free_only, max_push_per_tick, skip_in_library, updated_at
-		) VALUES (1, 0, 15, 0, NULL, '/media/待上传/', '115', 0, 10, 1, '')`,
-		`UPDATE pt_engine_config SET dry_run_default = 0 WHERE id = 1 AND dry_run_default != 0 AND updated_at = ''`,
 	}
 	for _, ddl := range ddls {
 		if _, err := st.writer.ExecContext(ctx, ddl); err != nil {
 			return fmt.Errorf("ptsub ensure schema: %w", err)
 		}
 	}
+	if err := st.migrateDispatchHistoryAllowSkippedCloud(ctx); err != nil {
+		return err
+	}
+	if err := st.migrateEngineConfigCloudFirstColumn(ctx); err != nil {
+		return err
+	}
+	postDDLs := []string{
+		`INSERT OR IGNORE INTO pt_engine_config (
+			id, rss_enabled, rss_interval_minutes, dry_run_default,
+			default_client_id, default_save_path, default_category,
+			prefer_free_only, max_push_per_tick, skip_in_library, cloud_first_enabled, updated_at
+		) VALUES (1, 0, 15, 0, NULL, '/media/待上传/', '115', 0, 10, 1, 1, '')`,
+		`UPDATE pt_engine_config SET dry_run_default = 0 WHERE id = 1 AND dry_run_default != 0 AND updated_at = ''`,
+	}
+	for _, ddl := range postDDLs {
+		if _, err := st.writer.ExecContext(ctx, ddl); err != nil {
+			return fmt.Errorf("ptsub ensure schema seed: %w", err)
+		}
+	}
 	st.schemaEnsured = true
+	return nil
+}
+
+func (st *Store) migrateDispatchHistoryAllowSkippedCloud(ctx context.Context) error {
+	var ddl string
+	err := st.writer.QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'pt_dispatch_history'`).Scan(&ddl)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("ptsub inspect pt_dispatch_history schema: %w", err)
+	}
+	if strings.Contains(ddl, "'skipped_cloud'") {
+		return nil
+	}
+
+	idxRows, err := st.writer.QueryContext(ctx, `
+		SELECT sql FROM sqlite_master
+		WHERE tbl_name = 'pt_dispatch_history' AND type IN ('index', 'trigger') AND sql IS NOT NULL
+	`)
+	if err != nil {
+		return fmt.Errorf("ptsub inspect pt_dispatch_history indexes: %w", err)
+	}
+	var definitions []string
+	for idxRows.Next() {
+		var def string
+		if scanErr := idxRows.Scan(&def); scanErr != nil {
+			idxRows.Close()
+			return scanErr
+		}
+		definitions = append(definitions, def)
+	}
+	if err := idxRows.Err(); err != nil {
+		idxRows.Close()
+		return err
+	}
+	if err := idxRows.Close(); err != nil {
+		return err
+	}
+
+	var seq int64
+	_ = st.writer.QueryRowContext(ctx, `SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'pt_dispatch_history'), 0)`).Scan(&seq)
+
+	start := strings.IndexByte(ddl, '(')
+	if start < 0 {
+		return fmt.Errorf("ptsub pt_dispatch_history invalid ddl")
+	}
+	newBody := ddl[start:]
+	switch {
+	case strings.Contains(newBody, "'skipped_in_library', 'failed'"):
+		newBody = strings.Replace(newBody, "'skipped_in_library', 'failed'", "'skipped_in_library', 'skipped_cloud', 'failed'", 1)
+	case strings.Contains(newBody, "'failed'"):
+		newBody = strings.Replace(newBody, "'failed'", "'skipped_cloud', 'failed'", 1)
+	default:
+		return fmt.Errorf("ptsub pt_dispatch_history unexpected status check constraint")
+	}
+
+	tx, err := st.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("ptsub begin dispatch history migration tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	stmts := []string{
+		"CREATE TABLE pt_dispatch_history_new " + newBody,
+		"INSERT INTO pt_dispatch_history_new SELECT * FROM pt_dispatch_history",
+		"DROP TABLE pt_dispatch_history",
+		"ALTER TABLE pt_dispatch_history_new RENAME TO pt_dispatch_history",
+	}
+	for _, s := range append(stmts, definitions...) {
+		if _, err := tx.ExecContext(ctx, s); err != nil {
+			return fmt.Errorf("ptsub migrate pt_dispatch_history: %w", err)
+		}
+	}
+	if seq > 0 {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO sqlite_sequence(name, seq)
+			SELECT 'pt_dispatch_history', ?
+			WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'pt_dispatch_history')
+		`, seq); err != nil {
+			return fmt.Errorf("ptsub restore pt_dispatch_history sequence: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'pt_dispatch_history'
+		`, seq); err != nil {
+			return fmt.Errorf("ptsub update pt_dispatch_history sequence: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+func (st *Store) migrateEngineConfigCloudFirstColumn(ctx context.Context) error {
+	rows, err := st.writer.QueryContext(ctx, `PRAGMA table_info(pt_engine_config)`)
+	if err != nil {
+		return fmt.Errorf("ptsub inspect pt_engine_config columns: %w", err)
+	}
+	hasCol := false
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, colType string
+		var dflt sql.NullString
+		if scanErr := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); scanErr != nil {
+			rows.Close()
+			return scanErr
+		}
+		if strings.EqualFold(name, "cloud_first_enabled") {
+			hasCol = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if !hasCol {
+		if _, err := st.writer.ExecContext(ctx, `ALTER TABLE pt_engine_config ADD COLUMN cloud_first_enabled INTEGER NOT NULL DEFAULT 1`); err != nil {
+			return fmt.Errorf("ptsub add cloud_first_enabled column: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -230,18 +365,18 @@ func (st *Store) GetConfig(ctx context.Context) (*EngineConfig, error) {
 		return nil, err
 	}
 	var cfg EngineConfig
-	var rssEnabled, dryDefault, preferFree, skipLib int
+	var rssEnabled, dryDefault, preferFree, skipLib, cloudFirst int
 	var clientID sql.NullInt64
 	err := st.reader.QueryRowContext(ctx, `
 		SELECT rss_enabled, rss_interval_minutes, dry_run_default, default_client_id,
 		       default_save_path, default_category, prefer_free_only, max_push_per_tick,
-		       skip_in_library, updated_at
+		       skip_in_library, cloud_first_enabled, updated_at
 		FROM pt_engine_config
 		WHERE id = 1
 	`).Scan(
 		&rssEnabled, &cfg.RSSIntervalMinutes, &dryDefault, &clientID,
 		&cfg.DefaultSavePath, &cfg.DefaultCategory, &preferFree, &cfg.MaxPushPerTick,
-		&skipLib, &cfg.UpdatedAt,
+		&skipLib, &cloudFirst, &cfg.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return &EngineConfig{
@@ -253,6 +388,7 @@ func (st *Store) GetConfig(ctx context.Context) (*EngineConfig, error) {
 			PreferFreeOnly:     false,
 			MaxPushPerTick:     DefaultMaxPushTick,
 			SkipInLibrary:      true,
+			CloudFirstEnabled:  true,
 		}, nil
 	}
 	if err != nil {
@@ -262,6 +398,7 @@ func (st *Store) GetConfig(ctx context.Context) (*EngineConfig, error) {
 	cfg.DryRunDefault = dryDefault != 0
 	cfg.PreferFreeOnly = preferFree != 0
 	cfg.SkipInLibrary = skipLib != 0
+	cfg.CloudFirstEnabled = cloudFirst != 0
 	if clientID.Valid && clientID.Int64 > 0 {
 		v := clientID.Int64
 		cfg.DefaultClientID = &v
@@ -312,8 +449,8 @@ func (st *Store) UpdateConfig(ctx context.Context, cfg EngineConfig) (*EngineCon
 		INSERT INTO pt_engine_config (
 			id, rss_enabled, rss_interval_minutes, dry_run_default, default_client_id,
 			default_save_path, default_category, prefer_free_only, max_push_per_tick,
-			skip_in_library, updated_at
-		) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			skip_in_library, cloud_first_enabled, updated_at
+		) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			rss_enabled = excluded.rss_enabled,
 			rss_interval_minutes = excluded.rss_interval_minutes,
@@ -324,11 +461,13 @@ func (st *Store) UpdateConfig(ctx context.Context, cfg EngineConfig) (*EngineCon
 			prefer_free_only = excluded.prefer_free_only,
 			max_push_per_tick = excluded.max_push_per_tick,
 			skip_in_library = excluded.skip_in_library,
+			cloud_first_enabled = excluded.cloud_first_enabled,
 			updated_at = excluded.updated_at
 	`,
 		boolToInt(cfg.RSSEnabled), cfg.RSSIntervalMinutes, boolToInt(cfg.DryRunDefault), clientID,
 		strings.TrimSpace(cfg.DefaultSavePath), strings.TrimSpace(cfg.DefaultCategory),
-		boolToInt(cfg.PreferFreeOnly), cfg.MaxPushPerTick, boolToInt(cfg.SkipInLibrary), now,
+		boolToInt(cfg.PreferFreeOnly), cfg.MaxPushPerTick, boolToInt(cfg.SkipInLibrary),
+		boolToInt(cfg.CloudFirstEnabled), now,
 	)
 	if err != nil {
 		return nil, err

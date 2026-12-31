@@ -237,6 +237,9 @@ func (s *Service) PatchConfig(ctx context.Context, req EngineConfigUpdateRequest
 	if req.SkipInLibrary != nil {
 		merged.SkipInLibrary = *req.SkipInLibrary
 	}
+	if req.CloudFirstEnabled != nil {
+		merged.CloudFirstEnabled = *req.CloudFirstEnabled
+	}
 	return s.UpdateConfig(ctx, merged)
 }
 
@@ -765,6 +768,91 @@ func (s *Service) RunRSS(ctx context.Context, req RSSRunRequest) (*RSSRunResult,
 						Status:            StatusSkippedInLibrary,
 						Message:           msg,
 						DryRun:            dryRun,
+					})
+					continue
+				}
+			}
+
+			effSeason := cand.Season
+			if effSeason <= 0 {
+				effSeason = sub.Season
+			}
+
+			// 1. Check existing 115 cloud transfer reservation or FBZ fulfilled/in-flight guard (both dry-run and real).
+			if s.subSvc != nil {
+				if blocked, cloudReason := s.subSvc.CheckCloudFulfilledOrInFlight(ctx, sub, effSeason, cand.Episode, cand.EpisodeEnd); blocked {
+					_, _ = s.store.RecordDispatch(ctx, DispatchHistoryItem{
+						SubscriptionID: &subID,
+						SiteID:         &siteID,
+						SiteName:       site.Name,
+						TorrentTitle:   cand.Title,
+						TorrentGUID:    cand.GUID,
+						InfoHash:       cand.InfoHash,
+						SizeBytes:      cand.SizeBytes,
+						Season:         cand.Season,
+						Episode:        cand.Episode,
+						RuleScore:      match.Eval.Score,
+						TargetSavePath: cfg.DefaultSavePath,
+						DryRun:         dryRun,
+						Status:         StatusSkippedCloud,
+						Message:        cloudReason,
+					})
+					if !dryRun {
+						_ = s.store.MarkRSSSeen(ctx, site.ID, itemKey, cand.Title)
+					}
+					result.SkippedCloud++
+					result.Matches = append(result.Matches, RSSMatchDetail{
+						SiteID:            site.ID,
+						SiteName:          site.Name,
+						SubscriptionID:    sub.ID,
+						SubscriptionTitle: sub.Title,
+						TorrentTitle:      cand.Title,
+						SizeBytes:         cand.SizeBytes,
+						Season:            cand.Season,
+						Episode:           cand.Episode,
+						RuleScore:         match.Eval.Score,
+						Status:            StatusSkippedCloud,
+						Message:           cloudReason,
+						DryRun:            dryRun,
+					})
+					continue
+				}
+			}
+
+			// 2. Cloud-first priority transfer before falling back to PT qBittorrent dispatch (real runs only).
+			if !dryRun && cfg.CloudFirstEnabled && s.subSvc != nil && s.subSvc.HasCloudTransferPipeline() {
+				if handled, _, cloudReason := s.subSvc.TryCloudPriorityForPT(ctx, sub, effSeason, cand.Episode, cand.EpisodeEnd); handled {
+					_, _ = s.store.RecordDispatch(ctx, DispatchHistoryItem{
+						SubscriptionID: &subID,
+						SiteID:         &siteID,
+						SiteName:       site.Name,
+						TorrentTitle:   cand.Title,
+						TorrentGUID:    cand.GUID,
+						InfoHash:       cand.InfoHash,
+						SizeBytes:      cand.SizeBytes,
+						Season:         cand.Season,
+						Episode:        cand.Episode,
+						RuleScore:      match.Eval.Score,
+						TargetSavePath: cfg.DefaultSavePath,
+						DryRun:         false,
+						Status:         StatusSkippedCloud,
+						Message:        cloudReason,
+					})
+					_ = s.store.MarkRSSSeen(ctx, site.ID, itemKey, cand.Title)
+					result.SkippedCloud++
+					result.Matches = append(result.Matches, RSSMatchDetail{
+						SiteID:            site.ID,
+						SiteName:          site.Name,
+						SubscriptionID:    sub.ID,
+						SubscriptionTitle: sub.Title,
+						TorrentTitle:      cand.Title,
+						SizeBytes:         cand.SizeBytes,
+						Season:            cand.Season,
+						Episode:           cand.Episode,
+						RuleScore:         match.Eval.Score,
+						Status:            StatusSkippedCloud,
+						Message:           cloudReason,
+						DryRun:            false,
 					})
 					continue
 				}
