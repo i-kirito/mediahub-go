@@ -485,6 +485,9 @@
         const gotoRoutingBtn = $('u115-goto-routing-btn');
         if (gotoRoutingBtn) {
             gotoRoutingBtn.addEventListener('click', () => {
+                if (window.SettingsTabs && typeof window.SettingsTabs.switchTab === 'function') {
+                    window.SettingsTabs.switchTab('storage');
+                }
                 if (window.SettingsCloud115 && typeof window.SettingsCloud115.switchTab === 'function') {
                     window.SettingsCloud115.switchTab('routing');
                 }
