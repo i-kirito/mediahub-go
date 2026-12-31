@@ -5,7 +5,7 @@
 
 {% block head %}
 <link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261223-full">
-<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v16-upload115-fbzsub1-rhua1-poptitle1-washcond1-nopop1-cloudfirst1">
+<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v16-upload115-fbzsub1-rhua1-poptitle1-washcond1-nopop1-cloudfirst1-dashhist1">
 {% endblock %}
 
 {% block content %}
@@ -785,104 +785,6 @@
         </div>
 
         <div id="sc-pt-custom-rss-root"></div>
-
-        <!-- 4. Dispatch Audit History & 115 Live Upload Queue -->
-        <div class="apple-card sc-card space-y-3">
-            <div class="sc-card-head">
-                <div class="sc-card-title-wrap">
-                    <span class="sc-card-icon sc-card-icon--slate"><i class="fa-solid fa-clock-rotate-left"></i></span>
-                    <div class="min-w-0">
-                        <h3 class="sc-card-title">推送历史</h3>
-                        <p class="sc-card-sub">全链路记录真实推送、115 本地直传实时进度与失败重试明细</p>
-                    </div>
-                </div>
-                <div class="sc-card-actions">
-                    <div class="sc-u115-view-tabs" role="tablist" aria-label="推送历史与 115 上传队列切换">
-                        <button type="button" class="sc-u115-view-tab is-active" data-sc-pt-hist-view="dispatch" role="tab" aria-selected="true">推送历史</button>
-                        <button type="button" class="sc-u115-view-tab" data-sc-pt-hist-view="upload115" role="tab" aria-selected="false">
-                            <span>115 上传队列</span>
-                            <span id="sc-u115-active-badge" class="sc-u115-tab-badge hidden">0</span>
-                        </button>
-                    </div>
-                    <select id="sc-pt-hist-status" class="sc-select sc-select--inline" aria-label="按推送状态筛选">
-                        <option value="">全部状态</option>
-                        <option value="pushed">已推送</option>
-                        <option value="skipped_duplicate">已跳过重复</option>
-                        <option value="skipped_in_library">已入库跳过</option>
-                        <option value="failed">失败</option>
-                    </select>
-                    <select id="sc-u115-hist-status" class="sc-select sc-select--inline hidden" aria-label="按 115 上传状态筛选">
-                        <option value="">全部上传状态</option>
-                        <option value="uploading">上传中</option>
-                        <option value="hashing">校验秒传</option>
-                        <option value="queued">排队中</option>
-                        <option value="completed">已完成</option>
-                        <option value="failed">失败</option>
-                    </select>
-                    <button type="button" id="sc-btn-pt-refresh-history" class="ra-head-btn ra-btn-sm">
-                        <i class="fa-solid fa-rotate text-xs"></i><span>刷新</span>
-                    </button>
-                </div>
-            </div>
-
-            <!-- 115 Real-Time Local Upload Status Bar -->
-            <div id="sc-u115-live-bar" class="sc-u115-live-bar hidden" role="status" aria-live="polite">
-                <div class="sc-u115-live-main">
-                    <span id="sc-u115-live-dot" class="sc-u115-live-dot is-idle" aria-hidden="true"></span>
-                    <div class="sc-u115-live-copy">
-                        <div class="sc-u115-live-title-row">
-                            <strong id="sc-u115-live-title" class="sc-u115-live-title">115 本地直传待机中</strong>
-                            <span id="sc-u115-live-state-pill" class="sc-u115-pill is-neutral">空闲</span>
-                        </div>
-                        <div id="sc-u115-live-sub" class="sc-u115-live-sub">监控目录 /media/待上传/ 等待任务</div>
-                    </div>
-                </div>
-                <div class="sc-u115-live-progress-wrap">
-                    <div id="sc-u115-live-track" class="sc-u115-bar-track sc-u115-bar-track--live">
-                        <div id="sc-u115-live-fill" class="sc-u115-bar-fill is-sky" style="width: 0%"></div>
-                    </div>
-                    <span id="sc-u115-live-pct" class="sc-u115-live-pct">0%</span>
-                </div>
-                <div class="sc-u115-live-metrics">
-                    <span id="sc-u115-live-speed" class="sc-u115-metric-chip is-sky">0 B/s</span>
-                    <span id="sc-u115-live-files" class="sc-u115-metric-chip">0/0 文件</span>
-                    <span id="sc-u115-live-queued" class="sc-u115-metric-chip is-amber">排队 0</span>
-                    <button type="button" id="sc-u115-live-action" class="sc-u115-live-action-btn">查看队列</button>
-                </div>
-            </div>
-
-            <div id="sc-pt-history-table-wrap" class="sc-table-wrap" data-app-table-scroll>
-                <table class="sc-table">
-                    <thead>
-                        <tr>
-                            <th>时间 / 站点</th>
-                            <th>种子标题 / 季集 / 体积</th>
-                            <th>状态</th>
-                            <th>目标路径 / 115 上传与说明</th>
-                        </tr>
-                    </thead>
-                    <tbody id="sc-pt-history-tbody">
-                        <tr><td colspan="4" class="text-center py-8 sc-muted">暂无推送记录</td></tr>
-                    </tbody>
-                </table>
-            </div>
-
-            <div id="sc-u115-queue-table-wrap" class="sc-table-wrap hidden" data-app-table-scroll>
-                <table class="sc-table">
-                    <thead>
-                        <tr>
-                            <th>时间 / 来源</th>
-                            <th>任务标题 / 当前文件与体积</th>
-                            <th>115 上传进度</th>
-                            <th>目标路径 / 操作</th>
-                        </tr>
-                    </thead>
-                    <tbody id="sc-u115-queue-tbody">
-                        <tr><td colspan="4" class="text-center py-8 sc-muted">暂无 115 本地直传任务</td></tr>
-                    </tbody>
-                </table>
-            </div>
-        </div>
     </section>
 
     <!-- ==================== TAB 5: PT 站点 ==================== -->
@@ -1716,6 +1618,6 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v16-upload115-fbzsub1-rhua1-poptitle1-washcond1-nopop1-cloudfirst1"></script>
+<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v16-upload115-fbzsub1-rhua1-poptitle1-washcond1-nopop1-cloudfirst1-dashhist1"></script>
 <script src="/static/js/pt-custom-rss.js?v={{ asset_version }}-crss-v1"></script>
 {% endblock %}

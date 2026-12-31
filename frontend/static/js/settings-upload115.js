@@ -5,6 +5,7 @@
     window.__epSettingsUpload115Loaded = true;
 
     const API_BASE = '/api/upload115';
+    const DASHBOARD_UPLOAD_QUEUE_URL = '/?detail=downloads#upload115';
     const state = {
         config: null,
         status: null,
@@ -503,6 +504,11 @@
         const scanBtn = $('u115-scan-btn');
         if (scanBtn) scanBtn.addEventListener('click', triggerScan);
 
+        const viewQueueLink = $('u115-view-queue-link');
+        if (viewQueueLink && typeof viewQueueLink.setAttribute === 'function') {
+            viewQueueLink.setAttribute('href', DASHBOARD_UPLOAD_QUEUE_URL);
+        }
+
         const refreshBtn = $('u115-refresh-btn');
         if (refreshBtn) {
             refreshBtn.addEventListener('click', async () => {
@@ -526,7 +532,19 @@
         loadAll();
     }
 
+    function getUploadQueueUrl() {
+        return DASHBOARD_UPLOAD_QUEUE_URL;
+    }
+
+    function openUploadQueue() {
+        if (typeof window !== 'undefined' && window.location) {
+            window.location.href = DASHBOARD_UPLOAD_QUEUE_URL;
+        }
+        return DASHBOARD_UPLOAD_QUEUE_URL;
+    }
+
     window.SettingsUpload115 = {
+        DASHBOARD_UPLOAD_QUEUE_URL,
         state,
         loadConfig,
         loadStatus,
@@ -538,6 +556,8 @@
         renderConfig,
         renderStatus,
         redactSecrets,
+        getUploadQueueUrl,
+        openUploadQueue,
         init,
     };
 

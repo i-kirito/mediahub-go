@@ -294,7 +294,7 @@ test('SubscriptionCenter JS escapes XSS, renders contents, rule templates, and M
   assert.match(elements['sc-mp-execute-result'].innerHTML, /新增 1/);
   assert.ok(calls.some(c => c.url.endsWith('/mp-import/execute') && c.method === 'POST'));
 
-  // PT tab: config, sites (redacted credentials, empty edit inputs), real RSS run, search, push, history
+  // PT tab: config, sites (redacted credentials, empty edit inputs), real RSS run, search, push (push history moved to Dashboard)
   await sc.loadPTTab();
   await sc.loadPTSitesTab();
   assert.equal(elements['sc-pt-save-path'].value, '/media/待上传/');
@@ -302,7 +302,6 @@ test('SubscriptionCenter JS escapes XSS, renders contents, rule templates, and M
   assert.equal(elements['sc-pt-rss-enabled'].checked, false);
   assert.match(elements['sc-pt-sites-grid'].innerHTML, /M-Team/);
   assert.match(elements['sc-pt-sites-grid'].innerHTML, /pt-mp-card/);
-  assert.match(elements['sc-pt-history-tbody'].innerHTML, /演练 would_push/);
   assert.match(elements['sc-pt-snapshot-tbody'].innerHTML, /tester01|u1/);
 
   // Editing site MUST keep credential inputs blank (never backfill plaintext) and show redacted badges in stats banner
@@ -753,7 +752,7 @@ test('Apple Bento rewrite regression: CSS load order, zero missing CSS classes, 
   // 5. All tables wrapped with data-app-table-scroll & root container does not trap fixed modals
   const tableCount = (tpl.match(/<table\b/g) || []).length;
   const scrollWrapCount = (tpl.match(/\bdata-app-table-scroll\b/g) || []).length;
-  assert.ok(tableCount >= 6 && scrollWrapCount >= tableCount, 'Every table must be wrapped in [data-app-table-scroll]');
+  assert.ok(tableCount >= 4 && scrollWrapCount >= tableCount, 'Every table must be wrapped in [data-app-table-scroll]');
   assert.doesNotMatch(subCss, /\.sc-page\s*\{[^}]*container-type/, '#sc-root/.sc-page must never set container-type');
 
   // 6. No raw global.confirm() calls outside confirmAction
@@ -5078,7 +5077,7 @@ test('Subscriptions Center full simplification: clean Chinese options, default-c
     return m[1];
   };
   const forbiddenTokens = ['(active)', '(paused)', '(wash_pending)', '(completed)', '(all)', '(movie)', '(tv)', 'skip_existing', 'upsert', 'pushed', 'duplicate', 'failed'];
-  for (const selId of ['sc-filter-status', 'sc-f-status', 'sc-f-media-type', 'sc-tpl-media-type', 'sc-pt-hist-status', 'sc-backup-mode']) {
+  for (const selId of ['sc-filter-status', 'sc-f-status', 'sc-f-media-type', 'sc-tpl-media-type', 'sc-backup-mode']) {
     const inner = getSelectInner(selId);
     const optionTexts = [...inner.matchAll(/<option\b[^>]*>([\s\S]*?)<\/option>/g)].map(m => m[1].trim());
     assert.ok(optionTexts.length >= 2, `#${selId} must have options`);

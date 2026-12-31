@@ -227,12 +227,60 @@ function formatDashSpeed(bytesPerSec) {
 
 function formatDashPushBadge(status, dryRun) {
     const s = String(status || '').toLowerCase();
-    if (s === 'pushed' && !dryRun) return { label: '已推种', cls: 'is-emerald' };
+    if (s === 'pushed' && !dryRun) return { label: '已推送', cls: 'is-emerald' };
     if (s === 'would_push' || dryRun) return { label: '模拟命中', cls: 'is-indigo' };
     if (s === 'failed') return { label: '失败', cls: 'is-rose' };
-    if (s === 'skipped_in_library') return { label: '已在库', cls: 'is-neutral' };
-    if (s === 'skipped_duplicate') return { label: '已去重', cls: 'is-neutral' };
+    if (s === 'skipped_in_library') return { label: '已入库跳过', cls: 'is-sky' };
+    if (s === 'skipped_cloud') return { label: '网盘优先', cls: 'is-indigo' };
+    if (s === 'skipped_duplicate') return { label: '已跳过重复', cls: 'is-neutral' };
     return { label: status || '记录', cls: 'is-neutral' };
+}
+
+function redactDashUploadSecrets(raw) {
+    const text = String(raw == null ? '' : raw).trim();
+    if (!text) return '';
+    return text
+        .replace(/(Authorization\s*[:=]\s*Bearer\s+|Bearer\s+)[^\s,;]+/gi, '$1***')
+        .replace(/(UID|CID|SEID|KID)=([^;\s]+)/gi, '$1=***')
+        .replace(/(Authorization|Bearer|SecurityToken|OSSAccessKeyId|Signature|AccessKeyId|AccessKeySecret|Cookie)\s*[:=]\s*[^\s,;]+/gi, '$1=***')
+        .replace(/([?&](?:token|key|secret|signature|cookie)=)[^&\s]+/gi, '$1***');
+}
+
+function readDashCSRFCookie() {
+    try {
+        const cookie = document && document.cookie ? String(document.cookie) : '';
+        const match = cookie.match(/(?:^|;\s*)ep_csrf=([^;]+)/);
+        return match ? decodeURIComponent(match[1]) : '';
+    } catch (_) {
+        return '';
+    }
+}
+
+function formatDashShortTime(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso).slice(5, 16).replace('T', ' ');
+    return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
+
+function formatDashUpload115Meta(job) {
+    const j = job && typeof job === 'object' ? job : {};
+    const st = String(j.status || '').trim().toLowerCase();
+    const mode = String(j.upload_mode || '').trim().toLowerCase();
+    const pct = Math.max(0, Math.min(100, Math.round((Number(j.progress_percent) || 0) * 10) / 10));
+    if (st === 'queued') return { label: '排队中', cls: 'is-amber', pct };
+    if (st === 'hashing') return { label: '校验秒传', cls: 'is-indigo', pct: Math.max(8, pct) };
+    if (st === 'uploading') {
+        const pctTxt = `${pct.toFixed(pct >= 100 ? 0 : 1)}%`;
+        const spd = Number(j.speed_bps) > 0 ? ` · ${formatDashSpeed(j.speed_bps)}` : '';
+        return { label: `上传中 ${pctTxt}${spd}`, cls: 'is-sky', pct };
+    }
+    if (st === 'completed') {
+        return { label: mode === 'rapid' ? '秒传完成' : '上传完成', cls: 'is-emerald', pct: 100 };
+    }
+    if (st === 'failed') return { label: '失败', cls: 'is-rose', pct };
+    if (st === 'skipped') return { label: '已跳过', cls: 'is-neutral', pct };
+    return { label: st || '待处理', cls: 'is-neutral', pct };
 }
 
 /* ---- 智能解析种子标题与规格微标签 ---- */
@@ -496,12 +544,139 @@ async function fetchSubscriptionsOverview() {
         } else {
             listEl.innerHTML = '<div class="dash-bento-empty"><i class="fa-solid fa-rss"></i><span>暂无活跃订阅，点击右上角前往订阅中心</span></div>';
         }
+        if (_subsCardState.view === 'history') {
+            fetchDashboardPushHistory(false).catch(() => {});
+        }
     } catch (e) {
         if (e && e.name !== 'AbortError') {
             listEl.innerHTML = '<div class="dash-bento-empty"><span>订阅概览加载失败</span></div>';
         }
     }
 }
+
+/* ---- 订阅概览卡片内嵌「推送历史」子视图 ---- */
+const _subsCardState = {
+    view: 'active',
+    items: [],
+    loaded: false,
+    seq: 0,
+};
+
+function renderDashboardPushHistoryList(items) {
+    const listEl = document.getElementById('subs-history-list');
+    if (!listEl) return;
+    const rows = Array.isArray(items) ? items : [];
+    if (!rows.length) {
+        listEl.innerHTML = '<div class="dash-bento-empty"><i class="fa-solid fa-clock-rotate-left"></i><span>暂无符合条件的推送记录</span></div>';
+        return;
+    }
+    listEl.innerHTML = rows.slice(0, 12).map(hit => {
+        const badge = formatDashPushBadge(hit.status, Boolean(hit.dry_run));
+        const rawTitle = hit.torrent_title || hit.title || '未命名种子';
+        const parsed = parseTorrentDisplay(rawTitle);
+        const epTxt = Number(hit.season) > 0
+            ? `S${String(Number(hit.season)).padStart(2, '0')}${Number(hit.episode) > 0 ? `E${String(Number(hit.episode)).padStart(2, '0')}` : ''}`
+            : '';
+        const metaParts = [hit.site_name || 'PT'];
+        if (epTxt) metaParts.push(epTxt);
+        if (Number(hit.size_bytes) > 0) metaParts.push(formatDashBytes(hit.size_bytes));
+        const ts = formatDashShortTime(hit.created_at);
+        if (ts) metaParts.push(ts);
+        const uj = hit.upload_job && typeof hit.upload_job === 'object' ? hit.upload_job : null;
+        const ujChip = uj
+            ? `<span class="dash-bento-chip ${formatDashUpload115Meta(uj).cls}">${escapeHtml(formatDashUpload115Meta(uj).label)}</span>`
+            : '';
+        return `<div class="dash-hist-row" title="${escapeHtml(rawTitle)}">
+            <div class="dash-hist-row-head">
+                <span class="dash-bento-row-title">${escapeHtml(parsed.title || rawTitle)}</span>
+                <span class="dash-bento-chip ${badge.cls}">${escapeHtml(badge.label)}</span>
+                ${ujChip}
+            </div>
+            <div class="dash-hist-row-meta">
+                <span>${escapeHtml(metaParts.join(' · '))}</span>
+                ${hit.message ? `<span class="dash-hist-row-msg" title="${escapeHtml(redactDashUploadSecrets(hit.message))}">${escapeHtml(redactDashUploadSecrets(hit.message))}</span>` : ''}
+            </div>
+        </div>`;
+    }).join('');
+}
+
+async function fetchDashboardPushHistory(force = false) {
+    const listEl = document.getElementById('subs-history-list');
+    if (!listEl) return [];
+    const reqSeq = ++_subsCardState.seq;
+    const statusSel = document.getElementById('dash-subs-hist-status');
+    const status = statusSel ? String(statusSel.value || '').trim() : '';
+    const params = new URLSearchParams();
+    params.set('page', '1');
+    params.set('page_size', '20');
+    if (status) params.set('status', status);
+    try {
+        const res = await fetchJSON(`/api/subscription-center/pt/history?${params.toString()}`, {
+            noCache: true,
+            signal: typeof getDashboardSignal === 'function' ? getDashboardSignal() : undefined,
+        });
+        if (reqSeq !== _subsCardState.seq) return _subsCardState.items;
+        const d = (res && res.data && typeof res.data === 'object') ? res.data : (res || {});
+        const items = Array.isArray(d.items) ? d.items : [];
+        _subsCardState.items = items;
+        _subsCardState.loaded = true;
+        renderDashboardPushHistoryList(items);
+        return items;
+    } catch (e) {
+        if (e && e.name === 'AbortError') return _subsCardState.items;
+        if (reqSeq === _subsCardState.seq && !_subsCardState.loaded) {
+            listEl.innerHTML = '<div class="dash-bento-empty"><span>推送历史加载失败</span></div>';
+        }
+        return _subsCardState.items;
+    }
+}
+
+function refreshDashboardPushHistory(event) {
+    if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+    const icon = document.getElementById('dash-subs-hist-refresh-icon');
+    if (icon && icon.classList) icon.classList.add('fa-spin');
+    return fetchDashboardPushHistory(true).finally(() => {
+        setTimeout(() => {
+            if (icon && icon.classList) icon.classList.remove('fa-spin');
+        }, 300);
+    });
+}
+
+function switchSubsCardView(view, event) {
+    if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+    const next = view === 'history' ? 'history' : 'active';
+    _subsCardState.view = next;
+    const isHistory = next === 'history';
+    if (document && typeof document.querySelectorAll === 'function') {
+        document.querySelectorAll('[data-subs-view]').forEach(btn => {
+            const active = btn.getAttribute('data-subs-view') === next;
+            if (btn.classList) btn.classList.toggle('is-active', active);
+            if (typeof btn.setAttribute === 'function') btn.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+    }
+    const kpisEl = document.getElementById('subs-kpis-bar');
+    const activeList = document.getElementById('subs-overview-list');
+    const historyPanel = document.getElementById('subs-history-panel');
+    if (kpisEl && kpisEl.classList) kpisEl.classList.toggle('hidden', isHistory);
+    if (activeList && activeList.classList) activeList.classList.toggle('hidden', isHistory);
+    if (historyPanel && historyPanel.classList) historyPanel.classList.toggle('hidden', !isHistory);
+    if (isHistory) {
+        fetchDashboardPushHistory(true).catch(() => {});
+    }
+    return next;
+}
+
+window.switchSubsCardView = switchSubsCardView;
+window.fetchDashboardPushHistory = fetchDashboardPushHistory;
+window.refreshDashboardPushHistory = refreshDashboardPushHistory;
+window.DashboardSubsHistory = {
+    state: _subsCardState,
+    switchView: switchSubsCardView,
+    fetchHistory: fetchDashboardPushHistory,
+    refresh: refreshDashboardPushHistory,
+    renderList: renderDashboardPushHistoryList,
+    formatBadge: formatDashPushBadge,
+};
 
 /* ---- 下载概览卡片（无闪烁指纹对比 + 按稳定 key 原地差量更新） ---- */
 const DOWNLOADS_OVERVIEW_CACHE_KEY = 'ep_dashboard_downloads_overview_v1';
@@ -1108,8 +1283,281 @@ function applyDownloadsOverviewData(d) {
 
     _dlOverviewState.hasRendered = true;
     _dlOverviewState.lastFingerprint = fingerprint;
+    if (d.upload_115 && typeof d.upload_115 === 'object') {
+        _syncDownloadCardUpload115Badge(d.upload_115);
+        if (_dlUpload115CardState.view === 'upload115') {
+            _applyUpload115SummaryToCard(d.upload_115);
+        }
+    }
     return { changed: true, skipped: false };
 }
+
+/* ---- 下载概览卡片内嵌「115 上传队列」子视图 ---- */
+const _dlUpload115CardState = {
+    view: 'tasks',
+    items: [],
+    summary: null,
+    seq: 0,
+    retryingIds: new Set(),
+    cancellingIds: new Set(),
+};
+
+function _syncDownloadCardUpload115Badge(summary) {
+    const s = summary && typeof summary === 'object' ? summary : null;
+    if (!s) return;
+    const active = Math.max(0, Number(s.active_count) || 0);
+    const queued = Math.max(0, Number(s.queued_count) || 0);
+    const pending = active + queued;
+    const badge = document.getElementById('dl-u115-tab-badge');
+    if (badge) {
+        _dlSetText(badge, pending);
+        if (badge.classList) badge.classList.toggle('hidden', pending === 0);
+    }
+    const summaryEl = document.getElementById('dash-dl-u115-live-summary');
+    if (summaryEl) {
+        if (active > 0) {
+            const spd = Number(s.speed_bps) > 0 ? ` · ${formatDashSpeed(s.speed_bps)}` : '';
+            _dlSetText(summaryEl, `上传中 ${active}${spd}`);
+        } else if (queued > 0) {
+            _dlSetText(summaryEl, `排队 ${queued}`);
+        } else {
+            _dlSetText(summaryEl, '空闲');
+        }
+    }
+}
+
+function _applyUpload115SummaryToCard(summary) {
+    _dlUpload115CardState.summary = summary;
+    _syncDownloadCardUpload115Badge(summary);
+    const statusSel = document.getElementById('dash-dl-u115-status');
+    const filterStatus = statusSel ? String(statusSel.value || '').trim() : '';
+    if (!filterStatus) {
+        const active = Array.isArray(summary.active_jobs) ? summary.active_jobs : [];
+        const recent = Array.isArray(summary.recent_jobs) ? summary.recent_jobs : [];
+        const seen = new Set();
+        const merged = [];
+        for (const item of [...active, ...recent]) {
+            if (!item || typeof item !== 'object') continue;
+            const idKey = item.id !== undefined && item.id !== null ? String(item.id) : '';
+            if (idKey && seen.has(idKey)) continue;
+            if (idKey) seen.add(idKey);
+            merged.push(item);
+        }
+        if (merged.length > 0 || !_dlUpload115CardState.items.length) {
+            _dlUpload115CardState.items = merged;
+            renderDashboardUpload115QueueList(merged);
+        }
+    }
+}
+
+function renderDashboardUpload115QueueList(items) {
+    const listEl = document.getElementById('dl-u115-list');
+    if (!listEl) return;
+    const rows = Array.isArray(items) ? items : [];
+    if (!rows.length) {
+        listEl.innerHTML = '<div class="dash-bento-empty"><i class="fa-solid fa-cloud-arrow-up"></i><span>暂无 115 本地直传任务</span></div>';
+        return;
+    }
+    listEl.innerHTML = rows.slice(0, 12).map(job => {
+        const st = String(job.status || '').trim().toLowerCase();
+        const meta = formatDashUpload115Meta(job);
+        const jobId = Number(job.id) || 0;
+        const parsed = parseTorrentDisplay(job.title || job.current_file || '未命名上传任务');
+        const mediaLabel = String(job.media_type || '').toLowerCase() === 'tv' ? '剧集' : (String(job.media_type || '').toLowerCase() === 'movie' ? '电影' : '媒体');
+        const metaParts = [mediaLabel];
+        if (Number(job.total_bytes) > 0) metaParts.push(formatDashBytes(job.total_bytes));
+        if (Number(job.file_count) > 1) metaParts.push(`${Number(job.completed_files) || 0}/${Number(job.file_count)} 文件`);
+        const ts = formatDashShortTime(job.finished_at || job.created_at);
+        if (ts) metaParts.push(ts);
+        const safeErr = st === 'failed' ? redactDashUploadSecrets(job.error_message) : '';
+        const retrying = _dlUpload115CardState.retryingIds.has(jobId);
+        const cancelling = _dlUpload115CardState.cancellingIds.has(jobId);
+        const showProgress = st === 'uploading' || st === 'hashing' || st === 'queued';
+        const actions = [];
+        if (st === 'failed' && jobId > 0) {
+            actions.push(`<button type="button" class="dash-u115-mini-btn is-retry" data-dash-u115-retry="${jobId}" onclick="retryDashboardCardUpload115Job(${jobId}, event)"${retrying ? ' disabled' : ''}>${retrying ? '重试中...' : '重试'}</button>`);
+        }
+        if ((st === 'queued' || st === 'hashing' || st === 'uploading') && jobId > 0) {
+            actions.push(`<button type="button" class="dash-u115-mini-btn is-cancel" data-dash-u115-cancel="${jobId}" onclick="cancelDashboardCardUpload115Job(${jobId}, event)"${cancelling ? ' disabled' : ''}>${cancelling ? '取消中...' : '取消'}</button>`);
+        }
+        return `<div class="dash-u115-row" title="${escapeHtml(job.title || parsed.title)}">
+            <div class="dash-u115-row-head">
+                <span class="dash-bento-row-title">${escapeHtml(parsed.title || job.title || '未命名任务')}</span>
+                <span class="dash-bento-chip ${meta.cls}">${escapeHtml(meta.label)}</span>
+                ${actions.join('')}
+            </div>
+            <div class="dash-u115-row-meta"><span>${escapeHtml(metaParts.join(' · '))}</span></div>
+            ${showProgress ? `<div class="dash-dl-progress-track"><div class="dash-dl-progress-fill ${meta.cls}" style="width:${meta.pct}%"></div></div>` : ''}
+            ${safeErr ? `<div class="dash-u115-row-err" title="${escapeHtml(safeErr)}">${escapeHtml(safeErr)}</div>` : ''}
+        </div>`;
+    }).join('');
+}
+
+async function fetchDashboardUpload115Queue(force = false) {
+    const listEl = document.getElementById('dl-u115-list');
+    if (!listEl) return [];
+    const reqSeq = ++_dlUpload115CardState.seq;
+    const statusSel = document.getElementById('dash-dl-u115-status');
+    const status = statusSel ? String(statusSel.value || '').trim() : '';
+    const params = new URLSearchParams();
+    params.set('limit', '20');
+    params.set('offset', '0');
+    if (status) params.set('status', status);
+    try {
+        const res = await fetchJSON(`/api/upload115/history?${params.toString()}`, {
+            noCache: true,
+            signal: typeof getDashboardSignal === 'function' ? getDashboardSignal() : undefined,
+        });
+        if (reqSeq !== _dlUpload115CardState.seq) return _dlUpload115CardState.items;
+        const d = (res && res.data && typeof res.data === 'object') ? res.data : (res || {});
+        const items = Array.isArray(d.items) ? d.items : (Array.isArray(res?.items) ? res.items : []);
+        const summary = d.active_summary || res?.active_summary || _dlUpload115CardState.summary;
+        _dlUpload115CardState.items = items;
+        if (summary) {
+            _dlUpload115CardState.summary = summary;
+            _syncDownloadCardUpload115Badge(summary);
+        }
+        renderDashboardUpload115QueueList(items);
+        return items;
+    } catch (e) {
+        if (e && e.name === 'AbortError') return _dlUpload115CardState.items;
+        if (reqSeq === _dlUpload115CardState.seq && !_dlUpload115CardState.items.length) {
+            listEl.innerHTML = '<div class="dash-bento-empty"><span>115 上传队列加载失败</span></div>';
+        }
+        return _dlUpload115CardState.items;
+    }
+}
+
+function refreshDashboardUpload115Queue(event) {
+    if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+    const icon = document.getElementById('dash-dl-u115-refresh-icon');
+    if (icon && icon.classList) icon.classList.add('fa-spin');
+    return fetchDashboardUpload115Queue(true).finally(() => {
+        setTimeout(() => {
+            if (icon && icon.classList) icon.classList.remove('fa-spin');
+        }, 300);
+    });
+}
+
+async function triggerDashboardUpload115Scan(event) {
+    if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+    const btn = document.getElementById('dash-dl-u115-scan');
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = '扫描中...';
+    }
+    try {
+        const headers = { 'Content-Type': 'application/json' };
+        const csrf = readDashCSRFCookie();
+        if (csrf) headers['X-CSRF-Token'] = csrf;
+        const res = await fetch('/api/upload115/scan', { method: 'POST', headers });
+        let payload = {};
+        try { payload = await res.json(); } catch (_) {}
+        if (!res.ok || payload.status === 'error') {
+            throw new Error(redactDashUploadSecrets(payload.message || payload.error || `HTTP ${res.status}`));
+        }
+        if (typeof showToast === 'function') {
+            showToast('success', '115 监控目录扫描完成', redactDashUploadSecrets(payload.data?.message || ''));
+        }
+        await fetchDashboardUpload115Queue(true);
+    } catch (err) {
+        if (typeof showToast === 'function') {
+            showToast('error', '触发扫描失败', redactDashUploadSecrets(err && err.message));
+        }
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = '扫描';
+        }
+    }
+}
+
+async function retryDashboardCardUpload115Job(jobId, event) {
+    if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+    const id = Number(jobId) || 0;
+    if (id <= 0 || _dlUpload115CardState.retryingIds.has(id)) return;
+    _dlUpload115CardState.retryingIds.add(id);
+    renderDashboardUpload115QueueList(_dlUpload115CardState.items);
+    try {
+        const headers = { 'Content-Type': 'application/json' };
+        const csrf = readDashCSRFCookie();
+        if (csrf) headers['X-CSRF-Token'] = csrf;
+        const res = await fetch(`/api/upload115/jobs/${encodeURIComponent(String(id))}/retry`, { method: 'POST', headers });
+        let payload = {};
+        try { payload = await res.json(); } catch (_) {}
+        if (!res.ok || payload.status === 'error') {
+            throw new Error(redactDashUploadSecrets(payload.message || payload.error || `HTTP ${res.status}`));
+        }
+        if (typeof showToast === 'function') showToast('success', '已重新加入 115 上传队列', '');
+        await fetchDashboardUpload115Queue(true);
+    } catch (err) {
+        if (typeof showToast === 'function') showToast('error', '重试失败', redactDashUploadSecrets(err && err.message));
+    } finally {
+        _dlUpload115CardState.retryingIds.delete(id);
+        renderDashboardUpload115QueueList(_dlUpload115CardState.items);
+    }
+}
+
+async function cancelDashboardCardUpload115Job(jobId, event) {
+    if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+    const id = Number(jobId) || 0;
+    if (id <= 0 || _dlUpload115CardState.cancellingIds.has(id)) return;
+    _dlUpload115CardState.cancellingIds.add(id);
+    renderDashboardUpload115QueueList(_dlUpload115CardState.items);
+    try {
+        const headers = { 'Content-Type': 'application/json' };
+        const csrf = readDashCSRFCookie();
+        if (csrf) headers['X-CSRF-Token'] = csrf;
+        const res = await fetch(`/api/upload115/jobs/${encodeURIComponent(String(id))}/cancel`, { method: 'POST', headers });
+        let payload = {};
+        try { payload = await res.json(); } catch (_) {}
+        if (!res.ok || payload.status === 'error') {
+            throw new Error(redactDashUploadSecrets(payload.message || payload.error || `HTTP ${res.status}`));
+        }
+        if (typeof showToast === 'function') showToast('success', '已取消 115 上传任务', '');
+        await fetchDashboardUpload115Queue(true);
+    } catch (err) {
+        if (typeof showToast === 'function') showToast('error', '取消失败', redactDashUploadSecrets(err && err.message));
+    } finally {
+        _dlUpload115CardState.cancellingIds.delete(id);
+        renderDashboardUpload115QueueList(_dlUpload115CardState.items);
+    }
+}
+
+function switchDownloadsCardView(view, event) {
+    if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+    const next = view === 'upload115' ? 'upload115' : 'tasks';
+    _dlUpload115CardState.view = next;
+    const isUpload = next === 'upload115';
+    if (document && typeof document.querySelectorAll === 'function') {
+        document.querySelectorAll('[data-dl-view]').forEach(btn => {
+            const active = btn.getAttribute('data-dl-view') === next;
+            if (btn.classList) btn.classList.toggle('is-active', active);
+            if (typeof btn.setAttribute === 'function') btn.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+    }
+    const speedBar = document.getElementById('dl-speed-bar');
+    const tasksList = document.getElementById('dl-overview-list');
+    const uploadPanel = document.getElementById('dl-u115-panel');
+    if (speedBar && speedBar.classList) speedBar.classList.toggle('hidden', isUpload);
+    if (tasksList && tasksList.classList) tasksList.classList.toggle('hidden', isUpload);
+    if (uploadPanel && uploadPanel.classList) uploadPanel.classList.toggle('hidden', !isUpload);
+    if (isUpload) {
+        const lastU115 = _dlOverviewState.lastData && _dlOverviewState.lastData.upload_115;
+        if (lastU115 && typeof lastU115 === 'object') {
+            _applyUpload115SummaryToCard(lastU115);
+        }
+        fetchDashboardUpload115Queue(true).catch(() => {});
+    }
+    return next;
+}
+
+window.switchDownloadsCardView = switchDownloadsCardView;
+window.fetchDashboardUpload115Queue = fetchDashboardUpload115Queue;
+window.refreshDashboardUpload115Queue = refreshDashboardUpload115Queue;
+window.triggerDashboardUpload115Scan = triggerDashboardUpload115Scan;
+window.retryDashboardCardUpload115Job = retryDashboardCardUpload115Job;
+window.cancelDashboardCardUpload115Job = cancelDashboardCardUpload115Job;
 
 function _renderDownloadsCardInitialError(listEl, text) {
     if (!listEl || _dlOverviewState.hasRendered) return;
@@ -1196,7 +1644,11 @@ function refreshDownloadsOverview(event) {
         _dlOverviewState.spinTimer = null;
     }
     if (icon) icon.classList.add('fa-spin');
-    return fetchDownloadsOverview(true).finally(() => {
+    const tasks = [fetchDownloadsOverview(true)];
+    if (_dlUpload115CardState.view === 'upload115') {
+        tasks.push(fetchDashboardUpload115Queue(true));
+    }
+    return Promise.all(tasks).then(([first]) => first).finally(() => {
         _dlOverviewState.activeManualRefreshes = Math.max(0, _dlOverviewState.activeManualRefreshes - 1);
         if (_dlOverviewState.activeManualRefreshes === 0) {
             _dlOverviewState.spinTimer = setTimeout(() => {
@@ -1220,6 +1672,11 @@ window.DashboardDownloadsOverview = {
     getTransfer115Key: getDownloadTransfer115Key,
     getUpload115Key: getDownloadUpload115Key,
     reconcileKeyedChildren,
+    switchView: switchDownloadsCardView,
+    fetchUpload115Queue: fetchDashboardUpload115Queue,
+    refreshUpload115Queue: refreshDashboardUpload115Queue,
+    triggerUpload115Scan: triggerDashboardUpload115Scan,
+    redactUploadSecrets: redactDashUploadSecrets,
     resetState: () => {
         if (_dlOverviewState.controller) {
             try { _dlOverviewState.controller.abort(); } catch (_) {}
