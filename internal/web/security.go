@@ -21,16 +21,21 @@ const (
 	DefaultReadMaxBytes         int64 = 1 << 20   // 1 MiB
 )
 
+// PortalAllowlistExactPaths defines exact paths (no subpaths permitted) allowed on the 10308
+// user portal port.
+var PortalAllowlistExactPaths = []string{
+	"/api/requests/auth",
+	"/api/requests/check",
+	"/api/requests/logout",
+	"/api/requests/search",
+}
+
 // PortalAllowlistPrefixes defines the base path prefixes allowed on the 10308 user portal port
 // (invite registration, WeChat MiniProgram APIs, WeCom callback, and shared public assets).
 var PortalAllowlistPrefixes = []string{
 	"/static",
 	"/favicon.ico",
 	"/invite",
-	"/api/requests/auth",
-	"/api/requests/check",
-	"/api/requests/logout",
-	"/api/requests/search",
 	"/api/register",
 	"/api/auth/settings",
 	"/api/auth/avatar/",
@@ -69,6 +74,11 @@ func IsPortalAllowed(method, reqPath string) bool {
 	}
 	if portalLibraryImageRe.MatchString(cleaned) {
 		return true
+	}
+	for _, exact := range PortalAllowlistExactPaths {
+		if cleaned == exact {
+			return true
+		}
 	}
 	for _, pref := range PortalAllowlistPrefixes {
 		if strings.HasSuffix(pref, "/") {

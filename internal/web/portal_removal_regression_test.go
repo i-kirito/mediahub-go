@@ -96,8 +96,26 @@ func TestWebUserPortalRemovalRegression(t *testing.T) {
 	inviteReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:10308/?code=INV-2026", nil)
 	inviteReq.Header.Set("X-Forwarded-Proto", "https")
 	portalHandler.ServeHTTP(inviteRec, inviteReq)
-	if inviteRec.Code != http.StatusOK || !strings.Contains(inviteRec.Body.String(), "INV-2026") || !strings.Contains(inviteRec.Body.String(), "/api/register") {
-		t.Fatalf("Portal (:10308) GET /?code=INV-2026 = %d, expected 200 register.html with INV-2026", inviteRec.Code)
+	if inviteRec.Code != http.StatusOK || !strings.Contains(inviteRec.Body.String(), `code: "INV-2026",`) || !strings.Contains(inviteRec.Body.String(), "/api/register") {
+		t.Fatalf("Portal (:10308) GET /?code=INV-2026 = %d, expected 200 register.html with JSON-encoded INV-2026", inviteRec.Code)
+	}
+
+	bareInviteRec := httptest.NewRecorder()
+	bareInviteReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:10308/invite", nil)
+	bareInviteReq.Header.Set("X-Forwarded-Proto", "https")
+	portalHandler.ServeHTTP(bareInviteRec, bareInviteReq)
+	if bareInviteRec.Code != http.StatusOK || !strings.Contains(bareInviteRec.Body.String(), `code: "",`) {
+		t.Fatalf("Portal (:10308) GET /invite = %d, expected 200 register.html with empty JSON string code", bareInviteRec.Code)
+	}
+
+	escapedInviteRec := httptest.NewRecorder()
+	escapedInviteReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:10308/invite?code=INV%5C%0A%3C/script%3E", nil)
+	escapedInviteReq.Header.Set("X-Forwarded-Proto", "https")
+	portalHandler.ServeHTTP(escapedInviteRec, escapedInviteReq)
+	escapedBody := escapedInviteRec.Body.String()
+	const wantEscapedCode = `code: "INV\\\n\u003c/script\u003e",`
+	if escapedInviteRec.Code != http.StatusOK || !strings.Contains(escapedBody, wantEscapedCode) || strings.Contains(escapedBody, "INV\\\n") {
+		t.Fatalf("Portal (:10308) GET /invite?code=INV%%5C%%0A%%3C/script%%3E = %d, expected safely escaped %s", escapedInviteRec.Code, wantEscapedCode)
 	}
 
 	// 3. :10308 retained MiniProgram, WeCom callback, announcements, register, and auth settings routes remain mounted (never 404).

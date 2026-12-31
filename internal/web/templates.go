@@ -482,6 +482,8 @@ func (e *TemplateEngine) MountPortalPages(r chi.Router) {
 			extra := map[string]any{
 				"active_page": rt.ActivePage,
 				"page_title":  rt.Title,
+				"invite_code": "",
+				"code":        "",
 			}
 			if code := strings.TrimSpace(chi.URLParam(req, "code")); code != "" {
 				extra["invite_code"] = code

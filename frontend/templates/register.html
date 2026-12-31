@@ -373,7 +373,7 @@
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({
-                        code: "{{ code }}",
+                        code: {{ code|default:""|tojson }},
                         username: u,
                         password: p
                     })
