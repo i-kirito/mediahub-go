@@ -43,7 +43,6 @@ var defaultPermissionCatalog = []map[string]string{
 	{"key": "users", "label": "用户管理", "path": "/users"},
 	{"key": "points", "label": "积分引擎", "path": "/points"},
 	{"key": "clients", "label": "客户端管控", "path": "/clients"},
-	{"key": "calendar", "label": "追剧日历", "path": "/calendar"},
 	{"key": "bot", "label": "机器人助手", "path": "/bot"},
 	{"key": "audit", "label": "审计日志", "path": "/audit"},
 	{"key": "settings", "label": "系统设置", "path": "/settings"},

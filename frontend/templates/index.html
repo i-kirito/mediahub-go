@@ -3,7 +3,7 @@
 {% block head %}
 <script defer src="/static/vendor/chart/chart.umd.js?v=4.4.0"></script>
 <script defer src="/static/vendor/sortable/Sortable.min.js?v=1.15.0"></script>
-    <link rel="stylesheet" href="/static/css/dashboard.css?v={{ asset_version }}-b2x3-p2-calposter-dlnoflicker-upload115-nouploadpt-bento2-dashhist1">
+    <link rel="stylesheet" href="/static/css/dashboard.css?v={{ asset_version }}-b2x3-p2-calposter-dlnoflicker-upload115-nouploadpt-bento2-dashhist1-nocal1">
 {% endblock %}
 
 {% block content %}
@@ -276,14 +276,13 @@
             </div>
         </div>
 
-        {# -- 简单容器类 widget（日历/质量/终端/后台任务） -- #}
+        {# -- 简单容器类 widget（质量/终端/后台任务） -- #}
         {% for wid, wtitle, wicon, wcolor, wsize, wcid, wextra in [
-            ('widget-calendar', '今日追剧日历', 'fa-solid fa-calendar-day', 'text-rose-500', '2x4', 'calendar-today-container', 'flex-1 overflow-y-auto hide-scrollbar space-y-1.5 pr-1 min-h-0'),
             ('widget-quality', '媒体库质量', 'fa-solid fa-gem', 'text-cyan-500', '1x4', 'quality-container', 'flex-1 flex flex-col items-center justify-center'),
             ('widget-clients', '终端分布', 'fa-solid fa-mobile-screen', 'text-violet-500', '1x4', 'clients-container', 'flex-1 flex flex-col items-center justify-center'),
             ('widget-tasks', '后台任务', 'fa-solid fa-list-check', 'text-amber-500', '1x4', 'tasks-health-container', 'flex-1 overflow-y-auto hide-scrollbar space-y-1 pr-1 min-h-0')
         ] %}
-        <div class="apple-card widget-item {% if wid == 'widget-calendar' %}dashboard-detail-card {% endif %}stat-card-mobile relative group flex flex-col" data-id="{{ wid }}" data-default-size="{{ wsize }}"{% if wid == 'widget-calendar' %} data-dashboard-detail="calendar"{% endif %}>
+        <div class="apple-card widget-item stat-card-mobile relative group flex flex-col" data-id="{{ wid }}" data-default-size="{{ wsize }}">
             <div class="widget-drag-handle absolute top-3 left-3 w-7 h-7 flex items-center justify-center rounded-lg text-gray-300 dark:text-gray-600 hover:text-gray-500 dark:hover:text-gray-400 hover:bg-gray-100 dark:hover:bg-white/5 transition-colors z-30 cursor-grab active:cursor-grabbing opacity-0 group-hover:opacity-100"><i class="fa-solid fa-grip-vertical text-[12px]"></i></div>
             <button onclick="toggleWidgetMenu(event, '{{ wid }}')" class="widget-menu-btn absolute top-3 right-3 w-7 h-7 flex items-center justify-center rounded-lg text-gray-300 dark:text-gray-600 hover:text-brand-500 hover:bg-gray-100 dark:hover:bg-white/5 transition-colors z-20"><i class="fa-solid fa-ellipsis text-[12px]"></i></button>
             <h3 class="widget-title font-semibold tracking-wide text-gray-800 dark:text-gray-200 shrink-0"><i class="{{ wicon }} {{ wcolor }} mr-1.5"></i>{{ wtitle }}</h3>
@@ -391,12 +390,12 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/dashboard/state.js?v=20261228-bento-subs-dl"></script>
-<script src="/static/js/dashboard/utils.js?v={{ asset_version }}-authfix-20261218-calposter"></script>
+<script src="/static/js/dashboard/state.js?v=20261228-bento-subs-dl-nocal1"></script>
+<script src="/static/js/dashboard/utils.js?v={{ asset_version }}-authfix-20261218-calposter-nocal1"></script>
 <script src="/static/js/dashboard/layout.js?v={{ asset_version }}-dashboard-scale-20261209"></script>
-<script src="/static/js/dashboard/widgets.js?v={{ asset_version }}-20261225-recentv7-20261229-extposter-calposter-dlnoflicker-upload115-nouploadpt-bento2-dashhist1"></script>
+<script src="/static/js/dashboard/widgets.js?v={{ asset_version }}-20261225-recentv7-20261229-extposter-calposter-dlnoflicker-upload115-nouploadpt-bento2-dashhist1-nocal1"></script>
 <script src="/static/js/dashboard/charts.js?v={{ asset_version }}-trendfix-20261216"></script>
-<script src="/static/js/dashboard/details.js?v={{ asset_version }}-20261229-extposter-calposter-dlnoflicker-upload115-nouploadpt-bento2-cloudfirst1-dashhist1"></script>
-<script src="/static/js/dashboard/init.js?v={{ asset_version }}-20261228-subs-dl"></script>
+<script src="/static/js/dashboard/details.js?v={{ asset_version }}-20261229-extposter-calposter-dlnoflicker-upload115-nouploadpt-bento2-cloudfirst1-dashhist1-nocal1"></script>
+<script src="/static/js/dashboard/init.js?v={{ asset_version }}-20261228-subs-dl-nocal1"></script>
 <script>setEmbyConfig(window.EmbyLinks.base, window.EmbyLinks.serverId);</script>
 {% endblock %}

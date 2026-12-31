@@ -63,15 +63,15 @@ jobs:
       - name: Run required frontend tests
         run: |
           set -euo pipefail
-          # Exclude 2 pre-existing DOM mock suites on origin/main (3 legacy failures total:
-          # calendar_merge_hover.test.cjs [2] & tg_channel_monitor.test.cjs [1]), which are
-          # tracked separately in the non-blocking step below. All healthy suites (including
+          # Exclude 1 pre-existing DOM mock suite on origin/main (1 legacy failure:
+          # tg_channel_monitor.test.cjs [1]), which is tracked separately in the
+          # non-blocking step below. All healthy suites (including
           # about_changelog.test.cjs) and any newly added *.test.cjs files are mandatory gates.
           ran=0
           for test_file in frontend/tests/*.test.cjs; do
             base="$(basename "${test_file}")"
             case "${base}" in
-              calendar_merge_hover.test.cjs|tg_channel_monitor.test.cjs)
+              tg_channel_monitor.test.cjs)
                 continue
                 ;;
             esac
@@ -88,5 +88,4 @@ jobs:
           set -euo pipefail
           # Pre-existing origin/main DOM mock failures tracked here without blocking healthy PRs.
           node --test \
-            frontend/tests/calendar_merge_hover.test.cjs \
             frontend/tests/tg_channel_monitor.test.cjs

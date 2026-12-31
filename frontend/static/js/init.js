@@ -154,16 +154,6 @@ function showSkeletons() {
         trendChart.parentElement.innerHTML = '<div class="skeleton w-full h-full rounded-xl" style="min-height:200px"></div><canvas id="trendChart" class="hidden"></canvas>';
     }
 
-    // 追剧日历骨架
-    const calendarContainer = document.getElementById('calendar-today-container');
-    if (calendarContainer) {
-        let calSkeleton = '';
-        for (let i = 0; i < 3; i++) {
-            calSkeleton += '<div class="flex items-center gap-3 p-2"><div class="skeleton w-10 h-14 rounded-lg shrink-0"></div><div class="flex-1"><div class="skeleton skeleton-text" style="width:70%"></div><div class="skeleton skeleton-text-sm mt-1" style="width:40%"></div></div></div>';
-        }
-        calendarContainer.innerHTML = calSkeleton;
-    }
-
     // 媒体库质量骨架
     const qualityContainer = document.getElementById('quality-container');
     if (qualityContainer) {
@@ -463,7 +453,6 @@ async function init() {
     setTimeout(() => {
         if (signal.aborted) return;
         fetchWeather().catch(() => {});
-        fetchTodayCalendar().catch(() => {});
         fetchConnectivity().catch(() => {});
         fetchTasksHealth().catch(() => {});
         fetchAddedStats().catch(() => {});
