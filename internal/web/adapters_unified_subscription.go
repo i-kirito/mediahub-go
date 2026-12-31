@@ -1687,8 +1687,13 @@ func NewSubscriptionSeasonInventory(tv *TMDBSeasonCounterAdapter, embyClient *em
 		if progress == nil {
 			return subscription.SeasonInventory{}, errors.New("TMDB 未返回剧集进度")
 		}
-		out := subscription.SeasonInventory{Heights: heights, Aired: progress.AiredEpisodes, Total: progress.TotalEpisodes,
-			Ended: progress.IsEnded && !progress.HasFutureEpisodes}
+		out := subscription.SeasonInventory{
+			Heights: heights,
+			Aired:   progress.AiredEpisodes,
+			Total:   progress.TotalEpisodes,
+			Ended:   progress.IsEnded && !progress.HasFutureEpisodes,
+			Ongoing: progress.HasFutureEpisodes || (!progress.IsEnded && progress.IsLatestSeason),
+		}
 		for episode := range heights {
 			out.Present = append(out.Present, episode)
 		}

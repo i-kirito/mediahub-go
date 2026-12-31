@@ -25,6 +25,7 @@ type SeasonInventory struct {
 	Aired   []int
 	Total   int
 	Ended   bool
+	Ongoing bool
 }
 
 type AutoRunnerHandlers struct {
@@ -263,7 +264,7 @@ func (s *Service) inspectSubscription(ctx context.Context, sub ContentSubscripti
 		if seasonTotal <= 0 {
 			seasonTotal = sub.TotalEpisodes
 		}
-		result.complete = isTVEpisodesComplete(sub.StartEpisode, seasonTotal, result.episodes)
+		result.complete = !inv.Ongoing && isTVEpisodesComplete(sub.StartEpisode, seasonTotal, result.episodes)
 	}
 	if len(result.episodes) == 0 {
 		result.episodes = []int{}

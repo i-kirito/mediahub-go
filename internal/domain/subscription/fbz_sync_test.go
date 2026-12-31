@@ -852,3 +852,96 @@ func TestFBZManualPauseAndResumeTransientErrorCompensatesWithoutRemoteOverwrite(
 		t.Fatalf("expected cleared pending_action after resume reconcile, got %q err=%v", pendingAction, err)
 	}
 }
+
+func TestFBZOngoingLatestSeasonTVStaysActiveUntilOngoingClears(t *testing.T) {
+	ctx := context.Background()
+	fbzClient := &stubFBZSubscriptionsClient{
+		configured: true,
+		items: []FBZSubscriptionItem{
+			{
+				ID:            "fbz-ongoing-tv",
+				MediaType:     "tv",
+				TMDBID:        99001,
+				Title:         "连载追更剧",
+				Enabled:       true,
+				TargetSeasons: []int{2},
+			},
+		},
+	}
+	svc, _, _ := newTestService(t, WithFBZSubscriptionsClient(fbzClient))
+	if _, err := svc.SyncFBZSubscriptions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	list, err := svc.ListContents(ctx, ContentFilter{SourceTag: "fbz_subscription", PageSize: 10})
+	if err != nil || len(list.Items) != 1 {
+		t.Fatalf("expected 1 synced fbz_subscription, got %+v err=%v", list, err)
+	}
+	subID := list.Items[0].ID
+
+	eps := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
+	ongoing := true
+	svc.autoHandlers = AutoRunnerHandlers{
+		SeasonInventory: func(_ context.Context, tmdbID int64, season int) (SeasonInventory, error) {
+			if tmdbID != 99001 || season != 2 {
+				t.Errorf("unexpected inventory lookup tmdb=%d season=%d", tmdbID, season)
+			}
+			return SeasonInventory{
+				Present: eps,
+				Aired:   eps,
+				Total:   10,
+				Ongoing: ongoing,
+			}, nil
+		},
+	}
+
+	// 1. ReconcileSubscriptionsWithLibrary must keep ongoing latest-season active without reverse-pausing FBZ.
+	if err := svc.ReconcileSubscriptionsWithLibrary(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.GetContent(ctx, subID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != StatusActive || !got.Enabled {
+		t.Fatalf("ongoing latest-season TV must stay active after reconcile, got %+v", got)
+	}
+	if len(fbzClient.patchCalls) != 0 {
+		t.Fatalf("ongoing latest-season TV must not reverse-pause FBZ after reconcile, got %+v", fbzClient.patchCalls)
+	}
+
+	// 2. runContentOnce must also keep it active without reverse-pausing FBZ.
+	cfg, err := svc.GetAutoRunnerConfig(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.runContentOnce(ctx, subID, cfg); err != nil {
+		t.Fatal(err)
+	}
+	got, err = svc.GetContent(ctx, subID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != StatusActive || !got.Enabled {
+		t.Fatalf("ongoing latest-season TV must stay active after runContentOnce, got %+v", got)
+	}
+	if len(fbzClient.patchCalls) != 0 {
+		t.Fatalf("ongoing latest-season TV must not reverse-pause FBZ after runContentOnce, got %+v", fbzClient.patchCalls)
+	}
+
+	// 3. Once Ongoing flips to false, it transitions to wash_pending and reverse-pauses FBZ.
+	ongoing = false
+	if err := svc.ReconcileSubscriptionsWithLibrary(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err = svc.GetContent(ctx, subID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != StatusWashPending || got.Enabled {
+		t.Fatalf("completed non-ongoing TV must transition to wash_pending, got %+v", got)
+	}
+	if len(fbzClient.patchCalls) != 1 || fbzClient.patchCalls[0].SubID != "fbz-ongoing-tv" ||
+		fbzClient.patchCalls[0].Patch.Enabled == nil || *fbzClient.patchCalls[0].Patch.Enabled != false {
+		t.Fatalf("expected reverse-pause PatchSubscription(enabled=false), got %+v", fbzClient.patchCalls)
+	}
+}
