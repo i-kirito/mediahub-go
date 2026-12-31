@@ -108,12 +108,22 @@ func (b *resourceHubHDHiveBridge) Unlock(ctx context.Context, req resourcehub.Pr
 	if slug == "" {
 		return nil, fmt.Errorf("%w: 缺少影巢资源 slug", resourcehub.ErrInvalidArgument)
 	}
-	if req.MaxCredit > 0 && req.ExpectedCost > req.MaxCredit {
+	expectedCost := req.ExpectedCost
+	if expectedCost <= 0 && req.Meta != nil {
+		expectedCost = hdhiveIntVal(req.Meta["points"])
+		if expectedCost <= 0 {
+			expectedCost = hdhiveIntVal(req.Meta["cost"])
+		}
+		if expectedCost <= 0 {
+			expectedCost = hdhiveIntVal(req.Meta["unlock_points"])
+		}
+	}
+	if req.MaxCredit > 0 && expectedCost > req.MaxCredit {
 		return &resourcehub.ProviderUnlockResult{
 			Provider: "hdhive",
 			OK:       false,
 			Status:   "credit_exceeded",
-			Cost:     req.ExpectedCost,
+			Cost:     expectedCost,
 			Message:  resourcehub.ErrCreditLimitExceeded.Error(),
 		}, resourcehub.ErrCreditLimitExceeded
 	}
@@ -147,9 +157,22 @@ func (b *resourceHubHDHiveBridge) Unlock(ctx context.Context, req resourcehub.Pr
 		}, errors.New(msg)
 	}
 	shareURL := strings.TrimSpace(out.ShareURL)
+	if !out.Success || shareURL == "" {
+		msg := firstNonEmptyWeb(out.Message, "影巢解锁未返回有效分享链接")
+		if out.Success && shareURL == "" && strings.Contains(msg, "解锁成功") {
+			msg = "影巢解锁未返回有效分享链接"
+		}
+		return &resourcehub.ProviderUnlockResult{
+			Provider: "hdhive",
+			OK:       false,
+			Status:   "error",
+			Cost:     out.PointsCost,
+			Message:  msg,
+		}, nil
+	}
 	return &resourcehub.ProviderUnlockResult{
 		Provider: "hdhive",
-		OK:       out.Success && shareURL != "",
+		OK:       true,
 		Status:   "ok",
 		URL:      shareURL,
 		ShareURL: shareURL,

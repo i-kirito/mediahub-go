@@ -327,6 +327,8 @@ func (s *Service) ReconcileHDHiveEnabled(ctx context.Context, pluginEnabled bool
 	if s == nil || s.store == nil {
 		return nil
 	}
+	s.hdhiveSyncMu.Lock()
+	defer s.hdhiveSyncMu.Unlock()
 	src, err := s.getLegacySource(ctx, "hdhive")
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -358,6 +360,17 @@ type sourceUpdate struct {
 func (s *Service) updateSources(ctx context.Context, patches []sourceUpdate) error {
 	if s.store == nil || len(patches) == 0 || len(patches) > 13 {
 		return ErrInvalidArgument
+	}
+	togglesHDHive := false
+	for _, p := range patches {
+		if p.Key == "hdhive" && p.Enabled != nil {
+			togglesHDHive = true
+			break
+		}
+	}
+	if togglesHDHive {
+		s.hdhiveSyncMu.Lock()
+		defer s.hdhiveSyncMu.Unlock()
 	}
 	tx, err := s.store.writer.BeginTx(ctx, nil)
 	if err != nil {

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1704,5 +1705,144 @@ func TestHDHiveBridgeSyncPingSearchSnapshotAndUnlock(t *testing.T) {
 	}
 	if bridge.lastUnlock.LinkID != "hd-slug-locked" {
 		t.Fatalf("expected bridge.Unlock called with slug, got %+v", bridge.lastUnlock)
+	}
+}
+
+func TestPR126_HDHiveUnlockAppliesLegacyMaxCredit(t *testing.T) {
+	ctx := context.Background()
+	bridge := &fakeHDHiveBridge{
+		unlockRes: &ProviderUnlockResult{
+			Provider: "hdhive",
+			OK:       true,
+			Status:   "ok",
+			URL:      "https://115.com/s/hdmaxcredit",
+			ShareURL: "https://115.com/s/hdmaxcredit",
+		},
+	}
+	svc, _, _ := newTestEnv(t, []byte("test-hdhive-max-credit"), WithHDHiveBridge(bridge))
+
+	// Configure subscription_legacy_sources('hdhive').max_credit = 3
+	maxCredit := 3
+	if err := svc.updateSources(ctx, []sourceUpdate{{Key: "hdhive", MaxCredit: &maxCredit}}); err != nil {
+		t.Fatalf("updateSources(max_credit=3): %v", err)
+	}
+
+	// 1. req.MaxCredit == 0 -> capped to legacy source max_credit = 3
+	_, err := svc.UnlockCandidate(ctx, "hdhive", UnlockRequest{
+		LinkID:       "slug-mc-1",
+		ExpectedCost: 2,
+		MaxCredit:    0,
+	})
+	if err != nil {
+		t.Fatalf("UnlockCandidate(req.MaxCredit=0): %v", err)
+	}
+	if bridge.lastUnlock.MaxCredit != 3 {
+		t.Fatalf("expected bridge.Unlock req.MaxCredit=3 when legacy max_credit=3 and req.MaxCredit=0, got %d", bridge.lastUnlock.MaxCredit)
+	}
+
+	// 2. req.MaxCredit == 10 (> 3) -> capped to 3
+	_, err = svc.UnlockCandidate(ctx, "hdhive", UnlockRequest{
+		LinkID:       "slug-mc-2",
+		ExpectedCost: 2,
+		MaxCredit:    10,
+	})
+	if err != nil {
+		t.Fatalf("UnlockCandidate(req.MaxCredit=10): %v", err)
+	}
+	if bridge.lastUnlock.MaxCredit != 3 {
+		t.Fatalf("expected bridge.Unlock req.MaxCredit=3 when req.MaxCredit=10 > 3, got %d", bridge.lastUnlock.MaxCredit)
+	}
+
+	// 3. req.MaxCredit == 2 (< 3) -> stays 2
+	_, err = svc.UnlockCandidate(ctx, "hdhive", UnlockRequest{
+		LinkID:       "slug-mc-3",
+		ExpectedCost: 1,
+		MaxCredit:    2,
+	})
+	if err != nil {
+		t.Fatalf("UnlockCandidate(req.MaxCredit=2): %v", err)
+	}
+	if bridge.lastUnlock.MaxCredit != 2 {
+		t.Fatalf("expected bridge.Unlock req.MaxCredit=2 when req.MaxCredit=2 < 3, got %d", bridge.lastUnlock.MaxCredit)
+	}
+
+	// 4. legacy max_credit == 0 -> does NOT force-block manual unlock (req.MaxCredit stays 0)
+	zeroCredit := 0
+	if err := svc.updateSources(ctx, []sourceUpdate{{Key: "hdhive", MaxCredit: &zeroCredit}}); err != nil {
+		t.Fatalf("updateSources(max_credit=0): %v", err)
+	}
+	_, err = svc.UnlockCandidate(ctx, "hdhive", UnlockRequest{
+		LinkID:       "slug-mc-4",
+		ExpectedCost: 5,
+		MaxCredit:    0,
+	})
+	if err != nil {
+		t.Fatalf("UnlockCandidate(legacy max_credit=0): %v", err)
+	}
+	if bridge.lastUnlock.MaxCredit != 0 {
+		t.Fatalf("expected bridge.Unlock req.MaxCredit=0 when legacy max_credit=0, got %d", bridge.lastUnlock.MaxCredit)
+	}
+}
+
+type concurrentHDHiveSyncBridge struct {
+	mu          sync.Mutex
+	pluginState bool
+}
+
+func (b *concurrentHDHiveSyncBridge) SyncEnabled(_ context.Context, enabled bool) error {
+	// Small yield to maximize AB/BA interleaving opportunity if unserialized.
+	time.Sleep(time.Millisecond)
+	b.mu.Lock()
+	b.pluginState = enabled
+	b.mu.Unlock()
+	return nil
+}
+
+func (b *concurrentHDHiveSyncBridge) Ping(_ context.Context) (string, string, bool) {
+	return "ok", "ok", true
+}
+
+func (b *concurrentHDHiveSyncBridge) Search(_ context.Context, _ SearchQuery) ([]Candidate, string, error) {
+	return nil, "", nil
+}
+
+func (b *concurrentHDHiveSyncBridge) Unlock(_ context.Context, _ ProviderUnlockRequest) (*ProviderUnlockResult, error) {
+	return &ProviderUnlockResult{Provider: "hdhive", OK: true, Status: "ok"}, nil
+}
+
+func TestPR126_ConcurrentHDHiveToggleSerialized(t *testing.T) {
+	ctx := context.Background()
+	bridge := &concurrentHDHiveSyncBridge{pluginState: true}
+	svc, _, _ := newTestEnv(t, []byte("test-hdhive-race"), WithHDHiveBridge(bridge))
+
+	const workers = 16
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		want := i%2 == 0
+		wg.Add(1)
+		go func(v bool) {
+			defer wg.Done()
+			en := v
+			if err := svc.updateSources(ctx, []sourceUpdate{{Key: "hdhive", Enabled: &en}}); err != nil {
+				errCh <- err
+			}
+		}(want)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent updateSources failed: %v", err)
+	}
+
+	src, err := svc.getLegacySource(ctx, "hdhive")
+	if err != nil {
+		t.Fatalf("getLegacySource(hdhive): %v", err)
+	}
+	bridge.mu.Lock()
+	gotPlugin := bridge.pluginState
+	bridge.mu.Unlock()
+	if src.Enabled != gotPlugin {
+		t.Fatalf("state drift after concurrent toggles: db enabled=%v != plugin enabled=%v", src.Enabled, gotPlugin)
 	}
 }

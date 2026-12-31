@@ -9,6 +9,9 @@
         slotAuthTimers: {},
         slotAuthSessions: {},
         slotAuthInFlight: {},
+        subSourceLoadCount: 0,
+        subSourceLoadSeq: 0,
+        subSourceSaving: false,
         storageRouting: null,
         storageAccounts: [],
         routingLoaded: false,
@@ -858,30 +861,49 @@
         badge.classList.toggle('is-off', !enabled);
     }
 
+    function setSubSourceControlsDisabled(disabled) {
+        const flag = Boolean(disabled);
+        ['hdhive-sub-enabled', 'hdhive-sub-priority', 'hdhive-sub-save-btn'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.disabled = flag;
+        });
+    }
+
     async function hdhiveLoadSubscriptionSource() {
         const enabledEl = document.getElementById('hdhive-sub-enabled');
         const priorityEl = document.getElementById('hdhive-sub-priority');
         if (!enabledEl && !priorityEl) return;
+        const seq = ++state.subSourceLoadSeq;
+        state.subSourceLoadCount += 1;
+        setSubSourceControlsDisabled(true);
         try {
             const body = await request('/api/subscription-center/sources', { cache: 'no-store' });
+            if (seq !== state.subSourceLoadSeq) return;
             const items = Array.isArray(body.items) ? body.items : (Array.isArray(body.data) ? body.data : []);
             const rec = items.find(item => item && item.key === 'hdhive');
             if (!rec) return;
             if (enabledEl) enabledEl.checked = Boolean(rec.enabled);
             if (priorityEl) priorityEl.value = String(Number.isFinite(Number(rec.priority)) ? Number(rec.priority) : 20);
             updateSubscriptionSourceBadge(Boolean(rec.enabled));
-        } catch (_) {}
+        } catch (_) {
+        } finally {
+            state.subSourceLoadCount = Math.max(0, state.subSourceLoadCount - 1);
+            if (state.subSourceLoadCount === 0 && !state.subSourceSaving) {
+                setSubSourceControlsDisabled(false);
+            }
+        }
     }
 
     async function hdhiveSaveSubscriptionSource() {
         const enabledEl = document.getElementById('hdhive-sub-enabled');
         const priorityEl = document.getElementById('hdhive-sub-priority');
-        const btn = document.getElementById('hdhive-sub-save-btn');
         if (!enabledEl && !priorityEl) return;
+        if (state.subSourceSaving || state.subSourceLoadCount > 0) return;
         const enabled = enabledEl ? Boolean(enabledEl.checked) : true;
         const rawPriority = priorityEl ? parseInt(String(priorityEl.value || '20'), 10) : 20;
         const priority = Number.isFinite(rawPriority) ? Math.max(0, Math.min(9999, rawPriority)) : 20;
-        if (btn) btn.disabled = true;
+        state.subSourceSaving = true;
+        setSubSourceControlsDisabled(true);
         try {
             const body = await request('/api/subscription-center/sources', {
                 method: 'PUT',
@@ -905,7 +927,10 @@
             toast('error', '保存接入设置失败', error.message);
             await hdhiveLoadSubscriptionSource();
         } finally {
-            if (btn) btn.disabled = false;
+            state.subSourceSaving = false;
+            if (state.subSourceLoadCount === 0) {
+                setSubSourceControlsDisabled(false);
+            }
         }
     }
 

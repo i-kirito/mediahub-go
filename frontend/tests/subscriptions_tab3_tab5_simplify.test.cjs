@@ -1325,3 +1325,154 @@ test('Tab 5 HDHive panel migration & unified search/snapshots card: no /plugins 
   assert.match(elements['sc-rh-snapshot-detail'].innerHTML, />选中</);
   assert.match(elements['sc-rh-snapshot-detail'].innerHTML, />淘汰</);
 });
+
+test('PR #126 P1-1 regression: ensureSubscriptionsPluginPanelLoader fallbacks for showToast and showConfirm never recurse', async () => {
+  const jsSource = read('static/js/subscriptions.js');
+  const host = makeElement('plugin-panel-host');
+  let mountedChildren = [];
+  host.appendChild = node => { mountedChildren.push(node); };
+  host.querySelector = sel => (sel === '[data-plugin-panel-root="hdhive"]' ? mountedChildren[0] || null : null);
+
+  let confirmCalls = [];
+  let confirmResult = false;
+  let openedPanelCount = 0;
+
+  const ctx = {
+    URL,
+    URLSearchParams,
+    console,
+    location: { origin: 'http://127.0.0.1:8080' },
+    setTimeout,
+    clearTimeout,
+    confirm(msg) {
+      confirmCalls.push(msg);
+      return confirmResult;
+    },
+    document: {
+      readyState: 'complete',
+      head: {
+        appendChild(el) {
+          if (el.src && el.src.includes('hdhive.js')) {
+            ctx.openHDHivePanel = () => { openedPanelCount++; };
+            ctx.PluginPanelLoader.register('hdhive', { open: ctx.openHDHivePanel });
+          }
+          if (typeof el.onload === 'function') el.onload();
+        },
+      },
+      createElement(tag) {
+        return { tagName: tag.toUpperCase(), dataset: {}, innerHTML: '', remove() { mountedChildren = []; } };
+      },
+      getElementById: id => (id === 'plugin-panel-host' ? host : null),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    async fetch(url) {
+      if (url === '/api/plugin-center/panels/hdhive') {
+        return { ok: true, status: 200, text: async () => '<div id="hdhive-panel-modal"></div>' };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: {} }) };
+    },
+  };
+  // Intentionally leave ctx.showToast and ctx.showConfirm undefined
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+
+  assert.equal(typeof ctx.showToast, 'undefined');
+  assert.equal(typeof ctx.showConfirm, 'undefined');
+
+  await ctx.SubscriptionCenter.openHDHiveConfigPanel();
+  assert.equal(openedPanelCount, 1);
+  assert.equal(typeof ctx.showToast, 'function');
+  assert.equal(typeof ctx.showConfirm, 'function');
+
+  // Must return / resolve cleanly without stack overflow or async recursion
+  assert.doesNotThrow(() => ctx.showToast('info', 't', 'm'));
+
+  confirmResult = false;
+  const r1 = await ctx.showConfirm({ title: '测试', message: '确认？' });
+  assert.equal(r1, false);
+  assert.deepEqual(confirmCalls, ['确认？']);
+
+  confirmResult = true;
+  const r2 = await ctx.showConfirm({ title: '仅标题' });
+  assert.equal(r2, true);
+  assert.deepEqual(confirmCalls, ['确认？', '仅标题']);
+
+  // Also verify without native global.confirm
+  delete ctx.confirm;
+  const r3 = await ctx.showConfirm({ title: '测试', message: '无原生 confirm' });
+  assert.equal(r3, true);
+});
+
+test('PR #126 P2-2 regression: unlockRHCandidate classifies 115 vs non-115 share links accurately', async () => {
+  const jsSource = read('static/js/subscriptions.js');
+  const resultsEl = makeElement('sc-rh-results-list');
+  const toasts = [];
+  let nextUnlockPayload = null;
+
+  const ctx = {
+    URL,
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast(type, title, msg) {
+      toasts.push({ type, title, msg });
+    },
+    document: {
+      readyState: 'complete',
+      getElementById: id => (id === 'sc-rh-results-list' ? resultsEl : null),
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    async fetch(url, opts) {
+      if (url.endsWith('/providers/hdhive/unlock') && opts && opts.method === 'POST') {
+        return { ok: true, json: async () => ({ status: 'success', data: nextUnlockPayload }) };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: {} }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+
+  const sc = ctx.SubscriptionCenter;
+  sc.state.rhCandidates = [
+    {
+      id: 'slug-anxia',
+      provider: 'hdhive',
+      title: '115 anxia 片源',
+      locked: true,
+      link_type: 'locked',
+      transferable: false,
+      credit_cost: 2,
+      unlock_meta: { slug: 'slug-anxia' },
+    },
+    {
+      id: 'slug-quark',
+      provider: 'hdhive',
+      title: '夸克片源',
+      locked: true,
+      link_type: 'locked',
+      transferable: false,
+      credit_cost: 3,
+      unlock_meta: { slug: 'slug-quark' },
+    },
+  ];
+
+  // 1. anxia.com 115 share link -> link_type='115', transferable=true
+  nextUnlockPayload = { ok: true, share_url: 'https://anxia.com/s/abc', passcode: '1234', message: '' };
+  await sc.unlockRHCandidate(0);
+  assert.equal(sc.state.rhCandidates[0].locked, false);
+  assert.equal(sc.state.rhCandidates[0].link_type, '115');
+  assert.equal(sc.state.rhCandidates[0].transferable, true);
+  assert.match(toasts[0].msg, /现在可直接触发 115 转存/);
+
+  // 2. pan.quark.cn non-115 share link -> link_type='other', transferable=false
+  nextUnlockPayload = { ok: true, share_url: 'https://pan.quark.cn/s/xyz', passcode: 'abcd', message: '' };
+  await sc.unlockRHCandidate(1);
+  assert.equal(sc.state.rhCandidates[1].locked, false);
+  assert.equal(sc.state.rhCandidates[1].link_type, 'other');
+  assert.equal(sc.state.rhCandidates[1].transferable, false);
+  assert.match(toasts[1].msg, /不支持直接转存 115/);
+});

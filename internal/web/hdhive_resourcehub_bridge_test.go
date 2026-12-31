@@ -2,7 +2,9 @@ package web
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"mediahub-go/internal/domain/plugins"
@@ -12,10 +14,11 @@ import (
 )
 
 type stubWebHDHiveClient struct {
-	configured bool
-	authorized bool
-	items      []plugins.HDHiveSearchItem
-	unlockOut  *plugins.HDHiveUnlockOutcome
+	configured  bool
+	authorized  bool
+	items       []plugins.HDHiveSearchItem
+	unlockOut   *plugins.HDHiveUnlockOutcome
+	unlockCalls int
 }
 
 func (s *stubWebHDHiveClient) Configured() bool { return s.configured }
@@ -29,6 +32,7 @@ func (s *stubWebHDHiveClient) Checkin(_ context.Context, _, _ string) (*plugins.
 	return &plugins.HDHiveCheckinOutcome{Success: true, PointsEarned: 5, Message: "ok"}, nil
 }
 func (s *stubWebHDHiveClient) Unlock(_ context.Context, _ plugins.HDHiveUnlockRequest) (*plugins.HDHiveUnlockOutcome, error) {
+	s.unlockCalls++
 	return s.unlockOut, nil
 }
 
@@ -183,5 +187,73 @@ func TestResourceHubHDHiveBridgeEndToEnd(t *testing.T) {
 		if s.Key == "hdhive" && s.Enabled {
 			t.Fatalf("expected hdhive disabled in sources after startup reconcile, got %+v", s)
 		}
+	}
+}
+
+func TestPR126_HDHiveBridgeUnlockCreditFallbackAndEmptyShareURL(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	mgr, err := db.Open(ctx, db.Options{
+		MediaHubDBPath:      filepath.Join(dir, "mediahub.db"),
+		TelemetryDBPath:     filepath.Join(dir, "telemetry.db"),
+		MediaHubMigrations:  migrations.MediaHubFS(),
+		TelemetryMigrations: migrations.TelemetryFS(),
+	})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer mgr.Close()
+
+	client := &stubWebHDHiveClient{
+		configured: true,
+		authorized: true,
+		unlockOut: &plugins.HDHiveUnlockOutcome{
+			Success:    true,
+			ShareURL:   "",
+			PointsCost: 0,
+			Message:    "",
+		},
+	}
+	pluginsSvc := plugins.NewService(
+		plugins.WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		plugins.WithDryRun(false),
+		plugins.WithHDHiveClient(client),
+	)
+	if err := pluginsSvc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("pluginsSvc.EnsureSchema: %v", err)
+	}
+	bridge := NewResourceHubHDHiveBridge(pluginsSvc)
+
+	// 1. ExpectedCost=0 falls back to Meta["points"]=10 and blocks when MaxCredit=5
+	res, err := bridge.Unlock(ctx, resourcehub.ProviderUnlockRequest{
+		LinkID:       "slug-over-limit",
+		ExpectedCost: 0,
+		MaxCredit:    5,
+		Meta:         map[string]any{"points": 10},
+	})
+	if !errors.Is(err, resourcehub.ErrCreditLimitExceeded) {
+		t.Fatalf("expected ErrCreditLimitExceeded, got err=%v res=%+v", err, res)
+	}
+	if res == nil || res.OK || res.Status != "credit_exceeded" || res.Cost != 10 {
+		t.Fatalf("unexpected credit_exceeded result: %+v", res)
+	}
+	if client.unlockCalls != 0 {
+		t.Fatalf("expected upstream unlock not called on credit_exceeded, got %d calls", client.unlockCalls)
+	}
+
+	// 2. Upstream returns Success: true with empty ShareURL -> OK=false, Status="error", no "解锁成功"
+	res2, err2 := bridge.Unlock(ctx, resourcehub.ProviderUnlockRequest{
+		LinkID:       "slug-empty-url",
+		ExpectedCost: 2,
+		MaxCredit:    5,
+	})
+	if err2 != nil {
+		t.Fatalf("unexpected error on empty share URL result: %v", err2)
+	}
+	if res2 == nil || res2.OK || res2.Status != "error" {
+		t.Fatalf("expected OK=false Status=error when ShareURL is empty, got %+v", res2)
+	}
+	if strings.Contains(res2.Message, "解锁成功") {
+		t.Fatalf("empty ShareURL message must not claim 解锁成功, got %q", res2.Message)
 	}
 }

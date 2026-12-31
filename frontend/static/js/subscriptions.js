@@ -396,6 +396,14 @@
         return global.document ? global.document.getElementById(id) : null;
     }
 
+    function nativeConfirm(options) {
+        const opts = options || {};
+        if (typeof global.confirm === 'function') {
+            return Boolean(global.confirm(opts.message || opts.title || '确认操作'));
+        }
+        return true;
+    }
+
     async function confirmAction(options) {
         const opts = Object.assign({
             type: 'danger',
@@ -407,10 +415,7 @@
         if (typeof global.showConfirm === 'function') {
             return Boolean(await global.showConfirm(opts));
         }
-        if (typeof global.confirm === 'function') {
-            return Boolean(global.confirm(opts.message || opts.title));
-        }
-        return true;
+        return nativeConfirm(opts);
     }
 
     function isConfirmDialogOpen() {
@@ -7201,10 +7206,10 @@
 
     function ensureSubscriptionsPluginPanelLoader() {
         if (typeof global.showToast !== 'function') {
-            global.showToast = (type, title, message) => notify(type, title, message);
+            global.showToast = () => {};
         }
         if (typeof global.showConfirm !== 'function') {
-            global.showConfirm = opts => confirmAction(opts || {});
+            global.showConfirm = opts => Promise.resolve(nativeConfirm(opts));
         }
         if (global.PluginPanelLoader && typeof global.PluginPanelLoader.register === 'function') {
             return global.PluginPanelLoader;
@@ -8344,13 +8349,32 @@
             const d = res.data || {};
             if (d.ok && (d.share_url || d.url)) {
                 c.locked = false;
-                c.url = d.share_url || d.url;
-                c.share_url = d.share_url || d.url;
+                const unlockedURL = String(d.share_url || d.url).trim();
+                c.url = unlockedURL;
+                c.share_url = unlockedURL;
                 c.passcode = d.passcode || '';
-                c.link_type = c.url.indexOf('magnet:') === 0 ? 'magnet' : (c.url.indexOf('ed2k:') === 0 ? 'ed2k' : '115');
-                c.transferable = true;
+                const lowerURL = unlockedURL.toLowerCase();
+                if (lowerURL.indexOf('magnet:') === 0) {
+                    c.link_type = 'magnet';
+                    c.transferable = true;
+                } else if (lowerURL.indexOf('ed2k:') === 0) {
+                    c.link_type = 'ed2k';
+                    c.transferable = true;
+                } else if (/^https?:\/\/(?:www\.)?(?:115\.com|115cdn\.com|anxia\.com)\/s\//i.test(unlockedURL)) {
+                    c.link_type = '115';
+                    c.transferable = true;
+                } else {
+                    c.link_type = 'other';
+                    c.transferable = false;
+                }
                 renderRHSearchResults(null);
-                notify('success', '资源解锁成功', d.message || '现在可直接触发 115 转存');
+                notify(
+                    'success',
+                    '资源解锁成功',
+                    d.message || (c.transferable
+                        ? '现在可直接触发 115 转存'
+                        : '已获取分享链接（非 115/磁力/电驴，不支持直接转存 115）')
+                );
             } else {
                 notify('warning', '解锁未完成', d.message || d.status || '');
             }

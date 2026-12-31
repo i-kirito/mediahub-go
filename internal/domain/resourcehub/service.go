@@ -41,8 +41,9 @@ type Service struct {
 	powMinDuration  time.Duration
 	nowFn           func() time.Time
 
-	mu        sync.RWMutex
-	providers map[string]Provider
+	mu           sync.RWMutex
+	hdhiveSyncMu sync.Mutex
+	providers    map[string]Provider
 }
 
 // AttachUnifiedTransferer shares transfer deduplication with the content
@@ -434,6 +435,13 @@ func (s *Service) UnlockCandidate(ctx context.Context, key string, req UnlockReq
 	if strings.EqualFold(strings.TrimSpace(key), "hdhive") {
 		if s.hdhiveBridge == nil {
 			return nil, fmt.Errorf("%w: hdhive", ErrUnsupportedProvider)
+		}
+		if s.store != nil {
+			if src, sErr := s.getLegacySource(ctx, "hdhive"); sErr == nil && src != nil && src.MaxCredit > 0 {
+				if req.MaxCredit <= 0 || src.MaxCredit < req.MaxCredit {
+					req.MaxCredit = src.MaxCredit
+				}
+			}
 		}
 		res, unlockErr := s.hdhiveBridge.Unlock(ctx, req)
 		if res != nil {

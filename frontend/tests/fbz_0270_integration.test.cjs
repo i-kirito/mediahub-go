@@ -695,3 +695,73 @@ test('HDHive embedded panel subscription-center source sync, zero backdrop-filte
   assert.equal(refreshArgs.length, 2);
   assert.equal(refreshArgs[1].preserveSelection, true);
 });
+
+test('PR #126 P2-1 regression: hdhiveLoadSubscriptionSource & hdhiveSaveSubscriptionSource lock controls and deduplicate concurrent saves', async () => {
+  const makeDeferred = () => {
+    let resolve;
+    const promise = new Promise(res => { resolve = res; });
+    return { promise, resolve };
+  };
+
+  let pendingGet = null;
+  let pendingPut = null;
+  let putCount = 0;
+
+  const { ctx, elements } = loadHDHivePanelRuntime((url, options) => {
+    const method = (options.method || 'GET').toUpperCase();
+    if (url === '/api/subscription-center/sources' && method === 'GET') {
+      pendingGet = makeDeferred();
+      return pendingGet.promise;
+    }
+    if (url === '/api/subscription-center/sources' && method === 'PUT') {
+      putCount += 1;
+      pendingPut = makeDeferred();
+      return pendingPut.promise;
+    }
+    return { status: 'success', data: {} };
+  });
+
+  const enabledEl = elements.get('hdhive-sub-enabled');
+  const priorityEl = elements.get('hdhive-sub-priority');
+  const saveBtn = elements.get('hdhive-sub-save-btn');
+
+  // 1. Initial load disables all 3 controls and blocks premature save
+  const loadPromise = ctx.hdhiveLoadSubscriptionSource();
+  assert.equal(enabledEl.disabled, true);
+  assert.equal(priorityEl.disabled, true);
+  assert.equal(saveBtn.disabled, true);
+
+  await ctx.hdhiveSaveSubscriptionSource();
+  assert.equal(putCount, 0, 'save must be blocked while initial load is in flight');
+
+  pendingGet.resolve({
+    status: 'success',
+    items: [{ key: 'hdhive', name: '影巢', enabled: true, priority: 25, legacy: true }],
+  });
+  await loadPromise;
+  assert.equal(enabledEl.disabled, false);
+  assert.equal(priorityEl.disabled, false);
+  assert.equal(saveBtn.disabled, false);
+
+  // 2. Concurrent saves send only ONE PUT and disable all 3 controls until completion
+  enabledEl.checked = false;
+  priorityEl.value = '40';
+  const save1 = ctx.hdhiveSaveSubscriptionSource();
+  const save2 = ctx.hdhiveSaveSubscriptionSource();
+
+  assert.equal(putCount, 1, 'concurrent hdhiveSaveSubscriptionSource calls must emit only one PUT');
+  assert.equal(enabledEl.disabled, true);
+  assert.equal(priorityEl.disabled, true);
+  assert.equal(saveBtn.disabled, true);
+
+  pendingPut.resolve({
+    status: 'success',
+    items: [{ key: 'hdhive', name: '影巢', enabled: false, priority: 40, legacy: true }],
+  });
+  await Promise.all([save1, save2]);
+
+  assert.equal(putCount, 1);
+  assert.equal(enabledEl.disabled, false);
+  assert.equal(priorityEl.disabled, false);
+  assert.equal(saveBtn.disabled, false);
+});
