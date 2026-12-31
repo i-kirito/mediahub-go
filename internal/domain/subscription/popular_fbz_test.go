@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,6 +15,8 @@ import (
 	"time"
 
 	"mediahub-go/internal/gateway/emby"
+	"mediahub-go/internal/platform/db"
+	"mediahub-go/migrations"
 )
 
 type stubFBZRankingsClient struct {
@@ -898,5 +902,209 @@ func TestHasEnabledPopularSourceAndSchedulerSkipsEmptySources(t *testing.T) {
 	}
 	if runs[0].FetchedCount != 1 || runs[0].AddedCount != 1 {
 		t.Fatalf("expected fetched=1 added=1, got %+v", runs[0])
+	}
+}
+
+func TestPopularRunPersistsSourceKeysAndNamesWithAndWithoutItems(t *testing.T) {
+	ctx := context.Background()
+	fbzClient := &stubFBZRankingsClient{
+		configured: true,
+		charts: []FBZRankingChart{
+			{ChartKey: "chart_alpha", Name: "豆瓣新片榜", SourcePlugin: "douban", Kind: "movie", ItemCount: 10},
+			{ChartKey: "chart_beta", Name: "腾讯剧集榜", SourcePlugin: "lighthouse", Kind: "series", ItemCount: 10},
+			{ChartKey: "chart_empty", Name: "空结果测试榜", SourcePlugin: "tmdb", Kind: "movie", ItemCount: 0},
+		},
+		itemsByChart: map[string][]FBZRankingItem{
+			"chart_alpha": {
+				{Title: "有条目影片A", DetailType: "movie", Year: 2026, Rating: 8.4, TMDBID: 880001},
+			},
+			"chart_beta": {
+				{Title: "有条目剧集B", DetailType: "tv", Year: 2026, Rating: 8.6, TMDBID: 880002},
+			},
+			"chart_empty": {},
+		},
+	}
+
+	svc, _, _ := newTestService(t, WithFBZRankingsClient(fbzClient))
+
+	// 1. Run with two enabled charts that return items.
+	if _, err := svc.UpdatePopularConfig(ctx, PopularConfig{
+		Enabled:      true,
+		MaxAddPerRun: 10,
+		Sources: PopularSourcesConfig{
+			"chart_alpha": {Enabled: true, MaxItems: 10},
+			"chart_beta":  {Enabled: true, MaxItems: 10},
+			"chart_empty": {Enabled: false, MaxItems: 10},
+		},
+	}); err != nil {
+		t.Fatalf("UpdatePopularConfig (with items): %v", err)
+	}
+	dryRun := true
+	runWithItems, err := svc.RunPopularOnce(ctx, PopularRunRequest{DryRun: &dryRun})
+	if err != nil {
+		t.Fatalf("RunPopularOnce (with items): %v", err)
+	}
+	wantKeys1 := []string{"chart_alpha", "chart_beta"}
+	wantNames1 := []string{"豆瓣新片榜", "腾讯剧集榜"}
+	if !reflect.DeepEqual(runWithItems.SourceKeys, wantKeys1) || !reflect.DeepEqual(runWithItems.SourceNames, wantNames1) {
+		t.Fatalf("RunPopularOnce returned keys=%v names=%v, want keys=%v names=%v",
+			runWithItems.SourceKeys, runWithItems.SourceNames, wantKeys1, wantNames1)
+	}
+
+	got1, err := svc.GetPopularRun(ctx, runWithItems.ID)
+	if err != nil {
+		t.Fatalf("GetPopularRun (with items): %v", err)
+	}
+	if !reflect.DeepEqual(got1.SourceKeys, wantKeys1) || !reflect.DeepEqual(got1.SourceNames, wantNames1) {
+		t.Fatalf("GetPopularRun returned keys=%v names=%v, want keys=%v names=%v",
+			got1.SourceKeys, got1.SourceNames, wantKeys1, wantNames1)
+	}
+
+	// 2. Run where enabled source returns 0 items: MUST still persist source_keys and source_names.
+	if _, err := svc.UpdatePopularConfig(ctx, PopularConfig{
+		Enabled:      true,
+		MaxAddPerRun: 10,
+		Sources: PopularSourcesConfig{
+			"chart_empty": {Enabled: true, MaxItems: 10},
+		},
+	}); err != nil {
+		t.Fatalf("UpdatePopularConfig (empty items): %v", err)
+	}
+	runZeroItems, err := svc.RunPopularOnce(ctx, PopularRunRequest{DryRun: &dryRun})
+	if err != nil {
+		t.Fatalf("RunPopularOnce (empty items): %v", err)
+	}
+	wantKeys2 := []string{"chart_empty"}
+	wantNames2 := []string{"空结果测试榜"}
+	if runZeroItems.FetchedCount != 0 {
+		t.Fatalf("expected 0 fetched items, got %d", runZeroItems.FetchedCount)
+	}
+	if !reflect.DeepEqual(runZeroItems.SourceKeys, wantKeys2) || !reflect.DeepEqual(runZeroItems.SourceNames, wantNames2) {
+		t.Fatalf("RunPopularOnce (zero items) returned keys=%v names=%v, want keys=%v names=%v",
+			runZeroItems.SourceKeys, runZeroItems.SourceNames, wantKeys2, wantNames2)
+	}
+
+	got2, err := svc.GetPopularRun(ctx, runZeroItems.ID)
+	if err != nil {
+		t.Fatalf("GetPopularRun (zero items): %v", err)
+	}
+	if !reflect.DeepEqual(got2.SourceKeys, wantKeys2) || !reflect.DeepEqual(got2.SourceNames, wantNames2) {
+		t.Fatalf("GetPopularRun (zero items) returned keys=%v names=%v, want keys=%v names=%v",
+			got2.SourceKeys, got2.SourceNames, wantKeys2, wantNames2)
+	}
+
+	// 3. ListPopularRuns returns persisted keys & names for both runs (newest first).
+	listed, err := svc.ListPopularRuns(ctx, 10)
+	if err != nil {
+		t.Fatalf("ListPopularRuns: %v", err)
+	}
+	if len(listed) != 2 {
+		t.Fatalf("expected 2 listed runs, got %d", len(listed))
+	}
+	if !reflect.DeepEqual(listed[0].SourceKeys, wantKeys2) || !reflect.DeepEqual(listed[0].SourceNames, wantNames2) {
+		t.Fatalf("listed[0] keys=%v names=%v, want keys=%v names=%v",
+			listed[0].SourceKeys, listed[0].SourceNames, wantKeys2, wantNames2)
+	}
+	if !reflect.DeepEqual(listed[1].SourceKeys, wantKeys1) || !reflect.DeepEqual(listed[1].SourceNames, wantNames1) {
+		t.Fatalf("listed[1] keys=%v names=%v, want keys=%v names=%v",
+			listed[1].SourceKeys, listed[1].SourceNames, wantKeys1, wantNames1)
+	}
+}
+
+func TestPopularRunLegacySchemaMigrationAndBackfill(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	mgr, err := db.Open(ctx, db.Options{
+		MediaHubDBPath:      filepath.Join(dir, "mediahub.db"),
+		TelemetryDBPath:     filepath.Join(dir, "telemetry.db"),
+		MediaHubMigrations:  migrations.MediaHubFS(),
+		TelemetryMigrations: migrations.TelemetryFS(),
+	})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	// Verify the freshly migrated DB has the legacy popular_subscription_runs table
+	// lacking source_keys_json and source_names_json before EnsureSchema runs.
+	hasColsBefore := func() (bool, bool) {
+		rows, qErr := mgr.MediaHub.Reader.QueryContext(ctx, `PRAGMA table_info(popular_subscription_runs)`)
+		if qErr != nil {
+			t.Fatalf("PRAGMA table_info(popular_subscription_runs): %v", qErr)
+		}
+		defer rows.Close()
+		var hasKeys, hasNames bool
+		for rows.Next() {
+			var cid, notNull, pk int
+			var name, colType string
+			var dflt any
+			if sErr := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); sErr != nil {
+				t.Fatalf("scan pragma: %v", sErr)
+			}
+			if strings.EqualFold(name, "source_keys_json") {
+				hasKeys = true
+			}
+			if strings.EqualFold(name, "source_names_json") {
+				hasNames = true
+			}
+		}
+		return hasKeys, hasNames
+	}
+	if hasKeys, hasNames := hasColsBefore(); hasKeys || hasNames {
+		t.Fatalf("expected legacy table without source columns before EnsureSchema, got hasKeys=%v hasNames=%v", hasKeys, hasNames)
+	}
+
+	legacyStmts := []string{
+		`INSERT INTO popular_subscription_runs
+			(id, trigger_mode, dry_run, status, fetched_count, added_count, started_at, finished_at)
+		VALUES (1, 'manual', 0, 'completed', 4, 2, '2026-12-20T08:00:00Z', '2026-12-20T08:00:12Z')`,
+		`INSERT INTO popular_subscription_items
+			(run_id, source, media_type, tmdb_id, title, year, rating, season, decision, reason, created_at)
+		VALUES
+			(1, 'douban_movie', 'movie', 101, '历史影片1', 2026, 8.2, 0, 'added', 'ok', '2026-12-20T08:00:01Z'),
+			(1, 'tmdb_trending_tv', 'tv', 102, '历史剧集2', 2026, 8.4, 1, 'added', 'ok', '2026-12-20T08:00:02Z'),
+			(1, 'douban_movie', 'movie', 103, '历史影片3', 2026, 8.0, 0, 'filtered', 'dup source', '2026-12-20T08:00:03Z'),
+			(1, 'bangumi_calendar', 'tv', 104, '历史番剧4', 2026, 8.7, 1, 'skipped_existing', 'exists', '2026-12-20T08:00:04Z')`,
+	}
+	for _, stmt := range legacyStmts {
+		if _, err := mgr.MediaHub.Writer.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("seed legacy data (%s): %v", stmt, err)
+		}
+	}
+
+	svc := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer))
+	// Calling EnsureSchema twice must succeed idempotently.
+	if err := svc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("EnsureSchema (first): %v", err)
+	}
+	if err := svc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("EnsureSchema (second idempotent): %v", err)
+	}
+	if hasKeys, hasNames := hasColsBefore(); !hasKeys || !hasNames {
+		t.Fatalf("expected source columns added after EnsureSchema, got hasKeys=%v hasNames=%v", hasKeys, hasNames)
+	}
+
+	wantKeys := []string{"douban_movie", "tmdb_trending_tv", "bangumi_calendar"}
+	wantNames := []string{"豆瓣热门电影", "TMDB 热门剧集", "Bangumi 每日放送"}
+
+	listed, err := svc.ListPopularRuns(ctx, 10)
+	if err != nil {
+		t.Fatalf("ListPopularRuns after migration: %v", err)
+	}
+	if len(listed) != 1 {
+		t.Fatalf("expected 1 historical run, got %d", len(listed))
+	}
+	if !reflect.DeepEqual(listed[0].SourceKeys, wantKeys) || !reflect.DeepEqual(listed[0].SourceNames, wantNames) {
+		t.Fatalf("ListPopularRuns backfill mismatch: got keys=%v names=%v, want keys=%v names=%v",
+			listed[0].SourceKeys, listed[0].SourceNames, wantKeys, wantNames)
+	}
+
+	detail, err := svc.GetPopularRun(ctx, 1)
+	if err != nil {
+		t.Fatalf("GetPopularRun(1) after migration: %v", err)
+	}
+	if !reflect.DeepEqual(detail.SourceKeys, wantKeys) || !reflect.DeepEqual(detail.SourceNames, wantNames) {
+		t.Fatalf("GetPopularRun(1) backfill mismatch: got keys=%v names=%v, want keys=%v names=%v",
+			detail.SourceKeys, detail.SourceNames, wantKeys, wantNames)
 	}
 }
