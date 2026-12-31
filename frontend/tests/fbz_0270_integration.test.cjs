@@ -205,6 +205,30 @@ test('FBZ v0.2.70 CSS & template audit: zero active backdrop-filter, balanced CS
     assert.match(cssWithoutComments, new RegExp(`\\.${cls}\\b`), `hdhive.css must define .${cls}`);
   }
 
+  // PR #120 review regressions: chip hidden specificity & unclipped advanced details dropdown
+  assert.match(
+    cssWithoutComments,
+    /\.hdhive-settings-chip\.hidden\s*\{[^}]*display:\s*none\s*!important;/s,
+    'hdhive.css must define .hdhive-settings-chip.hidden { display: none !important; }'
+  );
+  const advDetailsMatch = cssWithoutComments.match(/\.hdhive-advanced-details\s*\{([^}]*)\}/s);
+  assert.ok(advDetailsMatch, 'hdhive.css must define .hdhive-advanced-details');
+  assert.doesNotMatch(
+    advDetailsMatch[1],
+    /\boverflow\s*:\s*hidden\b/i,
+    '.hdhive-advanced-details must not use overflow: hidden so .hdhive-select-menu is not clipped'
+  );
+  assert.match(
+    cssWithoutComments,
+    /\.hdhive-advanced-summary\s*\{[^}]*border-radius:\s*17px\s*;/s,
+    '.hdhive-advanced-summary must set border-radius: 17px'
+  );
+  assert.match(
+    cssWithoutComments,
+    /\.hdhive-advanced-details\[open\]\s*>\s*\.hdhive-advanced-summary\s*\{[^}]*border-radius:\s*17px\s+17px\s+0\s+0\s*;/s,
+    '.hdhive-advanced-details[open] > .hdhive-advanced-summary must set border-radius: 17px 17px 0 0'
+  );
+
   // Cache-busting versions bumped
   assert.match(reqHtml, /requests-admin\.js\?v=\{\{ asset_version \}\}-20261231-fbz0270/);
   assert.match(pluginsHtml, /plugin-center\.js\?v=\{\{ asset_version \}\}-cover-studio-v6-fbz0270-hdhive2/);

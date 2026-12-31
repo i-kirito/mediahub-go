@@ -310,6 +310,9 @@ body.hdhive-panel-open .mobile-dock {
     font-weight: 900;
     white-space: nowrap;
 }
+.hdhive-settings-chip.hidden {
+    display: none !important;
+}
 .hdhive-settings-chip i { font-size: 9px; opacity: .8; }
 .dark .hdhive-settings-chip {
     border-color: rgba(52, 211, 153, .2);
@@ -950,7 +953,6 @@ body.hdhive-panel-open .mobile-dock {
     border: 1px solid #eef0f3;
     border-radius: 18px;
     background: #fff;
-    overflow: hidden;
 }
 
 .dark .hdhive-advanced-details {
@@ -964,9 +966,14 @@ body.hdhive-panel-open .mobile-dock {
     align-items: center;
     gap: 11px;
     padding: 14px 16px;
+    border-radius: 17px;
     cursor: pointer;
     user-select: none;
     transition: background .16s ease;
+}
+
+.hdhive-advanced-details[open] > .hdhive-advanced-summary {
+    border-radius: 17px 17px 0 0;
 }
 
 .hdhive-advanced-summary::-webkit-details-marker {
