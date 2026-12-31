@@ -1,5 +1,12 @@
 # MediaHub 更新日志
 
+## [2.1.63] - 2026-12-31
+
+> 2.1.63 版本：洗版策略全面升级，新增双版本 / 4K / 1080p 最高画质与 REMUX 完成条件、确立 REMUX 为洗版最高优先级并在入库唤醒时达标自动完成（PR #138）；同时移除订阅中心冗余的「榜单自动订阅」页签与后端调度，统一交由 FBZ 发现页整榜订阅经双向同步承担（PR #139）。
+
+- **功能 · 洗版完成条件、REMUX 最高级与入库达标自动完成（PR #138）**：洗版目标新增 `dual_remux`（双版本 REMUX）、`dual_best`（双版本最高画质）、`best_4k`（4K 最高画质）、`best_1080p`（1080p 最高画质），与既有 `4k_remux` / `1080p_remux` / `4k` / `any_higher` 保持完全向后兼容；确立显式画质阶梯 `REMUX (3) > BluRay (2) > WEB-DL (1)`，在网盘与 PT 双通道合格候选排序中使用 `sort.SliceStable` 确保 REMUX 永远优先；扩展 `LibraryQuality`、`SeasonInventory.EpisodeQualities` 与 Emby/Web 适配器按 1080p / 4K 槽位精确判定画质（支持已有 4K 时安全补齐 1080p 槽位不误报降级）；在 `reconcileOnWake` 中新增零搜索零下载的 `reconcileWashPendingCompletion`，媒体入库唤醒后达标条目立即自动流转为 `completed`，前端 `#sc-wash-card` 同步更新选择与摘要展示。
+- **精简 · 移除冗余榜单自动订阅并统一由 FBZ 发现页承担（PR #139）**：移除订阅中心 Tab 3「榜单自动订阅」页签、面板、`#sc-pop-run-modal` 弹窗与对应 JS/CSS（资产版本递增 `-nopop1`，旧 `?tab=popular` / `#popular` 链接安全回落至内容追更页签，保持 `subscriptions.css` 零活跃 `backdrop-filter`）；清理后端 `/api/subscription-center/popular/*` 路由、榜单调度引擎及无外部调用方的 `fbz_rankings.go`，同时零破坏保留 SQLite 历史表、完整保留 `fbz_sync` 与 FBZ `/api/resource-sources/subscriptions` 双向同步及既有 `source_tag='popular'` 存量订阅的读取与筛选兼容。
+
 ## [2.1.62] - 2026-12-31
 
 > 2.1.62 版本：订阅中心 Tab 3 榜单运行记录标题与详情弹窗直接展示具体榜单名称并支持历史记录中文回填，同时修复爱影引擎时钟接线消除时间敏感测试偶发失败（PR #137）。
