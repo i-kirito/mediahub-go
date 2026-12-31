@@ -74,8 +74,18 @@ function loadHDHivePanelRuntime(fetchHandler) {
     'hdhive-routing-action', 'hdhive-routing-auto-wake', 'hdhive-routing-prefer-series',
     'hdhive-routing-channels', 'hdhive-routing-save-btn', 'hdhive-dir-picker-modal',
     'hdhive-dir-picker-subtitle', 'hdhive-dir-picker-breadcrumbs', 'hdhive-dir-picker-list',
-    'hdhive-dir-picker-selected',
+    'hdhive-dir-picker-selected', 'hdhive-settings-source-chip', 'hdhive-settings-points-chip',
+    'hdhive-settings-routing-chip', 'hdhive-settings-auto-chip', 'hdhive-settings-rate-chip',
+    'hdhive-settings-source-badge', 'hdhive-save-settings-btn',
   ].forEach(ensureEl);
+
+  const fbzFieldEls = [ensureEl('hdhive-fbz-routing-card'), ensureEl('hdhive-settings-routing-chip')];
+  const directFieldEls = [
+    createElementStub('direct-auto-checkin-card'),
+    createElementStub('direct-expiry-card'),
+    ensureEl('hdhive-settings-auto-chip'),
+    ensureEl('hdhive-settings-rate-chip'),
+  ];
 
   const noticeEl = ensureEl('hdhive-panel-notice');
   noticeEl._setChild('[data-notice-icon]', createElementStub());
@@ -135,7 +145,11 @@ function loadHDHivePanelRuntime(fetchHandler) {
         if (m) return slotCards.get(m[1]) || null;
         return null;
       },
-      querySelectorAll() { return []; },
+      querySelectorAll(sel) {
+        if (sel === '[data-hdhive-fbz-field]') return fbzFieldEls;
+        if (sel === '[data-hdhive-direct-field]') return directFieldEls;
+        return [];
+      },
       addEventListener() {},
     },
     async fetch(url, options = {}) {
@@ -151,7 +165,7 @@ function loadHDHivePanelRuntime(fetchHandler) {
   ctx.window = ctx;
   vm.createContext(ctx);
   vm.runInContext(js, ctx);
-  return { ctx, elements, calls, openedPopups, slotCards, ensureEl, clearedIntervals, activeIntervals };
+  return { ctx, elements, calls, openedPopups, slotCards, ensureEl, clearedIntervals, activeIntervals, fbzFieldEls, directFieldEls };
 }
 
 test('FBZ v0.2.70 CSS & template audit: zero active backdrop-filter, balanced CSS classes, cache tags bumped', () => {
@@ -184,14 +198,17 @@ test('FBZ v0.2.70 CSS & template audit: zero active backdrop-filter, balanced CS
     'hdhive-dir-breadcrumbs', 'hdhive-dir-crumb', 'hdhive-dir-list',
     'hdhive-dir-item', 'hdhive-dir-modal-foot', 'hdhive-pan-badge',
     'hdhive-preview-box', 'hdhive-preview-file',
+    'hdhive-advanced-details', 'hdhive-advanced-summary', 'hdhive-advanced-chevron',
+    'hdhive-advanced-body', 'hdhive-advanced-subcard',
+    'hdhive-routing-more', 'hdhive-routing-more-summary',
   ]) {
     assert.match(cssWithoutComments, new RegExp(`\\.${cls}\\b`), `hdhive.css must define .${cls}`);
   }
 
   // Cache-busting versions bumped
   assert.match(reqHtml, /requests-admin\.js\?v=\{\{ asset_version \}\}-20261231-fbz0270/);
-  assert.match(pluginsHtml, /plugin-center\.js\?v=\{\{ asset_version \}\}-cover-studio-v6-fbz0270/);
-  assert.match(pluginCenterJs, /PLUGIN_ASSET_VERSION.*cover-studio-v6-fbz0270/);
+  assert.match(pluginsHtml, /plugin-center\.js\?v=\{\{ asset_version \}\}-cover-studio-v6-fbz0270-hdhive2/);
+  assert.match(pluginCenterJs, /PLUGIN_ASSET_VERSION.*cover-studio-v6-fbz0270-hdhive2/);
 });
 
 test('Module A: FBZ multi-slot rendering, creation, checkin-all, single-slot checkin, staggered HH:MM patch, and OAuth URL protocol guard', async () => {
@@ -356,8 +373,15 @@ test('Module B: storage routing load, cloud dir picker breadcrumbs, and PUT save
   });
 
   await ctx.hdhiveLoadStorageRouting(false);
-  assert.match(elements.get('hdhive-routing-channels').innerHTML, /115 网盘/);
-  assert.match(elements.get('hdhive-routing-channels').innerHTML, /离线下载（ED2K \/ 磁力）/);
+  const routingHtml = elements.get('hdhive-routing-channels').innerHTML;
+  assert.match(routingHtml, /115 网盘/);
+  assert.match(routingHtml, /离线下载（ED2K \/ 磁力）/);
+  assert.match(routingHtml, /<details class="hdhive-routing-more">/);
+  assert.doesNotMatch(routingHtml, /<details class="hdhive-routing-more"[^>]*\bopen\b/i);
+  const foldedPart = routingHtml.slice(routingHtml.indexOf('<details class="hdhive-routing-more">'));
+  assert.match(foldedPart, /更多未绑定网盘通道/);
+  assert.match(foldedPart, /光鸭云盘/);
+  assert.match(foldedPart, /123 云盘/);
 
   await ctx.hdhiveOpenDirPicker('115', 'movie');
   assert.equal(elements.get('hdhive-dir-picker-modal').classList.contains('hidden'), false);
@@ -524,4 +548,70 @@ test('PR #119 hardening: popup opener null, auth timer cleanup, routing error hi
   assert.ok(putCall);
   assert.equal(putCall.body.channels['115'].movieDirId, 'dir-ok');
   assert.equal(putCall.body.channels['115'].movieDirName, '/收件箱');
+});
+
+test('HDHive settings simplify & Symedia removal: legacy symedia falls back to fbz, direct toggles exclusive cards, save strips symedia keys', async () => {
+  const { ctx, elements, calls, fbzFieldEls, directFieldEls } = loadHDHivePanelRuntime((url, options) => {
+    const method = (options.method || 'GET').toUpperCase();
+    if (url.startsWith('/api/plugins/hdhive/dashboard')) {
+      return {
+        status: 'success',
+        data: {
+          account_source: 'fbz',
+          accounts: [],
+          checkins: [],
+          unlock_jobs: [],
+          settings: {
+            account_source: 'symedia',
+            unlock_limit_enabled: true,
+            unlock_points_limit: 25,
+            auto_checkin: true,
+            unlock_rate_count: 2,
+            unlock_rate_window_seconds: 180,
+            dry_run: false,
+          },
+        },
+      };
+    }
+    if (url === '/api/plugins/hdhive/storage-routing') {
+      return { status: 'success', config: { defaultDeliveryAction: 'save_and_mount', channels: {} } };
+    }
+    if (url === '/api/plugins/hdhive/accounts') {
+      return { status: 'success', items: [] };
+    }
+    if (url === '/api/plugins/hdhive/settings' && method === 'POST') {
+      return { status: 'success', config: JSON.parse(options.body) };
+    }
+    return { status: 'success' };
+  });
+
+  await ctx.hdhiveLoadDashboard(false);
+  await new Promise(r => setImmediate(r));
+  // Legacy "symedia" falls back to "fbz"
+  assert.equal(elements.get('hdhive-account-source').value, 'fbz');
+  // In FBZ mode, FBZ fields are visible and direct-exclusive cards/chips are hidden
+  assert.ok(fbzFieldEls.every(el => !el.classList.contains('hidden')), 'FBZ fields must be visible in fbz mode');
+  assert.ok(directFieldEls.every(el => el.classList.contains('hidden')), 'Direct-only cards/chips must be hidden in fbz mode');
+  assert.match(elements.get('hdhive-settings-source-chip').innerHTML, /FBZ 插件/);
+  assert.match(elements.get('hdhive-settings-points-chip').innerHTML, /积分上限 25 分/);
+  assert.match(elements.get('hdhive-settings-routing-chip').innerHTML, /转存并挂载/);
+
+  // Saving in FBZ mode must never emit any symedia_* keys
+  await ctx.hdhiveSaveSettings();
+  const saveCall = calls.find(c => c.url === '/api/plugins/hdhive/settings' && c.method === 'POST');
+  assert.ok(saveCall);
+  assert.equal(saveCall.body.account_source, 'fbz');
+  for (const key of Object.keys(saveCall.body)) {
+    assert.ok(!key.toLowerCase().includes('symedia'), `save payload must not include ${key}`);
+  }
+
+  // Switching to direct mode shows direct-exclusive cards/chips and hides FBZ routing card/chip
+  elements.get('hdhive-rate-window').value = '180';
+  elements.get('hdhive-account-source').value = 'direct';
+  ctx.hdhiveToggleSourceFields();
+  assert.ok(directFieldEls.every(el => !el.classList.contains('hidden')), 'Direct-only cards/chips must be visible in direct mode');
+  assert.ok(fbzFieldEls.every(el => el.classList.contains('hidden')), 'FBZ fields must be hidden in direct mode');
+  assert.match(elements.get('hdhive-settings-source-chip').innerHTML, /直连 Open API/);
+  assert.match(elements.get('hdhive-settings-auto-chip').innerHTML, /自动签到已开启/);
+  assert.match(elements.get('hdhive-settings-rate-chip').innerHTML, /2 次\/3 分钟/);
 });

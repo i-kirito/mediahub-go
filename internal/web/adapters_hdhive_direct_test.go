@@ -117,29 +117,14 @@ func TestDirectHDHiveOpenAPI(t *testing.T) {
 }
 
 func TestHDHiveAccountAuthorizationShapes(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		raw  map[string]any
-		want bool
-	}{
-		{"v2.0.4 health", map[string]any{"configured": true, "reauth_required": false}, true},
-		{"reauth overrides stale authorized", map[string]any{"hdhive": map[string]any{"authorized": true, "nickname": "stale"}, "configured": true, "reauth_required": true}, false},
-		{"unconfigured overrides stale identity", map[string]any{"hdhive": map[string]any{"id": 1}, "configured": false, "reauth_required": false}, false},
-		{"explicit legacy flag", map[string]any{"hdhive_authorized": true}, true},
-		{"legacy identity", map[string]any{"hdhive": map[string]any{"userid": "user"}}, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			info := symediaExtractHDHiveInfo(tc.raw)
-			if got := symediaInferAuthorized(info, tc.raw); got != tc.want {
-				t.Fatalf("authorization = %v, want %v", got, tc.want)
-			}
-			if info["points"] != nil {
-				t.Fatalf("missing points must stay absent: %v", info)
-			}
-		})
+	if account, err := directHDHiveAccount(map[string]any{"id": 1, "is_blocked": false}); err != nil || account["authorized"] != true || account["points"] != nil {
+		t.Fatalf("native active account: %+v, %v", account, err)
 	}
 	if account, err := directHDHiveAccount(map[string]any{"id": 1, "is_blocked": true}); err != nil || account["authorized"] != false || account["points"] != nil {
 		t.Fatalf("native blocked account: %+v, %v", account, err)
+	}
+	if _, err := directHDHiveAccount(map[string]any{}); err == nil {
+		t.Fatal("missing id must fail native account decode")
 	}
 }
 

@@ -188,12 +188,6 @@ type HDHiveClient interface {
 	Unlock(ctx context.Context, req HDHiveUnlockRequest) (*HDHiveUnlockOutcome, error)
 }
 
-// HDHive115Ingester transfers an HDHive resource through the provider and returns
-// nil only after the provider confirms the transfer.
-type HDHive115Ingester interface {
-	IngestHDHive115(ctx context.Context, resourceURL string) error
-}
-
 // HDHiveFBZFulfillRequest carries parameters for FBZ native atomic unlock + transfer + ingest.
 type HDHiveFBZFulfillRequest struct {
 	Slug             string

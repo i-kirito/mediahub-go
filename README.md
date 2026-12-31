@@ -166,7 +166,7 @@ curl -s http://127.0.0.1:10307/api/go/status | jq .
 <details>
 <summary><b>影巢（RE0）原生 OAuth 2.0 与自建轻量中转网关（re0-relay）</b></summary>
 
-1. **原生直连（RE0 OAuth 2.0）**：在「插件中心 → 影巢资源中心 → 解锁设置」选择 **本地 / 原生直连**，填入自己的 `Client ID`、`X-API-Key`（服务地址默认 `https://re0.me`）及可选 HTTP/SOCKS5 代理，点击 **OAuth 2.0 一键授权** 即可完成授权与 401 单飞自动续期（CMS / Symedia 通道仍作为默认兼容选项保留）。
+1. **原生直连（RE0 OAuth 2.0）**：在「插件中心 → 影巢资源中心 → 解锁设置」选择 **直连 Open API**，填入自己的 `Client ID`、`X-API-Key`（服务地址默认 `https://re0.me`）及可选 HTTP/SOCKS5 代理，点击 **OAuth 2.0 一键授权** 即可完成授权与 401 单飞自动续期（FBZ 插件通道仍作为默认选项保留）。
 2. **自建轻量中转网关**：仓库内置零第三方依赖的独立 Go 中转服务 `cmd/re0-relay`（部署配置位于 `deploy/re0-relay/`），由服务端统一托管 `X-API-Key`，MediaHub 客户端仅需填写中转网关地址即可自动发现配置并免 Secret 完成 OAuth 授权。
 
 </details>

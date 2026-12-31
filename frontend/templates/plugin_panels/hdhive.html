@@ -98,10 +98,12 @@
                             <div class="flex flex-wrap items-center gap-2">
                                 <h4 class="text-[15px] font-black text-gray-800 dark:text-gray-100">解锁设置</h4>
                                 <span id="hdhive-settings-source-chip" class="hdhive-settings-chip"><i class="fa-solid fa-shuffle"></i>FBZ 插件</span>
-                                <span id="hdhive-settings-auto-chip" class="hdhive-settings-chip"><i class="fa-regular fa-calendar-check"></i>自动签到未开启</span>
-                                <span id="hdhive-settings-rate-chip" class="hdhive-settings-chip"><i class="fa-solid fa-gauge-high"></i>3 次/分钟</span>
+                                <span id="hdhive-settings-points-chip" class="hdhive-settings-chip"><i class="fa-solid fa-coins"></i>积分上限 10 分</span>
+                                <span id="hdhive-settings-routing-chip" data-hdhive-fbz-field class="hdhive-settings-chip"><i class="fa-solid fa-route"></i>收件箱模式</span>
+                                <span id="hdhive-settings-auto-chip" data-hdhive-direct-field class="hdhive-settings-chip hidden"><i class="fa-regular fa-calendar-check"></i>自动签到未开启</span>
+                                <span id="hdhive-settings-rate-chip" data-hdhive-direct-field class="hdhive-settings-chip hidden"><i class="fa-solid fa-gauge-high"></i>3 次/分钟</span>
                             </div>
-                            <p class="text-[10px] text-gray-500 dark:text-gray-400 mt-1.5 leading-relaxed">账号复用、自动签到、积分保护与解锁速率集中管理，保存后立即生效。</p>
+                            <p class="text-[10px] text-gray-500 dark:text-gray-400 mt-1.5 leading-relaxed">账号来源、存储路由与积分保护集中管理，保存后立即生效。</p>
                         </div>
                     </div>
                 </div>
@@ -110,28 +112,15 @@
                     <div class="hdhive-setting-card lg:col-span-2">
                         <div class="hdhive-setting-head">
                             <div class="hdhive-setting-icon is-emerald"><i class="fa-solid fa-shuffle"></i></div>
-                            <div class="min-w-0 flex-1"><h5 class="hdhive-setting-title">账号复用来源</h5><p class="hdhive-setting-sub">选择本地直连或复用已授权的影巢（RE0）账号。</p></div>
+                            <div class="min-w-0 flex-1"><h5 class="hdhive-setting-title">账号来源</h5><p class="hdhive-setting-sub">默认由 FBZ 插件托管影巢账号，也可切换为直连 Open API。</p></div>
                             <span id="hdhive-settings-source-badge" class="hdhive-setting-badge">FBZ 插件</span>
                         </div>
                         <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                            <label class="hdhive-field"><span class="hdhive-field-label">复用来源</span>
-                                <select id="hdhive-account-source" onchange="hdhiveToggleSymediaFields()" class="hdhive-input">
+                            <label class="hdhive-field"><span class="hdhive-field-label">账号来源</span>
+                                <select id="hdhive-account-source" onchange="hdhiveToggleSourceFields()" class="hdhive-input">
                                     <option value="fbz">FBZ 插件（默认）</option>
-                                    <option value="symedia">Symedia</option>
-                                    <option value="direct">本地 / 原生直连</option>
+                                    <option value="direct">直连 Open API</option>
                                 </select>
-                            </label>
-                            <label data-hdhive-symedia-field class="hdhive-field hidden"><span class="hdhive-field-label">Symedia 地址</span>
-                                <input id="hdhive-symedia-base-url" type="text" placeholder="http://127.0.0.1:8095" class="hdhive-input">
-                            </label>
-                            <label data-hdhive-symedia-field class="hdhive-field hidden"><span class="hdhive-field-label">Symedia API Token</span>
-                                <input id="hdhive-symedia-api-key" type="password" autocomplete="new-password" placeholder="Symedia → 系统 → 设置 → 常规设置 → API Token" class="hdhive-input">
-                            </label>
-                            <label data-hdhive-symedia-field class="hdhive-field hidden"><span class="hdhive-field-label">Symedia 用户名</span>
-                                <input id="hdhive-symedia-username" type="text" autocomplete="username" class="hdhive-input">
-                            </label>
-                            <label data-hdhive-symedia-field class="hdhive-field hidden"><span class="hdhive-field-label">Symedia 密码</span>
-                                <input id="hdhive-symedia-password" type="password" autocomplete="new-password" class="hdhive-input">
                             </label>
                             <label data-hdhive-direct-field class="hdhive-field hidden"><span class="hdhive-field-label">RE0 中转网关地址（可选，填了免填 Secret）</span>
                                 <input id="hdhive-direct-relay-url" type="url" placeholder="https://re0-relay.example.com" class="hdhive-input">
@@ -162,9 +151,8 @@
                             <button type="button" onclick="hdhiveAuthorize()" class="hdhive-secondary-btn"><i class="fa-solid fa-key"></i>OAuth 2.0 一键授权（RE0）</button>
                             <span class="text-[10px] text-gray-400">填好“RE0 中转网关地址”（或自己的 Client ID + 应用 Secret）并点击“保存设置”，再点授权即可自动换取并保存 Token。</span>
                         </div>
-                        <p class="hdhive-setting-note" data-hdhive-fbz-field><i class="fa-solid fa-circle-info mr-1"></i>由 FBZ 原生插件（<code>community.source.hdhive</code>）统一托管影巢 OAuth 授权、账号与解锁入库；如需授权或换绑账号，请前往 <strong>FBZ → 插件中心 → HDHive (RE:0)</strong>。</p>
+                        <p class="hdhive-setting-note" data-hdhive-fbz-field><i class="fa-solid fa-circle-info mr-1"></i>由 FBZ 原生插件统一托管影巢多账号、签到与入库，可在「账号」页签直接管理槽位与授权。</p>
                         <p class="hdhive-setting-note hidden" data-hdhive-direct-field><i class="fa-solid fa-circle-info mr-1"></i>推荐使用自建 RE0 中转网关（<code>cmd/re0-relay</code>），服务端托管 Secret 且固定出口 IP，客户端只需填网关地址即可 OAuth 授权与自动续期；未填中转地址时自动走原生直连。已保存的凭据留空即可保留。</p>
-                        <p class="hdhive-setting-note hidden" data-hdhive-symedia-field><i class="fa-solid fa-circle-info mr-1"></i>可选：填写 Symedia 登录账密后，可同步影巢账号名、今日签到状态、签到历史并支持触发签到。总积分与 VIP 仍受 Symedia 代理接口限制，需原生直连获取。</p>
                     </div>
 
                     <div class="hdhive-setting-card lg:col-span-2" id="hdhive-fbz-routing-card" data-hdhive-fbz-field>
@@ -196,7 +184,7 @@
                                     <input id="hdhive-routing-prefer-series" type="checkbox" class="ep-checkbox">
                                 </label>
                             </div>
-                            <div id="hdhive-routing-channels" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+                            <div id="hdhive-routing-channels" class="space-y-3"></div>
                             <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-gray-100 dark:border-white/5">
                                 <span class="text-[10px] text-gray-400"><i class="fa-solid fa-folder-tree mr-1"></i>收件箱模式下优先写入各通道电影/剧集目标目录并交由 FBZ 实时整理。</span>
                                 <button type="button" id="hdhive-routing-save-btn" onclick="hdhiveSaveStorageRouting()" class="hdhive-primary-btn hdhive-compact-btn"><i class="fa-solid fa-floppy-disk"></i>保存存储路由</button>
@@ -206,16 +194,27 @@
 
                     <div class="hdhive-setting-card lg:col-span-2">
                         <div class="hdhive-setting-head">
-                            <div class="hdhive-setting-icon is-amber"><i class="fa-solid fa-flask"></i></div>
-                            <div class="min-w-0 flex-1"><h5 class="hdhive-setting-title">运行模式</h5><p class="hdhive-setting-sub">控制影巢签到、解锁与转存是否执行真实外部请求。</p></div>
+                            <div class="hdhive-setting-icon is-amber"><i class="fa-solid fa-coins"></i></div>
+                            <div class="min-w-0 flex-1"><h5 class="hdhive-setting-title">积分保护</h5><p class="hdhive-setting-sub">限制适用于网页、缺集、日历和机器人全部入口。</p></div>
                         </div>
-                        <label class="hdhive-toggle-row">
-                            <span><strong>Dry-Run 演练模式</strong><small>关闭后执行真实影巢签到、解锁扣分与网盘转存；开启时仅演练预览</small></span>
-                            <input id="hdhive-dry-run" type="checkbox" class="ep-checkbox">
-                        </label>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <label class="hdhive-toggle-row">
+                                <span><strong>启用自动解锁上限</strong><small>超过上限的资源不会自动解锁</small></span>
+                                <input id="hdhive-unlock-limit-enabled" type="checkbox" class="ep-checkbox">
+                            </label>
+                            <label class="hdhive-field"><span class="hdhive-field-label">积分上限</span><input id="hdhive-unlock-points-limit" type="number" min="0" max="100000" class="hdhive-input"></label>
+                            <label class="hdhive-toggle-row">
+                                <span><strong>隐藏超过上限的资源</strong><small>搜索结果中直接过滤，不显示积分</small></span>
+                                <input id="hdhive-hide-over-limit" type="checkbox" class="ep-checkbox">
+                            </label>
+                            <label class="hdhive-toggle-row">
+                                <span><strong>允许解锁积分未知的资源</strong><small>积分未返回时按允许处理</small></span>
+                                <input id="hdhive-allow-unknown-points" type="checkbox" class="ep-checkbox">
+                            </label>
+                        </div>
                     </div>
 
-                    <div class="hdhive-setting-card">
+                    <div class="hdhive-setting-card hidden" data-hdhive-direct-field>
                         <div class="hdhive-setting-head">
                             <div class="hdhive-setting-icon is-teal"><i class="fa-regular fa-calendar-check"></i></div>
                             <div class="min-w-0 flex-1"><h5 class="hdhive-setting-title">自动签到</h5><p class="hdhive-setting-sub">每天北京时间 00:00～00:30 自动执行，也可立即触发。</p></div>
@@ -235,50 +234,7 @@
                         </div>
                     </div>
 
-                    <div class="hdhive-setting-card">
-                        <div class="hdhive-setting-head">
-                            <div class="hdhive-setting-icon is-amber"><i class="fa-solid fa-coins"></i></div>
-                            <div class="min-w-0 flex-1"><h5 class="hdhive-setting-title">积分保护</h5><p class="hdhive-setting-sub">限制适用于网页、缺集、日历和机器人全部入口。</p></div>
-                        </div>
-                        <label class="hdhive-toggle-row">
-                            <span><strong>启用自动解锁上限</strong><small>超过上限的资源不会自动解锁</small></span>
-                            <input id="hdhive-unlock-limit-enabled" type="checkbox" class="ep-checkbox">
-                        </label>
-                        <label class="hdhive-field mt-3"><span class="hdhive-field-label">积分上限</span><input id="hdhive-unlock-points-limit" type="number" min="0" max="100000" class="hdhive-input"></label>
-                        <label class="hdhive-toggle-row mt-3">
-                            <span><strong>隐藏超过上限的资源</strong><small>搜索结果中直接过滤，不显示积分</small></span>
-                            <input id="hdhive-hide-over-limit" type="checkbox" class="ep-checkbox">
-                        </label>
-                        <label class="hdhive-toggle-row mt-2">
-                            <span><strong>允许解锁积分未知的资源</strong><small>积分未返回时按允许处理</small></span>
-                            <input id="hdhive-allow-unknown-points" type="checkbox" class="ep-checkbox">
-                        </label>
-                    </div>
-
-                    <div class="hdhive-setting-card">
-                        <div class="hdhive-setting-head">
-                            <div class="hdhive-setting-icon is-blue"><i class="fa-solid fa-gauge-high"></i></div>
-                            <div class="min-w-0 flex-1"><h5 class="hdhive-setting-title">解锁速率</h5><p class="hdhive-setting-sub">触发限制后任务自动等待，不占用页面请求线程。</p></div>
-                        </div>
-                        <div class="grid grid-cols-2 gap-3">
-                            <label class="hdhive-field"><span class="hdhive-field-label">次数</span><input id="hdhive-rate-count" type="number" min="1" max="20" class="hdhive-input"></label>
-                            <div class="hdhive-field"><span class="hdhive-field-label">时间窗口</span>
-                                <div class="hdhive-select mt-1.5" data-hdhive-select data-select-id="hdhive-rate-window">
-                                    <input id="hdhive-rate-window" type="hidden" value="60">
-                                    <button type="button" class="hdhive-select-trigger" data-hdhive-select-trigger aria-haspopup="listbox" aria-expanded="false"><span data-hdhive-select-label>每分钟</span><i class="fa-solid fa-chevron-down hdhive-select-trigger-icon"></i></button>
-                                    <div class="hdhive-select-menu" role="listbox">
-                                        <button type="button" class="hdhive-select-option active" data-hdhive-select-option data-value="60" data-label="每分钟"><i class="fa-solid fa-bolt"></i><span>每分钟</span></button>
-                                        <button type="button" class="hdhive-select-option" data-hdhive-select-option data-value="180" data-label="每 3 分钟"><i class="fa-solid fa-shield-halved"></i><span>每 3 分钟</span></button>
-                                        <button type="button" class="hdhive-select-option" data-hdhive-select-option data-value="300" data-label="每 5 分钟"><i class="fa-solid fa-hourglass-half"></i><span>每 5 分钟</span></button>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                        <button onclick="hdhiveUseOfficialRate()" class="hdhive-secondary-btn mt-3 w-full"><i class="fa-solid fa-shield"></i>采用官方推荐：3 分钟 1 次</button>
-                        <p class="hdhive-setting-note is-warning"><i class="fa-solid fa-triangle-exclamation mr-1"></i>当前默认 3 次/分钟比官方建议更激进，遇到 429 后会按服务端要求自动等待。</p>
-                    </div>
-
-                    <div class="hdhive-setting-card">
+                    <div class="hdhive-setting-card hidden" data-hdhive-direct-field>
                         <div class="hdhive-setting-head">
                             <div class="hdhive-setting-icon is-purple"><i class="fa-solid fa-bell"></i></div>
                             <div class="min-w-0 flex-1"><h5 class="hdhive-setting-title">授权到期提醒</h5><p class="hdhive-setting-sub">Refresh Token 剩余 3 天内向管理机器人和通知中心发送提醒。</p></div>
@@ -302,6 +258,52 @@
                             </div>
                         </div>
                     </div>
+
+                    <details id="hdhive-advanced-settings" class="hdhive-advanced-details lg:col-span-2">
+                        <summary class="hdhive-advanced-summary">
+                            <div class="hdhive-setting-icon is-blue"><i class="fa-solid fa-sliders"></i></div>
+                            <div class="min-w-0 flex-1">
+                                <div class="hdhive-setting-title">高级选项（解锁速率与演练模式）</div>
+                                <p class="hdhive-setting-sub">展开配置 Dry-Run 演练开关与解锁请求限速窗口。</p>
+                            </div>
+                            <i class="fa-solid fa-chevron-down hdhive-advanced-chevron" aria-hidden="true"></i>
+                        </summary>
+                        <div class="hdhive-advanced-body grid grid-cols-1 lg:grid-cols-2 gap-4">
+                            <div class="hdhive-advanced-subcard">
+                                <div class="hdhive-setting-head">
+                                    <div class="hdhive-setting-icon is-amber"><i class="fa-solid fa-flask"></i></div>
+                                    <div class="min-w-0 flex-1"><h5 class="hdhive-setting-title">运行模式</h5><p class="hdhive-setting-sub">控制影巢签到、解锁与转存是否执行真实外部请求。</p></div>
+                                </div>
+                                <label class="hdhive-toggle-row">
+                                    <span><strong>Dry-Run 演练模式</strong><small>关闭后执行真实影巢签到、解锁扣分与网盘转存；开启时仅演练预览</small></span>
+                                    <input id="hdhive-dry-run" type="checkbox" class="ep-checkbox">
+                                </label>
+                            </div>
+
+                            <div class="hdhive-advanced-subcard">
+                                <div class="hdhive-setting-head">
+                                    <div class="hdhive-setting-icon is-blue"><i class="fa-solid fa-gauge-high"></i></div>
+                                    <div class="min-w-0 flex-1"><h5 class="hdhive-setting-title">解锁速率</h5><p class="hdhive-setting-sub">触发限制后任务自动等待，不占用页面请求线程。</p></div>
+                                </div>
+                                <div class="grid grid-cols-2 gap-3">
+                                    <label class="hdhive-field"><span class="hdhive-field-label">次数</span><input id="hdhive-rate-count" type="number" min="1" max="20" class="hdhive-input"></label>
+                                    <div class="hdhive-field"><span class="hdhive-field-label">时间窗口</span>
+                                        <div class="hdhive-select mt-1.5" data-hdhive-select data-select-id="hdhive-rate-window">
+                                            <input id="hdhive-rate-window" type="hidden" value="60">
+                                            <button type="button" class="hdhive-select-trigger" data-hdhive-select-trigger aria-haspopup="listbox" aria-expanded="false"><span data-hdhive-select-label>每分钟</span><i class="fa-solid fa-chevron-down hdhive-select-trigger-icon"></i></button>
+                                            <div class="hdhive-select-menu" role="listbox">
+                                                <button type="button" class="hdhive-select-option active" data-hdhive-select-option data-value="60" data-label="每分钟"><i class="fa-solid fa-bolt"></i><span>每分钟</span></button>
+                                                <button type="button" class="hdhive-select-option" data-hdhive-select-option data-value="180" data-label="每 3 分钟"><i class="fa-solid fa-shield-halved"></i><span>每 3 分钟</span></button>
+                                                <button type="button" class="hdhive-select-option" data-hdhive-select-option data-value="300" data-label="每 5 分钟"><i class="fa-solid fa-hourglass-half"></i><span>每 5 分钟</span></button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                                <button type="button" onclick="hdhiveUseOfficialRate()" class="hdhive-secondary-btn mt-3 w-full"><i class="fa-solid fa-shield"></i>采用官方推荐：3 分钟 1 次</button>
+                                <p class="hdhive-setting-note is-warning"><i class="fa-solid fa-triangle-exclamation mr-1"></i>当前默认 3 次/分钟比官方建议更激进，遇到 429 后会按服务端要求自动等待。</p>
+                            </div>
+                        </div>
+                    </details>
                 </div>
 
                 <div class="hdhive-settings-actions">
@@ -314,7 +316,7 @@
             </section>
 
             <section data-hdhive-section="checkins" class="hidden space-y-3">
-                <div class="flex items-center justify-between"><div><h4 class="text-[14px] font-black text-gray-800 dark:text-gray-200">签到记录</h4><p class="text-[10px] text-gray-400 mt-1">自动签到在北京时间 00:00～00:30 随机执行。</p></div><span id="hdhive-checkin-count" class="text-[10px] text-gray-400"></span></div>
+                <div class="flex items-center justify-between"><div><h4 class="text-[14px] font-black text-gray-800 dark:text-gray-200">签到记录</h4><p class="text-[10px] text-gray-400 mt-1">查看近期手动与自动签到记录；FBZ 模式下可在「账号」页签为各槽位配置错峰自动签到。</p></div><span id="hdhive-checkin-count" class="text-[10px] text-gray-400"></span></div>
                 <div id="hdhive-checkin-list" class="space-y-2"></div>
             </section>
 

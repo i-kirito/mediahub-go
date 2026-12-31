@@ -944,3 +944,105 @@ body.hdhive-panel-open .mobile-dock {
 .dark .hdhive-preview-file {
     border-bottom-color: rgba(255, 255, 255, .08);
 }
+
+/* 简化后的折叠高级选项与未绑定通道折叠容器 */
+.hdhive-advanced-details {
+    border: 1px solid #eef0f3;
+    border-radius: 18px;
+    background: #fff;
+    overflow: hidden;
+}
+
+.dark .hdhive-advanced-details {
+    border-color: rgba(255, 255, 255, .06);
+    background: #2c2c2e;
+}
+
+.hdhive-advanced-summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    padding: 14px 16px;
+    cursor: pointer;
+    user-select: none;
+    transition: background .16s ease;
+}
+
+.hdhive-advanced-summary::-webkit-details-marker {
+    display: none;
+}
+
+.hdhive-advanced-summary:hover {
+    background: rgba(16, 185, 129, .04);
+}
+
+.dark .hdhive-advanced-summary:hover {
+    background: rgba(255, 255, 255, .03);
+}
+
+.hdhive-advanced-chevron {
+    color: #9ca3af;
+    font-size: 11px;
+    transition: transform .18s ease;
+    flex-shrink: 0;
+}
+
+.hdhive-advanced-details[open] > .hdhive-advanced-summary .hdhive-advanced-chevron,
+.hdhive-routing-more[open] > .hdhive-routing-more-summary .hdhive-advanced-chevron {
+    transform: rotate(180deg);
+}
+
+.hdhive-advanced-body {
+    padding: 0 16px 16px;
+    border-top: 1px solid #f3f4f6;
+    padding-top: 14px;
+}
+
+.dark .hdhive-advanced-body {
+    border-top-color: rgba(255, 255, 255, .06);
+}
+
+.hdhive-advanced-subcard {
+    padding: 14px;
+    border: 1px solid #f0f2f5;
+    border-radius: 14px;
+    background: #f9fafb;
+}
+
+.dark .hdhive-advanced-subcard {
+    border-color: rgba(255, 255, 255, .06);
+    background: rgba(0, 0, 0, .18);
+}
+
+.hdhive-routing-more {
+    border: 1px dashed #e5e7eb;
+    border-radius: 14px;
+    padding: 10px 12px;
+    background: rgba(249, 250, 251, .7);
+}
+
+.dark .hdhive-routing-more {
+    border-color: rgba(255, 255, 255, .1);
+    background: rgba(0, 0, 0, .14);
+}
+
+.hdhive-routing-more-summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    font-weight: 800;
+    color: #6b7280;
+    cursor: pointer;
+    user-select: none;
+}
+
+.hdhive-routing-more-summary::-webkit-details-marker {
+    display: none;
+}
+
+.dark .hdhive-routing-more-summary {
+    color: #9ca3af;
+}

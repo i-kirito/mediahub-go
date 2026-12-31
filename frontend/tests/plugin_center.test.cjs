@@ -489,26 +489,42 @@ test('formatPluginLogTime formats timestamps in Asia/Shanghai (Beijing Time) and
   assert.doesNotMatch(logsContent.innerHTML, /<script>bad<\/script>/);
 });
 
-test('HDHive panel uses FBZ plugin as default source, falls back legacy cms -> fbz, enables FBZ checkin, and sends fulfill metadata', () => {
+test('HDHive panel uses FBZ plugin as default source, removes Symedia completely, simplifies settings, and sends fulfill metadata', () => {
   const hdhiveHtmlPath = path.join(ROOT, 'templates/plugin_panels/hdhive.html');
   const hdhiveJsPath = path.join(ROOT, 'static/js/plugin-panels/hdhive.js');
+  const hdhiveCssPath = path.join(ROOT, 'static/css/plugin-panels/hdhive.css');
   const html = fs.readFileSync(hdhiveHtmlPath, 'utf8');
   const js = fs.readFileSync(hdhiveJsPath, 'utf8');
+  const css = fs.readFileSync(hdhiveCssPath, 'utf8');
 
-  // Template assertions
+  // Template assertions: only fbz and direct options, zero symedia anywhere
   assert.match(html, /<option value="fbz">FBZ 插件（默认）<\/option>/);
+  assert.match(html, /<option value="direct">直连 Open API<\/option>/);
   assert.doesNotMatch(html, /<option\s+value="cms"/i, 'hdhive.html must not expose a legacy cms source option');
+  assert.doesNotMatch(html, /symedia/i, 'hdhive.html must contain zero symedia references');
+  assert.doesNotMatch(js, /symedia/i, 'hdhive.js must contain zero symedia references');
+  assert.doesNotMatch(css, /symedia/i, 'hdhive.css must contain zero symedia references');
   assert.match(html, /data-hdhive-fbz-field/);
-  assert.match(html, /FBZ → 插件中心 → HDHive \(RE:0\)/);
-  // Zero new backdrop-filter anywhere in hdhive template/script
+  assert.match(html, /由 FBZ 原生插件统一托管影巢多账号、签到与入库/);
+
+  // Redundant FBZ cards hidden behind data-hdhive-direct-field; advanced options collapsed by default
+  assert.match(html, /<div class="hdhive-setting-card hidden" data-hdhive-direct-field>[\s\S]*?<h5 class="hdhive-setting-title">自动签到<\/h5>/);
+  assert.match(html, /<div class="hdhive-setting-card hidden" data-hdhive-direct-field>[\s\S]*?<h5 class="hdhive-setting-title">授权到期提醒<\/h5>/);
+  assert.match(html, /<details id="hdhive-advanced-settings" class="hdhive-advanced-details lg:col-span-2">/);
+  assert.doesNotMatch(html, /<details[^>]*id="hdhive-advanced-settings"[^>]*\bopen\b/i, 'advanced settings details must be collapsed by default');
+  assert.match(html, /<details id="hdhive-advanced-settings"[\s\S]*?id="hdhive-dry-run"[\s\S]*?id="hdhive-rate-count"[\s\S]*?id="hdhive-rate-window"[\s\S]*?<\/details>/);
+  const checkinsSection = html.slice(html.indexOf('data-hdhive-section="checkins"'), html.indexOf('data-hdhive-section="jobs"'));
+  assert.doesNotMatch(checkinsSection, /00:00～00:30/, 'checkins tab subtitle must not hardcode 00:00～00:30');
+
+  // Zero new backdrop-filter anywhere in hdhive template/script/css
   assert.doesNotMatch(html, /(?:-webkit-)?backdrop-filter\s*:/i, 'hdhive.html must not contain backdrop-filter');
   assert.doesNotMatch(js, /(?:-webkit-)?backdrop-filter\s*:/i, 'hdhive.js must not contain backdrop-filter');
   assert.doesNotMatch(js, /\bbackdrop-blur(?:-[a-z0-9]+)?\b/i, 'hdhive.js must not contain backdrop-blur');
 
   // Script assertions for FBZ fallback, checkin, and fulfill metadata forwarding
-  assert.match(js, /raw === 'cms' \? 'fbz' : raw/);
-  assert.match(js, /settings\.account_source === 'symedia' \? 'symedia' : 'fbz'/);
-  assert.match(js, /const canCheckin = cms\.authorized && \(cms\.source === 'fbz' \|\| cms\.source === 'direct' \|\| cms\.symedia_checkin_available\)/);
+  assert.match(js, /const source = \(raw === 'direct' \|\| raw === 're0'\) \? 'direct' : 'fbz'/);
+  assert.match(js, /const canCheckin = cms\.authorized && \(cms\.source === 'fbz' \|\| cms\.source === 'direct'\)/);
+  assert.match(js, /function hdhiveToggleSourceFields\(\)/);
   assert.match(js, /data-media-type=/);
   assert.match(js, /data-tmdb-id=/);
   assert.match(js, /data-pan-type=/);

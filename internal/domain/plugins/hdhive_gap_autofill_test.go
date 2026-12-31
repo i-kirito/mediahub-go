@@ -281,11 +281,11 @@ func TestHDHiveInsufficientPointsCooldownAllowsFreeAndClearsOnCheckin(t *testing
 	}); !errors.Is(err, resources.ErrHDHiveInsufficientPoints) || hive.unlockCalls.Load() != 2 {
 		t.Fatalf("unverified is_unlocked should be blocked during cooldown: err=%v calls=%d", err, hive.unlockCalls.Load())
 	}
-	// Non-Symedia candidate with a real direct 115 share URL transfers directly without calling Unlock.
+	// Candidate with a real direct 115 share URL transfers directly without calling Unlock.
 	if res, err := s.TransferHDHiveGap(ctx, map[string]any{
 		"slug": "direct-115", "title": "Direct 115", "unlock_points": 8, "share_url": "https://115.com/s/direct115", "access_code": "abcd",
 	}); err != nil || res["transferred"] != true || hive.unlockCalls.Load() != 2 {
-		t.Fatalf("direct 115 link should bypass unlock even in non-Symedia mode: res=%v err=%v calls=%d", res, err, hive.unlockCalls.Load())
+		t.Fatalf("direct 115 link should bypass unlock: res=%v err=%v calls=%d", res, err, hive.unlockCalls.Load())
 	}
 
 	// Automatic search during cooldown filters out paid, fractional, and unverified is_unlocked items; keeps 0-point free and direct 115 items.

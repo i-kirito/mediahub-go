@@ -113,13 +113,6 @@ func WithHDHiveClient(c HDHiveClient) Option {
 	return func(s *Service) { s.hdhive = c }
 }
 
-// WithHDHiveSymediaClient injects the optional Symedia-owned HDHive client. When
-// the hdhive plugin's account_source is "symedia", this client replaces the FBZ
-// plugin for account reuse, search and status checks.
-func WithHDHiveSymediaClient(c HDHiveClient) Option {
-	return func(s *Service) { s.hdhiveSymedia = c }
-}
-
 // WithNotifier injects the notification sender for view_report.
 func WithNotifier(n Notifier) Option {
 	return func(s *Service) { s.notifier = n }
@@ -245,7 +238,6 @@ type Service struct {
 	hdhivePointsMu         sync.Mutex
 	hdhivePaidBlockedUntil time.Time
 	hdhive                 HDHiveClient
-	hdhiveSymedia          HDHiveClient
 	hdhiveDirect           HDHiveClient
 	hdhiveOAuthHTTPClient  *http.Client
 	notifier               Notifier
@@ -605,9 +597,17 @@ func (s *Service) SavePluginConfig(ctx context.Context, id string, incoming map[
 	if err != nil {
 		return PluginConfigView{}, err
 	}
-	merged, err := mergeAndEncryptConfigMap(existingRow.Config, incoming, s.cipher)
+	effectiveIncoming := incoming
+	if def.ID == "hdhive" {
+		effectiveIncoming = sanitizeIncomingHDHiveConfig(incoming)
+	}
+	merged, err := mergeAndEncryptConfigMap(existingRow.Config, effectiveIncoming, s.cipher)
 	if err != nil {
 		return PluginConfigView{}, err
+	}
+	if def.ID == "hdhive" {
+		stripLegacyHDHiveConfigKeys(merged)
+		normalizeHDHiveAccountSource(merged)
 	}
 	if def.ID == "cloud115" {
 		if rawTimeout, exists := merged["relay_offline_poll_timeout_sec"]; exists && rawTimeout != nil {
@@ -646,16 +646,6 @@ func (s *Service) SavePluginConfig(ctx context.Context, id string, incoming map[
 	}
 	if def.ID == "hdhive" {
 		s.clearHDHiveInsufficientPoints()
-		if client, ok := s.hdhiveSymedia.(interface{ InvalidateSymediaLogin() }); ok {
-			for _, key := range []string{"symedia_base_url", "symedia_username", "symedia_password"} {
-				before, _ := existingRow.Config[key].(string)
-				after, _ := saved.Config[key].(string)
-				if before != after {
-					client.InvalidateSymediaLogin()
-					break
-				}
-			}
-		}
 	}
 	s.store.appendLog(ctx, def.ID, "info", "configuration updated")
 	config := sanitizeConfigMap(saved.Config, s.cipher)
@@ -728,11 +718,9 @@ func (s *Service) configString(ctx context.Context, pluginID, key, fallback stri
 }
 
 // HDHiveSource reports the configured HDHive credential/account reuse source:
-// "fbz" (default, including legacy "cms" or empty), "symedia", or "direct".
+// "fbz" (default, including legacy "cms", legacy "symedia", or empty) or "direct".
 func (s *Service) HDHiveSource(ctx context.Context) string {
 	switch strings.ToLower(s.configString(ctx, "hdhive", "account_source", "fbz")) {
-	case "symedia":
-		return "symedia"
 	case "direct", "re0":
 		return "direct"
 	default:
@@ -740,19 +728,57 @@ func (s *Service) HDHiveSource(ctx context.Context) string {
 	}
 }
 
-func normalizeHDHiveSanitizedConfig(config map[string]any) {
+func isLegacyHDHiveSymediaKey(key string) bool {
+	lower := strings.ToLower(strings.TrimSpace(key))
+	return strings.HasPrefix(lower, "symedia_") ||
+		strings.HasPrefix(lower, "has_symedia_") ||
+		strings.HasPrefix(lower, "clear_symedia_")
+}
+
+func sanitizeIncomingHDHiveConfig(incoming map[string]any) map[string]any {
+	cleaned := make(map[string]any, len(incoming))
+	for k, v := range incoming {
+		if isLegacyHDHiveSymediaKey(k) {
+			continue
+		}
+		cleaned[k] = v
+	}
+	if _, exists := cleaned["account_source"]; exists {
+		normalizeHDHiveAccountSource(cleaned)
+	}
+	return cleaned
+}
+
+func stripLegacyHDHiveConfigKeys(config map[string]any) {
+	if config == nil {
+		return
+	}
+	for k := range config {
+		if isLegacyHDHiveSymediaKey(k) {
+			delete(config, k)
+		}
+	}
+}
+
+func normalizeHDHiveAccountSource(config map[string]any) {
 	if config == nil {
 		return
 	}
 	raw, _ := config["account_source"].(string)
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "symedia":
-		config["account_source"] = "symedia"
 	case "direct", "re0":
 		config["account_source"] = "direct"
 	default:
 		config["account_source"] = "fbz"
 	}
+}
+
+func normalizeHDHiveSanitizedConfig(config map[string]any) {
+	if config == nil {
+		return
+	}
+	stripLegacyHDHiveConfigKeys(config)
+	normalizeHDHiveAccountSource(config)
 }
 
 // DirectHDHiveSettings holds decrypted settings for native re0.me Open API & OAuth 2.0.
@@ -852,42 +878,6 @@ func (s *Service) SetHDHiveDirectClient(c HDHiveClient) {
 	s.hdhiveDirect = c
 }
 
-// HDHiveSymediaSettings resolves the connection and optional login from one config snapshot.
-func (s *Service) HDHiveSymediaSettings(ctx context.Context) (baseURL, apiKey, username, password string, timeoutSeconds int) {
-	row, _ := s.store.getRawConfig(ctx, "hdhive")
-	baseURL, _ = row.Config["symedia_base_url"].(string)
-	baseURL = strings.TrimSpace(baseURL)
-	if baseURL == "" {
-		baseURL = "http://127.0.0.1:8095"
-	}
-	baseURL = strings.TrimRight(baseURL, "/")
-	key, _ := row.Config["symedia_api_key"].(string)
-	apiKey, _ = s.cipher.decrypt(key)
-	username, _ = row.Config["symedia_username"].(string)
-	secret, _ := row.Config["symedia_password"].(string)
-	password, _ = s.cipher.decrypt(secret)
-	switch v := row.Config["symedia_timeout_seconds"].(type) {
-	case int:
-		timeoutSeconds = v
-	case int64:
-		timeoutSeconds = int(v)
-	case float64:
-		timeoutSeconds = int(v)
-	}
-	if timeoutSeconds <= 0 {
-		timeoutSeconds = 10
-	}
-	return baseURL, strings.TrimSpace(apiKey), strings.TrimSpace(username), password, timeoutSeconds
-}
-
-// SetHDHiveSymediaClient wires the Symedia-owned HDHive client after construction.
-func (s *Service) SetHDHiveSymediaClient(c HDHiveClient) {
-	if s == nil {
-		return
-	}
-	s.hdhiveSymedia = c
-}
-
 // SetHDHiveIngestSuccessObserver wires the organizer before ingest callers start.
 func (s *Service) SetHDHiveIngestSuccessObserver(observer func(string)) {
 	s.onHDHiveIngestSuccess = observer
@@ -903,8 +893,6 @@ func (s *Service) activeHDHiveClient(ctx context.Context) HDHiveClient {
 
 func (s *Service) hdhiveClientForSource(source string) HDHiveClient {
 	switch source {
-	case "symedia":
-		return s.hdhiveSymedia
 	case "direct":
 		return s.hdhiveDirect
 	default:

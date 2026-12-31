@@ -17,93 +17,6 @@ type hdhiveTestAccountProvider struct {
 	info map[string]any
 }
 
-func TestHDHiveSymediaPasswordEncryptedAndPreserved(t *testing.T) {
-	const username, password = "fixture-symedia-user", "fixture-login-password+&"
-	const settingsPath = "/api/plugins/hdhive/settings"
-	ctx := context.Background()
-	mgr := openTestDB(t)
-	withoutKey := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer))
-	rejected := doJSONReq(t, withoutKey.Routes(), http.MethodPost, settingsPath, map[string]any{"symedia_password": password})
-	if rejected.Code != http.StatusServiceUnavailable || strings.Contains(rejected.Body.String(), password) {
-		t.Fatalf("password save without encryption key returned %d", rejected.Code)
-	}
-	svc := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer), WithSecretKey([]byte("fixture-settings-encryption-key")))
-	router := svc.Routes()
-	readStored := func() string {
-		t.Helper()
-		var raw string
-		if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT config_json FROM plugin_configs WHERE plugin_id = 'hdhive'`).Scan(&raw); err != nil {
-			t.Fatal(err)
-		}
-		var config map[string]any
-		if err := json.Unmarshal([]byte(raw), &config); err != nil {
-			t.Fatal(err)
-		}
-		ciphertext, _ := config["symedia_password"].(string)
-		if strings.Contains(raw, password) || !strings.HasPrefix(ciphertext, encPrefix) || config["symedia_username"] != username {
-			t.Fatal("database did not persist the expected username and encrypted password")
-		}
-		return ciphertext
-	}
-	saved := doJSONReq(t, router, http.MethodPost, settingsPath, map[string]any{
-		"symedia_username": username, "symedia_password": password,
-	})
-	if saved.Code != http.StatusOK || strings.Contains(saved.Body.String(), password) || strings.Contains(saved.Body.String(), encPrefix) {
-		t.Fatalf("password save response returned %d or exposed a secret", saved.Code)
-	}
-	ciphertext := readStored()
-	for _, path := range []string{settingsPath, "/api/plugins/hdhive/config"} {
-		get := doJSONReq(t, router, http.MethodGet, path, nil)
-		var body struct{ Config map[string]any }
-		if err := json.Unmarshal(get.Body.Bytes(), &body); err != nil || get.Code != http.StatusOK ||
-			body.Config["has_symedia_password"] != true || body.Config["symedia_password"] != maskSecret(password) ||
-			strings.Contains(get.Body.String(), password) || strings.Contains(get.Body.String(), ciphertext) {
-			t.Fatalf("password GET response was improperly sanitized at %s", path)
-		}
-	}
-	for _, value := range []string{"", "********", maskSecret(password)} {
-		result := doJSONReq(t, router, http.MethodPost, settingsPath, map[string]any{"symedia_password": value})
-		if result.Code != http.StatusOK || readStored() != ciphertext {
-			t.Fatal("empty or masked submission changed the stored password ciphertext")
-		}
-	}
-	_, _, user, plain, _ := svc.HDHiveSymediaSettings(ctx)
-	if user != username || plain != password {
-		t.Fatal("Symedia resolver did not return the stored login")
-	}
-}
-
-func TestHDHiveSymediaAutoCheckinUsesManagedAccount(t *testing.T) {
-	ctx := context.Background()
-	mgr := openTestDB(t)
-	svc := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer), WithHDHiveSymediaClient(&fakeHDHive{}),
-		WithSecretKey([]byte("fixture-settings-encryption-key")))
-	if err := svc.EnsureSchema(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `
-		INSERT INTO hdhive_accounts (id, remote_user_id, access_token, is_primary, checkin_enabled, checkin_mode)
-		VALUES (101, 'legacy-account', 'fixture-local-token', 1, 1, 'normal')
-	`); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct{ username, target string }{
-		{"fixture-symedia-user", "primary"},
-		{"", "101"},
-	} {
-		if _, err := svc.SavePluginConfig(ctx, "hdhive", map[string]any{
-			"account_source": "symedia", "symedia_username": tc.username,
-			"symedia_password": "fixture-symedia-password", "dry_run": true,
-		}, "fixture"); err != nil {
-			t.Fatal(err)
-		}
-		records, err := svc.AutoCheckinHDHive(ctx)
-		if err != nil || len(records) != 1 || records[0].AccountID != tc.target {
-			t.Fatalf("auto checkin should target %q, got %v, %v", tc.target, records, err)
-		}
-	}
-}
-
 func (c *hdhiveTestAccountProvider) AccountInfo(context.Context) (map[string]any, error) {
 	info := make(map[string]any, len(c.info))
 	for key, value := range c.info {
@@ -112,12 +25,127 @@ func (c *hdhiveTestAccountProvider) AccountInfo(context.Context) (map[string]any
 	return info, nil
 }
 
+func TestHDHiveLegacySymediaFallbackAndStrip(t *testing.T) {
+	const settingsPath = "/api/plugins/hdhive/settings"
+	ctx := context.Background()
+	mgr := openTestDB(t)
+	fbz := &hdhiveTestAccountProvider{info: map[string]any{"authorized": true, "nickname": "fbz-owner"}}
+
+	// Run without a secret key to verify legacy symedia keys are ignored rather than failing encryption.
+	svc := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer), WithHDHiveClient(fbz))
+	if err := svc.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	legacyJSON := `{"account_source":"symedia","symedia_base_url":"http://127.0.0.1:8095","symedia_api_key":"legacy-key","symedia_username":"legacy-user","symedia_password":"legacy-password","symedia_timeout_seconds":15,"dry_run":false}`
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `UPDATE plugin_configs SET config_json = ? WHERE plugin_id = 'hdhive'`, legacyJSON); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := svc.HDHiveSource(ctx); got != "fbz" {
+		t.Fatalf("legacy symedia HDHiveSource = %q, want fbz", got)
+	}
+	if !svc.HDHiveAuthorized(ctx) {
+		t.Fatal("legacy symedia row should fall back to authorized FBZ client")
+	}
+
+	router := chi.NewRouter()
+	svc.MountRoutes(router)
+	svc.MountResourceSearchRoutes(router)
+	assertNoSymediaKeys := func(label string, cfg map[string]any) {
+		t.Helper()
+		if cfg["account_source"] != "fbz" {
+			t.Fatalf("%s: account_source = %v, want fbz", label, cfg["account_source"])
+		}
+		for k := range cfg {
+			if strings.Contains(strings.ToLower(k), "symedia") {
+				t.Fatalf("%s leaked legacy key %q: %+v", label, k, cfg)
+			}
+		}
+	}
+
+	// Read paths must normalize account_source -> fbz and strip all legacy symedia keys.
+	for _, path := range []string{settingsPath, "/api/plugins/hdhive/config", "/api/plugins/hdhive/status"} {
+		rec := doJSONReq(t, router, http.MethodGet, path, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s returned %d: %s", path, rec.Code, rec.Body.String())
+		}
+		var body struct {
+			AccountSource string         `json:"account_source"`
+			Config        map[string]any `json:"config"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		if path == "/api/plugins/hdhive/status" && body.AccountSource != "fbz" {
+			t.Fatalf("status account_source = %q, want fbz", body.AccountSource)
+		}
+		assertNoSymediaKeys("GET "+path, body.Config)
+	}
+	dashRec := doJSONReq(t, router, http.MethodGet, "/api/plugins/hdhive/dashboard", nil)
+	if dashRec.Code != http.StatusOK {
+		t.Fatalf("GET dashboard returned %d: %s", dashRec.Code, dashRec.Body.String())
+	}
+	var dashBody struct {
+		Data struct {
+			AccountSource   string         `json:"account_source"`
+			AccountProvider string         `json:"account_provider"`
+			Settings        map[string]any `json:"settings"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(dashRec.Body.Bytes(), &dashBody); err != nil {
+		t.Fatal(err)
+	}
+	if dashBody.Data.AccountSource != "fbz" || dashBody.Data.AccountProvider != "FBZ 插件" {
+		t.Fatalf("dashboard source=%q provider=%q, want fbz / FBZ 插件", dashBody.Data.AccountSource, dashBody.Data.AccountProvider)
+	}
+	assertNoSymediaKeys("GET dashboard.settings", dashBody.Data.Settings)
+
+	// Saving with legacy account_source="symedia" and legacy symedia_* keys must succeed (HTTP 200),
+	// normalize to fbz, omit all symedia_* keys from response, and strip them from SQLite.
+	saveRec := doJSONReq(t, router, http.MethodPost, settingsPath, map[string]any{
+		"account_source":          "symedia",
+		"symedia_base_url":        "http://127.0.0.1:8095",
+		"symedia_api_key":         "legacy-key-2",
+		"symedia_username":        "legacy-user-2",
+		"symedia_password":        "legacy-password-2",
+		"symedia_timeout_seconds": 20,
+		"unlock_points_limit":     15,
+	})
+	if saveRec.Code != http.StatusOK {
+		t.Fatalf("POST settings with legacy symedia payload returned %d: %s", saveRec.Code, saveRec.Body.String())
+	}
+	var saveBody struct {
+		Config map[string]any `json:"config"`
+	}
+	if err := json.Unmarshal(saveRec.Body.Bytes(), &saveBody); err != nil {
+		t.Fatal(err)
+	}
+	assertNoSymediaKeys("POST settings", saveBody.Config)
+	if saveBody.Config["unlock_points_limit"] != float64(15) {
+		t.Fatalf("unlock_points_limit not updated: %+v", saveBody.Config)
+	}
+
+	var storedRaw string
+	if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT config_json FROM plugin_configs WHERE plugin_id = 'hdhive'`).Scan(&storedRaw); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.ToLower(storedRaw), "symedia") {
+		t.Fatalf("persisted plugin_configs still contains symedia keys/values: %s", storedRaw)
+	}
+	var storedMap map[string]any
+	if err := json.Unmarshal([]byte(storedRaw), &storedMap); err != nil {
+		t.Fatal(err)
+	}
+	if storedMap["account_source"] != "fbz" {
+		t.Fatalf("persisted account_source = %v, want fbz", storedMap["account_source"])
+	}
+}
+
 func TestHDHiveProviderRoutingAndAuthorization(t *testing.T) {
 	ctx := context.Background()
 	fbz := &fakeHDHive{}
-	symedia := &hdhiveTestAccountProvider{info: map[string]any{"authorized": false, "nickname": "stale"}}
 	direct := &hdhiveTestAccountProvider{info: map[string]any{"authorized": true, "nickname": "native"}}
-	svc := NewService(WithHDHiveClient(fbz), WithHDHiveSymediaClient(symedia),
+	svc := NewService(WithHDHiveClient(fbz),
 		WithSecretKey([]byte("synthetic-encryption-key-test-only")))
 	svc.SetHDHiveDirectClient(direct)
 	r := chi.NewRouter()
@@ -132,31 +160,22 @@ func TestHDHiveProviderRoutingAndAuthorization(t *testing.T) {
 		return view
 	}
 
-	// Default source is fbz, and legacy "cms" or empty falls back seamlessly to "fbz".
+	// Default source is fbz, and legacy "cms" or "symedia" falls back seamlessly to "fbz".
 	if got := svc.HDHiveSource(ctx); got != "fbz" {
 		t.Fatalf("default HDHiveSource = %q, want fbz", got)
 	}
-	legacyView := save(map[string]any{"account_source": "cms"})
-	if legacyView.Config["account_source"] != "fbz" || svc.HDHiveSource(ctx) != "fbz" {
-		t.Fatalf("legacy cms did not normalize to fbz: view=%+v source=%q", legacyView.Config["account_source"], svc.HDHiveSource(ctx))
-	}
-	if cfgView, err := svc.GetPluginConfig(ctx, "hdhive"); err != nil || cfgView.Config["account_source"] != "fbz" {
-		t.Fatalf("GetPluginConfig did not normalize legacy cms to fbz: cfg=%+v err=%v", cfgView.Config["account_source"], err)
+	for _, legacySource := range []string{"cms", "symedia"} {
+		legacyView := save(map[string]any{"account_source": legacySource})
+		if legacyView.Config["account_source"] != "fbz" || svc.HDHiveSource(ctx) != "fbz" {
+			t.Fatalf("legacy %q did not normalize to fbz: view=%+v source=%q", legacySource, legacyView.Config["account_source"], svc.HDHiveSource(ctx))
+		}
+		if cfgView, err := svc.GetPluginConfig(ctx, "hdhive"); err != nil || cfgView.Config["account_source"] != "fbz" {
+			t.Fatalf("GetPluginConfig did not normalize legacy %q to fbz: cfg=%+v err=%v", legacySource, cfgView.Config["account_source"], err)
+		}
 	}
 	dashRec := doJSONReq(t, r, http.MethodGet, "/api/plugins/hdhive/dashboard", nil)
 	if !strings.Contains(dashRec.Body.String(), `"account_source":"fbz"`) || !strings.Contains(dashRec.Body.String(), `"account_provider":"FBZ 插件"`) {
 		t.Fatalf("dashboard did not report FBZ provider: %s", dashRec.Body.String())
-	}
-
-	save(map[string]any{"account_source": "symedia"})
-	if svc.HDHiveAuthorized(ctx) {
-		t.Fatal("stale Symedia account treated as authorized")
-	}
-	for _, path := range []string{"/api/plugins/hdhive/status", "/api/plugins/hdhive/dashboard"} {
-		rec := doJSONReq(t, r, http.MethodGet, path, nil)
-		if !strings.Contains(rec.Body.String(), `"authorized":false`) {
-			t.Fatalf("%s disagrees with Symedia authorization: %s", path, rec.Body.String())
-		}
 	}
 
 	view := save(map[string]any{"account_source": "re0", "direct_api_key": "synthetic-app-fixture-secret",
