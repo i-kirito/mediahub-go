@@ -1,5 +1,12 @@
 # MediaHub 更新日志
 
+## [2.1.64] - 2026-12-31
+
+> 2.1.64 版本：优化订阅追更与 PT RSS 链路，确立「网盘（影巢 / 115）有资源优先入库，已转存在途或命中网盘时不再重复推 PT」的统一防重机制，并自带 30 分钟负缓存与平滑数据库迁移（PR #140）。
+
+- **优化 · 网盘（影巢 / 115）优先入库与防 PT 重复下载（PR #140）**：新增 `subscription_cloud_transfers` 在途转存预留表（MediaHub 真实转存后写入 24 小时预留并在 `completeSubscription` 时自动清理）与 `subscription_fbz_links.fbz_fulfilled_at` 精确时间戳语义（电影 48 小时 / 剧集 4 小时，仅状态转入在途或消息变更时刷新，防止周期同步无限续期）；在 `ptsub.RunRSS` 推种前优先核对 FBZ `fulfilled` / 在途预留，实跑且 `cloud_first_enabled` 开启时先触发 45 秒 bounded 网盘检索与转存（按 `subscription:season:ep-epEnd` 提供 30 分钟内存负缓存避免多站重复请求，剧集按集隔离不误拦同季未转存新集；`dry-run` 仅检测不触发真实转存），命中即记录 `skipped_cloud` 并标记已见不再推送 qBittorrent；`fbz_sync` 新建/关联非在途订阅时主动唤醒巡检并在 `activeContentIDs` 中优先排队，且 `runContentOnce` 自动跳过 FBZ 已 `fulfilled` 在途条目避免重复扣分。
+- **兼容性 · 平滑数据库迁移与前端展示（PR #140）**：`EnsureSchema` 事务化幂等重建老版本 `pt_dispatch_history` CHECK 约束以支持 `'skipped_cloud'` 并 100% 保留全部历史行与唯一索引，`pt_engine_config` 幂等新增 `cloud_first_enabled` 列（默认 `true`）；订阅中心 PT 推种记录、RSS 执行摘要与仪表盘详情弹窗同步展示「网盘优先」状态徽标（资产版本追加 `-cloudfirst1`，零新增活跃 `backdrop-filter`）。
+
 ## [2.1.63] - 2026-12-31
 
 > 2.1.63 版本：洗版策略全面升级，新增双版本 / 4K / 1080p 最高画质与 REMUX 完成条件、确立 REMUX 为洗版最高优先级并在入库唤醒时达标自动完成（PR #138）；同时移除订阅中心冗余的「榜单自动订阅」页签与后端调度，统一交由 FBZ 发现页整榜订阅经双向同步承担（PR #139）。
