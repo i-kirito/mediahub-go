@@ -1,5 +1,3 @@
-let allUsers = [];
-let hiddenUsers = [];
 let routesData = [];
 
 // 自定义下拉菜单函数
@@ -86,46 +84,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (cachedSettings && cachedSettings.status === 'success') {
         applySettings(cachedSettings.data);
     }
-    const cachedUsers = ApiCache.getSync('/api/users/directory');
-    if (cachedUsers && cachedUsers.status === 'success') {
-        allUsers = cachedUsers.data;
-        const menu = document.getElementById('user-selector-menu');
-        if (menu && menu.children.length <= 1) {
-            allUsers.forEach(u => {
-                const opt = document.createElement('div');
-                opt.className = 'custom-select-option';
-                opt.dataset.value = u.UserId;
-                const span = document.createElement('span');
-                span.textContent = u.UserName || '';
-                opt.appendChild(span);
-                opt.onclick = function() { selectCustomOption('user-selector', u.UserId, u.UserName); };
-                menu.appendChild(opt);
-            });
-        }
-    }
 
     // 🔥 异步刷新（后台更新缓存）
-    const [usersResult, settingsResult] = await Promise.allSettled([
-        ApiCache.fetch('/api/users/directory').then(r => r.json()),
+    const [settingsResult] = await Promise.allSettled([
         ApiCache.fetch('/api/settings').then(r => r.json())
     ]);
-
-    if (usersResult.status === 'fulfilled' && usersResult.value.status === 'success') {
-        allUsers = usersResult.value.data;
-        const menu = document.getElementById('user-selector-menu');
-        if (menu && menu.children.length <= 1) {
-            allUsers.forEach(u => {
-                const opt = document.createElement('div');
-                opt.className = 'custom-select-option';
-                opt.dataset.value = u.UserId;
-                const span = document.createElement('span');
-                span.textContent = u.UserName || '';
-                opt.appendChild(span);
-                opt.onclick = function() { selectCustomOption('user-selector', u.UserId, u.UserName); };
-                menu.appendChild(opt);
-            });
-        }
-    }
 
     if (settingsResult.status === 'fulfilled' && settingsResult.value.status === 'success') {
         applySettings(settingsResult.value.data);
@@ -178,8 +141,6 @@ function applySettings(d) {
     const radio = document.querySelector(`input[name="playback_data_mode"][value="${mode}"]`);
     if (radio) radio.checked = true;
 
-    hiddenUsers = d.hidden_users || [];
-    if (document.getElementById('hidden-users-container')) renderHiddenUsers();
     if (document.getElementById('welcome-preview') && document.getElementById('welcome_message')) updateWelcomePreview();
 
     if (typeof initRoutes === 'function' && document.getElementById('emby_public_url') && document.getElementById('routes-container')) initRoutes();
@@ -418,40 +379,6 @@ function pingAllAdmin() {
         if (i < routesData.length) setTimeout(batch, 200);
     };
     batch();
-}
-
-function renderHiddenUsers() {
-    const container = document.getElementById('hidden-users-container');
-    container.innerHTML = '';
-    hiddenUsers.forEach(uid => {
-        const user = allUsers.find(u => u.UserId === uid);
-        const name = user ? user.UserName : uid;
-
-        const tag = document.createElement('div');
-        tag.className = 'flex items-center gap-2 px-3 py-1.5 bg-gray-100 dark:bg-[#2C2C2E] rounded-lg text-[11px] font-bold text-gray-700 dark:text-gray-300 border border-transparent dark:border-white/5 shadow-sm';
-        tag.innerHTML = `
-            <span>${escapeHtml(name)}</span>
-            <button onclick="removeHiddenUser('${escapeHtml(uid)}')" class="text-gray-400 hover:text-red-500 focus:outline-none transition-colors">
-                <i class="fa-solid fa-xmark"></i>
-            </button>
-        `;
-        container.appendChild(tag);
-    });
-}
-
-function addHiddenUser() {
-    const uid = document.getElementById('user-selector').value;
-    if (uid && !hiddenUsers.includes(uid)) {
-        hiddenUsers.push(uid);
-        renderHiddenUsers();
-    }
-    // 重置下拉框
-    selectCustomOption('user-selector', '', '选择用户...');
-}
-
-function removeHiddenUser(uid) {
-    hiddenUsers = hiddenUsers.filter(id => id !== uid);
-    renderHiddenUsers();
 }
 
 function updateWebhookStatusBadge(d) {
@@ -824,7 +751,6 @@ async function saveSettings() {
         tmdb_api_key: getSensitiveValue('tmdb_api_key'),
         proxy_url: document.getElementById('proxy_url').value,
         webhook_token: getSensitiveValue('webhook_token'),
-        hidden_users: hiddenUsers,
         emby_public_url: document.getElementById('emby_public_url').value,
         welcome_message: document.getElementById('welcome_message').value,
         client_download_url: document.getElementById('client_download_url').value,
@@ -2541,7 +2467,6 @@ document.addEventListener('DOMContentLoaded', function() {
         '#cloud115-account': 'storage',
         '#db-webhook-center-card': 'system',
         '#local-auth-card': 'system',
-        '#ranking-blacklist-card': 'system',
         '#moviepilot-card': 'integrations',
         '#tmdb-proxy-card': 'integrations',
         '#media-server-card': 'core',

@@ -246,8 +246,8 @@ test('Static audit: settings.html & settings.css Bento 4-tab layout, @container 
 
   // 1. Asset references & cache-busting suffixes
   assert.match(html, /requests-admin\.css\?v=\{\{\s*asset_version\s*\}\}-20261223-full/);
-  assert.match(html, /settings\.css\?v=\{\{\s*asset_version\s*\}\}-cloud115-unified-dbwh1-bento-v2/);
-  assert.match(html, /settings\.js\?v=\{\{\s*asset_version\s*\}\}-dbwh1-bento-v2/);
+  assert.match(html, /settings\.css\?v=\{\{\s*asset_version\s*\}\}-cloud115-unified-dbwh1-bento-v3/);
+  assert.match(html, /settings\.js\?v=\{\{\s*asset_version\s*\}\}-dbwh1-bento-v3/);
   assert.match(html, /settings-downloaders\.js\?v=\{\{\s*asset_version\s*\}\}-dl-u115-bento-v2/);
   assert.match(html, /settings-upload115\.js\?v=\{\{\s*asset_version\s*\}\}-cloud115-unified-dl-u115-bento-v2/);
   assert.match(html, /settings-cloud115\.js\?v=\{\{\s*asset_version\s*\}\}-cloud115-unified-dl-u115-bento-v2/);
@@ -334,7 +334,6 @@ test('Static audit: settings.html & settings.css Bento 4-tab layout, @container 
     'tmdb-proxy-card', 'tmdb_api_key', 'proxy_url',
     'db-webhook-center-card', 'db-status-system', 'db-status-playback', 'db-status-tables', 'webhook_token', 'webhook-url-preview',
     'local-auth-card', 'enable_local_auth', 'disable_emby_auth', 'local-users-container', 'totp-section',
-    'ranking-blacklist-card', 'user-selector', 'hidden-users-container',
   ]) {
     assert.ok(allIds.has(requiredId), `missing required DOM id #${requiredId}`);
   }
@@ -408,7 +407,7 @@ test('SettingsTabs location priority (?tab > #hash > sessionStorage > core) and 
     '#cloud115-account': 'storage',
     '#db-webhook-center-card': 'system',
     '#local-auth-card': 'system',
-    '#ranking-blacklist-card': 'system',
+    '#ranking-blacklist-card': null,
     '#moviepilot-card': 'integrations',
     '#tmdb-proxy-card': 'integrations',
     '#media-server-card': 'core',
@@ -453,4 +452,136 @@ test('Cross-component coordination: #upload115-settings-card, #cloud115-account,
   assert.equal(envAccount.ctx.SettingsCloud115.state.activeTab, 'routing');
   assert.equal(envAccount.s115PanelRouting.classList.contains('hidden'), false);
   assert.ok(envAccount.cloud115ScrollCalls.length >= 1, '#u115-goto-routing-btn must scroll #cloud115-unified-card into view');
+});
+
+test('Regression: ranking blacklist removed, #st-panel-system flattened, equal-width equal-height alignment enforced', async () => {
+  const html = read('templates/settings.html');
+  const css = read('static/css/settings.css');
+  const js = read('static/js/settings.js');
+
+  // 1. Zero residual ranking-blacklist tokens across HTML / CSS / JS
+  const forbiddenTokens = [
+    'ranking-blacklist-card',
+    'user-selector',
+    'hidden-users-container',
+    'addHiddenUser',
+    'removeHiddenUser',
+    'renderHiddenUsers',
+    'st-col-stack',
+    'st-blacklist-row',
+    'st-blacklist-tags',
+  ];
+  for (const token of forbiddenTokens) {
+    assert.equal(html.includes(token), false, `settings.html must not contain ${token}`);
+    assert.equal(css.includes(token), false, `settings.css must not contain ${token}`);
+    assert.equal(js.includes(token), false, `settings.js must not contain ${token}`);
+  }
+
+  // 2. settings.js omits hidden_users in saveSettings(), stops requesting /api/users/directory, preserves custom select helpers
+  assert.equal(js.includes('/api/users/directory'), false, 'settings.js must not request /api/users/directory');
+  assert.equal(js.includes('hidden_users'), false, 'settings.js must not reference or submit hidden_users');
+  assert.match(js, /function\s+toggleCustomSelect\s*\(/, 'settings.js must preserve toggleCustomSelect');
+  assert.match(js, /function\s+selectCustomOption\s*\(/, 'settings.js must preserve selectCustomOption');
+  assert.match(html, /id="local-user-role-dropdown"/, 'settings.html must preserve #local-user-role-dropdown');
+
+  // Dynamic check: saveSettings() payload omits hidden_users
+  const dom = createMiniDOM();
+  const fieldIds = [
+    'emby_host', 'emby_api_key', 'tmdb_api_key', 'proxy_url', 'webhook_token',
+    'emby_public_url', 'welcome_message', 'client_download_url', 'moviepilot_url',
+    'moviepilot_token', 'pulse_url', 'user_portal_url',
+  ];
+  for (const id of fieldIds) dom.makeEl('input', id);
+  dom.makeEl('input', 'register_redirect_to_community');
+  const topSaveBtn = dom.makeEl('button', 'top-save-btn');
+  const saveIcon = dom.makeEl('i', '', 'fa-solid fa-floppy-disk');
+  topSaveBtn.appendChild(saveIcon);
+  topSaveBtn.querySelector = (sel) => (sel === 'i' ? saveIcon : null);
+  dom.makeEl('span', 'save-btn-text');
+  const toast = dom.makeEl('div', 'settings-toast');
+  toast.appendChild(dom.makeEl('span', 'settings-toast-msg'));
+
+  let postedBody = null;
+  const requestedUrls = [];
+  const docListeners = new Map();
+  const doc = {
+    readyState: 'loading',
+    documentElement: dom.makeEl('html'),
+    body: dom.makeEl('body'),
+    getElementById: (id) => dom.byId.get(id) || null,
+    createElement: (tag) => new dom.MiniElement(tag),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener: (type, fn) => {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+  };
+  const fetchMock = async (url, opts = {}) => {
+    requestedUrls.push(url);
+    if (url === '/api/settings' && opts.method === 'POST') {
+      postedBody = JSON.parse(opts.body);
+    }
+    return { ok: true, status: 200, json: async () => ({ status: 'success', data: {} }) };
+  };
+  const saveCtx = {
+    console, URL, URLSearchParams, Date, Math, Number, String, Boolean, JSON, Promise, Error, Set, Array, Object,
+    Intl, Uint8Array, encodeURIComponent, decodeURIComponent,
+    setTimeout(fn) { return setTimeout(fn, 999999).unref(); },
+    clearTimeout,
+    location: { origin: 'https://hub.example.com', search: '', hash: '' },
+    sessionStorage: createMemoryStorage(),
+    document: doc,
+    addEventListener: () => {},
+    ApiCache: { getSync: () => null, invalidate: () => {}, fetch: fetchMock },
+    fetch: fetchMock,
+    syncMediaServerAuthLabels: () => {},
+  };
+  saveCtx.window = saveCtx;
+  saveCtx.globalThis = saveCtx;
+  vm.createContext(saveCtx);
+  vm.runInContext(js, saveCtx, { filename: 'settings.js' });
+
+  for (const fn of docListeners.get('DOMContentLoaded') || []) {
+    await fn();
+  }
+  assert.equal(requestedUrls.includes('/api/users/directory'), false, 'DOMContentLoaded must not fetch /api/users/directory');
+
+  await saveCtx.saveSettings();
+  assert.ok(postedBody && typeof postedBody === 'object', 'saveSettings() must POST payload to /api/settings');
+  assert.equal(Object.prototype.hasOwnProperty.call(postedBody, 'hidden_users'), false, 'saveSettings() payload must omit hidden_users');
+
+  // 3. #st-panel-system directly contains #db-webhook-center-card and #local-auth-card without .st-col-stack
+  const sysStart = html.indexOf('<section id="st-panel-system"');
+  const sysEnd = html.indexOf('</section>', sysStart);
+  assert.ok(sysStart > 0 && sysEnd > sysStart, 'must locate #st-panel-system section');
+  const sysHtml = html.slice(sysStart, sysEnd);
+  assert.equal(sysHtml.includes('st-col-stack'), false, '#st-panel-system must not contain .st-col-stack');
+  const dbCardPos = sysHtml.indexOf('id="db-webhook-center-card"');
+  const localCardPos = sysHtml.indexOf('id="local-auth-card"');
+  assert.ok(dbCardPos > 0 && localCardPos > dbCardPos, '#st-panel-system must contain #db-webhook-center-card followed by #local-auth-card');
+  const directCardIds = [...sysHtml.matchAll(/<div id="([^"]+)" class="apple-card st-card/g)].map(m => m[1]);
+  assert.deepEqual(directCardIds, ['db-webhook-center-card', 'local-auth-card'], '#st-panel-system must have exactly 2 cards');
+
+  // 4. CSS adaptive header inline layout & unified 780px equal-width equal-height alignment assertions
+  assert.doesNotMatch(css, /\b5fr\b|\b7fr\b|\b1\.15fr\b/, 'settings.css must not use unequal 5fr/7fr/1.15fr column ratios');
+  assert.match(css, /\.st-header-top\s*\{[^}]*flex-direction:\s*row;[^}]*flex-wrap:\s*wrap;[^}]*justify-content:\s*space-between;/s, '.st-header-top must use adaptive row wrap with space-between');
+  assert.match(css, /\.st-header-brand\s*\{[^}]*flex:\s*1\s+1\s+260px;/s, '.st-header-brand must allow adaptive shrink/grow from 260px');
+  assert.match(css, /\.st-header-actions\s*\{[^}]*flex:\s*0\s+0\s+auto;[^}]*margin-left:\s*auto;/s, '.st-header-actions must right-align inline');
+  assert.doesNotMatch(css, /\.st-header-top\s*\{[^}]*flex-direction:\s*column;/s, '.st-header-top must not force column layout');
+  assert.match(css, /@container\s+st-hd\s+\(max-width:\s*560px\)\s*\{[\s\S]*?\.st-header-actions\s*\{[^}]*width:\s*100%;[^}]*margin-left:\s*0;/s);
+  assert.match(css, /\.st-page\s+\.apple-card,\s*\.st-card\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;[^}]*height:\s*100%;/s);
+  assert.match(css, /\.st-stack\s*>\s*\.st-card\s*\{[^}]*height:\s*auto;/s);
+  assert.match(css, /\.st-card-body\s*\{[^}]*flex:\s*1;/s);
+  assert.match(css, /\.st-grid-core,\s*\.st-grid-two\s*\{[^}]*align-items:\s*stretch;/s);
+  assert.match(css, /@container\s+st-stage\s+\(min-width:\s*780px\)\s*\{[\s\S]*?\.st-grid-core,\s*\.st-grid-two\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);[^}]*align-items:\s*stretch;/s);
+  assert.match(css, /@container\s+st-stage\s+\(min-width:\s*780px\)\s*\{[\s\S]*?#settings-downloaders-list\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);[^}]*align-items:\s*stretch;/s);
+  assert.match(css, /#settings-downloaders-list\s*>\s*div\s*\{[^}]*height:\s*100%;/s);
+  assert.match(css, /\.s115-channels-grid\s*\{[^}]*align-items:\s*stretch;/s);
+  assert.match(css, /\.s115-account-grid\s*\{[^}]*align-items:\s*stretch;/s);
+  assert.match(css, /@container\s+st-stage\s+\(min-width:\s*780px\)\s*\{[\s\S]*?\.s115-channels-grid,\s*\.s115-account-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);[^}]*align-items:\s*stretch;/s);
+  assert.match(css, /\.s115-channel-card,\s*\.s115-subcard\s*\{[^}]*height:\s*100%;/s);
+  assert.match(css, /@container\s+st-stage\s+\(min-width:\s*780px\)\s*\{[\s\S]*?#downloader-clients\s+\.dl-upload-fields-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);[^}]*align-items:\s*end;/s);
+  assert.match(css, /@container\s+st-stage\s+\(min-width:\s*720px\)\s+and\s+\(max-width:\s*779px\)\s*\{[^}]*\.st-portal-grid\s*\{[^}]*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s);
+  assert.match(css, /@container\s+st-stage\s+\(min-width:\s*1120px\)\s*\{[^}]*\.st-portal-grid\s*\{[^}]*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s);
 });
