@@ -241,10 +241,42 @@ func (s *Service) CheckinHDHive(ctx context.Context, req HDHiveCheckinRequest) (
 	return saved, nil
 }
 
+// PingHDHive performs a zero-cost, side-effect-free readiness check for HDHive.
+func (s *Service) PingHDHive(ctx context.Context) (status string, message string, ok bool) {
+	if s == nil {
+		return "error", "影巢服务未初始化", false
+	}
+	def, err := s.GetPlugin(ctx, "hdhive")
+	if err != nil {
+		return "error", "读取影巢状态失败: " + err.Error(), false
+	}
+	source := s.HDHiveSource(ctx)
+	srcLabel := "FBZ 托管"
+	if source == "direct" {
+		srcLabel = "直连 Open API"
+	}
+	client := s.activeHDHiveClient(ctx)
+	if client == nil || !client.Configured() {
+		return "auth_required", "影巢尚未配置凭据（" + srcLabel + "），请点击配置完成设置", false
+	}
+	if !hdhiveClientAuthorized(ctx, client) {
+		return "auth_required", "影巢账号未授权或授权已失效（" + srcLabel + "），请点击配置完成授权", false
+	}
+	if !def.Enabled {
+		return "ok", "影巢账号已就绪（" + srcLabel + "，当前未启用）", true
+	}
+	return "ok", "影巢账号已授权就绪（" + srcLabel + "）", true
+}
+
 // UnlockHDHive unlocks an HDHive resource under DryRun protection and persists the record.
 func (s *Service) UnlockHDHive(ctx context.Context, req HDHiveUnlockRequest) (HDHiveUnlockRecord, error) {
 	rec, _, err := s.unlockHDHive(ctx, req)
 	return rec, err
+}
+
+// UnlockHDHiveDetail unlocks an HDHive resource and returns both the persisted record and full outcome.
+func (s *Service) UnlockHDHiveDetail(ctx context.Context, req HDHiveUnlockRequest) (HDHiveUnlockRecord, *HDHiveUnlockOutcome, error) {
+	return s.unlockHDHiveDetail(ctx, req)
 }
 
 // unlockHDHive exposes the unredacted link only to the immediate server-side transfer.

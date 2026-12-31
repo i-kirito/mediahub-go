@@ -41,6 +41,11 @@ type ExtractedLink struct {
 	ExpandedFrom string `json:"expanded_from,omitempty"`
 }
 
+// ClassifyLinkType categorizes a URL and reports whether it is transferable to MediaHub's 115 pipeline.
+func ClassifyLinkType(raw string) (string, bool) {
+	return classifyLinkType(raw)
+}
+
 // classifyLinkType categorizes a URL and reports whether it is transferable to MediaHub's 115 pipeline.
 // Only 115 share links, magnet, and ed2k are marked transferable (other cloud drives like baidu/quark/alipan are excluded here).
 func classifyLinkType(raw string) (string, bool) {
@@ -56,7 +61,7 @@ func classifyLinkType(raw string) (string, bool) {
 	}
 	if u, err := url.Parse(trimmed); err == nil {
 		host := strings.TrimPrefix(normalizeHost(u.Hostname()), "www.")
-		if (host == "115.com" || host == "115cdn.com") && strings.HasPrefix(u.Path, "/s/") {
+		if (host == "115.com" || host == "115cdn.com" || host == "anxia.com") && strings.HasPrefix(u.Path, "/s/") {
 			return "115", true
 		}
 		if _, ok := whitelistExpandHosts[host]; ok {

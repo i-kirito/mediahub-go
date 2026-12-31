@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1551,5 +1552,297 @@ func TestP2_3_ExpandURLsRejectsMissingContentTypeAndCapsPageFanOut(t *testing.T)
 	}
 	if len(fanLinks) == 0 || len(fanLinks) >= 40 {
 		t.Fatalf("expected bounded fan-out links (1..19), got %d", len(fanLinks))
+	}
+}
+
+type fakeHDHiveBridge struct {
+	syncCalls   []bool
+	syncErr     error
+	pingStatus  string
+	pingMsg     string
+	pingOK      bool
+	searchCands []Candidate
+	searchMsg   string
+	searchErr   error
+	unlockRes   *ProviderUnlockResult
+	unlockErr   error
+	lastUnlock  ProviderUnlockRequest
+}
+
+func (f *fakeHDHiveBridge) SyncEnabled(_ context.Context, enabled bool) error {
+	f.syncCalls = append(f.syncCalls, enabled)
+	return f.syncErr
+}
+
+func (f *fakeHDHiveBridge) Ping(_ context.Context) (string, string, bool) {
+	return f.pingStatus, f.pingMsg, f.pingOK
+}
+
+func (f *fakeHDHiveBridge) Search(_ context.Context, _ SearchQuery) ([]Candidate, string, error) {
+	return append([]Candidate(nil), f.searchCands...), f.searchMsg, f.searchErr
+}
+
+func (f *fakeHDHiveBridge) Unlock(_ context.Context, req ProviderUnlockRequest) (*ProviderUnlockResult, error) {
+	f.lastUnlock = req
+	return f.unlockRes, f.unlockErr
+}
+
+func TestHDHiveBridgeSyncPingSearchSnapshotAndUnlock(t *testing.T) {
+	ctx := context.Background()
+	bridge := &fakeHDHiveBridge{
+		pingStatus: "ok",
+		pingMsg:    "影巢账号已授权就绪（FBZ 托管）",
+		pingOK:     true,
+		searchCands: []Candidate{
+			{
+				ID:           "hd-slug-1",
+				Provider:     "hdhive",
+				Title:        "三体 2024 2160p WEB-DL 115分享",
+				LinkType:     "115",
+				URL:          "https://115.com/s/hd115ok01",
+				ShareURL:     "https://115.com/s/hd115ok01",
+				Transferable: true,
+				SizeGB:       18.5,
+			},
+			{
+				ID:         "hd-slug-locked",
+				Provider:   "hdhive",
+				Title:      "三体 2024 4K HDR 需解锁",
+				LinkType:   "locked",
+				Locked:     true,
+				CreditCost: 5,
+				UnlockMeta: map[string]any{"slug": "hd-slug-locked", "title": "三体 2024 4K HDR"},
+			},
+		},
+		unlockRes: &ProviderUnlockResult{
+			Provider: "hdhive",
+			OK:       true,
+			Status:   "ok",
+			URL:      "https://115.com/s/hdunlocked99?password=abcd",
+			ShareURL: "https://115.com/s/hdunlocked99?password=abcd",
+			Passcode: "abcd",
+			Cost:     5,
+			Message:  "解锁成功",
+		},
+	}
+
+	svc, _, _ := newTestEnv(t, []byte("test-hdhive-bridge-key"), WithHDHiveBridge(bridge))
+
+	// 1. ListProviders still returns 10 site providers and ListSources returns 13 items.
+	views, err := svc.ListProviders(ctx)
+	if err != nil || len(views) != 10 {
+		t.Fatalf("ListProviders: len=%d err=%v", len(views), err)
+	}
+	sources, err := svc.ListSources(ctx)
+	if err != nil || len(sources) != 13 {
+		t.Fatalf("ListSources: len=%d err=%v", len(sources), err)
+	}
+
+	// 2. SyncEnabled succeeds and updates subscription_legacy_sources.
+	disabled := false
+	if err := svc.updateSources(ctx, []sourceUpdate{{Key: "hdhive", Enabled: &disabled}}); err != nil {
+		t.Fatalf("updateSources(hdhive=false): %v", err)
+	}
+	if len(bridge.syncCalls) != 1 || bridge.syncCalls[0] != false {
+		t.Fatalf("expected SyncEnabled(false), got %+v", bridge.syncCalls)
+	}
+	src, err := svc.getLegacySource(ctx, "hdhive")
+	if err != nil || src.Enabled {
+		t.Fatalf("expected hdhive disabled in legacy sources, got %+v err=%v", src, err)
+	}
+
+	// 3. SyncEnabled failure rolls back subscription_legacy_sources.enabled and returns error!
+	bridge.syncErr = errors.New("simulated plugin sync failure")
+	enabled := true
+	if err := svc.updateSources(ctx, []sourceUpdate{{Key: "hdhive", Enabled: &enabled}}); err == nil {
+		t.Fatal("expected error when hdhiveBridge.SyncEnabled fails")
+	}
+	src, err = svc.getLegacySource(ctx, "hdhive")
+	if err != nil || src.Enabled {
+		t.Fatalf("expected hdhive enabled rolled back to false on sync failure, got %+v err=%v", src, err)
+	}
+
+	// Restore enabled=true cleanly.
+	bridge.syncErr = nil
+	if err := svc.updateSources(ctx, []sourceUpdate{{Key: "hdhive", Enabled: &enabled}}); err != nil {
+		t.Fatalf("updateSources(hdhive=true): %v", err)
+	}
+
+	// 4. PingProvider("hdhive") delegates to bridge.Ping.
+	pingRes, err := svc.PingProvider(ctx, "hdhive")
+	if err != nil || pingRes == nil || !pingRes.OK || pingRes.Status != "ok" || pingRes.Provider != "hdhive" {
+		t.Fatalf("PingProvider(hdhive) unexpected: res=%+v err=%v", pingRes, err)
+	}
+
+	// 5. Aggregated Search includes hdhive candidates and writes a Selection Snapshot.
+	searchRes, err := svc.Search(ctx, SearchQuery{
+		Keyword:      "三体",
+		Providers:    []string{"hdhive"},
+		SaveSnapshot: true,
+	})
+	if err != nil {
+		t.Fatalf("Search(hdhive): %v", err)
+	}
+	if len(searchRes.ProviderStatuses) != 1 || searchRes.ProviderStatuses[0].Provider != "hdhive" || searchRes.ProviderStatuses[0].Status != "ok" || searchRes.ProviderStatuses[0].Count != 2 {
+		t.Fatalf("unexpected provider statuses: %+v", searchRes.ProviderStatuses)
+	}
+	if searchRes.Total != 2 || searchRes.SnapshotID <= 0 {
+		t.Fatalf("expected 2 candidates and saved snapshot, got total=%d snapshot_id=%d", searchRes.Total, searchRes.SnapshotID)
+	}
+	snap, err := svc.GetSnapshot(ctx, searchRes.SnapshotID)
+	if err != nil || snap == nil || len(snap.Decisions) != 2 {
+		t.Fatalf("expected persisted snapshot with 2 decisions, got %+v err=%v", snap, err)
+	}
+
+	// 6. UnlockProvider("hdhive") delegates to bridge.Unlock.
+	unlockRes, err := svc.UnlockProvider(ctx, "hdhive", ProviderUnlockRequest{
+		LinkID:       "hd-slug-locked",
+		ExpectedCost: 5,
+		Meta:         map[string]any{"slug": "hd-slug-locked", "title": "三体"},
+	})
+	if err != nil || unlockRes == nil || !unlockRes.OK || unlockRes.Passcode != "abcd" {
+		t.Fatalf("UnlockProvider(hdhive) unexpected: res=%+v err=%v", unlockRes, err)
+	}
+	if bridge.lastUnlock.LinkID != "hd-slug-locked" {
+		t.Fatalf("expected bridge.Unlock called with slug, got %+v", bridge.lastUnlock)
+	}
+}
+
+func TestPR126_HDHiveUnlockAppliesLegacyMaxCredit(t *testing.T) {
+	ctx := context.Background()
+	bridge := &fakeHDHiveBridge{
+		unlockRes: &ProviderUnlockResult{
+			Provider: "hdhive",
+			OK:       true,
+			Status:   "ok",
+			URL:      "https://115.com/s/hdmaxcredit",
+			ShareURL: "https://115.com/s/hdmaxcredit",
+		},
+	}
+	svc, _, _ := newTestEnv(t, []byte("test-hdhive-max-credit"), WithHDHiveBridge(bridge))
+
+	// Configure subscription_legacy_sources('hdhive').max_credit = 3
+	maxCredit := 3
+	if err := svc.updateSources(ctx, []sourceUpdate{{Key: "hdhive", MaxCredit: &maxCredit}}); err != nil {
+		t.Fatalf("updateSources(max_credit=3): %v", err)
+	}
+
+	// 1. req.MaxCredit == 0 -> capped to legacy source max_credit = 3
+	_, err := svc.UnlockCandidate(ctx, "hdhive", UnlockRequest{
+		LinkID:       "slug-mc-1",
+		ExpectedCost: 2,
+		MaxCredit:    0,
+	})
+	if err != nil {
+		t.Fatalf("UnlockCandidate(req.MaxCredit=0): %v", err)
+	}
+	if bridge.lastUnlock.MaxCredit != 3 {
+		t.Fatalf("expected bridge.Unlock req.MaxCredit=3 when legacy max_credit=3 and req.MaxCredit=0, got %d", bridge.lastUnlock.MaxCredit)
+	}
+
+	// 2. req.MaxCredit == 10 (> 3) -> capped to 3
+	_, err = svc.UnlockCandidate(ctx, "hdhive", UnlockRequest{
+		LinkID:       "slug-mc-2",
+		ExpectedCost: 2,
+		MaxCredit:    10,
+	})
+	if err != nil {
+		t.Fatalf("UnlockCandidate(req.MaxCredit=10): %v", err)
+	}
+	if bridge.lastUnlock.MaxCredit != 3 {
+		t.Fatalf("expected bridge.Unlock req.MaxCredit=3 when req.MaxCredit=10 > 3, got %d", bridge.lastUnlock.MaxCredit)
+	}
+
+	// 3. req.MaxCredit == 2 (< 3) -> stays 2
+	_, err = svc.UnlockCandidate(ctx, "hdhive", UnlockRequest{
+		LinkID:       "slug-mc-3",
+		ExpectedCost: 1,
+		MaxCredit:    2,
+	})
+	if err != nil {
+		t.Fatalf("UnlockCandidate(req.MaxCredit=2): %v", err)
+	}
+	if bridge.lastUnlock.MaxCredit != 2 {
+		t.Fatalf("expected bridge.Unlock req.MaxCredit=2 when req.MaxCredit=2 < 3, got %d", bridge.lastUnlock.MaxCredit)
+	}
+
+	// 4. legacy max_credit == 0 -> does NOT force-block manual unlock (req.MaxCredit stays 0)
+	zeroCredit := 0
+	if err := svc.updateSources(ctx, []sourceUpdate{{Key: "hdhive", MaxCredit: &zeroCredit}}); err != nil {
+		t.Fatalf("updateSources(max_credit=0): %v", err)
+	}
+	_, err = svc.UnlockCandidate(ctx, "hdhive", UnlockRequest{
+		LinkID:       "slug-mc-4",
+		ExpectedCost: 5,
+		MaxCredit:    0,
+	})
+	if err != nil {
+		t.Fatalf("UnlockCandidate(legacy max_credit=0): %v", err)
+	}
+	if bridge.lastUnlock.MaxCredit != 0 {
+		t.Fatalf("expected bridge.Unlock req.MaxCredit=0 when legacy max_credit=0, got %d", bridge.lastUnlock.MaxCredit)
+	}
+}
+
+type concurrentHDHiveSyncBridge struct {
+	mu          sync.Mutex
+	pluginState bool
+}
+
+func (b *concurrentHDHiveSyncBridge) SyncEnabled(_ context.Context, enabled bool) error {
+	// Small yield to maximize AB/BA interleaving opportunity if unserialized.
+	time.Sleep(time.Millisecond)
+	b.mu.Lock()
+	b.pluginState = enabled
+	b.mu.Unlock()
+	return nil
+}
+
+func (b *concurrentHDHiveSyncBridge) Ping(_ context.Context) (string, string, bool) {
+	return "ok", "ok", true
+}
+
+func (b *concurrentHDHiveSyncBridge) Search(_ context.Context, _ SearchQuery) ([]Candidate, string, error) {
+	return nil, "", nil
+}
+
+func (b *concurrentHDHiveSyncBridge) Unlock(_ context.Context, _ ProviderUnlockRequest) (*ProviderUnlockResult, error) {
+	return &ProviderUnlockResult{Provider: "hdhive", OK: true, Status: "ok"}, nil
+}
+
+func TestPR126_ConcurrentHDHiveToggleSerialized(t *testing.T) {
+	ctx := context.Background()
+	bridge := &concurrentHDHiveSyncBridge{pluginState: true}
+	svc, _, _ := newTestEnv(t, []byte("test-hdhive-race"), WithHDHiveBridge(bridge))
+
+	const workers = 16
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		want := i%2 == 0
+		wg.Add(1)
+		go func(v bool) {
+			defer wg.Done()
+			en := v
+			if err := svc.updateSources(ctx, []sourceUpdate{{Key: "hdhive", Enabled: &en}}); err != nil {
+				errCh <- err
+			}
+		}(want)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent updateSources failed: %v", err)
+	}
+
+	src, err := svc.getLegacySource(ctx, "hdhive")
+	if err != nil {
+		t.Fatalf("getLegacySource(hdhive): %v", err)
+	}
+	bridge.mu.Lock()
+	gotPlugin := bridge.pluginState
+	bridge.mu.Unlock()
+	if src.Enabled != gotPlugin {
+		t.Fatalf("state drift after concurrent toggles: db enabled=%v != plugin enabled=%v", src.Enabled, gotPlugin)
 	}
 }

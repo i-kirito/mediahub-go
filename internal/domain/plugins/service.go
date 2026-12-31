@@ -443,7 +443,7 @@ func (s *Service) lookupDef(id string) (PluginDefinition, bool) {
 	return def, ok
 }
 
-// ListPlugins returns all 14 plugins merged with persisted enable/retired states.
+// ListPlugins returns plugin-center visible plugins merged with persisted enable/retired states.
 func (s *Service) ListPlugins(ctx context.Context) ([]PluginDefinition, error) {
 	states, err := s.store.getAllStates(ctx)
 	if err != nil {
@@ -452,6 +452,9 @@ func (s *Service) ListPlugins(ctx context.Context) ([]PluginDefinition, error) {
 	out := make([]PluginDefinition, 0, len(s.registryOrder))
 	for _, id := range s.registryOrder {
 		def := s.registryMap[id]
+		if def.HiddenInCenter {
+			continue
+		}
 		if st, ok := states[id]; ok {
 			def.Enabled = st.Enabled && !def.Retired
 			def.UpdatedAt = st.UpdatedAt

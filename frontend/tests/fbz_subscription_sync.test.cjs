@@ -67,9 +67,9 @@ test('FBZ subscription sync template, cache version, CSS classes, and zero activ
   assert.match(tpl, /id="sc-sync-fbz-btn"/);
   assert.match(tpl, /同步 FBZ 订阅/);
 
-  // 2. Cache version bumped with -fbzsub1
-  assert.match(tpl, /subscriptions\.css\?v=\{\{\s*asset_version\s*\}\}-bento-v13-upload115-fbzsub1/);
-  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v13-upload115-fbzsub1/);
+  // 2. Cache version bumped with -bento-v14-upload115-fbzsub1
+  assert.match(tpl, /subscriptions\.css\?v=\{\{\s*asset_version\s*\}\}-bento-v14-upload115-fbzsub1/);
+  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v14-upload115-fbzsub1/);
 
   // 3. Source label & CSS classes defined
   assert.match(js, /fbz_subscription:\s*'FBZ 订阅'/);

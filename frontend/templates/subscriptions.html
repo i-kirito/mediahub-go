@@ -5,7 +5,7 @@
 
 {% block head %}
 <link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261223-full">
-<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v13-upload115-fbzsub1">
+<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v14-upload115-fbzsub1">
 {% endblock %}
 
 {% block content %}
@@ -489,8 +489,8 @@
                 <div id="sc-pop-catalog-meta" class="sc-pop-meta-strip">正在从 FBZ 获取榜单目录...</div>
                 <div class="sc-pop-toolbar">
                     <div id="sc-pop-filter-pills" class="sc-pop-filter-pills" role="group" aria-label="FBZ 榜单筛选">
-                        <button type="button" class="sc-pop-filter-btn is-active" data-sc-pop-filter="all">全部</button>
-                        <button type="button" class="sc-pop-filter-btn" data-sc-pop-filter="enabled">已开启 (0)</button>
+                        <button type="button" class="sc-pop-filter-btn" data-sc-pop-filter="all">全部</button>
+                        <button type="button" class="sc-pop-filter-btn is-active" data-sc-pop-filter="enabled">已开启 (0)</button>
                         <button type="button" class="sc-pop-filter-btn" data-sc-pop-filter="movie">电影</button>
                         <button type="button" class="sc-pop-filter-btn" data-sc-pop-filter="tv">剧集</button>
                         <button type="button" class="sc-pop-filter-btn" data-sc-pop-filter="mixed">综合</button>
@@ -567,27 +567,31 @@
                     </div>
                 </div>
                 <div class="sc-card-actions">
+                    <div id="sc-pop-runs-filter" class="sc-pop-runs-seg" role="group" aria-label="运行记录筛选">
+                        <button type="button" class="sc-pop-runs-seg-btn is-active" data-sc-pop-runs-filter="valid">仅有效</button>
+                        <button type="button" class="sc-pop-runs-seg-btn" data-sc-pop-runs-filter="all">全部</button>
+                    </div>
                     <button type="button" id="sc-btn-popular-refresh-runs" class="ra-head-btn ra-btn-sm">
                         <i class="fa-solid fa-rotate text-xs"></i><span>刷新历史</span>
                     </button>
                 </div>
             </div>
-            <div class="sc-table-wrap" data-app-table-scroll>
+            <div class="sc-table-wrap sc-table-wrap--minimal" data-app-table-scroll data-no-table-tools>
                 <table class="sc-table">
                     <thead>
                         <tr>
-                            <th>运行 ID / 时间</th>
-                            <th>模式</th>
+                            <th>运行 / 时间（北京时间）</th>
                             <th>状态</th>
-                            <th>统计汇总</th>
+                            <th>执行统计</th>
                             <th class="text-right">明细</th>
                         </tr>
                     </thead>
                     <tbody id="sc-pop-runs-tbody">
-                        <tr><td colspan="5" class="text-center py-8 sc-muted">暂无运行记录</td></tr>
+                        <tr><td colspan="4" class="text-center py-8 sc-muted">暂无运行记录</td></tr>
                     </tbody>
                 </table>
             </div>
+            <div id="sc-pop-runs-fold-bar" class="sc-pop-runs-fold-bar hidden"></div>
         </div>
     </section>
 
@@ -1241,45 +1245,46 @@
             <div id="sc-rh-results-list" class="space-y-2.5">
                 <div class="py-8 text-center sc-muted text-xs">启用至少一个资源站或勾选站点标签后，输入关键词点击「多站搜索」</div>
             </div>
-        </div>
 
-        <!-- Selection Snapshot Viewer -->
-        <div id="sc-rh-snapshots-panel" class="apple-card sc-card space-y-3">
-            <div class="sc-card-head">
-                <div class="sc-card-title-wrap">
-                    <span class="sc-card-icon sc-card-icon--indigo"><i class="fa-solid fa-clock-rotate-left"></i></span>
-                    <div class="min-w-0">
-                        <h3 class="sc-card-title">择优决策快照（Selection Snapshots）</h3>
-                        <p class="sc-card-sub">回溯每次检索中各候选资源的选中（selected）与淘汰（skipped）原因及评分排序</p>
+            <!-- Selection Snapshot Viewer (merged collapsible inside search card) -->
+            <details id="sc-rh-snapshots-panel" class="sc-advanced-fold sc-rh-snapshots-fold">
+                <summary class="sc-advanced-fold-summary">
+                    <span class="sc-rh-snapshots-summary-left">
+                        <i class="fa-solid fa-clock-rotate-left"></i>
+                        <span>择优决策快照</span>
+                        <span id="sc-rh-snapshots-count" class="sc-chip sc-chip-neutral">0 条</span>
+                    </span>
+                    <span class="sc-rh-snapshots-summary-right">
+                        <button type="button" id="sc-btn-rh-refresh-snapshots" class="ra-head-btn ra-btn-sm">
+                            <i class="fa-solid fa-rotate text-xs"></i><span>刷新快照</span>
+                        </button>
+                        <i class="fa-solid fa-chevron-down sc-advanced-fold-chevron" aria-hidden="true"></i>
+                    </span>
+                </summary>
+                <div class="sc-advanced-fold-body">
+                    <div class="sc-split-shell">
+                        <div class="sc-split-5-7">
+                            <div class="sc-table-wrap sc-table-wrap--minimal" data-app-table-scroll data-no-table-tools>
+                                <table class="sc-table sc-table--compact">
+                                    <thead>
+                                        <tr>
+                                            <th>快照 / 时间（北京时间）</th>
+                                            <th>状态 / 摘要</th>
+                                            <th class="text-right">查看</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="sc-rh-snapshots-tbody">
+                                        <tr><td colspan="3" class="text-center py-6 sc-muted">暂无择优决策快照</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                            <div id="sc-rh-snapshot-detail" class="sc-surface-tonal space-y-2.5">
+                                <div class="text-xs sc-muted">点击左侧快照条目查看详细的选中与淘汰判定记录</div>
+                            </div>
+                        </div>
                     </div>
                 </div>
-                <div class="sc-card-actions">
-                    <button type="button" id="sc-btn-rh-refresh-snapshots" class="ra-head-btn ra-btn-sm">
-                        <i class="fa-solid fa-rotate text-xs"></i><span>刷新快照</span>
-                    </button>
-                </div>
-            </div>
-            <div class="sc-split-shell">
-                <div class="sc-split-5-7">
-                    <div class="sc-table-wrap" data-app-table-scroll>
-                        <table class="sc-table sc-table--compact">
-                            <thead>
-                                <tr>
-                                    <th>快照 / 时间</th>
-                                    <th>状态 / 摘要</th>
-                                    <th class="text-right">查看</th>
-                                </tr>
-                            </thead>
-                            <tbody id="sc-rh-snapshots-tbody">
-                                <tr><td colspan="3" class="text-center py-6 sc-muted">暂无择优决策快照</td></tr>
-                            </tbody>
-                        </table>
-                    </div>
-                    <div id="sc-rh-snapshot-detail" class="sc-surface-tonal space-y-2.5">
-                        <div class="text-xs sc-muted">点击左侧快照条目查看详细的 selected / skipped 判定记录</div>
-                    </div>
-                </div>
-            </div>
+            </details>
         </div>
     </section>
 
@@ -1572,7 +1577,7 @@
         </header>
         <div class="sc-modal-body space-y-3">
             <div id="sc-pop-run-modal-meta" class="flex flex-wrap gap-2"></div>
-            <div class="sc-table-wrap" data-app-table-scroll>
+            <div class="sc-table-wrap sc-table-wrap--minimal" data-app-table-scroll data-no-table-tools>
                 <table class="sc-table">
                     <thead>
                         <tr>
@@ -1966,9 +1971,11 @@
     </div>
 </div>
 
+<div id="plugin-panel-host" aria-live="polite"></div>
+
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v13-upload115-fbzsub1"></script>
+<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v14-upload115-fbzsub1"></script>
 <script src="/static/js/pt-custom-rss.js?v={{ asset_version }}-crss-v1"></script>
 {% endblock %}

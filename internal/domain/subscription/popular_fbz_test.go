@@ -813,3 +813,90 @@ func TestFBZ0270SimplifiedDomesticChartSubscriptionSync(t *testing.T) {
 		t.Fatalf("expected 2 subscriptions added from FBZ v0.2.70 simplified charts, got %+v", runRes)
 	}
 }
+
+func TestHasEnabledPopularSourceAndSchedulerSkipsEmptySources(t *testing.T) {
+	if hasEnabledPopularSource(nil) {
+		t.Fatal("hasEnabledPopularSource(nil) should be false")
+	}
+	if hasEnabledPopularSource(PopularSourcesConfig{}) {
+		t.Fatal("hasEnabledPopularSource(empty) should be false")
+	}
+	if hasEnabledPopularSource(PopularSourcesConfig{
+		"chart_a": {Enabled: false, MaxItems: 20},
+		"chart_b": {Enabled: false, MaxItems: 10},
+	}) {
+		t.Fatal("hasEnabledPopularSource(all disabled) should be false")
+	}
+	if !hasEnabledPopularSource(PopularSourcesConfig{
+		"chart_a": {Enabled: false, MaxItems: 20},
+		"chart_b": {Enabled: true, MaxItems: 10},
+	}) {
+		t.Fatal("hasEnabledPopularSource(one enabled) should be true")
+	}
+
+	ctx := context.Background()
+	fbzClient := &stubFBZRankingsClient{
+		configured: true,
+		itemsByChart: map[string][]FBZRankingItem{
+			"tmdb_movies_hot": {
+				{Title: "有效榜单电影", DetailType: "movie", Year: 2026, Rating: 8.5, TMDBID: 991001},
+			},
+		},
+	}
+	svc, _, _ := newTestService(t, WithFBZRankingsClient(fbzClient))
+	now := time.Date(2026, 12, 31, 4, 0, 0, 0, time.UTC)
+
+	// 1. cfg.Enabled=true with empty Sources -> scheduler tick MUST NOT write any run row
+	var lastRunAt time.Time
+	svc.tickPopularSchedulerWithConfig(ctx, now, &PopularConfig{
+		Enabled:         true,
+		IntervalMinutes: 60,
+		Sources:         PopularSourcesConfig{},
+	}, &lastRunAt)
+	if !lastRunAt.IsZero() {
+		t.Fatalf("expected lastRunAt unchanged when Sources empty, got %v", lastRunAt)
+	}
+	runs, err := svc.ListPopularRuns(ctx, 10)
+	if err != nil || len(runs) != 0 {
+		t.Fatalf("expected 0 runs when Sources empty, got len=%d err=%v", len(runs), err)
+	}
+
+	// 2. cfg.Enabled=true with all Sources disabled -> scheduler tick MUST NOT write any run row
+	svc.tickPopularSchedulerWithConfig(ctx, now, &PopularConfig{
+		Enabled:         true,
+		IntervalMinutes: 60,
+		Sources: PopularSourcesConfig{
+			"tmdb_movies_hot": {Enabled: false, MaxItems: 10},
+		},
+	}, &lastRunAt)
+	if !lastRunAt.IsZero() {
+		t.Fatalf("expected lastRunAt unchanged when all sources disabled, got %v", lastRunAt)
+	}
+	runs, err = svc.ListPopularRuns(ctx, 10)
+	if err != nil || len(runs) != 0 {
+		t.Fatalf("expected 0 runs when all sources disabled, got len=%d err=%v", len(runs), err)
+	}
+
+	// 3. Enabling at least 1 source -> scheduler tick executes normally and writes 1 run row
+	if _, err := svc.UpdatePopularConfig(ctx, PopularConfig{
+		Enabled:         true,
+		IntervalMinutes: 60,
+		MaxAddPerRun:    10,
+		Sources: PopularSourcesConfig{
+			"tmdb_movies_hot": {Enabled: true, MaxItems: 10},
+		},
+	}); err != nil {
+		t.Fatalf("UpdatePopularConfig: %v", err)
+	}
+	svc.tickPopularScheduler(ctx, now, &lastRunAt)
+	if lastRunAt.IsZero() {
+		t.Fatal("expected lastRunAt updated when an enabled source exists")
+	}
+	runs, err = svc.ListPopularRuns(ctx, 10)
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("expected 1 run when an enabled source exists, got len=%d err=%v", len(runs), err)
+	}
+	if runs[0].FetchedCount != 1 || runs[0].AddedCount != 1 {
+		t.Fatalf("expected fetched=1 added=1, got %+v", runs[0])
+	}
+}

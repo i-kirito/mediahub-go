@@ -27,6 +27,7 @@ type Service struct {
 	store                 *store
 	legacyPluginSecretKey []byte
 	subSvc                *subscription.Service
+	hdhiveBridge          HDHiveBridge
 	transferer      subscription.ResourceTransferFunc
 	unifiedTransfer bool
 	shareVerifier   *ShareTransferVerifier
@@ -40,8 +41,9 @@ type Service struct {
 	powMinDuration  time.Duration
 	nowFn           func() time.Time
 
-	mu        sync.RWMutex
-	providers map[string]Provider
+	mu           sync.RWMutex
+	hdhiveSyncMu sync.Mutex
+	providers    map[string]Provider
 }
 
 // AttachUnifiedTransferer shares transfer deduplication with the content
@@ -72,6 +74,13 @@ func WithLegacyPluginSecretKey(key []byte) Option {
 func WithSubscriptionService(sub *subscription.Service) Option {
 	return func(s *Service) {
 		s.subSvc = sub
+	}
+}
+
+// WithHDHiveBridge injects the HDHive plugin bridge for unified enablement sync, ping, search, and unlock.
+func WithHDHiveBridge(bridge HDHiveBridge) Option {
+	return func(s *Service) {
+		s.hdhiveBridge = bridge
 	}
 }
 
@@ -330,6 +339,33 @@ func (s *Service) validateProviderSpecificURL(key string, u *url.URL) error {
 
 // PingProvider executes connectivity & account state validation for one provider.
 func (s *Service) PingProvider(ctx context.Context, key string) (*PingResult, error) {
+	if strings.EqualFold(strings.TrimSpace(key), "hdhive") {
+		start := time.Now()
+		if s.hdhiveBridge == nil {
+			return &PingResult{
+				Provider:  "hdhive",
+				OK:        false,
+				Status:    "error",
+				LatencyMS: time.Since(start).Milliseconds(),
+				Message:   "影巢桥接未配置",
+			}, nil
+		}
+		status, msg, ok := s.hdhiveBridge.Ping(ctx)
+		if strings.TrimSpace(status) == "" {
+			if ok {
+				status = "ok"
+			} else {
+				status = "error"
+			}
+		}
+		return &PingResult{
+			Provider:  "hdhive",
+			OK:        ok,
+			Status:    status,
+			LatencyMS: time.Since(start).Milliseconds(),
+			Message:   msg,
+		}, nil
+	}
 	p, err := s.getProvider(key)
 	if err != nil {
 		return nil, err
@@ -389,8 +425,42 @@ func (s *Service) CheckinProvider(ctx context.Context, key string) (*CheckinResu
 	return res, nil
 }
 
+// UnlockProvider aliases UnlockCandidate for callers referencing provider unlock.
+func (s *Service) UnlockProvider(ctx context.Context, key string, req ProviderUnlockRequest) (*ProviderUnlockResult, error) {
+	return s.UnlockCandidate(ctx, key, req)
+}
+
 // UnlockCandidate unlocks a locked resource on a provider with strict max_credit & no-replay guards.
 func (s *Service) UnlockCandidate(ctx context.Context, key string, req UnlockRequest) (*UnlockResult, error) {
+	if strings.EqualFold(strings.TrimSpace(key), "hdhive") {
+		if s.hdhiveBridge == nil {
+			return nil, fmt.Errorf("%w: hdhive", ErrUnsupportedProvider)
+		}
+		if s.store != nil {
+			if src, sErr := s.getLegacySource(ctx, "hdhive"); sErr == nil && src != nil && src.MaxCredit > 0 {
+				if req.MaxCredit <= 0 || src.MaxCredit < req.MaxCredit {
+					req.MaxCredit = src.MaxCredit
+				}
+			}
+		}
+		res, unlockErr := s.hdhiveBridge.Unlock(ctx, req)
+		if res != nil {
+			if strings.TrimSpace(res.Provider) == "" {
+				res.Provider = "hdhive"
+			}
+			return res, unlockErr
+		}
+		if unlockErr != nil {
+			return &UnlockResult{
+				Provider:       "hdhive",
+				OK:             false,
+				OutcomeUnknown: errors.Is(unlockErr, ErrOutcomeUncertain),
+				Status:         statusFromErr(unlockErr),
+				Message:        unlockErr.Error(),
+			}, unlockErr
+		}
+		return &UnlockResult{Provider: "hdhive", OK: false, Status: "error", Message: "未知解锁状态"}, nil
+	}
 	p, err := s.getProvider(key)
 	if err != nil {
 		return nil, err
@@ -477,14 +547,30 @@ func (s *Service) Search(ctx context.Context, q SearchQuery) (*AggregatedSearchR
 		}
 	}
 
+	hdhiveSrc, _ := s.getLegacySource(ctx, "hdhive")
+	wantHDHive := (len(wantProviders) > 0 && wantProviders["hdhive"]) || (len(wantProviders) == 0 && hdhiveSrc != nil && hdhiveSrc.Enabled)
+	includeHDHive := wantHDHive && s.hdhiveBridge != nil
+
+	totalJobs := len(targets)
+	if includeHDHive {
+		totalJobs++
+	}
+
 	resp := &AggregatedSearchResponse{
 		Keyword:          strings.TrimSpace(q.Keyword),
 		SubscriptionID:   q.SubscriptionID,
-		ProviderStatuses: make([]ProviderSearchStatus, 0, len(targets)),
+		ProviderStatuses: make([]ProviderSearchStatus, 0, totalJobs+1),
 		Candidates:       []Candidate{},
 		Subgroups:        []Subgroup{},
 	}
-	if len(targets) == 0 {
+	if wantHDHive && s.hdhiveBridge == nil {
+		resp.ProviderStatuses = append(resp.ProviderStatuses, ProviderSearchStatus{
+			Provider: "hdhive",
+			Status:   "skipped",
+			Message:  "影巢桥接未配置",
+		})
+	}
+	if totalJobs == 0 {
 		return resp, nil
 	}
 
@@ -493,7 +579,7 @@ func (s *Service) Search(ctx context.Context, q SearchQuery) (*AggregatedSearchR
 		cands     []Candidate
 		subgroups []Subgroup
 	}
-	outs := make([]providerOut, len(targets))
+	outs := make([]providerOut, totalJobs)
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 4)
 
@@ -544,6 +630,46 @@ func (s *Service) Search(ctx context.Context, q SearchQuery) (*AggregatedSearchR
 				subgroups: sgs,
 			}
 		}(i, cfg)
+	}
+	if includeHDHive {
+		hdIdx := len(targets)
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				outs[idx] = providerOut{status: ProviderSearchStatus{Provider: "hdhive", Status: "error", Message: "搜索超时或已取消"}}
+				return
+			}
+
+			start := time.Now()
+			hdCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+			defer cancel()
+			cands, msg, sErr := s.hdhiveBridge.Search(hdCtx, q)
+			lat := time.Since(start).Milliseconds()
+			if sErr != nil {
+				st := statusFromErr(sErr)
+				outs[idx] = providerOut{status: ProviderSearchStatus{Provider: "hdhive", Status: st, LatencyMS: lat, Message: sErr.Error()}}
+				return
+			}
+			for j := range cands {
+				if strings.TrimSpace(cands[j].Provider) == "" {
+					cands[j].Provider = "hdhive"
+				}
+			}
+			outs[idx] = providerOut{
+				status: ProviderSearchStatus{
+					Provider:  "hdhive",
+					Status:    "ok",
+					Count:     len(cands),
+					LatencyMS: lat,
+					Message:   msg,
+				},
+				cands: cands,
+			}
+		}(hdIdx)
 	}
 	wg.Wait()
 

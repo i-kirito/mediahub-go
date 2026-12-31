@@ -85,7 +85,9 @@
         popularCatalog: null,
         popularCharts: [],
         popularRuns: [],
-        popularFilter: 'all',
+        popularRunsFilter: 'valid',
+        popularRunsFilterExplicit: false,
+        popularFilter: 'enabled',
         popularSearch: '',
         popularLoading: false,
         popularLoadSeq: 0,
@@ -394,6 +396,14 @@
         return global.document ? global.document.getElementById(id) : null;
     }
 
+    function nativeConfirm(options) {
+        const opts = options || {};
+        if (typeof global.confirm === 'function') {
+            return Boolean(global.confirm(opts.message || opts.title || '确认操作'));
+        }
+        return true;
+    }
+
     async function confirmAction(options) {
         const opts = Object.assign({
             type: 'danger',
@@ -405,10 +415,7 @@
         if (typeof global.showConfirm === 'function') {
             return Boolean(await global.showConfirm(opts));
         }
-        if (typeof global.confirm === 'function') {
-            return Boolean(global.confirm(opts.message || opts.title));
-        }
-        return true;
+        return nativeConfirm(opts);
     }
 
     function isConfirmDialogOpen() {
@@ -1859,6 +1866,81 @@
         };
     }
 
+    function parseTimestampMs(raw) {
+        const s = String(raw || '').trim();
+        if (!s) return NaN;
+        if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(s)) {
+            return Date.parse(s.replace(/\s+/, 'T') + 'Z');
+        }
+        return Date.parse(s);
+    }
+
+    function pad2(n) {
+        return n < 10 ? ('0' + n) : String(n);
+    }
+
+    function formatBeijingDateTime(raw) {
+        const s = String(raw || '').trim();
+        if (!s) return '';
+        const ms = parseTimestampMs(s);
+        if (!Number.isFinite(ms)) return s;
+        const d = new Date(ms);
+        try {
+            if (typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function') {
+                const fmt = new Intl.DateTimeFormat('en-GB', {
+                    timeZone: 'Asia/Shanghai',
+                    year: 'numeric',
+                    month: '2-digit',
+                    day: '2-digit',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                    hour12: false,
+                });
+                if (typeof fmt.formatToParts === 'function') {
+                    const map = Object.create(null);
+                    fmt.formatToParts(d).forEach(part => { map[part.type] = part.value; });
+                    if (map.year && map.month && map.day && map.hour && map.minute && map.second) {
+                        const hh = map.hour === '24' ? '00' : map.hour;
+                        return map.year + '-' + map.month + '-' + map.day + ' ' + hh + ':' + map.minute + ':' + map.second;
+                    }
+                }
+            }
+        } catch (_) {}
+        const bj = new Date(ms + 8 * 3600 * 1000);
+        return bj.getUTCFullYear() + '-' + pad2(bj.getUTCMonth() + 1) + '-' + pad2(bj.getUTCDate())
+            + ' ' + pad2(bj.getUTCHours()) + ':' + pad2(bj.getUTCMinutes()) + ':' + pad2(bj.getUTCSeconds());
+    }
+
+    function formatBeijingTimeHHMM(raw) {
+        const s = String(raw || '').trim();
+        if (!s) return '';
+        const ms = parseTimestampMs(s);
+        if (!Number.isFinite(ms)) {
+            const m = s.match(/(?:T|\s)(\d{2}:\d{2})/);
+            return m ? m[1] : s.slice(0, 16).replace('T', ' ');
+        }
+        const formatted = formatBeijingDateTime(s);
+        return formatted.length >= 16 ? formatted.slice(11, 16) : formatted;
+    }
+
+    function formatRunDuration(startedAt, finishedAt) {
+        const startMs = parseTimestampMs(startedAt);
+        const endMs = parseTimestampMs(finishedAt);
+        if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return '';
+        const diffMs = endMs - startMs;
+        if (diffMs < 0) return '';
+        if (diffMs < 1000) return '<1s';
+        const totalSec = Math.round(diffMs / 1000);
+        if (totalSec < 60) return totalSec + 's';
+        const mins = Math.floor(totalSec / 60);
+        const secs = totalSec % 60;
+        if (mins < 60) return secs > 0 ? (mins + 'm ' + secs + 's') : (mins + 'm');
+        const hrs = Math.floor(mins / 60);
+        const remMins = mins % 60;
+        return remMins > 0 ? (hrs + 'h ' + remMins + 'm') : (hrs + 'h');
+    }
+
     function formatShortTimestamp(raw) {
         const s = String(raw || '').trim();
         if (!s) return '';
@@ -1866,11 +1948,7 @@
     }
 
     function formatShortTimeHHMM(raw) {
-        const s = String(raw || '').trim();
-        if (!s) return '';
-        const m = s.match(/(?:T|\s)(\d{2}:\d{2})/);
-        if (m) return m[1];
-        return formatShortTimestamp(s);
+        return formatBeijingTimeHHMM(raw);
     }
 
     function formatPopularThresholdSummary(sc) {
@@ -1947,7 +2025,7 @@
             return;
         }
         const stats = computePopularChartStats();
-        const syncedTime = formatShortTimeHHMM(cat.fetched_at);
+        const syncedTime = formatBeijingTimeHHMM(cat.fetched_at);
         metaEl.textContent = stats.total + ' 个榜单 · 已开启 ' + stats.enabled + ' 个' + (syncedTime ? ' · 同步于 ' + syncedTime : '');
     }
 
@@ -2033,6 +2111,11 @@
                 state.popularConfig.sources = {};
             }
             state.popularRuns = Array.isArray(runsRes.data) ? runsRes.data : [];
+            if (!state.popularRunsFilterExplicit) {
+                const validCount = state.popularRuns.filter(isValidPopularRun).length;
+                const emptyCount = state.popularRuns.length - validCount;
+                state.popularRunsFilter = (validCount > 0 && emptyCount > 0) ? 'valid' : 'all';
+            }
             state.popularLoading = false;
             renderPopularConfig();
             renderPopularRuns();
@@ -2129,6 +2212,17 @@
         });
 
         if (filtered.length === 0) {
+            const stats = computePopularChartStats();
+            if (state.popularFilter === 'enabled' && !state.popularSearch && stats.enabled === 0) {
+                grid.innerHTML = '<div class="sc-pop-empty-state">'
+                    + '<div class="sc-pop-empty-icon"><i class="fa-solid fa-fire"></i></div>'
+                    + '<div class="sc-pop-empty-title">暂未开启自动订阅榜单</div>'
+                    + '<div class="sc-pop-empty-desc">已同步 ' + escapeHTML(charts.length) + ' 个 FBZ 榜单，点击下方按钮浏览并开启需要自动追更的榜单</div>'
+                    + '<div class="sc-pop-empty-actions">'
+                    + '<button type="button" class="ra-act-btn ra-act-btn--solid-blue" data-sc-pop-filter="all"><span>浏览全部榜单 (' + escapeHTML(charts.length) + ')</span></button>'
+                    + '</div></div>';
+                return;
+            }
             grid.innerHTML = '<div class="sc-pop-empty-state">'
                 + '<div class="sc-pop-empty-icon"><i class="fa-solid fa-filter-circle-xmark"></i></div>'
                 + '<div class="sc-pop-empty-title">当前筛选条件下没有匹配的 FBZ 榜单</div>'
@@ -2569,20 +2663,131 @@
         }
     }
 
+    function isValidPopularRun(run) {
+        if (!run) return false;
+        return (Number(run.fetched_count) || 0) > 0
+            || (Number(run.added_count) || 0) > 0
+            || (Number(run.would_add_count) || 0) > 0
+            || Boolean(String(run.error_message || '').trim())
+            || run.status === 'failed'
+            || run.status === 'partial'
+            || run.status === 'running';
+    }
+
+    function setPopularRunsFilter(mode) {
+        state.popularRunsFilter = mode === 'valid' ? 'valid' : 'all';
+        state.popularRunsFilterExplicit = true;
+        renderPopularRuns();
+    }
+
+    function popularRunStatusMeta(run) {
+        const status = String((run && run.status) || '').trim().toLowerCase();
+        const fetched = Number((run && run.fetched_count) || 0);
+        const added = Number((run && run.added_count) || 0);
+        const hasErr = Boolean(String((run && run.error_message) || '').trim());
+        if (status === 'completed') {
+            if (fetched === 0 && !hasErr) return { cls: 'sc-chip-neutral', label: '无抓取' };
+            if (added > 0) return { cls: 'sc-chip-success', label: '已入库' };
+            return { cls: 'sc-chip-success', label: '已完成' };
+        }
+        if (status === 'partial') return { cls: 'sc-chip-warning', label: '部分失败' };
+        if (status === 'failed') return { cls: 'sc-chip-danger', label: '失败' };
+        if (status === 'running') return { cls: 'sc-chip-primary', label: '运行中' };
+        return { cls: 'sc-chip-neutral', label: status || '未知' };
+    }
+
+    function formatPopularDecisionLabel(decision) {
+        switch (String(decision || '').trim().toLowerCase()) {
+            case 'added':
+                return '已新增';
+            case 'would_add':
+                return '预演新增';
+            case 'skipped_library':
+            case 'skipped_in_library':
+                return '库中已有';
+            case 'skipped_existing':
+                return '已在订阅';
+            case 'filtered':
+                return '规则过滤';
+            case 'failed':
+                return '失败';
+            default:
+                return String(decision || '未知');
+        }
+    }
+
     function renderPopularRuns() {
         const tbody = byId('sc-pop-runs-tbody');
+        const foldBar = byId('sc-pop-runs-fold-bar');
+        const allRuns = Array.isArray(state.popularRuns) ? state.popularRuns : [];
+        const validRuns = allRuns.filter(isValidPopularRun);
+        const emptyCount = allRuns.length - validRuns.length;
+
+        let activeFilter = state.popularRunsFilter === 'valid' ? 'valid' : 'all';
+        if (!state.popularRunsFilterExplicit) {
+            activeFilter = (validRuns.length > 0 && emptyCount > 0) ? 'valid' : 'all';
+            state.popularRunsFilter = activeFilter;
+        }
+
+        if (global.document && typeof global.document.querySelectorAll === 'function') {
+            global.document.querySelectorAll('#sc-pop-runs-filter [data-sc-pop-runs-filter]').forEach(btn => {
+                btn.classList.toggle('is-active', btn.getAttribute('data-sc-pop-runs-filter') === activeFilter);
+            });
+        }
+
+        const displayRuns = activeFilter === 'valid' ? validRuns : allRuns;
+        const foldedCount = activeFilter === 'valid' ? emptyCount : 0;
+
+        if (foldBar) {
+            if (foldedCount > 0) {
+                foldBar.classList.remove('hidden');
+                foldBar.innerHTML = '<span>已折叠 ' + escapeHTML(foldedCount) + ' 条无抓取记录</span>'
+                    + '<button type="button" class="sc-pop-runs-fold-btn" data-sc-pop-runs-filter="all">查看全部</button>';
+            } else {
+                foldBar.classList.add('hidden');
+                foldBar.innerHTML = '';
+            }
+        }
+
         if (!tbody) return;
-        if (state.popularRuns.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="5" class="text-center py-8 sc-muted">暂无运行记录</td></tr>';
+        if (allRuns.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="4" class="text-center py-8 sc-muted">暂无运行记录</td></tr>';
             return;
         }
-        tbody.innerHTML = state.popularRuns.map(run => {
-            const statusCls = run.status === 'completed' ? 'sc-chip-success' : (run.status === 'partial' ? 'sc-chip-warning' : 'sc-chip-danger');
+        if (displayRuns.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="4" class="text-center py-8 sc-muted">暂无有效运行记录，可点击下方「查看全部」浏览历史空跑记录</td></tr>';
+            return;
+        }
+        tbody.innerHTML = displayRuns.map(run => {
+            const stMeta = popularRunStatusMeta(run);
+            const bjTime = formatBeijingDateTime(run.started_at);
+            const dur = formatRunDuration(run.started_at, run.finished_at);
+            const dryBadge = run.dry_run ? '<span class="sc-chip sc-chip-neutral sc-pop-run-dry-badge">演练</span>' : '';
+            const isValid = isValidPopularRun(run);
+            let statsHTML = '';
+            if (!isValid) {
+                statsHTML = '<span class="sc-pop-run-empty-note">未开启榜单，本轮无抓取</span>';
+            } else {
+                const added = Number(run.added_count || 0);
+                const wouldAdd = Number(run.would_add_count || 0);
+                const pills = [
+                    '<span class="sc-pop-stat-pill">抓取 ' + escapeHTML(Number(run.fetched_count || 0)) + '</span>',
+                    '<span class="sc-pop-stat-pill' + (added > 0 ? ' is-added' : '') + '">新增 ' + escapeHTML(added) + '</span>',
+                ];
+                if (run.dry_run || wouldAdd > 0) {
+                    pills.push('<span class="sc-pop-stat-pill">预演 ' + escapeHTML(wouldAdd) + '</span>');
+                }
+                pills.push('<span class="sc-pop-stat-pill">库已有 ' + escapeHTML(Number(run.skipped_library_count || 0)) + '</span>');
+                pills.push('<span class="sc-pop-stat-pill">已订 ' + escapeHTML(Number(run.skipped_existing_count || 0)) + '</span>');
+                pills.push('<span class="sc-pop-stat-pill">过滤 ' + escapeHTML(Number(run.filtered_count || 0)) + '</span>');
+                statsHTML = '<div class="sc-pop-run-stats">' + pills.join('') + '</div>';
+            }
             return '<tr>'
-                + '<td><div class="font-bold">#' + escapeHTML(run.id) + '</div><div class="text-[11px] sc-muted">' + escapeHTML((run.started_at || '').slice(0, 19).replace('T', ' ')) + '</div></td>'
-                + '<td><span class="sc-chip ' + (run.dry_run ? 'sc-chip-neutral' : 'sc-chip-primary') + '">' + (run.dry_run ? 'Dry-Run' : '真实入库') + '</span></td>'
-                + '<td><span class="sc-chip ' + statusCls + '">' + escapeHTML(run.status) + '</span></td>'
-                + '<td class="text-[12px]">抓取 ' + escapeHTML(run.fetched_count) + ' · 新增 ' + escapeHTML(run.added_count) + ' · 预演 ' + escapeHTML(run.would_add_count) + ' · 库跳过 ' + escapeHTML(run.skipped_library_count) + ' · 已订 ' + escapeHTML(run.skipped_existing_count) + '</td>'
+                + '<td><div class="sc-pop-run-id-row"><span class="font-bold">#' + escapeHTML(run.id) + '</span>' + dryBadge + '</div>'
+                + '<div class="sc-pop-run-time-row"><span class="font-mono">' + escapeHTML(bjTime || '-') + '</span>'
+                + (dur ? '<span class="sc-pop-run-duration">耗时 ' + escapeHTML(dur) + '</span>' : '') + '</div></td>'
+                + '<td><span class="sc-chip ' + stMeta.cls + '">' + escapeHTML(stMeta.label) + '</span></td>'
+                + '<td>' + statsHTML + '</td>'
                 + '<td class="text-right"><button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-pop-run-id="' + escapeHTML(run.id) + '">查看明细</button></td>'
                 + '</tr>';
         }).join('');
@@ -2593,11 +2798,20 @@
             const res = await apiFetch('/popular/runs/' + runID);
             const run = res.data || {};
             const nameMap = popularChartNameMap();
+            const bjTime = formatBeijingDateTime(run.started_at);
+            const dur = formatRunDuration(run.started_at, run.finished_at);
+            const stMeta = popularRunStatusMeta(run);
             if (byId('sc-pop-run-modal-title')) byId('sc-pop-run-modal-title').textContent = '运行 #' + run.id + ' 判定明细';
             if (byId('sc-pop-run-modal-meta')) {
-                byId('sc-pop-run-modal-meta').innerHTML = '<span class="sc-chip sc-chip-neutral">模式: ' + (run.dry_run ? 'Dry-Run' : '真实入库') + '</span>'
-                    + '<span class="sc-chip sc-chip-primary">抓取: ' + escapeHTML(run.fetched_count) + '</span>'
-                    + '<span class="sc-chip sc-chip-success">新增/预演: ' + escapeHTML((run.added_count || 0) + (run.would_add_count || 0)) + '</span>'
+                byId('sc-pop-run-modal-meta').innerHTML = ''
+                    + (bjTime ? '<span class="sc-chip sc-chip-neutral font-mono">' + escapeHTML(bjTime) + ' (北京时间)</span>' : '')
+                    + (dur ? '<span class="sc-chip sc-chip-neutral">耗时 ' + escapeHTML(dur) + '</span>' : '')
+                    + '<span class="sc-chip ' + stMeta.cls + '">' + escapeHTML(stMeta.label) + '</span>'
+                    + (run.dry_run ? '<span class="sc-chip sc-chip-neutral">演练</span>' : '')
+                    + '<span class="sc-chip sc-chip-primary">抓取 ' + escapeHTML(Number(run.fetched_count || 0)) + '</span>'
+                    + '<span class="sc-chip sc-chip-success">新增 ' + escapeHTML(Number(run.added_count || 0)) + '</span>'
+                    + ((run.dry_run || Number(run.would_add_count || 0) > 0) ? '<span class="sc-chip sc-chip-neutral">预演 ' + escapeHTML(Number(run.would_add_count || 0)) + '</span>' : '')
+                    + '<span class="sc-chip sc-chip-neutral">过滤 ' + escapeHTML(Number(run.filtered_count || 0)) + '</span>'
                     + (run.error_message ? '<div class="w-full text-[11px] sc-warn-text">来源告警：' + escapeHTML(run.error_message) + '</div>' : '');
             }
             const tbody = byId('sc-pop-run-items-tbody');
@@ -2609,10 +2823,11 @@
                     tbody.innerHTML = items.map(it => {
                         const decCls = (it.decision === 'added' || it.decision === 'would_add') ? 'sc-chip-success' : (it.decision === 'failed' ? 'sc-chip-danger' : 'sc-chip-neutral');
                         const srcLabel = nameMap[it.source] || it.source;
+                        const decLabel = formatPopularDecisionLabel(it.decision);
                         return '<tr>'
                             + '<td class="text-[11px]" title="' + escapeHTML(it.source) + '">' + escapeHTML(srcLabel) + '</td>'
                             + '<td><div class="font-bold">' + escapeHTML(it.title) + '</div><div class="text-[11px] sc-muted">' + escapeHTML(it.year || '-') + ' · ★' + escapeHTML(it.rating || '-') + '</div></td>'
-                            + '<td><span class="sc-chip ' + decCls + '">' + escapeHTML(it.decision) + '</span></td>'
+                            + '<td><span class="sc-chip ' + decCls + '">' + escapeHTML(decLabel) + '</span></td>'
                             + '<td class="text-[12px] sc-muted">' + escapeHTML(it.reason || '') + '</td></tr>';
                     }).join('');
                 }
@@ -2845,6 +3060,12 @@
                 return;
             }
 
+            const popRunsFilterBtn = ev.target.closest ? ev.target.closest('[data-sc-pop-runs-filter]') : null;
+            if (popRunsFilterBtn) {
+                setPopularRunsFilter(popRunsFilterBtn.getAttribute('data-sc-pop-runs-filter') || 'all');
+                return;
+            }
+
             const popFilterBtn = ev.target.closest ? ev.target.closest('[data-sc-pop-filter]') : null;
             if (popFilterBtn) {
                 setPopularFilter(popFilterBtn.getAttribute('data-sc-pop-filter') || 'all');
@@ -3070,6 +3291,20 @@
                 return;
             }
 
+            const rhHDHivePanelBtn = ev.target.closest ? ev.target.closest('[data-sc-rh-hdhive-panel]') : null;
+            if (rhHDHivePanelBtn) {
+                openHDHiveConfigPanel(rhHDHivePanelBtn);
+                return;
+            }
+
+            const rhToggleSourceBtn = ev.target.closest ? ev.target.closest('[data-sc-rh-toggle-source]') : null;
+            if (rhToggleSourceBtn) {
+                const key = rhToggleSourceBtn.getAttribute('data-sc-rh-toggle-source') || '';
+                const source = state.sources.find(p => p.key === key);
+                if (source) saveSourceSettings(rhToggleSourceBtn, { key, enabled: !source.enabled });
+                return;
+            }
+
             const rhProvAct = ev.target.closest ? ev.target.closest('[data-sc-rh-action]') : null;
             if (rhProvAct) {
                 const action = rhProvAct.getAttribute('data-sc-rh-action');
@@ -3077,8 +3312,13 @@
                 const prov = state.rhProviders.find(p => p.provider_key === key);
                 const source = state.sources.find(p => p.key === key);
                 if (action === 'config') {
-                    if (prov) openRHProviderModal(prov);
-                    else if (source && source.legacy) openRHProviderModal(source);
+                    if (key === 'hdhive') {
+                        openHDHiveConfigPanel(rhProvAct);
+                    } else if (prov) {
+                        openRHProviderModal(prov);
+                    } else if (source && source.legacy) {
+                        openRHProviderModal(source);
+                    }
                 }
                 if (action === 'toggle' && source) saveSourceSettings(rhProvAct, { key, enabled: !source.enabled });
                 if (action === 'ping' && prov) pingRHProvider(prov);
@@ -3462,7 +3702,11 @@
         onClick('sc-btn-rh-save-provider', saveRHProviderFromModal);
         onClick('sc-btn-rh-search', runRHSearch);
         onClick('sc-btn-rh-check115', check115ForCurrentResults);
-        onClick('sc-btn-rh-refresh-snapshots', loadRHSnapshots);
+        onClick('sc-btn-rh-refresh-snapshots', ev => {
+            if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+            if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+            loadRHSnapshots();
+        });
 
         const contentForm = byId('sc-content-form');
         if (contentForm) {
@@ -6895,7 +7139,7 @@
         if (!sel) return;
         const prev = sel.value;
         const list = state.ptAllSubscriptions.length ? state.ptAllSubscriptions : state.contents;
-        let html = '<option value="">不绑定订阅（按默认 Phase 1A 规则门控）</option>';
+        let html = '<option value="">不绑定订阅（按默认规则过滤）</option>';
         list.forEach(sub => {
             const seasonTag = sub.media_type === 'tv' && sub.season > 0 ? (' S' + String(sub.season).padStart(2, '0')) : '';
             const tmdbTag = sub.tmdb_id > 0 ? (' · TMDB:' + sub.tmdb_id) : '';
@@ -6943,19 +7187,244 @@
         ]);
     }
 
+    function resolveSubscriptionsAssetVersion() {
+        try {
+            if (global.document && typeof global.document.querySelector === 'function') {
+                const scriptEl = global.document.querySelector('script[src*="/static/js/subscriptions.js"]');
+                if (scriptEl && scriptEl.src) {
+                    const u = new URL(scriptEl.src, (global.location && global.location.origin) || 'http://127.0.0.1');
+                    const v = u.searchParams.get('v') || '';
+                    if (v) {
+                        const base = v.split('-bento-')[0];
+                        return (base ? (base + '-bento-v14') : 'bento-v14');
+                    }
+                }
+            }
+        } catch (_) {}
+        return 'bento-v14';
+    }
+
+    function ensureSubscriptionsPluginPanelLoader() {
+        if (typeof global.showToast !== 'function') {
+            global.showToast = () => {};
+        }
+        if (typeof global.showConfirm !== 'function') {
+            global.showConfirm = opts => Promise.resolve(nativeConfirm(opts));
+        }
+        if (global.PluginPanelLoader && typeof global.PluginPanelLoader.register === 'function') {
+            return global.PluginPanelLoader;
+        }
+        const idPattern = /^[a-z][a-z0-9_]*$/;
+        const registrations = new Map();
+        const loadingPanels = new Map();
+        const loadedStyles = new Map();
+        const loadedScripts = new Map();
+
+        function assertPluginId(pluginId) {
+            if (!idPattern.test(String(pluginId || ''))) {
+                throw new Error('插件标识不合法');
+            }
+        }
+
+        function trustedHDHiveAssetUrl(assetPath, type) {
+            const origin = (global.location && global.location.origin) || 'http://127.0.0.1';
+            const expectedPath = type === 'script'
+                ? '/static/js/plugin-panels/hdhive.js'
+                : '/static/css/plugin-panels/hdhive.css';
+            const url = new URL(assetPath, origin);
+            if (url.origin !== origin || url.pathname !== expectedPath) {
+                throw new Error('插件资源路径未通过安全校验');
+            }
+            url.searchParams.set('v', resolveSubscriptionsAssetVersion());
+            return url.href;
+        }
+
+        function loadStyle(assetPath) {
+            const url = trustedHDHiveAssetUrl(assetPath, 'style');
+            if (loadedStyles.has(url)) return loadedStyles.get(url);
+            const promise = new Promise((resolve, reject) => {
+                const link = global.document.createElement('link');
+                link.rel = 'stylesheet';
+                link.href = url;
+                link.dataset.pluginPanelAsset = 'hdhive';
+                link.onload = resolve;
+                link.onerror = () => reject(new Error('影巢样式加载失败'));
+                global.document.head.appendChild(link);
+            });
+            loadedStyles.set(url, promise);
+            promise.catch(() => loadedStyles.delete(url));
+            return promise;
+        }
+
+        function loadScript(assetPath) {
+            const url = trustedHDHiveAssetUrl(assetPath, 'script');
+            if (loadedScripts.has(url)) return loadedScripts.get(url);
+            const promise = new Promise((resolve, reject) => {
+                const script = global.document.createElement('script');
+                script.src = url;
+                script.async = true;
+                script.dataset.pluginPanelAsset = 'hdhive';
+                script.onload = resolve;
+                script.onerror = () => reject(new Error('影巢脚本加载失败'));
+                global.document.head.appendChild(script);
+            });
+            loadedScripts.set(url, promise);
+            promise.catch(() => loadedScripts.delete(url));
+            return promise;
+        }
+
+        function register(pluginId, lifecycle) {
+            assertPluginId(pluginId);
+            if (!lifecycle || typeof lifecycle.open !== 'function') {
+                throw new Error('插件面板入口无效');
+            }
+            if (!registrations.has(pluginId)) {
+                registrations.set(pluginId, Object.freeze({ open: lifecycle.open }));
+            }
+        }
+
+        function getRegistration(pluginId) {
+            return registrations.get(pluginId) || null;
+        }
+
+        async function ensureHDHiveLoaded() {
+            const host = byId('plugin-panel-host');
+            if (!host) throw new Error('插件面板容器不存在');
+            const alreadyMounted = typeof host.querySelector === 'function'
+                ? Boolean(host.querySelector('[data-plugin-panel-root="hdhive"]'))
+                : Boolean(byId('hdhive-panel-modal'));
+            if (registrations.has('hdhive') && alreadyMounted) return;
+            if (loadingPanels.has('hdhive')) return loadingPanels.get('hdhive');
+
+            const promise = (async () => {
+                const resp = await global.fetch('/api/plugin-center/panels/hdhive', {
+                    credentials: 'same-origin',
+                    headers: { Accept: 'text/html' },
+                });
+                if (!resp || !resp.ok) {
+                    throw new Error('影巢配置面板加载失败 (' + (resp ? resp.status : 'network') + ')');
+                }
+                const html = await resp.text();
+                const root = global.document.createElement('div');
+                if (root.dataset) root.dataset.pluginPanelRoot = 'hdhive';
+                else if (typeof root.setAttribute === 'function') root.setAttribute('data-plugin-panel-root', 'hdhive');
+                root.innerHTML = html;
+                host.appendChild(root);
+                try {
+                    await loadStyle('/static/css/plugin-panels/hdhive.css');
+                    await loadScript('/static/js/plugin-panels/hdhive.js');
+                    if (!registrations.has('hdhive') && typeof global.openHDHivePanel === 'function') {
+                        register('hdhive', { open: global.openHDHivePanel });
+                    }
+                    if (!registrations.has('hdhive')) {
+                        throw new Error('影巢面板未注册启动入口');
+                    }
+                } catch (err) {
+                    if (typeof root.remove === 'function') root.remove();
+                    throw err;
+                }
+            })().finally(() => loadingPanels.delete('hdhive'));
+
+            loadingPanels.set('hdhive', promise);
+            return promise;
+        }
+
+        const loader = Object.freeze({
+            register,
+            getRegistration,
+            open: async (pluginId) => {
+                assertPluginId(pluginId);
+                if (pluginId !== 'hdhive') throw new Error('仅支持原地打开影巢配置面板');
+                await ensureHDHiveLoaded();
+                const lifecycle = registrations.get('hdhive');
+                if (lifecycle && typeof lifecycle.open === 'function') {
+                    return lifecycle.open();
+                }
+                if (typeof global.openHDHivePanel === 'function') {
+                    return global.openHDHivePanel();
+                }
+                throw new Error('影巢面板入口不可用');
+            },
+        });
+        global.PluginPanelLoader = loader;
+        return loader;
+    }
+
+    async function openHDHiveConfigPanel(triggerBtn) {
+        const origHTML = triggerBtn ? triggerBtn.innerHTML : undefined;
+        if (triggerBtn) {
+            triggerBtn.disabled = true;
+            triggerBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i><span>加载中</span>';
+        }
+        try {
+            const loader = ensureSubscriptionsPluginPanelLoader();
+            const existing = typeof loader.getRegistration === 'function' ? loader.getRegistration('hdhive') : null;
+            const host = byId('plugin-panel-host');
+            const mounted = host && typeof host.querySelector === 'function'
+                ? Boolean(host.querySelector('[data-plugin-panel-root="hdhive"]'))
+                : Boolean(byId('hdhive-panel-modal'));
+            if (existing && mounted) {
+                await existing.open();
+                return true;
+            }
+            if (typeof global.openHDHivePanel === 'function' && mounted) {
+                await global.openHDHivePanel();
+                return true;
+            }
+            await loader.open('hdhive', triggerBtn);
+            return true;
+        } catch (err) {
+            notify('error', '打开影巢配置失败', (err && err.message) || '请稍后重试');
+            return false;
+        } finally {
+            if (triggerBtn && origHTML !== undefined) {
+                triggerBtn.disabled = false;
+                triggerBtn.innerHTML = origHTML;
+            }
+        }
+    }
+
+    function getRHSelectableProviders() {
+        const list = (Array.isArray(state.rhProviders) ? state.rhProviders : [])
+            .filter(p => p && p.provider_key)
+            .map(p => p);
+        const hdSource = (Array.isArray(state.sources) ? state.sources : []).find(s => s && s.key === 'hdhive');
+        if (hdSource && !list.some(p => p.provider_key === 'hdhive')) {
+            const cachedVerify = state.rhVerifyResults.hdhive || null;
+            list.push({
+                provider_key: 'hdhive',
+                display_name: '影巢 (HDHive)',
+                enabled: Boolean(hdSource.enabled),
+                priority: Number.isFinite(Number(hdSource.priority)) ? Number(hdSource.priority) : 20,
+                max_credit: Number(hdSource.max_credit || 0),
+                is_hdhive: true,
+                last_status: (cachedVerify && cachedVerify.status) || '',
+                last_error: (cachedVerify && cachedVerify.message) || '',
+            });
+        }
+        list.sort((a, b) => {
+            const pa = Number.isFinite(Number(a.priority)) ? Number(a.priority) : 100;
+            const pb = Number.isFinite(Number(b.priority)) ? Number(b.priority) : 100;
+            if (pa !== pb) return pa - pb;
+            return String(a.provider_key || '').localeCompare(String(b.provider_key || ''));
+        });
+        return list;
+    }
+
     async function loadRHProviders(options) {
         const opts = options && typeof options === 'object' ? options : {};
         try {
             const [res, settings] = await Promise.all([apiFetch('/providers'), apiFetch('/sources')]);
             state.rhProviders = Array.isArray(res.data) ? res.data : (Array.isArray(res.items) ? res.items : []);
             state.sources = Array.isArray(settings.items) ? settings.items : [];
+            const selectable = getRHSelectableProviders();
             if (!opts.preserveSelection || !state.rhDraftInitialized) {
                 state.rhDraftSelectedKeys = new Set(
-                    state.rhProviders.filter(p => p && p.enabled).map(p => p.provider_key)
+                    selectable.filter(p => p && p.enabled).map(p => p.provider_key)
                 );
                 state.rhDraftInitialized = true;
             } else {
-                const validKeys = new Set(state.rhProviders.map(p => p.provider_key));
+                const validKeys = new Set(selectable.map(p => p.provider_key));
                 state.rhDraftSelectedKeys = new Set(
                     Array.from(state.rhDraftSelectedKeys).filter(k => validKeys.has(k))
                 );
@@ -7083,12 +7552,17 @@
             + '<span>' + (p.enabled ? '已启用' : '已停用') + '</span></button>'
             + '</div>';
 
+        const isHDHive = source.key === 'hdhive';
         if (isDisabledCompact) {
             const cardTitleAttr = p.last_error ? (' title="' + escapeHTML(p.last_error) + '"') : '';
+            const compactActions = isHDHive
+                ? ('<button type="button" class="ra-act-btn ra-act-btn--violet sc-rh-act-pill" data-sc-rh-hdhive-panel="1"><i class="fa-solid fa-sliders"></i><span>配置</span></button>'
+                    + '<button type="button" class="ra-act-btn ra-act-btn--emerald sc-rh-act-pill" data-sc-rh-toggle-source="hdhive"><i class="fa-solid fa-power-off"></i><span>启用</span></button>')
+                : '<button type="button" class="ra-act-btn ra-act-btn--violet sc-rh-act-pill" data-sc-rh-action="config" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-sliders"></i><span>配置</span></button>';
             return '<div class="sc-rh-provider-card is-disabled-compact"' + cardTitleAttr + '>'
                 + headHTML
                 + '<div class="sc-rh-card-actions sc-rh-card-actions--compact">'
-                + '<button type="button" class="ra-act-btn ra-act-btn--violet sc-rh-act-pill" data-sc-rh-action="config" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-sliders"></i><span>配置</span></button>'
+                + compactActions
                 + '</div>'
                 + '</div>';
         }
@@ -7106,9 +7580,14 @@
         const checkinBtn = (!source.legacy && caps.checkin)
             ? '<button type="button" class="ra-act-btn ra-act-btn--emerald sc-rh-act-pill" data-sc-rh-action="checkin" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-calendar-check"></i><span>签到</span></button>'
             : '';
-        const secondaryActions = source.legacy
-            ? '<a href="/plugins" class="ra-act-btn ra-act-btn--slate sc-rh-act-pill sc-rh-plugin-link"><i class="fa-solid fa-puzzle-piece"></i><span>插件中心</span></a>'
-            : '<button type="button" class="ra-act-btn ra-act-btn--slate sc-rh-act-pill" data-sc-rh-action="ping" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-plug"></i><span>测试</span></button>' + checkinBtn;
+        const primaryConfigBtn = isHDHive
+            ? '<button type="button" class="ra-act-btn ra-act-btn--violet sc-rh-act-pill" data-sc-rh-hdhive-panel="1"><i class="fa-solid fa-sliders"></i><span>配置</span></button>'
+            : '<button type="button" class="ra-act-btn ra-act-btn--violet sc-rh-act-pill" data-sc-rh-action="config" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-sliders"></i><span>配置</span></button>';
+        const secondaryActions = isHDHive
+            ? '<button type="button" class="ra-act-btn ra-act-btn--slate sc-rh-act-pill" data-sc-rh-toggle-source="hdhive"><i class="fa-solid fa-power-off"></i><span>停用</span></button>'
+            : (source.legacy
+                ? '<a href="/plugins" class="ra-act-btn ra-act-btn--slate sc-rh-act-pill sc-rh-plugin-link"><i class="fa-solid fa-puzzle-piece"></i><span>插件中心</span></a>'
+                : '<button type="button" class="ra-act-btn ra-act-btn--slate sc-rh-act-pill" data-sc-rh-action="ping" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-plug"></i><span>测试</span></button>' + checkinBtn);
 
         return '<div class="sc-rh-provider-card is-enabled">'
             + '<div class="space-y-2">'
@@ -7117,7 +7596,7 @@
             + errHTML
             + '</div>'
             + '<div class="sc-rh-card-actions">'
-            + '<button type="button" class="ra-act-btn ra-act-btn--violet sc-rh-act-pill" data-sc-rh-action="config" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-sliders"></i><span>配置</span></button>'
+            + primaryConfigBtn
             + secondaryActions
             + '</div>'
             + '</div>';
@@ -7190,7 +7669,8 @@
     }
 
     function isRHSelectionDirty() {
-        const savedKeys = new Set(state.rhProviders.filter(p => p && p.enabled).map(p => p.provider_key));
+        const selectable = getRHSelectableProviders();
+        const savedKeys = new Set(selectable.filter(p => p && p.enabled).map(p => p.provider_key));
         if (savedKeys.size !== state.rhDraftSelectedKeys.size) return true;
         for (const k of state.rhDraftSelectedKeys) {
             if (!savedKeys.has(k)) return true;
@@ -7199,10 +7679,11 @@
     }
 
     function syncRHSelectionUI() {
-        const total = state.rhProviders.length;
+        const selectable = getRHSelectableProviders();
+        const total = selectable.length;
         let selected = 0;
         let usable = 0;
-        state.rhProviders.forEach(p => {
+        selectable.forEach(p => {
             if (state.rhDraftSelectedKeys.has(p.provider_key)) selected++;
             const st = getRHProviderEffectiveStatus(p).status;
             if (st === 'ok' || st === 'already_checked') usable++;
@@ -7237,11 +7718,12 @@
     function renderRHProviderChips() {
         const box = byId('sc-rh-search-provider-chips');
         const verifyBusy = state.rhVerifyInFlight > 0;
+        const selectable = getRHSelectableProviders();
         if (box) {
-            if (!state.rhProviders.length) {
+            if (!selectable.length) {
                 box.innerHTML = '';
             } else {
-                box.innerHTML = state.rhProviders.map(p => {
+                box.innerHTML = selectable.map(p => {
                     const checked = state.rhDraftSelectedKeys.has(p.provider_key);
                     const eff = getRHProviderEffectiveStatus(p);
                     const sm = rhChipStatusMeta(eff.status);
@@ -7266,7 +7748,8 @@
     function renderRHVerifySummary() {
         const box = byId('sc-rh-verify-summary');
         if (!box) return;
-        const keys = state.rhProviders
+        const selectable = getRHSelectableProviders();
+        const keys = selectable
             .map(p => p.provider_key)
             .filter(k => Object.prototype.hasOwnProperty.call(state.rhVerifyResults, k));
         Object.keys(state.rhVerifyResults).forEach(k => {
@@ -7281,12 +7764,15 @@
         let failCount = 0;
         const cardsHTML = keys.map(key => {
             const v = state.rhVerifyResults[key];
-            const prov = state.rhProviders.find(p => p.provider_key === key);
+            const prov = selectable.find(p => p.provider_key === key);
             const name = (prov && prov.display_name) || key;
             const sm = rhChipStatusMeta(v.status);
             if (v.ok || v.status === 'ok' || v.status === 'already_checked') okCount++;
             else failCount++;
             const needsConfig = v.status === 'auth_required' || v.status === 'blocked';
+            const cfgBtnHTML = key === 'hdhive'
+                ? '<div class="sc-rh-verify-foot"><button type="button" class="sc-mini-btn sc-rh-verify-cfg-btn" data-sc-rh-hdhive-panel="1">去配置</button></div>'
+                : '<div class="sc-rh-verify-foot"><button type="button" class="sc-mini-btn sc-rh-verify-cfg-btn" data-sc-rh-action="config" data-sc-rh-key="' + escapeHTML(key) + '">去配置</button></div>';
             return '<div class="sc-rh-verify-item">'
                 + '<div class="sc-rh-verify-item-head">'
                 + '<span class="sc-rh-verify-name" title="' + escapeHTML(name) + '">' + escapeHTML(name) + '</span>'
@@ -7296,7 +7782,7 @@
                 + '</span>'
                 + '</div>'
                 + (v.message ? '<div class="sc-rh-verify-msg">' + escapeHTML(v.message) + '</div>' : '')
-                + (needsConfig ? '<div class="sc-rh-verify-foot"><button type="button" class="sc-mini-btn sc-rh-verify-cfg-btn" data-sc-rh-action="config" data-sc-rh-key="' + escapeHTML(key) + '">去配置</button></div>' : '')
+                + (needsConfig ? cfgBtnHTML : '')
                 + '</div>';
         }).join('');
         box.classList.remove('hidden');
@@ -7312,15 +7798,16 @@
 
     async function verifySelectedRHProviders(keysOptional) {
         if (state.rhVerifyInFlight > 0) return [];
+        const selectable = getRHSelectableProviders();
         let targetKeys = [];
         if (Array.isArray(keysOptional) && keysOptional.length > 0) {
             targetKeys = keysOptional.map(k => String(k || '').trim()).filter(Boolean);
         } else if (state.rhDraftSelectedKeys.size > 0) {
-            targetKeys = state.rhProviders
+            targetKeys = selectable
                 .map(p => p.provider_key)
                 .filter(k => state.rhDraftSelectedKeys.has(k));
         } else {
-            targetKeys = state.rhProviders.map(p => p.provider_key);
+            targetKeys = selectable.map(p => p.provider_key);
         }
         if (targetKeys.length === 0) return [];
 
@@ -7394,23 +7881,25 @@
     }
 
     async function saveRHProviderSelection() {
-        if (!Array.isArray(state.rhProviders) || state.rhProviders.length === 0) {
+        const selectable = getRHSelectableProviders();
+        if (selectable.length === 0) {
             notify('warning', '暂无可保存站点', '资源站列表尚未加载完成，请稍后重试');
             return false;
         }
         const btn = byId('sc-btn-rh-save-selection');
         if (btn) btn.disabled = true;
         try {
-            const items = state.rhProviders.map(p => ({
+            const items = selectable.map(p => ({
                 key: p.provider_key,
                 enabled: state.rhDraftSelectedKeys.has(p.provider_key),
             }));
             await apiFetch('/sources', { method: 'PUT', body: { items } });
             saveRHPrefs();
             await loadRHProviders();
-            const enabledProviders = state.rhProviders.filter(p => p && p.enabled);
+            const refreshed = getRHSelectableProviders();
+            const enabledProviders = refreshed.filter(p => p && p.enabled);
             const enabledCount = enabledProviders.length;
-            const totalCount = state.rhProviders.length;
+            const totalCount = refreshed.length;
             const riskyEnabled = enabledProviders.filter(p => {
                 const st = getRHProviderEffectiveStatus(p).status;
                 return st === 'blocked' || st === 'auth_required' || st === 'error';
@@ -7430,12 +7919,13 @@
     }
 
     function applyRHSelectionPreset(preset) {
+        const selectable = getRHSelectableProviders();
         if (preset === 'all') {
-            state.rhDraftSelectedKeys = new Set(state.rhProviders.map(p => p.provider_key));
+            state.rhDraftSelectedKeys = new Set(selectable.map(p => p.provider_key));
         } else if (preset === 'clear') {
             state.rhDraftSelectedKeys = new Set();
         } else if (preset === 'usable') {
-            const usableKeys = state.rhProviders
+            const usableKeys = selectable
                 .filter(p => {
                     const st = getRHProviderEffectiveStatus(p).status;
                     return st === 'ok' || st === 'already_checked';
@@ -7709,7 +8199,7 @@
             return;
         }
         const listBox = byId('sc-rh-results-list');
-        if (listBox) listBox.innerHTML = '<div class="py-8 text-center sc-muted">正在并发检索资源站并套用 Phase 1A 规则门控...</div>';
+        if (listBox) listBox.innerHTML = '<div class="py-8 text-center sc-muted">正在并发检索已选资源源并按规则评分...</div>';
 
         try {
             const res = await apiFetch('/providers/search', {
@@ -7846,7 +8336,7 @@
             const res = await apiFetch('/providers/' + encodeURIComponent(c.provider) + '/unlock', {
                 method: 'POST',
                 body: {
-                    link_id: meta.link_id || '',
+                    link_id: meta.link_id || meta.slug || c.id || '',
                     detail_url: meta.detail_url || c.detail_url || '',
                     post_id: meta.post_id || '',
                     resource_index: Number(meta.resource_index || 0),
@@ -7859,13 +8349,32 @@
             const d = res.data || {};
             if (d.ok && (d.share_url || d.url)) {
                 c.locked = false;
-                c.url = d.share_url || d.url;
-                c.share_url = d.share_url || d.url;
+                const unlockedURL = String(d.share_url || d.url).trim();
+                c.url = unlockedURL;
+                c.share_url = unlockedURL;
                 c.passcode = d.passcode || '';
-                c.link_type = c.url.indexOf('magnet:') === 0 ? 'magnet' : (c.url.indexOf('ed2k:') === 0 ? 'ed2k' : '115');
-                c.transferable = true;
+                const lowerURL = unlockedURL.toLowerCase();
+                if (lowerURL.indexOf('magnet:') === 0) {
+                    c.link_type = 'magnet';
+                    c.transferable = true;
+                } else if (lowerURL.indexOf('ed2k:') === 0) {
+                    c.link_type = 'ed2k';
+                    c.transferable = true;
+                } else if (/^https?:\/\/(?:www\.)?(?:115\.com|115cdn\.com|anxia\.com)\/s\//i.test(unlockedURL)) {
+                    c.link_type = '115';
+                    c.transferable = true;
+                } else {
+                    c.link_type = 'other';
+                    c.transferable = false;
+                }
                 renderRHSearchResults(null);
-                notify('success', '资源解锁成功', d.message || '现在可直接触发 115 转存');
+                notify(
+                    'success',
+                    '资源解锁成功',
+                    d.message || (c.transferable
+                        ? '现在可直接触发 115 转存'
+                        : '已获取分享链接（非 115/磁力/电驴，不支持直接转存 115）')
+                );
             } else {
                 notify('warning', '解锁未完成', d.message || d.status || '');
             }
@@ -7904,21 +8413,26 @@
     }
 
     function renderRHSnapshots() {
+        const countEl = byId('sc-rh-snapshots-count');
+        if (countEl) {
+            countEl.textContent = state.rhSnapshots.length + ' 条';
+        }
         const tbody = byId('sc-rh-snapshots-tbody');
         if (!tbody) return;
         if (!state.rhSnapshots.length) {
             tbody.innerHTML = '<tr><td colspan="3" class="text-center py-6 sc-muted">暂无择优决策快照</td></tr>';
             return;
         }
-        tbody.innerHTML = state.rhSnapshots.map(sn => (
-            '<tr>'
-            + '<td><div class="font-bold text-[12px]">#' + escapeHTML(sn.id) + (sn.subscription_id > 0 ? (' · 订阅 #' + escapeHTML(sn.subscription_id)) : '') + '</div>'
-            + '<div class="text-[11px] font-mono sc-muted">' + escapeHTML((sn.created_at || '').slice(0, 19).replace('T', ' ')) + '</div></td>'
-            + '<td><span class="sc-chip ' + (sn.status === 'ok' ? 'sc-chip-success' : 'sc-chip-neutral') + '">' + escapeHTML(sn.status || 'ok') + '</span>'
-            + '<div class="text-[11px] sc-muted mt-1">' + escapeHTML(sn.message || '') + '</div></td>'
-            + '<td class="text-right"><button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-rh-snapshot-id="' + escapeHTML(sn.id) + '">明细</button></td>'
-            + '</tr>'
-        )).join('');
+        tbody.innerHTML = state.rhSnapshots.map(sn => {
+            const statusText = sn.status === 'ok' ? '正常' : (sn.status === 'empty' ? '无命中' : (sn.status || '正常'));
+            return '<tr>'
+                + '<td><div class="font-bold text-[12px]">#' + escapeHTML(sn.id) + (sn.subscription_id > 0 ? (' · 订阅 #' + escapeHTML(sn.subscription_id)) : '') + '</div>'
+                + '<div class="text-[11px] font-mono sc-muted">' + escapeHTML(formatBeijingDateTime(sn.created_at)) + '</div></td>'
+                + '<td><span class="sc-chip ' + (sn.status === 'ok' ? 'sc-chip-success' : 'sc-chip-neutral') + '">' + escapeHTML(statusText) + '</span>'
+                + '<div class="text-[11px] sc-muted mt-1">' + escapeHTML(sn.message || '') + '</div></td>'
+                + '<td class="text-right"><button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-rh-snapshot-id="' + escapeHTML(sn.id) + '">明细</button></td>'
+                + '</tr>';
+        }).join('');
         if (!state.rhActiveSnapshot && state.rhSnapshots.length > 0) {
             renderRHSnapshotDetail(state.rhSnapshots[0]);
         }
@@ -7952,17 +8466,18 @@
             + '<span class="sc-chip sc-chip-neutral">共 ' + decisions.length + ' 条判定</span>'
             + '</div>'
             + '<div class="space-y-1 max-h-72 overflow-y-auto">'
-            + decisions.map(d => (
-                '<div class="sc-snap-row">'
-                + '<div class="min-w-0 flex-1">'
-                + '<span class="sc-chip ' + (d.outcome === 'selected' ? 'sc-chip-success' : 'sc-chip-neutral') + ' mr-1.5">' + escapeHTML(d.outcome) + '</span>'
-                + '<span class="sc-chip sc-chip-primary mr-1.5">评分 ' + escapeHTML(d.score || 0) + '</span>'
-                + '<span class="font-bold">' + escapeHTML(d.title) + '</span>'
-                + '<span class="text-[11px] sc-muted ml-1.5">(' + escapeHTML(d.source) + ')</span>'
-                + '</div>'
-                + '<div class="text-[11px] sc-muted">' + escapeHTML(d.reason || '') + '</div>'
-                + '</div>'
-            )).join('')
+            + decisions.map(d => {
+                const outcomeLabel = d.outcome === 'selected' ? '选中' : (d.outcome === 'skipped' ? '淘汰' : (d.outcome || ''));
+                return '<div class="sc-snap-row">'
+                    + '<div class="min-w-0 flex-1">'
+                    + '<span class="sc-chip ' + (d.outcome === 'selected' ? 'sc-chip-success' : 'sc-chip-neutral') + ' mr-1.5">' + escapeHTML(outcomeLabel) + '</span>'
+                    + '<span class="sc-chip sc-chip-primary mr-1.5">评分 ' + escapeHTML(d.score || 0) + '</span>'
+                    + '<span class="font-bold">' + escapeHTML(d.title) + '</span>'
+                    + '<span class="text-[11px] sc-muted ml-1.5">(' + escapeHTML(d.source) + ')</span>'
+                    + '</div>'
+                    + '<div class="text-[11px] sc-muted">' + escapeHTML(d.reason || '') + '</div>'
+                    + '</div>';
+            }).join('')
             + '</div>';
     }
 
@@ -8164,7 +8679,18 @@
         unlockRHCandidate,
         transferRHCandidate,
         loadRHSnapshots,
+        renderRHSnapshots,
+        renderRHSnapshotDetail,
         viewRHSnapshotDetail,
+        getRHSelectableProviders,
+        openHDHiveConfigPanel,
+        formatBeijingDateTime,
+        formatBeijingTimeHHMM,
+        formatRunDuration,
+        isValidPopularRun,
+        setPopularRunsFilter,
+        renderPopularRuns,
+        openPopularRunDetail,
         formatBytesHuman,
         loadPopularTab,
         renderPopularConfig,

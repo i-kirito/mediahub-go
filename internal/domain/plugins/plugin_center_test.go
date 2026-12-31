@@ -20,6 +20,9 @@ func TestPluginCenterListConfigLogsAndPanelShape(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(tplDir, "plugin_panels", "quark115.html"), []byte(`<div id="quark115-panel-modal">panel-html</div>`), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(tplDir, "plugin_panels", "hdhive.html"), []byte(`<div id="hdhive-panel-modal">hdhive-panel-html</div>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
 	svc := NewService(
 		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
@@ -49,7 +52,7 @@ func TestPluginCenterListConfigLogsAndPanelShape(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
 		t.Fatalf("decode plugins: %v", err)
 	}
-	if list.Status != "success" || len(list.Data) != 9 || len(list.Plugins) != 9 || list.Total != 9 {
+	if list.Status != "success" || len(list.Data) != 8 || len(list.Plugins) != 8 || list.Total != 8 {
 		t.Fatalf("unexpected plugin list envelope: status=%s data=%d plugins=%d total=%d", list.Status, len(list.Data), len(list.Plugins), list.Total)
 	}
 	removedIDs := map[string]bool{
@@ -57,6 +60,7 @@ func TestPluginCenterListConfigLogsAndPanelShape(t *testing.T) {
 		"smart_collections": true,
 		"re0_to_fcloudpan":  true,
 		"hhkan":             true,
+		"hdhive":            true,
 	}
 	var quark *PluginDefinition
 	for i := range list.Data {
@@ -128,6 +132,16 @@ func TestPluginCenterListConfigLogsAndPanelShape(t *testing.T) {
 	}
 	if logsResp.Status != "success" || len(logsResp.Data) != 2 || len(logsResp.Logs) != 2 {
 		t.Fatalf("unexpected logs response: %s", rec.Body.String())
+	}
+
+	// Hidden-in-center hdhive plugin remains fully addressable via GetPlugin and its panel HTML route.
+	hdhiveDef, err := svc.GetPlugin(context.Background(), "hdhive")
+	if err != nil || hdhiveDef.ID != "hdhive" || !hdhiveDef.HiddenInCenter {
+		t.Fatalf("GetPlugin(hdhive) failed: def=%+v err=%v", hdhiveDef, err)
+	}
+	rec = doJSONReq(t, router, http.MethodGet, "/api/plugin-center/panels/hdhive", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "text/html") || !strings.Contains(rec.Body.String(), "hdhive-panel-modal") {
+		t.Fatalf("hdhive panel route failed: code=%d ct=%q body=%q", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
 	}
 
 	// Panel HTML route serves the bundled template.

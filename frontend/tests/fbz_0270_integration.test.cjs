@@ -77,6 +77,7 @@ function loadHDHivePanelRuntime(fetchHandler) {
     'hdhive-dir-picker-selected', 'hdhive-settings-source-chip', 'hdhive-settings-points-chip',
     'hdhive-settings-routing-chip', 'hdhive-settings-auto-chip', 'hdhive-settings-rate-chip',
     'hdhive-settings-source-badge', 'hdhive-save-settings-btn',
+    'hdhive-sub-enabled', 'hdhive-sub-priority', 'hdhive-sub-enabled-badge', 'hdhive-sub-save-btn',
   ].forEach(ensureEl);
 
   const fbzFieldEls = [ensureEl('hdhive-fbz-routing-card'), ensureEl('hdhive-settings-routing-chip')];
@@ -638,4 +639,129 @@ test('HDHive settings simplify & Symedia removal: legacy symedia falls back to f
   assert.match(elements.get('hdhive-settings-source-chip').innerHTML, /直连 Open API/);
   assert.match(elements.get('hdhive-settings-auto-chip').innerHTML, /自动签到已开启/);
   assert.match(elements.get('hdhive-settings-rate-chip').innerHTML, /2 次\/3 分钟/);
+});
+
+test('HDHive embedded panel subscription-center source sync, zero backdrop-filter in hdhive.css, and closeHDHivePanel refresh callback', async () => {
+  const hdhiveHtml = fs.readFileSync(path.join(ROOT, 'templates/plugin_panels/hdhive.html'), 'utf8');
+  const hdhiveCss = fs.readFileSync(path.join(ROOT, 'static/css/plugin-panels/hdhive.css'), 'utf8');
+
+  assert.match(hdhiveHtml, /id="hdhive-subcenter-card"/);
+  assert.match(hdhiveHtml, /id="hdhive-sub-enabled"/);
+  assert.match(hdhiveHtml, /id="hdhive-sub-priority"/);
+  assert.match(hdhiveHtml, /id="hdhive-sub-save-btn"/);
+
+  const activeBackdrop = [...hdhiveCss.matchAll(/(?:-webkit-)?backdrop-filter\s*:\s*([^;!}]+)/gi)]
+    .map(m => m[1].trim().toLowerCase())
+    .filter(v => v !== 'none');
+  assert.deepEqual(activeBackdrop, [], 'hdhive.css must have zero active non-none backdrop-filter');
+
+  let refreshArgs = [];
+  const { ctx, elements, calls } = loadHDHivePanelRuntime((url, options) => {
+    const method = (options.method || 'GET').toUpperCase();
+    if (url === '/api/subscription-center/sources' && method === 'GET') {
+      return { status: 'success', items: [{ key: 'hdhive', name: '影巢', enabled: false, priority: 35, legacy: true }] };
+    }
+    if (url === '/api/subscription-center/sources' && method === 'PUT') {
+      return { status: 'success', items: [{ key: 'hdhive', name: '影巢', enabled: true, priority: 15, legacy: true }] };
+    }
+    return { status: 'success', data: {} };
+  });
+
+  ctx.SubscriptionCenter = {
+    state: { rhDraftSelectedKeys: new Set(['sidhub']) },
+    loadRHProviders(opts) {
+      refreshArgs.push(opts);
+      return Promise.resolve();
+    },
+  };
+
+  await ctx.hdhiveLoadSubscriptionSource();
+  assert.equal(elements.get('hdhive-sub-enabled').checked, false);
+  assert.equal(elements.get('hdhive-sub-priority').value, '35');
+  assert.equal(elements.get('hdhive-sub-enabled-badge').textContent, '已停用');
+
+  elements.get('hdhive-sub-enabled').checked = true;
+  elements.get('hdhive-sub-priority').value = '15';
+  await ctx.hdhiveSaveSubscriptionSource();
+
+  const putCall = calls.find(c => c.url === '/api/subscription-center/sources' && c.method === 'PUT');
+  assert.deepEqual(putCall.body, { key: 'hdhive', enabled: true, priority: 15 });
+  assert.equal(elements.get('hdhive-sub-enabled-badge').textContent, '已启用');
+  assert.equal(ctx.SubscriptionCenter.state.rhDraftSelectedKeys.has('hdhive'), true);
+  assert.equal(refreshArgs.length, 1);
+  assert.equal(refreshArgs[0].preserveSelection, true);
+
+  ctx.closeHDHivePanel();
+  assert.equal(refreshArgs.length, 2);
+  assert.equal(refreshArgs[1].preserveSelection, true);
+});
+
+test('PR #126 P2-1 regression: hdhiveLoadSubscriptionSource & hdhiveSaveSubscriptionSource lock controls and deduplicate concurrent saves', async () => {
+  const makeDeferred = () => {
+    let resolve;
+    const promise = new Promise(res => { resolve = res; });
+    return { promise, resolve };
+  };
+
+  let pendingGet = null;
+  let pendingPut = null;
+  let putCount = 0;
+
+  const { ctx, elements } = loadHDHivePanelRuntime((url, options) => {
+    const method = (options.method || 'GET').toUpperCase();
+    if (url === '/api/subscription-center/sources' && method === 'GET') {
+      pendingGet = makeDeferred();
+      return pendingGet.promise;
+    }
+    if (url === '/api/subscription-center/sources' && method === 'PUT') {
+      putCount += 1;
+      pendingPut = makeDeferred();
+      return pendingPut.promise;
+    }
+    return { status: 'success', data: {} };
+  });
+
+  const enabledEl = elements.get('hdhive-sub-enabled');
+  const priorityEl = elements.get('hdhive-sub-priority');
+  const saveBtn = elements.get('hdhive-sub-save-btn');
+
+  // 1. Initial load disables all 3 controls and blocks premature save
+  const loadPromise = ctx.hdhiveLoadSubscriptionSource();
+  assert.equal(enabledEl.disabled, true);
+  assert.equal(priorityEl.disabled, true);
+  assert.equal(saveBtn.disabled, true);
+
+  await ctx.hdhiveSaveSubscriptionSource();
+  assert.equal(putCount, 0, 'save must be blocked while initial load is in flight');
+
+  pendingGet.resolve({
+    status: 'success',
+    items: [{ key: 'hdhive', name: '影巢', enabled: true, priority: 25, legacy: true }],
+  });
+  await loadPromise;
+  assert.equal(enabledEl.disabled, false);
+  assert.equal(priorityEl.disabled, false);
+  assert.equal(saveBtn.disabled, false);
+
+  // 2. Concurrent saves send only ONE PUT and disable all 3 controls until completion
+  enabledEl.checked = false;
+  priorityEl.value = '40';
+  const save1 = ctx.hdhiveSaveSubscriptionSource();
+  const save2 = ctx.hdhiveSaveSubscriptionSource();
+
+  assert.equal(putCount, 1, 'concurrent hdhiveSaveSubscriptionSource calls must emit only one PUT');
+  assert.equal(enabledEl.disabled, true);
+  assert.equal(priorityEl.disabled, true);
+  assert.equal(saveBtn.disabled, true);
+
+  pendingPut.resolve({
+    status: 'success',
+    items: [{ key: 'hdhive', name: '影巢', enabled: false, priority: 40, legacy: true }],
+  });
+  await Promise.all([save1, save2]);
+
+  assert.equal(putCount, 1);
+  assert.equal(enabledEl.disabled, false);
+  assert.equal(priorityEl.disabled, false);
+  assert.equal(saveBtn.disabled, false);
 });
