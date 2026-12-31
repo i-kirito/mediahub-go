@@ -1,5 +1,12 @@
 # MediaHub 更新日志
 
+## [2.1.59] - 2026-12-31
+
+> 2.1.59 版本：合并系统设置「数据库管理中心」与「系统神经感知 (Webhook)」卡片并修复 `/api/db/*` 状态检测、备份恢复与 Webhook Token 原子落盘热生效（PR #132）；同时将「115 本地直传」迁入「下载器配置」双页签卡片并适配窄栏排版（PR #133）。
+
+- **修复 · 合并数据库管理中心与 Webhook 卡片并修齐前后端契约（PR #132）**：将系统设置两张相邻卡片合并为单张紧凑 Apple Bento 卡片（`#db-webhook-center-card`），补齐 `GET /api/db/health`、`POST /api/db/backup`、`GET /api/db/backups`、`POST /api/db/restore` 兼容返回字段与前端契约（修复误报不存在/卡在检测中/备份误报失败/备份列表为空/恢复 400），深度检测展示 `summary.issues` 并移除卡片内过时的旧库迁移按钮；新增 `WebhookTokenStore` 支持 `webhook_token` 原子写入 `config.json`（`0600` 保留其他字段）与 `notify.WebhookAuthConfig.TokenProvider` 免重启热生效，识别 `EP_WEBHOOK_TOKEN` 只读锁定，修复前端纯净端点预览（不再拼 `?token=****`）并补齐一键复制地址、显隐切换与安全随机 Token 生成。
+- **优化 · 将「115 本地直传」迁入「下载器配置」双页签卡片（PR #133）**：将 `#upload115-settings-card` 从「115 网盘与默认存储路由」迁入「下载器配置」（`#downloader-clients`）形成「下载器列表 / 115 本地直传」双页签并适配 1 列窄栏 2×2 状态卡与单列开关布局（切到直传页签自动隐藏「新增下载器」按钮）；「115 网盘与默认存储路由」收敛为「默认存储路由 / 账号与备用中转」双页签，完整保留 `#upload115-settings-card` 锚点路由、跨卡片「去修改目录」跳转及保存路由后自动刷新直传继承目录。
+
 ## [2.1.58] - 2026-12-31
 
 > 2.1.58 版本：按全部 10 个资源站实际能力隔离配置弹窗字段，消除聚影字段误入癫影弹窗问题；为 Cookie 类站点增加匹配浏览器的 User-Agent 配置与一键填充，并收紧 HTTP 200 下的 Cloudflare 误判与诊断提示（PR #131）。
