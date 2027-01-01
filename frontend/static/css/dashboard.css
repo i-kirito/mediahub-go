@@ -1039,7 +1039,7 @@ html.dark .dash-dl-progress-track { background: rgba(255, 255, 255, 0.1); }
     .dash-bento-list > .dash-bento-row:nth-child(n+2) { display: none; }
 }
 @container dash-bento (max-width: 470px) and (max-height: 162px) {
-    .dash-bento-list { display: none; }
+    .dash-bento-list:not(.dash-bento-list--scroll) { display: none; }
 }
 
 /* 单列订阅（<= 379px）与 2x2 KPI（<= 340px）高度档位 */
@@ -1056,10 +1056,10 @@ html.dark .dash-dl-progress-track { background: rgba(255, 255, 255, 0.1); }
     .dash-subs-grid > :nth-child(n+2) { display: none; }
 }
 @container dash-bento (max-width: 340px) and (max-height: 195px) {
-    .dash-bento-list { display: none; }
+    .dash-bento-list:not(.dash-bento-list--scroll) { display: none; }
 }
 @container dash-bento (max-height: 145px) {
-    .dash-bento-list { display: none; }
+    .dash-bento-list:not(.dash-bento-list--scroll) { display: none; }
 }
 
 /* --- 详情浮窗：订阅海报与下载标题增强 --- */
@@ -2407,6 +2407,15 @@ html.dark .dash-bento-seg-badge {
     min-height: 0;
 }
 .dash-bento-subpanel.hidden { display: none !important; }
+.dash-subs-kpis.hidden,
+.dash-dl-bar.hidden,
+.dash-bento-list.hidden,
+.dash-subs-kpis[hidden],
+.dash-dl-bar[hidden],
+.dash-bento-list[hidden],
+.dash-bento-subpanel[hidden] {
+    display: none !important;
+}
 .dash-subpanel-toolbar {
     display: flex;
     align-items: center;

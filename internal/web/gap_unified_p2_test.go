@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -1461,5 +1462,286 @@ func TestResourceHubGapCoverageRequiresPositiveTitleOrTMDBMatch(t *testing.T) {
 		"title": "1923 Spin Off S01E01 2024 1080p",
 	}); ok || len(eps) != 0 {
 		t.Fatalf("target 1923 must reject spin-off title, got eps=%v ok=%v", eps, ok)
+	}
+}
+
+type stubFBZErrorHDHiveClient struct {
+	fulfillErr   error
+	fulfillCalls atomic.Int32
+}
+
+func (s *stubFBZErrorHDHiveClient) Configured() bool { return true }
+func (s *stubFBZErrorHDHiveClient) AccountInfo(_ context.Context) (map[string]any, error) {
+	return map[string]any{"authorized": true, "points": 100}, nil
+}
+func (s *stubFBZErrorHDHiveClient) Search(_ context.Context, _ plugins.HDHiveSearchRequest) ([]plugins.HDHiveSearchItem, error) {
+	return []plugins.HDHiveSearchItem{
+		{
+			Slug:       "fbz-paid-1",
+			Title:      "Test Show S01E03 2160p",
+			MediaType:  "tv",
+			TMDBID:     "88888",
+			PointsCost: 5,
+			Raw: map[string]any{
+				"pan_type":            "115",
+				"unlock_points":       5,
+				"unlock_points_known": true,
+				"validate_status":     "valid",
+			},
+		},
+	}, nil
+}
+func (s *stubFBZErrorHDHiveClient) Checkin(_ context.Context, _, _ string) (*plugins.HDHiveCheckinOutcome, error) {
+	return &plugins.HDHiveCheckinOutcome{Success: true}, nil
+}
+func (s *stubFBZErrorHDHiveClient) Unlock(_ context.Context, _ plugins.HDHiveUnlockRequest) (*plugins.HDHiveUnlockOutcome, error) {
+	return nil, errors.New("unexpected unlock call")
+}
+func (s *stubFBZErrorHDHiveClient) FulfillHDHive(_ context.Context, _ plugins.HDHiveFBZFulfillRequest) (*plugins.HDHiveFBZFulfillOutcome, error) {
+	s.fulfillCalls.Add(1)
+	if s.fulfillErr != nil {
+		return nil, s.fulfillErr
+	}
+	return &plugins.HDHiveFBZFulfillOutcome{Success: true, Summary: "ok", DeliveryMode: "transfer_missing"}, nil
+}
+
+func TestFBZ422RollsBackGapTransferMark(t *testing.T) {
+	ctx := context.Background()
+	mgr := openP2TestDB(t)
+	secretKey := []byte("0123456789abcdef0123456789abcdef")
+
+	fbzHive := &stubFBZErrorHDHiveClient{
+		fulfillErr: &emby.FBZResourceSourceError{StatusCode: http.StatusUnprocessableEntity, Message: "请先选择命中缺集的文件"},
+	}
+	stub115 := &stubSubCloud115Client{
+		folders: map[string][]plugins.Cloud115Folder{
+			"0":   {{CID: "100", Name: "115转存"}},
+			"100": {{CID: "101", Name: "电影"}, {CID: "102", Name: "剧集"}},
+		},
+	}
+	pluginsSvc := plugins.NewService(
+		plugins.WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		plugins.WithSecretKey(secretKey),
+		plugins.WithCloud115Client(stub115),
+		plugins.WithHDHiveClient(fbzHive),
+		plugins.WithDryRun(false),
+	)
+	if err := pluginsSvc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("plugins schema: %v", err)
+	}
+	enabled := true
+	for _, id := range []string{"cloud115", "hdhive"} {
+		if _, err := pluginsSvc.TogglePlugin(ctx, id, &enabled); err != nil {
+			t.Fatalf("enable %s: %v", id, err)
+		}
+	}
+	if _, err := pluginsSvc.SavePluginConfig(ctx, "cloud115", map[string]any{"dry_run": false, "target_cid": "100"}, "test"); err != nil {
+		t.Fatalf("save cloud115: %v", err)
+	}
+	if _, err := pluginsSvc.SavePluginConfig(ctx, "hdhive", map[string]any{
+		"dry_run":              false,
+		"unlock_limit_enabled": false,
+		"unlock_rate_count":    20,
+	}, "test"); err != nil {
+		t.Fatalf("save hdhive: %v", err)
+	}
+	libSvc := library.NewService(library.WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer))
+	if err := libSvc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("library schema: %v", err)
+	}
+	hubSvc := resourcehub.NewService(resourcehub.WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, secretKey))
+	if err := hubSvc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("resourcehub schema: %v", err)
+	}
+	libSvc.StartGapAutoFillWorker(ctx)
+	defer libSvc.StopGapAutoFillWorker()
+
+	gapPipe := NewGapResourcePipeline(nil, hubSvc, pluginsSvc, libSvc, mgr.MediaHub.Reader)
+	q := resources.Query{
+		SeriesID:  "s-fbz-422",
+		Title:     "Test Show",
+		TMDBID:    88888,
+		Year:      2025,
+		Season:    1,
+		MediaType: "tv",
+		Episodes:  []int{3},
+	}
+	_, err := gapPipe.Transfer(ctx, q, resources.HDHive, map[string]any{
+		"provider":            resources.HDHive,
+		"slug":                "fbz-paid-1",
+		"title":               "Test Show S01E03 2160p",
+		"pan_type":            "115",
+		"unlock_points":       5,
+		"unlock_points_known": true,
+	}, []int{3})
+	if !errors.Is(err, resources.ErrTransferNotStarted) {
+		t.Fatalf("expected ErrTransferNotStarted on FBZ 422, got %v", err)
+	}
+	if fbzHive.fulfillCalls.Load() != 1 {
+		t.Fatalf("expected 1 fulfill call, got %d", fbzHive.fulfillCalls.Load())
+	}
+
+	var pendingCount int
+	if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM gap_transfer_marks WHERE series_id = 's-fbz-422' AND status = 'subscription_pending'`).Scan(&pendingCount); err != nil {
+		t.Fatalf("query gap_transfer_marks: %v", err)
+	}
+	if pendingCount != 0 {
+		t.Fatalf("expected FBZ 422 to roll back subscription_pending mark, got %d", pendingCount)
+	}
+}
+
+func TestHDHiveUnlimitedPointsNotOverriddenByLegacyMaxCreditZero(t *testing.T) {
+	ctx := context.Background()
+	mgr := openP2TestDB(t)
+	secretKey := []byte("0123456789abcdef0123456789abcdef")
+
+	fbzHive := &stubFBZErrorHDHiveClient{}
+	stub115 := &stubSubCloud115Client{
+		folders: map[string][]plugins.Cloud115Folder{
+			"0":   {{CID: "100", Name: "115转存"}},
+			"100": {{CID: "101", Name: "电影"}, {CID: "102", Name: "剧集"}},
+		},
+	}
+	pluginsSvc := plugins.NewService(
+		plugins.WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		plugins.WithSecretKey(secretKey),
+		plugins.WithCloud115Client(stub115),
+		plugins.WithHDHiveClient(fbzHive),
+		plugins.WithDryRun(false),
+	)
+	if err := pluginsSvc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("plugins schema: %v", err)
+	}
+	enabled := true
+	for _, id := range []string{"cloud115", "hdhive"} {
+		if _, err := pluginsSvc.TogglePlugin(ctx, id, &enabled); err != nil {
+			t.Fatalf("enable %s: %v", id, err)
+		}
+	}
+	if _, err := pluginsSvc.SavePluginConfig(ctx, "cloud115", map[string]any{"dry_run": false, "target_cid": "100"}, "test"); err != nil {
+		t.Fatalf("save cloud115: %v", err)
+	}
+	libSvc := library.NewService(library.WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer))
+	if err := libSvc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("library schema: %v", err)
+	}
+	hubSvc := resourcehub.NewService(resourcehub.WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, secretKey))
+	if err := hubSvc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("resourcehub schema: %v", err)
+	}
+	// Ensure legacy max_credit is explicitly seeded at default 0.
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `UPDATE subscription_legacy_sources SET max_credit = 0 WHERE source_key = 'hdhive'`); err != nil {
+		t.Fatalf("set legacy max_credit=0: %v", err)
+	}
+	libSvc.StartGapAutoFillWorker(ctx)
+	defer libSvc.StopGapAutoFillWorker()
+
+	router := &resources.MultiSourceRouter{HDHive: pluginsSvc.SearchHDHiveResources}
+	router.DynamicSearchAll = NewDynamicMultiSourceSearchAll(router, hubSvc, pluginsSvc, libSvc, mgr.MediaHub.Reader)
+	adapter := unifiedSubscriptionAdapter{router: router, hub: hubSvc, plugins: pluginsSvc, library: libSvc, db: mgr.MediaHub.Reader}
+	gapPipe := NewGapResourcePipeline(router, hubSvc, pluginsSvc, libSvc, mgr.MediaHub.Reader)
+
+	// 1. unlock_limit_enabled=false + legacy max_credit=0 -> resolveHDHiveMaxUnlockPoints returns nil, search & transfer accept paid resource.
+	if _, err := pluginsSvc.SavePluginConfig(ctx, "hdhive", map[string]any{
+		"dry_run":              false,
+		"unlock_limit_enabled": false,
+		"unlock_rate_count":    20,
+	}, "test"); err != nil {
+		t.Fatalf("save hdhive unlimited: %v", err)
+	}
+	srcZero := resourcehub.SourceSettings{Key: resources.HDHive, Legacy: true, Enabled: true, MaxCredit: 0}
+	if got := adapter.resolveHDHiveMaxUnlockPoints(ctx, srcZero); got != nil {
+		t.Fatalf("expected nil max unlock points when unlock_limit_enabled=false and max_credit=0, got %d", *got)
+	}
+	srcPos := resourcehub.SourceSettings{Key: resources.HDHive, Legacy: true, Enabled: true, MaxCredit: 3}
+	if got := adapter.resolveHDHiveMaxUnlockPoints(ctx, srcPos); got == nil || *got != 3 {
+		t.Fatalf("expected explicit positive max_credit=3 preserved, got %v", got)
+	}
+
+	q := resources.Query{
+		Automatic: true,
+		SeriesID:  "s-unlim",
+		Title:     "Test Show",
+		TMDBID:    88888,
+		Year:      2025,
+		Season:    1,
+		MediaType: "tv",
+		Episodes:  []int{3},
+		Providers: []string{resources.HDHive},
+	}
+	dynRes := router.SearchAll(ctx, q)
+	if len(dynRes.Items) != 1 || dynRes.Items[0]["slug"] != "fbz-paid-1" {
+		t.Fatalf("expected DynamicSearchAll to accept paid HDHive item under unlock_limit_enabled=false, got items=%+v reasons=%+v", dynRes.Items, dynRes.Reasons)
+	}
+	items, code := adapter.searchSource(ctx, srcZero, q)
+	if code != "" || len(items) != 1 || items[0]["slug"] != "fbz-paid-1" {
+		t.Fatalf("expected searchSource to accept paid HDHive item under unlock_limit_enabled=false, got items=%+v code=%v", items, code)
+	}
+
+	// Strict gap transfer (TransferHDHiveSubscriptionToWithLimit).
+	if _, err := gapPipe.Transfer(ctx, q, resources.HDHive, map[string]any{
+		"provider":            resources.HDHive,
+		"slug":                "fbz-paid-1",
+		"title":               "Test Show S01E03 2160p",
+		"pan_type":            "115",
+		"unlock_points":       5,
+		"unlock_points_known": true,
+	}, []int{3}); err != nil {
+		t.Fatalf("expected strict gap transfer to succeed under unlock_limit_enabled=false + max_credit=0, got %v", err)
+	}
+
+	// Non-strict transfer (TransferHDHiveSubscriptionWithLimit).
+	if _, err := adapter.transfer(ctx, subscription.TransferRequest{
+		Automatic: true,
+		Subscription: subscription.ContentSubscription{
+			Title:     "Test Show",
+			MediaType: "tv",
+			TMDBID:    88888,
+			Year:      2025,
+			Season:    1,
+			SourceTag: "manual",
+		},
+		Candidate: subscription.SearchCandidate{
+			Provider:     resources.HDHive,
+			Slug:         "fbz-paid-non-strict",
+			Title:        "Test Show S01E04 2160p",
+			PanType:      "115",
+			Episodes:     []int{4},
+			Locked:       true,
+			UnlockPoints: 5,
+			ProviderData: map[string]any{
+				"pan_type":            "115",
+				"unlock_points":       5,
+				"unlock_points_known": true,
+			},
+		},
+	}); err != nil {
+		t.Fatalf("expected non-strict transfer to succeed under unlock_limit_enabled=false + max_credit=0, got %v", err)
+	}
+
+	// 2. unlock_limit_enabled=true (default) + max_credit=0 -> resolveHDHiveMaxUnlockPoints returns &0, paid item rejected with PointsExceeded.
+	if _, err := pluginsSvc.SavePluginConfig(ctx, "hdhive", map[string]any{
+		"dry_run":              false,
+		"unlock_limit_enabled": true,
+		"unlock_points_limit":  10,
+		"unlock_rate_count":    20,
+	}, "test"); err != nil {
+		t.Fatalf("save hdhive limited: %v", err)
+	}
+	if got := adapter.resolveHDHiveMaxUnlockPoints(ctx, srcZero); got == nil || *got != 0 {
+		t.Fatalf("expected &0 when unlock_limit_enabled=true and max_credit=0, got %v", got)
+	}
+	if items, code := adapter.searchSource(ctx, srcZero, q); len(items) != 0 || code != resources.PointsExceeded {
+		t.Fatalf("expected searchSource PointsExceeded when unlock_limit_enabled=true and max_credit=0, got items=%+v code=%v", items, code)
+	}
+	if _, err := gapPipe.Transfer(ctx, q, resources.HDHive, map[string]any{
+		"provider":            resources.HDHive,
+		"slug":                "fbz-paid-blocked",
+		"title":               "Test Show S01E05 2160p",
+		"pan_type":            "115",
+		"unlock_points":       5,
+		"unlock_points_known": true,
+	}, []int{5}); err == nil || resources.Reason(err) != resources.PointsExceeded {
+		t.Fatalf("expected PointsExceeded when unlock_limit_enabled=true and max_credit=0, got %v", err)
 	}
 }

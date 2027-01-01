@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"mediahub-go/internal/domain/plugins"
+	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/gateway/emby"
 )
 
@@ -290,4 +291,161 @@ func TestFBZHDHiveAdapterCheckinAlreadyCheckedInPassThrough(t *testing.T) {
 	if !out.Success || !out.AlreadyCheckedIn || out.Message != "今日已签到" {
 		t.Fatalf("expected AlreadyCheckedIn=true pass-through, got %+v", out)
 	}
+}
+
+func TestFBZHDHiveAdapterMissingEpisodesPreviewAndSelectedFiles(t *testing.T) {
+	ctx := context.Background()
+
+	runScenario := func(
+		t *testing.T,
+		deliveryAction string,
+		accountsJSON string,
+		previewStatus int,
+		previewBody string,
+	) (previewCalls int, fulfillCalls int, lastFulfill map[string]any, err error) {
+		t.Helper()
+		var pCalls, fCalls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/resource-sources/storage-routing":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"config": map[string]any{
+						"defaultDeliveryAction": deliveryAction,
+						"channels": map[string]any{
+							"115": map[string]any{
+								"accountRefKind":  "v1",
+								"accountId":       "acc-115",
+								"accountProvider": "cloud115",
+								"accountName":     "主115",
+								"tvDirId":         "inbox-tv-115",
+								"tvDirName":       "/Inbox/TV",
+							},
+						},
+					},
+					"monitorHints": []any{},
+				})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/resource-sources/accounts":
+				_, _ = io.WriteString(w, accountsJSON)
+			case r.Method == http.MethodGet && r.URL.Path == "/api/resource-sources/libraries":
+				_, _ = io.WriteString(w, `{"items":[{"id":"lib-tv","internalId":2,"libraryType":"tvshows","name":"剧集"}]}`)
+			case r.Method == http.MethodPost && r.URL.Path == "/api/resource-sources/community.source.hdhive/preview-files":
+				pCalls.Add(1)
+				w.WriteHeader(previewStatus)
+				_, _ = io.WriteString(w, previewBody)
+			case r.Method == http.MethodPost && r.URL.Path == "/api/resource-sources/community.source.hdhive/fulfill":
+				fCalls.Add(1)
+				lastFulfill = nil
+				_ = json.NewDecoder(r.Body).Decode(&lastFulfill)
+				_, _ = io.WriteString(w, `{"ok":true,"data":{"summary":"ok","jobId":"j-miss"}}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		adapter := NewFBZHDHiveAdapter(emby.NewClient(srv.URL, "secret-key", 0), nil)
+		_, err = adapter.FulfillHDHive(ctx, plugins.HDHiveFBZFulfillRequest{
+			Slug:           "show-s02",
+			Title:          "Test Show",
+			MediaType:      "tv",
+			TMDBID:         95396,
+			PanType:        "115",
+			TargetSeason:   2,
+			TargetEpisodes: []int{1, 2},
+		})
+		return int(pCalls.Load()), int(fCalls.Load()), lastFulfill, err
+	}
+
+	transferAccounts := `{"items":[{"refKind":"v1","id":"acc-115","panType":"115","provider":"cloud115","name":"主115","status":"ready","supportsTransfer":true,"supportsUnpackTransfer":true}]}`
+	shareAccounts := `{"items":[{"refKind":"share_115","id":"acc-share","panType":"115","provider":"share_115","name":"分享115","status":"ready","supportsTransfer":false,"supportsDirectShare":true}]}`
+	richPreview := `{"ok":true,"data":{"files":[
+		{"fileId":"nfo-1","name":"Show.S02E01.nfo","path":"/S2/Show.S02E01.nfo","size":1024,"episodes":["S02E01"],"isVideo":false,"matchesMissing":true},
+		{"fileId":"f-e1-1080","name":"Show.S02E01.1080p.mkv","path":"/S2/1080p/Show.S02E01.1080p.mkv","size":1000,"sha1":"sha-1080","episodes":["s02e01"],"isVideo":true,"matchesMissing":true},
+		{"fileId":"f-e1-2160","name":"Show.S02E01.2160p.mkv","path":"/S2/4K/Show.S02E01.2160p.mkv","size":2000,"sha1":"sha-2160","episodes":["S02E01"],"isVideo":true,"matchesMissing":true},
+		{"fileId":"f-e2-small","name":"Show.S02E02.1080p.mkv","path":"/S2/a/Show.S02E02.1080p.mkv","size":1500,"sha1":"sha-e2-s","episodes":["S02E02"],"isVideo":true,"matchesMissing":true},
+		{"fileId":"f-e2-large","name":"Show.S02E02.1080p.mkv","path":"/S2/b/Show.S02E02.1080p.mkv","size":3000,"sha1":"sha-e2-l","episodes":["S02E02"],"isVideo":true,"matchesMissing":true},
+		{"fileId":"f-e3","name":"Show.S02E03.2160p.mkv","path":"/S2/Show.S02E03.2160p.mkv","size":4000,"episodes":["S02E03"],"isVideo":true,"matchesMissing":false}
+	],"matchedMissingCount":5}}`
+
+	assertSelected := func(t *testing.T, payload map[string]any) {
+		t.Helper()
+		rawFiles, ok := payload["selectedFiles"].([]any)
+		if !ok || len(rawFiles) != 2 {
+			t.Fatalf("expected 2 selectedFiles (best variant per episode), got %#v", payload["selectedFiles"])
+		}
+		f0 := rawFiles[0].(map[string]any)
+		f1 := rawFiles[1].(map[string]any)
+		if f0["fileId"] != "f-e1-2160" || f0["sha1"] != "sha-2160" || f0["path"] != "/S2/4K/Show.S02E01.2160p.mkv" || f0["size"] != float64(2000) {
+			t.Fatalf("unexpected selectedFiles[0]: %+v", f0)
+		}
+		if f1["fileId"] != "f-e2-large" || f1["sha1"] != "sha-e2-l" || f1["size"] != float64(3000) {
+			t.Fatalf("unexpected selectedFiles[1]: %+v", f1)
+		}
+		eps, _ := payload["selectedEpisodes"].([]any)
+		if len(eps) != 2 || eps[0] != "S02E01" || eps[1] != "S02E02" {
+			t.Fatalf("unexpected selectedEpisodes: %+v", payload["selectedEpisodes"])
+		}
+	}
+
+	t.Run("save_inbox transfer_missing previews and deduplicates quality variants", func(t *testing.T) {
+		pCalls, fCalls, payload, err := runScenario(t, "save_inbox", transferAccounts, http.StatusOK, richPreview)
+		if err != nil || pCalls != 1 || fCalls != 1 {
+			t.Fatalf("save_inbox: pCalls=%d fCalls=%d err=%v", pCalls, fCalls, err)
+		}
+		if payload["landingMode"] != "inbox" || payload["deliveryMode"] != "transfer_missing" {
+			t.Fatalf("unexpected routing fields: %+v", payload)
+		}
+		assertSelected(t, payload)
+	})
+
+	t.Run("direct_library transfer_missing previews and sends selectedFiles", func(t *testing.T) {
+		pCalls, fCalls, payload, err := runScenario(t, "save_and_mount", transferAccounts, http.StatusOK, richPreview)
+		if err != nil || pCalls != 1 || fCalls != 1 {
+			t.Fatalf("direct_library: pCalls=%d fCalls=%d err=%v", pCalls, fCalls, err)
+		}
+		if payload["targetLibraryId"] != "lib-tv" || payload["deliveryMode"] != "transfer_missing" {
+			t.Fatalf("unexpected routing fields: %+v", payload)
+		}
+		assertSelected(t, payload)
+	})
+
+	t.Run("direct_library share_missing previews and sends selectedFiles", func(t *testing.T) {
+		pCalls, fCalls, payload, err := runScenario(t, "save_and_mount", shareAccounts, http.StatusOK, richPreview)
+		if err != nil || pCalls != 1 || fCalls != 1 {
+			t.Fatalf("share_missing: pCalls=%d fCalls=%d err=%v", pCalls, fCalls, err)
+		}
+		if payload["deliveryMode"] != "share_missing" {
+			t.Fatalf("expected share_missing, got %+v", payload)
+		}
+		assertSelected(t, payload)
+	})
+
+	t.Run("zero matching preview files aborts before fulfill with ErrTransferNotStarted", func(t *testing.T) {
+		noMatch := `{"ok":true,"data":{"files":[{"fileId":"f-e9","name":"Show.S02E09.mkv","size":999,"episodes":["S02E09"],"isVideo":true,"matchesMissing":false}],"matchedMissingCount":0}}`
+		pCalls, fCalls, _, err := runScenario(t, "save_and_mount", transferAccounts, http.StatusOK, noMatch)
+		if !errors.Is(err, resources.ErrTransferNotStarted) || pCalls != 1 || fCalls != 0 {
+			t.Fatalf("expected ErrTransferNotStarted without fulfill call, pCalls=%d fCalls=%d err=%v", pCalls, fCalls, err)
+		}
+	})
+
+	t.Run("preview 404 older FBZ degrades gracefully", func(t *testing.T) {
+		pCalls, fCalls, payload, err := runScenario(t, "save_and_mount", transferAccounts, http.StatusNotFound, `{"message":"not found"}`)
+		if err != nil || pCalls != 1 || fCalls != 1 {
+			t.Fatalf("preview 404: pCalls=%d fCalls=%d err=%v", pCalls, fCalls, err)
+		}
+		if _, hasFiles := payload["selectedFiles"]; hasFiles {
+			t.Fatalf("expected selectedFiles omitted on 404 fallback, got %+v", payload)
+		}
+		eps, _ := payload["selectedEpisodes"].([]any)
+		if len(eps) != 2 || eps[0] != "S02E01" || eps[1] != "S02E02" {
+			t.Fatalf("expected selectedEpisodes preserved on 404 fallback, got %+v", payload["selectedEpisodes"])
+		}
+	})
+
+	t.Run("preview 500 wraps ErrTransferNotStarted without calling fulfill", func(t *testing.T) {
+		pCalls, fCalls, _, err := runScenario(t, "save_and_mount", transferAccounts, http.StatusInternalServerError, `{"message":"boom"}`)
+		if !errors.Is(err, resources.ErrTransferNotStarted) || pCalls != 1 || fCalls != 0 {
+			t.Fatalf("expected ErrTransferNotStarted on preview 500, pCalls=%d fCalls=%d err=%v", pCalls, fCalls, err)
+		}
+	})
 }

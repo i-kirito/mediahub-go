@@ -131,6 +131,31 @@ func IsFBZInsufficientPointsError(err error) bool {
 	return false
 }
 
+// IsFBZPreSubmitValidationError reports whether err represents a deterministic
+// FBZ pre-submit validation or rejection error (insufficient points or HTTP
+// 400/404/405/422/501) where no submission was accepted.
+// Transient or ambiguous statuses (408/409/429/500/502/503/504) return false.
+func IsFBZPreSubmitValidationError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if IsFBZInsufficientPointsError(err) {
+		return true
+	}
+	var rsErr *FBZResourceSourceError
+	if errors.As(err, &rsErr) {
+		switch rsErr.StatusCode {
+		case http.StatusBadRequest,
+			http.StatusNotFound,
+			http.StatusMethodNotAllowed,
+			http.StatusUnprocessableEntity,
+			http.StatusNotImplemented:
+			return true
+		}
+	}
+	return false
+}
+
 // FBZResourceSourceProvider mirrors an item from GET /api/resource-sources/providers.
 type FBZResourceSourceProvider struct {
 	PluginID    string `json:"pluginId"`
@@ -432,16 +457,19 @@ type FBZDefaultTargetDirQuery struct {
 
 // FBZResourceSourcePreviewFile mirrors one file inside POST /api/resource-sources/{pluginID}/preview-files.
 type FBZResourceSourcePreviewFile struct {
-	FileID   FBZID    `json:"fileId"`
-	Name     string   `json:"name"`
-	Path     string   `json:"path,omitempty"`
-	Size     int64    `json:"size"`
-	SizeText string   `json:"sizeText,omitempty"`
-	SHA1     string   `json:"sha1,omitempty"`
-	Episodes []string `json:"episodes,omitempty"`
+	FileID         FBZID    `json:"fileId"`
+	Name           string   `json:"name"`
+	Path           string   `json:"path,omitempty"`
+	Size           int64    `json:"size"`
+	SizeText       string   `json:"sizeText,omitempty"`
+	SHA1           string   `json:"sha1,omitempty"`
+	Episodes       []string `json:"episodes,omitempty"`
+	IsVideo        *bool    `json:"isVideo,omitempty"`
+	MatchesMissing *bool    `json:"matchesMissing,omitempty"`
 }
 
-// UnmarshalJSON tolerates string or numeric file size and string/numeric episode entries.
+// UnmarshalJSON tolerates string or numeric file size, string/numeric episode entries,
+// and camelCase or snake_case isVideo/matchesMissing flags.
 func (f *FBZResourceSourcePreviewFile) UnmarshalJSON(data []byte) error {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
@@ -485,7 +513,27 @@ func (f *FBZResourceSourcePreviewFile) UnmarshalJSON(data []byte) error {
 			}
 		}
 	}
+	out.IsVideo = decodeFBZFlexBoolPtr(raw["isVideo"])
+	if out.IsVideo == nil {
+		out.IsVideo = decodeFBZFlexBoolPtr(raw["is_video"])
+	}
+	out.MatchesMissing = decodeFBZFlexBoolPtr(raw["matchesMissing"])
+	if out.MatchesMissing == nil {
+		out.MatchesMissing = decodeFBZFlexBoolPtr(raw["matches_missing"])
+	}
 	*f = out
+	return nil
+}
+
+func decodeFBZFlexBoolPtr(raw json.RawMessage) *bool {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	var b bool
+	if json.Unmarshal(raw, &b) == nil {
+		return &b
+	}
 	return nil
 }
 
@@ -572,24 +620,36 @@ func decodeFBZPanCounts(raw json.RawMessage) (map[string]int, error) {
 	return out, nil
 }
 
+// FBZResourceSourceSelectedFile mirrors one SelectedFileSpec entry sent to
+// POST /api/resource-sources/{pluginID}/fulfill for transfer_missing/share_missing.
+type FBZResourceSourceSelectedFile struct {
+	FileID   string   `json:"fileId,omitempty"`
+	Name     string   `json:"name"`
+	Path     string   `json:"path"`
+	Size     int64    `json:"size"`
+	SHA1     string   `json:"sha1,omitempty"`
+	Episodes []string `json:"episodes"`
+}
+
 // FBZResourceSourceFulfillRequest is the JSON body for POST /api/resource-sources/{pluginID}/fulfill.
 type FBZResourceSourceFulfillRequest struct {
-	MediaType        string   `json:"mediaType"`
-	TMDBID           int64    `json:"tmdbId"`
-	Title            string   `json:"title"`
-	Slug             string   `json:"slug"`
-	ResourceTitle    string   `json:"resourceTitle,omitempty"`
-	PanType          string   `json:"panType"`
-	ExpectedPoints   *int     `json:"expectedPoints,omitempty"`
-	DeliveryMode     string   `json:"deliveryMode"`
-	LandingMode      string   `json:"landingMode,omitempty"`
-	AccountRefKind   string   `json:"accountRefKind"`
-	AccountID        string   `json:"accountId"`
-	AccountProvider  string   `json:"accountProvider"`
-	TargetLibraryID  string   `json:"targetLibraryId,omitempty"`
-	TargetDirID      string   `json:"targetDirId,omitempty"`
-	SubfolderName    string   `json:"subfolderName,omitempty"`
-	SelectedEpisodes []string `json:"selectedEpisodes,omitempty"`
+	MediaType        string                          `json:"mediaType"`
+	TMDBID           int64                           `json:"tmdbId"`
+	Title            string                          `json:"title"`
+	Slug             string                          `json:"slug"`
+	ResourceTitle    string                          `json:"resourceTitle,omitempty"`
+	PanType          string                          `json:"panType"`
+	ExpectedPoints   *int                            `json:"expectedPoints,omitempty"`
+	DeliveryMode     string                          `json:"deliveryMode"`
+	LandingMode      string                          `json:"landingMode,omitempty"`
+	AccountRefKind   string                          `json:"accountRefKind"`
+	AccountID        string                          `json:"accountId"`
+	AccountProvider  string                          `json:"accountProvider"`
+	TargetLibraryID  string                          `json:"targetLibraryId,omitempty"`
+	TargetDirID      string                          `json:"targetDirId,omitempty"`
+	SubfolderName    string                          `json:"subfolderName,omitempty"`
+	SelectedEpisodes []string                        `json:"selectedEpisodes,omitempty"`
+	SelectedFiles    []FBZResourceSourceSelectedFile `json:"selectedFiles,omitempty"`
 }
 
 // FBZResourceSourceFulfillResult mirrors POST /api/resource-sources/{pluginID}/fulfill.

@@ -200,8 +200,7 @@ func NewDynamicMultiSourceSearchAll(
 
 				pq := q
 				if pl.key == resources.HDHive && pq.Automatic && pq.MaxUnlockPoints == nil {
-					mc := pl.src.MaxCredit
-					pq.MaxUnlockPoints = &mc
+					pq.MaxUnlockPoints = p.resolveHDHiveMaxUnlockPoints(pCtx, pl.src)
 				}
 
 				if !pl.src.Legacy {
@@ -973,6 +972,14 @@ func (p unifiedSubscriptionAdapter) search(ctx context.Context, q resources.Quer
 	return result
 }
 
+func (p unifiedSubscriptionAdapter) resolveHDHiveMaxUnlockPoints(ctx context.Context, src resourcehub.SourceSettings) *int {
+	if p.plugins != nil && p.plugins.HDHiveGapPointsLimit(ctx) == nil && src.MaxCredit <= 0 {
+		return nil
+	}
+	mc := src.MaxCredit
+	return &mc
+}
+
 func (p unifiedSubscriptionAdapter) searchSource(ctx context.Context, source resourcehub.SourceSettings, q resources.Query) ([]map[string]any, resources.Code) {
 	attempt, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
@@ -980,7 +987,7 @@ func (p unifiedSubscriptionAdapter) searchSource(ctx context.Context, source res
 		return p.searchSite(attempt, source, q)
 	}
 	if source.Key == resources.HDHive {
-		q.MaxUnlockPoints = &source.MaxCredit
+		q.MaxUnlockPoints = p.resolveHDHiveMaxUnlockPoints(attempt, source)
 	}
 	res := p.router.SearchProvider(attempt, q, source.Key)
 	return res.Items, res.Reasons[source.Key]
@@ -1653,17 +1660,18 @@ func (p unifiedSubscriptionAdapter) sendWithOptions(ctx context.Context, req sub
 		if _, hasPoints := row["unlock_points"]; !hasPoints && c.UnlockPoints > 0 {
 			row["unlock_points"] = c.UnlockPoints
 		}
+		maxUnlockPoints := p.resolveHDHiveMaxUnlockPoints(ctx, src)
 		if strictGap {
 			if share != "" {
 				row["share_url"], row["access_code"] = share, passcode
 			}
-			return p.plugins.TransferHDHiveSubscriptionTo(ctx, row, src.MaxCredit, resolveTarget)
+			return p.plugins.TransferHDHiveSubscriptionToWithLimit(ctx, row, maxUnlockPoints, resolveTarget)
 		}
 		cid, err := resolveTarget(ctx)
 		if err != nil {
 			return nil, err
 		}
-		return p.plugins.TransferHDHiveSubscription(ctx, row, cid, src.MaxCredit, req.Automatic)
+		return p.plugins.TransferHDHiveSubscriptionWithLimit(ctx, row, cid, maxUnlockPoints, req.Automatic)
 	}
 	return nil, resources.ErrTransferNotStarted
 }
