@@ -651,3 +651,95 @@ func TestFBZResourceSourceSubscriptionsCRUDAndFlexibleTypes(t *testing.T) {
 		})
 	})
 }
+
+func TestFBZPreviewFileFlagsSelectedFilesAndPreSubmitValidationError(t *testing.T) {
+	// 1. PreviewFile unmarshaling: camelCase, snake_case, and omitted/null -> nil.
+	var camel FBZResourceSourcePreviewFile
+	if err := json.Unmarshal([]byte(`{"fileId":"f1","name":"Show.S02E01.2160p.mkv","path":"/S2/Show.S02E01.2160p.mkv","size":2048,"sha1":"abc","episodes":["S02E01"],"isVideo":true,"matchesMissing":false}`), &camel); err != nil {
+		t.Fatalf("unmarshal camelCase: %v", err)
+	}
+	if camel.IsVideo == nil || !*camel.IsVideo || camel.MatchesMissing == nil || *camel.MatchesMissing {
+		t.Fatalf("unexpected camelCase flags: isVideo=%v matchesMissing=%v", camel.IsVideo, camel.MatchesMissing)
+	}
+
+	var snake FBZResourceSourcePreviewFile
+	if err := json.Unmarshal([]byte(`{"file_id":"f2","name":"sample.nfo","size":"128","is_video":false,"matches_missing":true}`), &snake); err != nil {
+		t.Fatalf("unmarshal snake_case: %v", err)
+	}
+	if snake.IsVideo == nil || *snake.IsVideo || snake.MatchesMissing == nil || !*snake.MatchesMissing {
+		t.Fatalf("unexpected snake_case flags: isVideo=%v matchesMissing=%v", snake.IsVideo, snake.MatchesMissing)
+	}
+
+	var omitted FBZResourceSourcePreviewFile
+	if err := json.Unmarshal([]byte(`{"fileId":"f3","name":"ep.mkv","size":512,"matchesMissing":null}`), &omitted); err != nil {
+		t.Fatalf("unmarshal omitted: %v", err)
+	}
+	if omitted.IsVideo != nil || omitted.MatchesMissing != nil {
+		t.Fatalf("expected nil pointers when omitted/null, got isVideo=%v matchesMissing=%v", omitted.IsVideo, omitted.MatchesMissing)
+	}
+
+	// 2. FulfillRequest selectedFiles serialization and omitempty behavior.
+	withFiles, err := json.Marshal(FBZResourceSourceFulfillRequest{
+		Slug:         "s1",
+		DeliveryMode: "transfer_missing",
+		SelectedFiles: []FBZResourceSourceSelectedFile{
+			{FileID: "f1", Name: "Show.S02E01.mkv", Path: "/S2/Show.S02E01.mkv", Size: 2048, SHA1: "abc", Episodes: []string{"S02E01"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal with selectedFiles: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(withFiles, &decoded); err != nil {
+		t.Fatalf("decode marshaled req: %v", err)
+	}
+	sfList, ok := decoded["selectedFiles"].([]any)
+	if !ok || len(sfList) != 1 {
+		t.Fatalf("expected selectedFiles length 1, got %#v", decoded["selectedFiles"])
+	}
+	sf0 := sfList[0].(map[string]any)
+	if sf0["fileId"] != "f1" || sf0["name"] != "Show.S02E01.mkv" || sf0["path"] != "/S2/Show.S02E01.mkv" || sf0["size"] != float64(2048) || sf0["sha1"] != "abc" {
+		t.Fatalf("unexpected selectedFiles[0]: %+v", sf0)
+	}
+
+	withoutFiles, err := json.Marshal(FBZResourceSourceFulfillRequest{Slug: "s1", DeliveryMode: "transfer_full"})
+	if err != nil {
+		t.Fatalf("marshal without selectedFiles: %v", err)
+	}
+	if strings.Contains(string(withoutFiles), "selectedFiles") {
+		t.Fatalf("expected selectedFiles omitted when empty, got %s", string(withoutFiles))
+	}
+
+	// 3. IsFBZPreSubmitValidationError classification.
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"400", &FBZResourceSourceError{StatusCode: http.StatusBadRequest, Message: "bad request"}, true},
+		{"404", &FBZResourceSourceError{StatusCode: http.StatusNotFound, Message: "not found"}, true},
+		{"405", &FBZResourceSourceError{StatusCode: http.StatusMethodNotAllowed, Message: "method not allowed"}, true},
+		{"422", &FBZResourceSourceError{StatusCode: http.StatusUnprocessableEntity, Message: "请先选择命中缺集的文件"}, true},
+		{"501", &FBZResourceSourceError{StatusCode: http.StatusNotImplemented, Message: "not implemented"}, true},
+		{"wrapped 422", errors.Join(errors.New("outer"), &FBZResourceSourceError{StatusCode: http.StatusUnprocessableEntity, Message: "bad"}), true},
+		{"insufficient points", &FBZResourceSourceError{StatusCode: http.StatusPaymentRequired, InsufficientPoints: true, Message: "积分不足"}, true},
+		{"sentinel insufficient points", ErrFBZInsufficientPoints, true},
+		{"408 timeout", &FBZResourceSourceError{StatusCode: http.StatusRequestTimeout, Message: "timeout"}, false},
+		{"409 conflict", &FBZResourceSourceError{StatusCode: http.StatusConflict, Message: "conflict"}, false},
+		{"429 rate limit", &FBZResourceSourceError{StatusCode: http.StatusTooManyRequests, Message: "rate limit"}, false},
+		{"500", &FBZResourceSourceError{StatusCode: http.StatusInternalServerError, Message: "internal"}, false},
+		{"502", &FBZResourceSourceError{StatusCode: http.StatusBadGateway, Message: "bad gateway"}, false},
+		{"503", &FBZResourceSourceError{StatusCode: http.StatusServiceUnavailable, Message: "unavailable"}, false},
+		{"504", &FBZResourceSourceError{StatusCode: http.StatusGatewayTimeout, Message: "gateway timeout"}, false},
+		{"200 non-points", &FBZResourceSourceError{StatusCode: http.StatusOK, InsufficientPoints: false, Message: "unknown"}, false},
+		{"deadline exceeded", context.DeadlineExceeded, false},
+		{"canceled", context.Canceled, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsFBZPreSubmitValidationError(tc.err); got != tc.want {
+				t.Fatalf("IsFBZPreSubmitValidationError(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}

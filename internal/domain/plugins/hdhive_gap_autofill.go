@@ -148,8 +148,16 @@ func (s *Service) TransferHDHiveSubscription(ctx context.Context, row map[string
 	return s.transferHDHiveGap(ctx, row, targetCID, &maxCredit, automatic, nil)
 }
 
+func (s *Service) TransferHDHiveSubscriptionWithLimit(ctx context.Context, row map[string]any, targetCID string, maxCredit *int, automatic bool) (map[string]any, error) {
+	return s.transferHDHiveGap(ctx, row, targetCID, maxCredit, automatic, nil)
+}
+
 func (s *Service) TransferHDHiveSubscriptionTo(ctx context.Context, row map[string]any, maxCredit int, resolveTarget func(context.Context) (string, error)) (map[string]any, error) {
 	return s.transferHDHiveGap(ctx, row, "", &maxCredit, true, resolveTarget)
+}
+
+func (s *Service) TransferHDHiveSubscriptionToWithLimit(ctx context.Context, row map[string]any, maxCredit *int, resolveTarget func(context.Context) (string, error)) (map[string]any, error) {
+	return s.transferHDHiveGap(ctx, row, "", maxCredit, true, resolveTarget)
 }
 
 func (s *Service) transferHDHiveGap(ctx context.Context, row map[string]any, targetCID string, maxCredit *int, automatic bool, resolveTarget func(context.Context) (string, error)) (map[string]any, error) {

@@ -10,6 +10,7 @@ import (
 
 	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/gateway/cloud115"
+	"mediahub-go/internal/gateway/emby"
 )
 
 // Cloud115FolderCreator is an optional capability interface on Cloud115Client
@@ -55,6 +56,8 @@ func IsDefinitePreSubmitTransferError(err error) bool {
 	}
 	if errors.Is(err, resources.ErrTransferNotStarted) ||
 		errors.Is(err, resources.ErrTransferRejected) ||
+		errors.Is(err, resources.ErrHDHiveInsufficientPoints) ||
+		emby.IsFBZPreSubmitValidationError(err) ||
 		errors.Is(err, cloud115.ErrOfflineRequestNotSent) ||
 		errors.Is(err, cloud115.ErrOfflineNotSubmitted) ||
 		errors.Is(err, cloud115.ErrNotConfigured) ||

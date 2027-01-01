@@ -447,3 +447,160 @@ test('applyDownloadsOverviewData skips pt_pushes fallback when tasks are empty a
   assert.equal(listEl.children.length, 1);
   assert.equal(listEl.children[0].dataset.dlKey, 't115:t115:7');
 });
+
+test('dashboard.css hides bento tab panels and preserves scrollable subpanel lists in compact heights', () => {
+  const css = fs.readFileSync(
+    path.join(__dirname, '../static/css/dashboard.css'),
+    'utf8'
+  );
+  const indexTpl = fs.readFileSync(
+    path.join(__dirname, '../templates/index.html'),
+    'utf8'
+  );
+
+  // Explicit !important hidden override for flex/grid bento containers and [hidden] attribute
+  const hiddenOverrideMatch = css.match(/\.dash-subs-kpis\.hidden[\s\S]*?\{([^}]*)\}/);
+  assert.ok(hiddenOverrideMatch, 'expected .dash-subs-kpis.hidden override rule');
+  const selectorBlock = hiddenOverrideMatch[0].slice(0, hiddenOverrideMatch[0].indexOf('{'));
+  for (const sel of [
+    '.dash-subs-kpis.hidden',
+    '.dash-dl-bar.hidden',
+    '.dash-bento-list.hidden',
+    '.dash-subs-kpis[hidden]',
+    '.dash-dl-bar[hidden]',
+    '.dash-bento-list[hidden]',
+    '.dash-bento-subpanel[hidden]',
+  ]) {
+    assert.ok(selectorBlock.includes(sel), `missing selector ${sel} in hidden override rule`);
+  }
+  assert.match(hiddenOverrideMatch[1], /display:\s*none\s*!important\s*;/);
+  assert.match(css, /\.dash-bento-subpanel\.hidden\s*\{\s*display:\s*none\s*!important;\s*\}/);
+
+  // Compact height container queries must not hide .dash-bento-list--scroll
+  for (const queryHeader of [
+    '@container dash-bento (max-width: 470px) and (max-height: 162px)',
+    '@container dash-bento (max-width: 340px) and (max-height: 195px)',
+    '@container dash-bento (max-height: 145px)',
+  ]) {
+    const block = extractContainerBlock(css, queryHeader);
+    assert.match(block, /\.dash-bento-list:not\(\.dash-bento-list--scroll\)\s*\{\s*display:\s*none;\s*\}/);
+    assert.doesNotMatch(block, /(^|[\s{;])\.dash-bento-list\s*\{\s*display:\s*none;\s*\}/);
+  }
+
+  // Cache-bust tokens bumped with -tabfix1
+  assert.match(indexTpl, /dashboard\.css\?v=\{\{\s*asset_version\s*\}\}-b2x3-p2-calposter-dlnoflicker-upload115-nouploadpt-bento2-dashhist1-nocal1-tabfix1"/);
+  assert.match(indexTpl, /widgets\.js\?v=\{\{\s*asset_version\s*\}\}-20261225-recentv7-20261229-extposter-calposter-dlnoflicker-upload115-nouploadpt-bento2-dashhist1-nocal1-tabfix1"/);
+});
+
+test('switchSubsCardView and switchDownloadsCardView sync both .hidden class and native hidden property', () => {
+  const makeEl = (id, attrs = {}) => {
+    const classes = new Set();
+    const el = {
+      id,
+      hidden: false,
+      innerHTML: '',
+      textContent: '',
+      className: '',
+      style: {},
+      dataset: {},
+      children: [],
+      attributes: new Map(Object.entries(attrs)),
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        contains(c) { return classes.has(c); },
+        toggle(c, force) {
+          const on = force === undefined ? !classes.has(c) : Boolean(force);
+          if (on) classes.add(c);
+          else classes.delete(c);
+        },
+      },
+      getAttribute(k) { return this.attributes.has(k) ? this.attributes.get(k) : null; },
+      setAttribute(k, v) { this.attributes.set(k, String(v)); },
+      appendChild(ch) { this.children.push(ch); return ch; },
+    };
+    return el;
+  };
+
+  const subsBtns = [
+    makeEl('btn-subs-active', { 'data-subs-view': 'active' }),
+    makeEl('btn-subs-history', { 'data-subs-view': 'history' }),
+  ];
+  const dlBtns = [
+    makeEl('btn-dl-tasks', { 'data-dl-view': 'tasks' }),
+    makeEl('btn-dl-u115', { 'data-dl-view': 'upload115' }),
+  ];
+  const byId = {
+    'subs-kpis-bar': makeEl('subs-kpis-bar'),
+    'subs-overview-list': makeEl('subs-overview-list'),
+    'subs-history-panel': makeEl('subs-history-panel'),
+    'dl-speed-bar': makeEl('dl-speed-bar'),
+    'dl-overview-list': makeEl('dl-overview-list'),
+    'dl-u115-panel': makeEl('dl-u115-panel'),
+  };
+  byId['subs-history-panel'].classList.add('hidden');
+  byId['subs-history-panel'].hidden = true;
+  byId['dl-u115-panel'].classList.add('hidden');
+  byId['dl-u115-panel'].hidden = true;
+
+  const testCtx = {
+    console, URL, URLSearchParams,
+    setTimeout: () => 0, clearTimeout: () => {},
+    requestAnimationFrame: fn => fn(),
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    location: { origin: 'https://hub.example.com', hostname: 'hub.example.com', pathname: '/', search: '' },
+    document: {
+      hidden: false,
+      getElementById: id => byId[id] || null,
+      querySelectorAll: sel => {
+        if (sel === '[data-subs-view]') return subsBtns;
+        if (sel === '[data-dl-view]') return dlBtns;
+        return [];
+      },
+      createElement: tag => makeEl(tag),
+      createTextNode: text => ({ textContent: String(text) }),
+      body: makeEl('body'),
+    },
+    autoFitPosterGrid() {}, autoFitLibraryHeight() {}, showToast() {},
+    async fetch() { return { ok: true, status: 200, json: async () => ({ status: 'success', data: { items: [] } }) }; },
+  };
+  testCtx.window = testCtx;
+  vm.createContext(testCtx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/js/emby-links.js'), 'utf8'), testCtx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/js/dashboard/utils.js'), 'utf8'), testCtx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/js/dashboard/widgets.js'), 'utf8'), testCtx);
+
+  // Subscriptions: active -> history -> active
+  testCtx.switchSubsCardView('history');
+  assert.equal(byId['subs-kpis-bar'].classList.contains('hidden'), true);
+  assert.equal(byId['subs-kpis-bar'].hidden, true);
+  assert.equal(byId['subs-overview-list'].classList.contains('hidden'), true);
+  assert.equal(byId['subs-overview-list'].hidden, true);
+  assert.equal(byId['subs-history-panel'].classList.contains('hidden'), false);
+  assert.equal(byId['subs-history-panel'].hidden, false);
+
+  testCtx.switchSubsCardView('active');
+  assert.equal(byId['subs-kpis-bar'].classList.contains('hidden'), false);
+  assert.equal(byId['subs-kpis-bar'].hidden, false);
+  assert.equal(byId['subs-overview-list'].classList.contains('hidden'), false);
+  assert.equal(byId['subs-overview-list'].hidden, false);
+  assert.equal(byId['subs-history-panel'].classList.contains('hidden'), true);
+  assert.equal(byId['subs-history-panel'].hidden, true);
+
+  // Downloads: tasks -> upload115 -> tasks
+  testCtx.switchDownloadsCardView('upload115');
+  assert.equal(byId['dl-speed-bar'].classList.contains('hidden'), true);
+  assert.equal(byId['dl-speed-bar'].hidden, true);
+  assert.equal(byId['dl-overview-list'].classList.contains('hidden'), true);
+  assert.equal(byId['dl-overview-list'].hidden, true);
+  assert.equal(byId['dl-u115-panel'].classList.contains('hidden'), false);
+  assert.equal(byId['dl-u115-panel'].hidden, false);
+
+  testCtx.switchDownloadsCardView('tasks');
+  assert.equal(byId['dl-speed-bar'].classList.contains('hidden'), false);
+  assert.equal(byId['dl-speed-bar'].hidden, false);
+  assert.equal(byId['dl-overview-list'].classList.contains('hidden'), false);
+  assert.equal(byId['dl-overview-list'].hidden, false);
+  assert.equal(byId['dl-u115-panel'].classList.contains('hidden'), true);
+  assert.equal(byId['dl-u115-panel'].hidden, true);
+});

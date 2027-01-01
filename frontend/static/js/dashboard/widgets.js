@@ -657,9 +657,18 @@ function switchSubsCardView(view, event) {
     const kpisEl = document.getElementById('subs-kpis-bar');
     const activeList = document.getElementById('subs-overview-list');
     const historyPanel = document.getElementById('subs-history-panel');
-    if (kpisEl && kpisEl.classList) kpisEl.classList.toggle('hidden', isHistory);
-    if (activeList && activeList.classList) activeList.classList.toggle('hidden', isHistory);
-    if (historyPanel && historyPanel.classList) historyPanel.classList.toggle('hidden', !isHistory);
+    if (kpisEl) {
+        if (kpisEl.classList) kpisEl.classList.toggle('hidden', isHistory);
+        kpisEl.hidden = isHistory;
+    }
+    if (activeList) {
+        if (activeList.classList) activeList.classList.toggle('hidden', isHistory);
+        activeList.hidden = isHistory;
+    }
+    if (historyPanel) {
+        if (historyPanel.classList) historyPanel.classList.toggle('hidden', !isHistory);
+        historyPanel.hidden = !isHistory;
+    }
     if (isHistory) {
         fetchDashboardPushHistory(true).catch(() => {});
     }
@@ -1539,9 +1548,18 @@ function switchDownloadsCardView(view, event) {
     const speedBar = document.getElementById('dl-speed-bar');
     const tasksList = document.getElementById('dl-overview-list');
     const uploadPanel = document.getElementById('dl-u115-panel');
-    if (speedBar && speedBar.classList) speedBar.classList.toggle('hidden', isUpload);
-    if (tasksList && tasksList.classList) tasksList.classList.toggle('hidden', isUpload);
-    if (uploadPanel && uploadPanel.classList) uploadPanel.classList.toggle('hidden', !isUpload);
+    if (speedBar) {
+        if (speedBar.classList) speedBar.classList.toggle('hidden', isUpload);
+        speedBar.hidden = isUpload;
+    }
+    if (tasksList) {
+        if (tasksList.classList) tasksList.classList.toggle('hidden', isUpload);
+        tasksList.hidden = isUpload;
+    }
+    if (uploadPanel) {
+        if (uploadPanel.classList) uploadPanel.classList.toggle('hidden', !isUpload);
+        uploadPanel.hidden = !isUpload;
+    }
     if (isUpload) {
         const lastU115 = _dlOverviewState.lastData && _dlOverviewState.lastData.upload_115;
         if (lastU115 && typeof lastU115 === 'object') {

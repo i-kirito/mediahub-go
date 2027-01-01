@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -1186,6 +1188,203 @@ func (a *FBZHDHiveAdapter) getAccountsAndLibraries(ctx context.Context) ([]emby.
 	return cachedAccounts, cachedLibs, nil
 }
 
+var fbzEpisodeTagRe = regexp.MustCompile(`(?i)^s(\d+)e(\d+)$`)
+
+func normalizeFBZEpisodeTag(raw string) string {
+	s := strings.ToUpper(strings.TrimSpace(raw))
+	if s == "" {
+		return ""
+	}
+	if m := fbzEpisodeTagRe.FindStringSubmatch(s); len(m) == 3 {
+		season, sErr := strconv.Atoi(m[1])
+		ep, eErr := strconv.Atoi(m[2])
+		if sErr == nil && eErr == nil && season > 0 && ep > 0 {
+			return fmt.Sprintf("S%02dE%02d", season, ep)
+		}
+	}
+	return s
+}
+
+func (a *FBZHDHiveAdapter) resolveFBZMissingSelectedFiles(ctx context.Context, slug string, selectedEpisodes []string) (files []emby.FBZResourceSourceSelectedFile, coveredEpisodes []string, unsupportedPreview bool, err error) {
+	targetOrder := make([]string, 0, len(selectedEpisodes))
+	targetSet := make(map[string]struct{}, len(selectedEpisodes))
+	for _, raw := range selectedEpisodes {
+		norm := normalizeFBZEpisodeTag(raw)
+		if norm == "" {
+			continue
+		}
+		if _, exists := targetSet[norm]; exists {
+			continue
+		}
+		targetSet[norm] = struct{}{}
+		targetOrder = append(targetOrder, norm)
+	}
+
+	preview, previewErr := a.fbz.FBZResourceSourcePreviewFiles(ctx, a.pluginID, slug, false, selectedEpisodes)
+	if previewErr != nil {
+		if emby.IsFBZInsufficientPointsError(previewErr) {
+			return nil, nil, false, fmt.Errorf("%w: %s", resources.ErrHDHiveInsufficientPoints, previewErr.Error())
+		}
+		if emby.IsFBZResourceSourceNotFound(previewErr) {
+			return nil, nil, true, nil
+		}
+		return nil, nil, false, fmt.Errorf("%w: FBZ 影巢文件预览失败: %w", resources.ErrTransferNotStarted, previewErr)
+	}
+	if preview == nil || len(preview.Files) == 0 {
+		return nil, nil, false, fmt.Errorf("%w: 影巢资源预览未命中目标缺失集数", resources.ErrTransferNotStarted)
+	}
+
+	type previewCandidate struct {
+		idx      int
+		file     emby.FBZResourceSourcePreviewFile
+		episodes []string
+		height   int
+	}
+	var pass1, pass2 []previewCandidate
+	for idx, f := range preview.Files {
+		if f.IsVideo != nil && !*f.IsVideo {
+			continue
+		}
+		eps := make([]string, 0, len(f.Episodes))
+		seenEp := make(map[string]struct{}, len(f.Episodes))
+		for _, raw := range f.Episodes {
+			norm := normalizeFBZEpisodeTag(raw)
+			if norm == "" {
+				continue
+			}
+			if _, dup := seenEp[norm]; dup {
+				continue
+			}
+			seenEp[norm] = struct{}{}
+			eps = append(eps, norm)
+		}
+		height := max(resources.ParseResolutionHeight(f.Name), resources.ParseResolutionHeight(f.Path))
+		cand := previewCandidate{idx: idx, file: f, episodes: eps, height: height}
+
+		allInTarget := len(eps) > 0
+		anyInTarget := false
+		for _, ep := range eps {
+			if _, ok := targetSet[ep]; ok {
+				anyInTarget = true
+			} else {
+				allInTarget = false
+			}
+		}
+		if allInTarget && (f.MatchesMissing == nil || *f.MatchesMissing) {
+			pass1 = append(pass1, cand)
+		}
+		if (f.MatchesMissing != nil && *f.MatchesMissing) || anyInTarget {
+			pass2 = append(pass2, cand)
+		}
+	}
+
+	pool := pass1
+	if len(pool) == 0 {
+		pool = pass2
+	}
+	if len(pool) == 0 {
+		return nil, nil, false, fmt.Errorf("%w: 影巢资源预览未命中目标缺失集数", resources.ErrTransferNotStarted)
+	}
+
+	sort.Slice(pool, func(i, j int) bool {
+		if pool[i].height != pool[j].height {
+			return pool[i].height > pool[j].height
+		}
+		if pool[i].file.Size != pool[j].file.Size {
+			return pool[i].file.Size > pool[j].file.Size
+		}
+		return pool[i].idx < pool[j].idx
+	})
+
+	claimed := make(map[string]struct{})
+	seenNoEp := make(map[string]struct{})
+	chosen := make([]previewCandidate, 0, len(pool))
+	for _, cand := range pool {
+		var keyEps []string
+		for _, ep := range cand.episodes {
+			if _, ok := targetSet[ep]; ok {
+				keyEps = append(keyEps, ep)
+			}
+		}
+		if len(keyEps) == 0 {
+			keyEps = cand.episodes
+		}
+		if len(keyEps) > 0 {
+			hasNew := false
+			for _, ep := range keyEps {
+				if _, used := claimed[ep]; !used {
+					hasNew = true
+					break
+				}
+			}
+			if !hasNew {
+				continue
+			}
+			chosen = append(chosen, cand)
+			for _, ep := range keyEps {
+				claimed[ep] = struct{}{}
+			}
+			for _, ep := range cand.episodes {
+				claimed[ep] = struct{}{}
+			}
+		} else {
+			key := strings.TrimSpace(string(cand.file.FileID))
+			if key == "" {
+				key = cand.file.Path + "\x00" + cand.file.Name
+			}
+			if _, dup := seenNoEp[key]; dup {
+				continue
+			}
+			seenNoEp[key] = struct{}{}
+			chosen = append(chosen, cand)
+		}
+	}
+
+	if len(chosen) == 0 {
+		return nil, nil, false, fmt.Errorf("%w: 影巢资源预览未命中目标缺失集数", resources.ErrTransferNotStarted)
+	}
+
+	sort.Slice(chosen, func(i, j int) bool {
+		return chosen[i].idx < chosen[j].idx
+	})
+
+	selectedFiles := make([]emby.FBZResourceSourceSelectedFile, 0, len(chosen))
+	unionSet := make(map[string]struct{})
+	for _, cand := range chosen {
+		eps := make([]string, len(cand.episodes))
+		copy(eps, cand.episodes)
+		for _, ep := range eps {
+			unionSet[ep] = struct{}{}
+		}
+		selectedFiles = append(selectedFiles, emby.FBZResourceSourceSelectedFile{
+			FileID:   strings.TrimSpace(string(cand.file.FileID)),
+			Name:     cand.file.Name,
+			Path:     cand.file.Path,
+			Size:     cand.file.Size,
+			SHA1:     strings.TrimSpace(cand.file.SHA1),
+			Episodes: eps,
+		})
+	}
+
+	covered := make([]string, 0, len(unionSet))
+	emitted := make(map[string]struct{}, len(unionSet))
+	for _, ep := range targetOrder {
+		if _, ok := unionSet[ep]; ok {
+			covered = append(covered, ep)
+			emitted[ep] = struct{}{}
+		}
+	}
+	for _, sf := range selectedFiles {
+		for _, ep := range sf.Episodes {
+			if _, dup := emitted[ep]; !dup {
+				covered = append(covered, ep)
+				emitted[ep] = struct{}{}
+			}
+		}
+	}
+	return selectedFiles, covered, false, nil
+}
+
 // FulfillHDHive executes atomic unlock + transfer + scan/ingest via FBZ's native
 // resource-source plugin API.
 func (a *FBZHDHiveAdapter) FulfillHDHive(ctx context.Context, req plugins.HDHiveFBZFulfillRequest) (*plugins.HDHiveFBZFulfillOutcome, error) {
@@ -1307,7 +1506,18 @@ func (a *FBZHDHiveAdapter) FulfillHDHive(ctx context.Context, req plugins.HDHive
 							TargetDirID:     dirID,
 						}
 						if deliveryMode == "transfer_missing" || deliveryMode == "share_missing" {
-							fulfillReq.SelectedEpisodes = selectedEpisodes
+							selectedFiles, coveredEpisodes, _, selErr := a.resolveFBZMissingSelectedFiles(ctx, slug, selectedEpisodes)
+							if selErr != nil {
+								return nil, selErr
+							}
+							if len(selectedFiles) > 0 {
+								fulfillReq.SelectedFiles = selectedFiles
+							}
+							if len(coveredEpisodes) > 0 {
+								fulfillReq.SelectedEpisodes = coveredEpisodes
+							} else {
+								fulfillReq.SelectedEpisodes = selectedEpisodes
+							}
 						}
 						if sub := strings.TrimSpace(req.SubfolderName); sub != "" {
 							fulfillReq.SubfolderName = sub
@@ -1379,7 +1589,18 @@ func (a *FBZHDHiveAdapter) FulfillHDHive(ctx context.Context, req plugins.HDHive
 		TargetLibraryID: library.ID,
 	}
 	if deliveryMode == "transfer_missing" || deliveryMode == "share_missing" {
-		fulfillReq.SelectedEpisodes = selectedEpisodes
+		selectedFiles, coveredEpisodes, _, selErr := a.resolveFBZMissingSelectedFiles(ctx, slug, selectedEpisodes)
+		if selErr != nil {
+			return nil, selErr
+		}
+		if len(selectedFiles) > 0 {
+			fulfillReq.SelectedFiles = selectedFiles
+		}
+		if len(coveredEpisodes) > 0 {
+			fulfillReq.SelectedEpisodes = coveredEpisodes
+		} else {
+			fulfillReq.SelectedEpisodes = selectedEpisodes
+		}
 	}
 	if cid := strings.TrimSpace(req.TargetCID); cid != "" && cid != "0" &&
 		isFBZAccount115(account) &&
