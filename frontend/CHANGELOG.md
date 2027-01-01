@@ -1,5 +1,13 @@
 # MediaHub 更新日志
 
+## [2.1.68] - 2027-01-01
+
+> 2.1.68 版本：对接 FBZ v0.2.76 缺集完结状态与筛选（`GET /api/admin/missing-episodes` 透传 `seriesStatus` 与可选 `seriesState`）；缺集中心（`/gaps`）工具栏新增紧凑「全部剧集 / 已完结 / 连载中」分段筛选控件与剧集卡片状态徽章；自动缺集补全退避策略优先采信 FBZ 精确完结态并保持 `gap_records` 增量列向后兼容（PR #149）。
+
+- **功能 · 对接 FBZ v0.2.76 缺集完结状态与筛选（PR #149）**：`GET /api/admin/missing-episodes` 透传 `seriesStatus` 与可选 `seriesState`（`all|ended|ongoing`），并内置对齐官方的完结/连载枚举归一化。
+- **功能 · 缺集中心（`/gaps`）完结态筛选与状态徽章（PR #149）**：缺集中心（`/gaps`）工具栏新增紧凑「全部剧集 / 已完结 / 连载中」分段筛选控件与剧集卡片状态徽章（原生 Apple Bento `--ra-*` 浅/深双主题，零活跃 `backdrop-filter`、零 emoji）。
+- **优化 · 自动缺集补全退避策略与旧缓存兼容（PR #149）**：自动缺集补全退避策略优先采信 FBZ 精确完结态（`ended` -> `ended_backoff_hours`、`ongoing` -> `airing_backoff_hours`），无值时回退原有 14 天播出日兜底；`gap_records` 增量列向后兼容旧缓存。
+
 ## [2.1.67] - 2027-01-01
 
 > 2.1.67 版本：修复仪表盘 Bento 卡片子面板切换遮挡与紧凑高度滚动隐藏样式冲突；修复经 FBZ 资源源执行剧集缺集转存/分享前未调用 `preview-files` 并传递 `selectedFiles` 导致 `HTTP 422` 的问题；完善 FBZ 前置校验失败的提交前回滚判定以防 `gap_transfer_marks` 永久卡死；修复影巢不限解锁积分时旧版 `max_credit=0` 误拦截付费资源的缺陷（PR #148）。
