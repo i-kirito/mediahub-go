@@ -144,6 +144,8 @@ type GapRecord struct {
 	ID              int64  `json:"id"`
 	SeriesID        string `json:"series_id"`
 	SeriesName      string `json:"series_name"`
+	SeriesStatus    string `json:"series_status,omitempty"`
+	SeriesState     string `json:"series_state,omitempty"`
 	TMDBID          string `json:"tmdb_id,omitempty"`
 	LibraryID       string `json:"library_id,omitempty"`
 	LibraryName     string `json:"library_name,omitempty"`
@@ -174,6 +176,8 @@ type GapScanMeta struct {
 type GapSeriesSummary struct {
 	SeriesID     string `json:"series_id"`
 	SeriesName   string `json:"series_name"`
+	SeriesStatus string `json:"series_status,omitempty"`
+	SeriesState  string `json:"series_state,omitempty"`
 	TMDBID       string `json:"tmdb_id,omitempty"`
 	LibraryName  string `json:"library_name,omitempty"`
 	MissingCount int    `json:"missing_count"`
@@ -197,6 +201,7 @@ type GapListFilter struct {
 	SeriesID    string
 	LibraryID   string
 	LibraryName string
+	SeriesState string
 	Search      string
 	Season      *int
 	Status      *int

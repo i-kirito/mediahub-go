@@ -387,6 +387,36 @@ func (s *Service) filterFBZIgnored(ctx context.Context, rows []GapRecord) []GapR
 	return filtered
 }
 
+// NormalizeSeriesState maps a raw FBZ / TMDB seriesStatus string onto canonical
+// completion states ("ended", "ongoing", or "").
+func NormalizeSeriesState(raw string) string {
+	return emby.NormalizeSeriesState(raw)
+}
+
+func parseGapSeriesStateFilter(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "all":
+		return "", true
+	case "ended":
+		return "ended", true
+	case "ongoing":
+		return "ongoing", true
+	default:
+		return "", false
+	}
+}
+
+func effectiveGapSeriesState(seriesState, seriesStatus string) string {
+	switch strings.ToLower(strings.TrimSpace(seriesState)) {
+	case "ended":
+		return "ended"
+	case "ongoing":
+		return "ongoing"
+	default:
+		return NormalizeSeriesState(seriesStatus)
+	}
+}
+
 func fetchFBZGaps(ctx context.Context, client FBZMissingClient) ([]GapRecord, emby.FBZMissingSummary, error) {
 	summary, err := client.FBZMissingSummary(ctx)
 	if err != nil {
@@ -426,11 +456,14 @@ func fetchFBZGaps(ctx context.Context, client FBZMissingClient) ([]GapRecord, em
 			}
 			seen[key] = true
 			libID := strings.TrimSpace(string(item.LibraryID))
+			seriesStatus := strings.TrimSpace(item.SeriesStatus)
 			rows = append(rows, GapRecord{
 				ID:              int64(len(rows) + 1),
 				SeriesPosterTag: strings.TrimSpace(item.SeriesPosterTag),
 				SeriesID:        id,
 				SeriesName:      strings.TrimSpace(item.SeriesTitle),
+				SeriesStatus:    seriesStatus,
+				SeriesState:     NormalizeSeriesState(seriesStatus),
 				SeasonNumber:    item.Season,
 				EpisodeNumber:   item.Episode,
 				EpisodeName:     firstNonEmptyString(item.EpisodeName, item.Title),
@@ -479,10 +512,12 @@ func nativeGapMeta(rows []GapRecord, stamp time.Time) GapScanMeta {
 func filterNativeGaps(rows []GapRecord, filter GapListFilter) ([]GapRecord, int) {
 	items := make([]GapRecord, 0)
 	search := strings.ToLower(strings.TrimSpace(filter.Search))
+	seriesState, _ := parseGapSeriesStateFilter(filter.SeriesState)
 	for _, row := range rows {
 		if (filter.SeriesID != "" && row.SeriesID != filter.SeriesID) ||
 			(filter.LibraryID != "" && row.LibraryID != filter.LibraryID) ||
 			(filter.LibraryName != "" && row.LibraryName != filter.LibraryName) ||
+			(seriesState != "" && effectiveGapSeriesState(row.SeriesState, row.SeriesStatus) != seriesState) ||
 			(filter.Season != nil && row.SeasonNumber != *filter.Season) ||
 			(filter.Status != nil && row.Status != *filter.Status) ||
 			(search != "" && !strings.Contains(strings.ToLower(row.SeriesName), search)) {
@@ -496,10 +531,24 @@ func filterNativeGaps(rows []GapRecord, filter GapListFilter) ([]GapRecord, int)
 }
 
 func (s *Service) fbzProgress(w http.ResponseWriter, r *http.Request) {
+	seriesState, ok := parseGapSeriesStateFilter(firstNonEmpty(r.URL.Query().Get("series_state"), r.URL.Query().Get("seriesState")))
+	if !ok {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_argument", "series_state must be one of: all, ended, ongoing")
+		return
+	}
 	rows, summary, stamp, err := s.fbzGaps(r.Context(), r.URL.Query().Get("refresh") == "1")
 	if err != nil {
 		s.writeFBZError(w, err)
 		return
+	}
+	if seriesState != "" {
+		filtered := make([]GapRecord, 0, len(rows))
+		for _, row := range rows {
+			if effectiveGapSeriesState(row.SeriesState, row.SeriesStatus) == seriesState {
+				filtered = append(filtered, row)
+			}
+		}
+		rows = filtered
 	}
 	results := groupGapRecordsForFrontend(rows)
 	autoFill := s.readKVMap(r.Context(), "gaps_auto_fill")

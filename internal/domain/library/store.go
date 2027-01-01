@@ -179,6 +179,8 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			series_id TEXT NOT NULL,
 			series_name TEXT NOT NULL DEFAULT '',
+			series_status TEXT NOT NULL DEFAULT '',
+			series_state TEXT NOT NULL DEFAULT '',
 			tmdb_id TEXT NOT NULL DEFAULT '',
 			library_id TEXT NOT NULL DEFAULT '',
 			library_name TEXT NOT NULL DEFAULT '',
@@ -381,6 +383,8 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 		col   string
 		def   string
 	}{
+		{"gap_records", "series_status", "TEXT NOT NULL DEFAULT ''"},
+		{"gap_records", "series_state", "TEXT NOT NULL DEFAULT ''"},
 		{"gap_records", "tmdb_id", "TEXT NOT NULL DEFAULT ''"},
 		{"gap_records", "library_id", "TEXT NOT NULL DEFAULT ''"},
 		{"gap_records", "library_name", "TEXT NOT NULL DEFAULT ''"},
@@ -487,6 +491,8 @@ func (s *Store) ReplaceGapRecords(ctx context.Context, records []GapRecord) erro
 				r.ID = s.memGapNextID
 				r.CreatedAt = nowStr
 			}
+			r.SeriesStatus = strings.TrimSpace(r.SeriesStatus)
+			r.SeriesState = effectiveGapSeriesState(r.SeriesState, r.SeriesStatus)
 			r.UpdatedAt = nowStr
 			next[k] = r
 		}
@@ -520,10 +526,10 @@ func (s *Store) ReplaceGapRecords(ctx context.Context, records []GapRecord) erro
 
 	stmt, err := tx.PrepareContext(ctx, `
 		INSERT INTO gap_records (
-			series_id, series_name, tmdb_id, library_id, library_name,
+			series_id, series_name, series_status, series_state, tmdb_id, library_id, library_name,
 			season_number, episode_number, episode_name, air_date, status,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`)
 	if err != nil {
 		return fmt.Errorf("prepare insert gap_records: %w", err)
@@ -539,8 +545,10 @@ func (s *Store) ReplaceGapRecords(ctx context.Context, records []GapRecord) erro
 		if created == "" {
 			created = nowStr
 		}
+		seriesStatus := strings.TrimSpace(r.SeriesStatus)
+		seriesState := effectiveGapSeriesState(r.SeriesState, seriesStatus)
 		if _, err := stmt.ExecContext(ctx,
-			r.SeriesID, r.SeriesName, r.TMDBID, r.LibraryID, r.LibraryName,
+			r.SeriesID, r.SeriesName, seriesStatus, seriesState, r.TMDBID, r.LibraryID, r.LibraryName,
 			r.SeasonNumber, r.EpisodeNumber, r.EpisodeName, r.AirDate, st,
 			created, nowStr,
 		); err != nil {
@@ -565,6 +573,7 @@ func (s *Store) ListGapRecords(ctx context.Context, f GapListFilter) ([]GapRecor
 		defer s.memMu.RUnlock()
 		var filtered []GapRecord
 		searchLower := strings.ToLower(strings.TrimSpace(f.Search))
+		seriesState, _ := parseGapSeriesStateFilter(f.SeriesState)
 		for _, r := range s.memGapRecords {
 			if f.SeriesID != "" && r.SeriesID != f.SeriesID {
 				continue
@@ -575,6 +584,9 @@ func (s *Store) ListGapRecords(ctx context.Context, f GapListFilter) ([]GapRecor
 			if f.LibraryName != "" && !strings.EqualFold(r.LibraryName, f.LibraryName) {
 				continue
 			}
+			if seriesState != "" && effectiveGapSeriesState(r.SeriesState, r.SeriesStatus) != seriesState {
+				continue
+			}
 			if f.Season != nil && r.SeasonNumber != *f.Season {
 				continue
 			}
@@ -583,6 +595,9 @@ func (s *Store) ListGapRecords(ctx context.Context, f GapListFilter) ([]GapRecor
 			}
 			if searchLower != "" && !strings.Contains(strings.ToLower(r.SeriesName), searchLower) && !strings.Contains(strings.ToLower(r.EpisodeName), searchLower) {
 				continue
+			}
+			if r.SeriesState == "" && r.SeriesStatus != "" {
+				r.SeriesState = NormalizeSeriesState(r.SeriesStatus)
 			}
 			filtered = append(filtered, r)
 		}
@@ -623,6 +638,10 @@ func (s *Store) ListGapRecords(ctx context.Context, f GapListFilter) ([]GapRecor
 		where = append(where, `library_name = ?`)
 		args = append(args, v)
 	}
+	if seriesState, _ := parseGapSeriesStateFilter(f.SeriesState); seriesState != "" {
+		where = append(where, `series_state = ?`)
+		args = append(args, seriesState)
+	}
 	if f.Season != nil {
 		where = append(where, `season_number = ?`)
 		args = append(args, *f.Season)
@@ -651,7 +670,8 @@ func (s *Store) ListGapRecords(ctx context.Context, f GapListFilter) ([]GapRecor
 
 	qArgs := append(append([]any{}, args...), limit, offset)
 	rows, err := s.reader.QueryContext(ctx, `
-		SELECT id, COALESCE(series_id,''), COALESCE(series_name,''), COALESCE(tmdb_id,''),
+		SELECT id, COALESCE(series_id,''), COALESCE(series_name,''),
+		       COALESCE(series_status,''), COALESCE(series_state,''), COALESCE(tmdb_id,''),
 		       COALESCE(library_id,''), COALESCE(library_name,''), season_number, episode_number,
 		       COALESCE(episode_name,''), COALESCE(air_date,''), status,
 		       COALESCE(created_at,''), COALESCE(updated_at,'')
@@ -667,12 +687,16 @@ func (s *Store) ListGapRecords(ctx context.Context, f GapListFilter) ([]GapRecor
 	for rows.Next() {
 		var r GapRecord
 		if err := rows.Scan(
-			&r.ID, &r.SeriesID, &r.SeriesName, &r.TMDBID,
+			&r.ID, &r.SeriesID, &r.SeriesName,
+			&r.SeriesStatus, &r.SeriesState, &r.TMDBID,
 			&r.LibraryID, &r.LibraryName, &r.SeasonNumber, &r.EpisodeNumber,
 			&r.EpisodeName, &r.AirDate, &r.Status,
 			&r.CreatedAt, &r.UpdatedAt,
 		); err != nil {
 			return nil, 0, fmt.Errorf("scan gap_record: %w", err)
+		}
+		if r.SeriesState == "" && r.SeriesStatus != "" {
+			r.SeriesState = NormalizeSeriesState(r.SeriesStatus)
 		}
 		out = append(out, r)
 	}

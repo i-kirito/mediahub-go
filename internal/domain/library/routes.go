@@ -72,10 +72,16 @@ func (s *Service) handleGapSummary(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleGapList(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	seriesState, ok := parseGapSeriesStateFilter(firstNonEmpty(q.Get("series_state"), q.Get("seriesState")))
+	if !ok {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_argument", "series_state must be one of: all, ended, ongoing")
+		return
+	}
 	f := GapListFilter{
 		SeriesID:    strings.TrimSpace(q.Get("series_id")),
 		LibraryID:   strings.TrimSpace(q.Get("library_id")),
 		LibraryName: strings.TrimSpace(q.Get("library_name")),
+		SeriesState: seriesState,
 		Search:      firstNonEmpty(q.Get("q"), q.Get("search")),
 		Season:      parseOptionalInt(q.Get("season")),
 		Status:      parseOptionalInt(q.Get("status")),

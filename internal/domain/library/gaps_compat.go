@@ -242,11 +242,24 @@ func (s *Service) handleGapScanProgress(w http.ResponseWriter, r *http.Request) 
 		s.fbzProgress(w, r)
 		return
 	}
+	seriesState, ok := parseGapSeriesStateFilter(firstNonEmpty(r.URL.Query().Get("series_state"), r.URL.Query().Get("seriesState")))
+	if !ok {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_argument", "series_state must be one of: all, ended, ongoing")
+		return
+	}
 	meta, _ := s.GetGapScanMeta(r.Context())
 	results := s.loadLegacyGapCacheResults(r.Context())
 	if results == nil {
-		list, _ := s.ListGaps(r.Context(), GapListFilter{Limit: maxPageLimit * 10})
+		list, _ := s.ListGaps(r.Context(), GapListFilter{Limit: maxPageLimit * 10, SeriesState: seriesState})
 		results = groupGapRecordsForFrontend(list.Items)
+	} else if seriesState != "" {
+		filtered := make([]map[string]any, 0, len(results))
+		for _, item := range results {
+			if gapCacheSeriesState(item) == seriesState {
+				filtered = append(filtered, item)
+			}
+		}
+		results = filtered
 	}
 	processed := meta.ScannedSeries
 	if processed <= 0 {
@@ -379,6 +392,16 @@ func groupGapRecordsForFrontend(items []GapRecord) []map[string]any {
 			}, gaps: make([]any, 0)}
 			bySeries[key] = a
 			order = append(order, key)
+		}
+		if status := strings.TrimSpace(rec.SeriesStatus); status != "" {
+			if existing, _ := a.item["series_status"].(string); existing == "" {
+				a.item["series_status"] = status
+			}
+		}
+		if state := effectiveGapSeriesState(rec.SeriesState, rec.SeriesStatus); state != "" {
+			if existing, _ := a.item["series_state"].(string); existing == "" {
+				a.item["series_state"] = state
+			}
 		}
 		title := firstNonEmptyString(rec.EpisodeName, fmt.Sprintf("S%02dE%02d", rec.SeasonNumber, rec.EpisodeNumber))
 		a.gaps = append(a.gaps, map[string]any{
@@ -644,11 +667,25 @@ func (s *Service) handleGapGetAutoFill(w http.ResponseWriter, r *http.Request) {
 						"season_number": row.SeasonNumber, "library_name": row.LibraryName, "view_state": "current",
 						"enabled": enabled, "registered": false, "episodes": []int{}, "status": "waiting",
 						"provider": "", "cooldown_until": int64(0)}
+					if status := strings.TrimSpace(row.SeriesStatus); status != "" {
+						job["series_status"] = status
+					}
+					if st := effectiveGapSeriesState(row.SeriesState, row.SeriesStatus); st != "" {
+						job["series_state"] = st
+					}
 					jobs[key] = job
 					ordered = append(ordered, job)
 				}
 				if job["tmdb_id"] == "" && row.TMDBID != "" {
 					job["tmdb_id"] = row.TMDBID
+				}
+				if existingStatus, _ := job["series_status"].(string); existingStatus == "" && strings.TrimSpace(row.SeriesStatus) != "" {
+					job["series_status"] = strings.TrimSpace(row.SeriesStatus)
+				}
+				if existingState, _ := job["series_state"].(string); existingState == "" {
+					if st := effectiveGapSeriesState(row.SeriesState, row.SeriesStatus); st != "" {
+						job["series_state"] = st
+					}
 				}
 				job["episodes"] = append(job["episodes"].([]int), row.EpisodeNumber)
 				if ep.provider != "" && job["provider"] == "" {

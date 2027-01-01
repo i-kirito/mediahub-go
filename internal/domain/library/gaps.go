@@ -56,14 +56,23 @@ func (s *Service) GetGapSummary(ctx context.Context) (GapSummary, error) {
 		if !ok {
 			a = &agg{
 				summary: GapSeriesSummary{
-					SeriesID:    it.SeriesID,
-					SeriesName:  it.SeriesName,
-					TMDBID:      it.TMDBID,
-					LibraryName: it.LibraryName,
+					SeriesID:     it.SeriesID,
+					SeriesName:   it.SeriesName,
+					SeriesStatus: strings.TrimSpace(it.SeriesStatus),
+					SeriesState:  effectiveGapSeriesState(it.SeriesState, it.SeriesStatus),
+					TMDBID:       it.TMDBID,
+					LibraryName:  it.LibraryName,
 				},
 				seasons: make(map[int]struct{}),
 			}
 			bySeries[it.SeriesID] = a
+		} else {
+			if a.summary.SeriesStatus == "" && strings.TrimSpace(it.SeriesStatus) != "" {
+				a.summary.SeriesStatus = strings.TrimSpace(it.SeriesStatus)
+			}
+			if a.summary.SeriesState == "" {
+				a.summary.SeriesState = effectiveGapSeriesState(it.SeriesState, it.SeriesStatus)
+			}
 		}
 		a.summary.MissingCount++
 		a.seasons[it.SeasonNumber] = struct{}{}
@@ -103,6 +112,11 @@ func (s *Service) GetGapSummary(ctx context.Context) (GapSummary, error) {
 
 // ListGaps returns paginated missing episodes matching filter.
 func (s *Service) ListGaps(ctx context.Context, filter GapListFilter) (GapListResponse, error) {
+	seriesState, ok := parseGapSeriesStateFilter(filter.SeriesState)
+	if !ok {
+		return GapListResponse{}, fmt.Errorf("%w: series_state must be one of: all, ended, ongoing", ErrInvalidArgument)
+	}
+	filter.SeriesState = seriesState
 	limit := clampLimit(filter.Limit, defaultPageLimit, maxPageLimit)
 	offset := filter.Offset
 	if offset < 0 {
@@ -281,9 +295,12 @@ func (s *Service) ScanGaps(ctx context.Context, req GapScanRequest) (GapScanResu
 					}
 				}
 				gapSeriesSet[ser.ID] = struct{}{}
+				seriesStatus := strings.TrimSpace(tmdbSeries.Status)
 				records = append(records, GapRecord{
 					SeriesID:      ser.ID,
 					SeriesName:    fallbackString(ser.Name, tmdbSeries.Name),
+					SeriesStatus:  seriesStatus,
+					SeriesState:   NormalizeSeriesState(seriesStatus),
 					TMDBID:        strconv.Itoa(tmdbID),
 					LibraryID:     ser.LibraryID,
 					LibraryName:   ser.LibraryName,

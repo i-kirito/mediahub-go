@@ -392,9 +392,29 @@ func gapMergeSeriesItem(keeper, duplicate map[string]any) map[string]any {
 	if out["inventory_uncertain"] == true || duplicate["inventory_uncertain"] == true {
 		out["inventory_uncertain"] = true
 	}
+	if gapCacheString(out["series_status"]) == "" {
+		if status := firstNonEmptyString(gapCacheString(duplicate["series_status"]), gapCacheString(duplicate["seriesStatus"])); status != "" {
+			out["series_status"] = status
+		}
+	}
+	if gapCacheString(out["series_state"]) == "" {
+		if state := gapCacheSeriesState(duplicate); state != "" {
+			out["series_state"] = state
+		}
+	}
 
 	out = gapMergePositiveCoverage(out, duplicate)
 	return gapReconcilePositiveCoverage(out)
+}
+
+func gapCacheSeriesState(item map[string]any) string {
+	if item == nil {
+		return ""
+	}
+	return effectiveGapSeriesState(
+		gapCacheString(item["series_state"]),
+		firstNonEmptyString(gapCacheString(item["series_status"]), gapCacheString(item["seriesStatus"])),
+	)
 }
 
 func gapIsMovieFranchiseItem(item map[string]any) bool {
@@ -480,6 +500,12 @@ func normaliseGapCacheResults(items []map[string]any) []map[string]any {
 	out := make([]map[string]any, 0, len(order))
 	for _, key := range order {
 		item := gapReconcilePositiveCoverage(grouped[key])
+		if status := firstNonEmptyString(gapCacheString(item["series_status"]), gapCacheString(item["seriesStatus"])); status != "" {
+			item["series_status"] = status
+		}
+		if state := gapCacheSeriesState(item); state != "" {
+			item["series_state"] = state
+		}
 		item["poster"] = gapPosterWithHints(gapCacheString(item["poster"]), gapCacheString(item["series_name"]), gapCacheString(item["tmdb_id"]))
 		if gapHasVisibleCard(item) {
 			out = append(out, item)
