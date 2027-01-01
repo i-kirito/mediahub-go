@@ -11,7 +11,7 @@
 <script src="/static/js/gap-episode-groups.js?v={{ asset_version }}-tmdb-group-safe-json-v594"></script>
 
 <link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261223-full">
-<link rel="stylesheet" href="/static/css/gaps-bento.css?v={{ asset_version }}-20261229-fbz">
+<link rel="stylesheet" href="/static/css/gaps-bento.css?v={{ asset_version }}-20270101-fbz-state">
 {% endblock %}
 
 {% block content %}
@@ -119,7 +119,7 @@
     <!-- 2. 4 列 Bento 指标速览卡（对齐工单大厅） -->
     <div class="gaps-kpi-shell">
     <section class="gaps-kpi-grid" aria-label="缺失队列概览">
-        <button type="button" @click="selectMediaType('all'); selectLibrary('')" class="ra-kpi-card" :class="activeMediaType === 'all' && !activeLibrary ? 'is-active' : ''">
+        <button type="button" @click="selectMediaType('all'); selectSeriesState('all'); selectLibrary('')" class="ra-kpi-card" :class="activeMediaType === 'all' && activeSeriesState === 'all' && !activeLibrary ? 'is-active' : ''">
             <div class="ra-kpi-top">
                 <span class="ra-kpi-label">缺失条目</span>
                 <span class="ra-kpi-icon ra-kpi-icon--indigo"><i class="fa-solid fa-film"></i></span>
@@ -168,17 +168,37 @@
     <!-- 3. 吸顶筛选与检索工具栏（基于容器宽度自适应） -->
     <div class="gaps-toolbar">
         <div class="gaps-toolbar-main">
-            <div class="ra-tabs no-scrollbar" role="group" aria-label="资源类型">
-                <template x-for="type in mediaTypeStats" :key="type.key">
-                    <button type="button" @click="selectMediaType(type.key)"
-                            class="ra-tab"
-                            :aria-pressed="activeMediaType === type.key"
-                            :title="`${type.label}：${type.seriesCount} 个条目 / ${type.gapCount} 个缺口`"
-                            :class="activeMediaType === type.key ? 'is-active' : ''">
-                        <span x-text="type.label"></span>
-                        <span class="ra-tab-cnt" x-text="`${type.seriesCount}/${type.gapCount}`"></span>
-                    </button>
-                </template>
+            <div class="gaps-toolbar-tabs">
+                <div class="ra-tabs no-scrollbar" role="group" aria-label="资源类型">
+                    <template x-for="type in mediaTypeStats" :key="type.key">
+                        <button type="button" @click="selectMediaType(type.key)"
+                                class="ra-tab"
+                                :aria-pressed="activeMediaType === type.key"
+                                :title="`${type.label}：${type.seriesCount} 个条目 / ${type.gapCount} 个缺口`"
+                                :class="activeMediaType === type.key ? 'is-active' : ''">
+                            <span x-text="type.label"></span>
+                            <span class="ra-tab-cnt" x-text="`${type.seriesCount}/${type.gapCount}`"></span>
+                        </button>
+                    </template>
+                </div>
+
+                <div x-show="activeMediaType !== 'movie'"
+                     class="gaps-state-seg no-scrollbar"
+                     role="group"
+                     aria-label="剧集完结状态">
+                    <template x-for="st in seriesStateStats" :key="st.key">
+                        <button type="button"
+                                :id="'gaps-series-state-' + st.key"
+                                @click="selectSeriesState(st.key)"
+                                class="gaps-state-btn"
+                                :aria-pressed="activeSeriesState === st.key"
+                                :title="`${st.label}：${st.seriesCount} 部`"
+                                :class="[activeSeriesState === st.key ? 'is-active' : '', st.key !== 'all' ? ('gaps-state-btn--' + st.key) : '']">
+                            <span x-text="st.label"></span>
+                            <span class="gaps-state-cnt" x-text="st.seriesCount"></span>
+                        </button>
+                    </template>
+                </div>
             </div>
 
             <div class="gaps-toolbar-controls">
@@ -218,7 +238,7 @@
                         :aria-pressed="!activeLibrary"
                         :class="!activeLibrary ? 'is-active' : ''">
                     <span>全部媒体库</span>
-                    <span class="gaps-lib-count" x-text="`${mediaTypeGaps.length}/${mediaTypeGapCount}`"></span>
+                    <span class="gaps-lib-count" x-text="`${seriesStateGaps.length}/${seriesStateGapCount}`"></span>
                 </button>
                 <template x-for="lib in visibleLibraryStats" :key="lib.name">
                     <button type="button" @click="selectLibrary(lib.name)" class="gaps-lib-chip"
@@ -274,12 +294,12 @@
     </div>
 
     <!-- 空筛选结果 -->
-    <div x-show="hasScanned && filteredGaps.length === 0 && (searchQuery || activeLibrary || activeMediaType !== 'all')" class="apple-card text-center py-20" x-cloak>
+    <div x-show="hasScanned && filteredGaps.length === 0 && (searchQuery || activeLibrary || activeMediaType !== 'all' || activeSeriesState !== 'all')" class="apple-card text-center py-20" x-cloak>
         <div class="w-16 h-16 rounded-2xl bg-gray-100 dark:bg-white/5 flex items-center justify-center mx-auto mb-4 text-gray-400">
             <i class="fa-solid fa-magnifying-glass text-2xl"></i>
         </div>
         <h3 class="text-base font-extrabold text-gray-900 dark:text-white">未找到匹配条目</h3>
-        <p class="text-xs text-gray-500 dark:text-gray-400 mt-1.5 font-medium">试试其他资源类型、媒体库或关键词，当前筛选下没有缺失条目。</p>
+        <p class="text-xs text-gray-500 dark:text-gray-400 mt-1.5 font-medium">试试其他资源类型、完结状态、媒体库或关键词，当前筛选下没有缺失条目。</p>
     </div>
 
     <!-- 4. 3 列响应式 Bento 缺失卡片网格（基于独立容器实际宽度切列） -->
@@ -365,6 +385,15 @@
                         <!-- 元数据丝带 -->
                         <div class="ep-meta-ribbon">
                             <span class="ra-type-chip ra-chip-normal" x-text="series.library_name || '未分类'"></span>
+                            <template x-if="!isMovieFranchise(series) && seriesStateOf(series)">
+                                <span class="gaps-series-state-badge"
+                                      :class="seriesStateOf(series) === 'ended' ? 'gaps-series-state-badge--ended' : 'gaps-series-state-badge--ongoing'"
+                                      :title="series.series_status ? ('剧集状态：' + series.series_status) : seriesStateLabel(series)">
+                                    <i class="fa-solid text-[9px]"
+                                       :class="seriesStateOf(series) === 'ended' ? 'fa-circle-check' : 'fa-signal'"></i>
+                                    <span x-text="seriesStateLabel(series)"></span>
+                                </span>
+                            </template>
                             <template x-if="isMovieFranchise(series)">
                                 <span class="ra-tag-chip ra-tag-chip--rose">
                                     <span x-text="(series.inventory_uncertain ? '待核实 ' : '缺 ') + movieTargets(series).length + ' 部'"></span>
@@ -1596,6 +1625,7 @@ document.addEventListener('alpine:init', () => {
         stats: { series_count: 0, gap_count: 0, processed: 0, library_count: 0, pipeline_pending_count: 0 },
         libraryCount: 0,
         activeMediaType: 'all',
+        activeSeriesState: 'all',
         activeLibrary: '',
         libraryFiltersOverflow: false,
         sortMode: 'gap_desc',
@@ -2312,9 +2342,71 @@ document.addEventListener('alpine:init', () => {
             return this.mediaTypeGaps.reduce((count, item) => count + this.gapTargetCount(item), 0);
         },
 
+        normalizeSeriesState(raw) {
+            const value = String(raw || '').trim().toLowerCase();
+            if (!value) return '';
+            if (['ended', 'canceled', 'cancelled', '已完结', '完结'].includes(value)) return 'ended';
+            if (['returning series', 'continuing', 'returning', 'in production', 'planned', 'pilot', '连载中', '播出中', '更新中'].includes(value)) return 'ongoing';
+            return '';
+        },
+
+        seriesStateOf(series) {
+            if (!series || this.isMovieFranchise(series)) return '';
+            const direct = String(series.series_state || '').trim().toLowerCase();
+            if (direct === 'ended' || direct === 'ongoing') return direct;
+            return this.normalizeSeriesState(series.series_status || series.seriesStatus || '');
+        },
+
+        seriesStateLabel(series) {
+            const state = this.seriesStateOf(series);
+            if (state === 'ended') return '已完结';
+            if (state === 'ongoing') return '连载中';
+            return '';
+        },
+
+        get seriesStateStats() {
+            const tvItems = this.mediaTypeGaps.filter(item => !this.isMovieFranchise(item));
+            let endedCount = 0;
+            let ongoingCount = 0;
+            tvItems.forEach(item => {
+                const st = this.seriesStateOf(item);
+                if (st === 'ended') endedCount += 1;
+                else if (st === 'ongoing') ongoingCount += 1;
+            });
+            return [
+                { key: 'all', label: '全部剧集', seriesCount: tvItems.length },
+                { key: 'ended', label: '已完结', seriesCount: endedCount },
+                { key: 'ongoing', label: '连载中', seriesCount: ongoingCount },
+            ];
+        },
+
+        get seriesStateGaps() {
+            const items = this.mediaTypeGaps;
+            if (this.activeSeriesState === 'all') return items;
+            return items.filter(item => !this.isMovieFranchise(item) && this.seriesStateOf(item) === this.activeSeriesState);
+        },
+
+        get seriesStateGapCount() {
+            return this.seriesStateGaps.reduce((count, item) => count + this.gapTargetCount(item), 0);
+        },
+
+        selectSeriesState(state) {
+            if (!['all', 'ended', 'ongoing'].includes(state) || state === this.activeSeriesState) return;
+            this.activeSeriesState = state;
+            if (this.activeLibrary && !this.visibleLibraryStats.some(l => l.name === this.activeLibrary)) {
+                this.activeLibrary = '';
+            }
+            this._resetGapPagination();
+            this.selectedSeries = [];
+            this.$nextTick(() => {
+                this.refreshLibraryOverflow();
+            });
+        },
+
         selectMediaType(type) {
             if (!['all', 'movie', 'tv'].includes(type) || type === this.activeMediaType) return;
             this.activeMediaType = type;
+            if (type === 'movie') this.activeSeriesState = 'all';
             this.activeLibrary = '';
             this._resetGapPagination();
             this.selectedSeries = [];
@@ -2350,7 +2442,7 @@ document.addEventListener('alpine:init', () => {
         },
 
         get filteredGaps() {
-            let items = [...this.mediaTypeGaps];
+            let items = [...this.seriesStateGaps];
             if (this.activeLibrary) {
                 items = items.filter(s => (s.library_name || '未分类') === this.activeLibrary);
             }
@@ -2424,7 +2516,7 @@ document.addEventListener('alpine:init', () => {
         },
 
         get visibleLibraryStats() {
-            return this.libraryStatsFor(this.mediaTypeGaps);
+            return this.libraryStatsFor(this.seriesStateGaps);
         },
 
         libraryStatsFor(items) {
@@ -3762,6 +3854,8 @@ document.addEventListener('alpine:init', () => {
         mountData(rawResults, silent = false, meta = null) {
             this.gapData = (rawResults || []).map(series => {
                 const item = { ...series, gaps: Array.isArray(series.gaps) ? series.gaps.map(ep => ({...ep})) : [] };
+                const derivedState = this.seriesStateOf(item);
+                if (derivedState && !item.series_state) item.series_state = derivedState;
                 const built = this.seriesEmbyUrl(item);
                 if (built && built !== '#') item.emby_url = built;
                 if (this.isMovieFranchise(item)) {

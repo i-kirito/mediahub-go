@@ -133,3 +133,82 @@ test('layout.html and layout-mobile-nav.js hide AdminOnly subscriptions/plugins 
   assert.match(adminHtml, /href="\/gaps"/);
   assert.match(adminHtml, /href="\/requests_admin"/);
 });
+
+test('gaps.html and gaps-bento.css support FBZ v0.2.76 series_state filter and completion badges', () => {
+  const gapsHtml = fs.readFileSync(path.join(__dirname, '../templates/gaps.html'), 'utf8');
+  const gapsCss = fs.readFileSync(path.join(__dirname, '../static/css/gaps-bento.css'), 'utf8');
+
+  // Toolbar segmented control & card badge markup
+  assert.match(gapsHtml, /aria-label="剧集完结状态"/);
+  assert.match(gapsHtml, /:id="'gaps-series-state-' \+ st\.key"/);
+  assert.match(gapsHtml, /selectSeriesState\(st\.key\)/);
+  assert.match(gapsHtml, /gaps-series-state-badge/);
+  assert.match(gapsHtml, /gaps-series-state-badge--ended/);
+  assert.match(gapsHtml, /gaps-series-state-badge--ongoing/);
+
+  // Light/dark CSS definitions with zero active backdrop-filter
+  assert.match(gapsCss, /\.gaps-state-seg\s*\{/);
+  assert.match(gapsCss, /\.gaps-series-state-badge--ended\s*\{/);
+  assert.match(gapsCss, /html\.dark\s+\.gaps-series-state-badge--ended\s*\{/);
+  assert.match(gapsCss, /\.gaps-series-state-badge--ongoing\s*\{/);
+  assert.match(gapsCss, /html\.dark\s+\.gaps-series-state-badge--ongoing\s*\{/);
+
+  // Execute extracted normalization, filtering, and badge helpers in a VM sandbox
+  const normMatch = gapsHtml.match(/normalizeSeriesState\(raw\) \{[\s\S]*?\n        \},/);
+  const stateOfMatch = gapsHtml.match(/seriesStateOf\(series\) \{[\s\S]*?\n        \},/);
+  const labelMatch = gapsHtml.match(/seriesStateLabel\(series\) \{[\s\S]*?\n        \},/);
+  const statsMatch = gapsHtml.match(/get seriesStateStats\(\) \{[\s\S]*?\n        \},/);
+  const gapsMatch = gapsHtml.match(/get seriesStateGaps\(\) \{[\s\S]*?\n        \},/);
+  assert.ok(normMatch && stateOfMatch && labelMatch && statsMatch && gapsMatch, 'series state helpers must exist in gaps.html');
+
+  const ctx = {};
+  vm.runInNewContext(`
+    const vmState = {
+      activeSeriesState: 'all',
+      mediaTypeGaps: [
+        { series_id: 's1', series_name: '完结剧', series_status: 'Ended', series_state: 'ended', media_kind: 'tv', gaps: [{ episode: 1 }] },
+        { series_id: 's2', series_name: '连载剧', series_status: 'Returning Series', media_kind: 'tv', gaps: [{ episode: 2 }] },
+        { series_id: 's3', series_name: '旧缓存剧', media_kind: 'tv', gaps: [{ episode: 3 }] },
+        { series_id: 'm1', series_name: '电影系列', media_kind: 'movie', missing_movies: [{ id: 1 }], gaps: [{ id: 1 }] },
+      ],
+      isMovieFranchise(item) { return item && item.media_kind === 'movie'; },
+      ${normMatch[0]}
+      ${stateOfMatch[0]}
+      ${labelMatch[0]}
+      ${statsMatch[0]}
+      ${gapsMatch[0]}
+    };
+    globalThis.vmState = vmState;
+  `, ctx);
+
+  const st = ctx.vmState;
+  for (const ended of ['Ended', 'canceled', 'cancelled', '已完结', ' 完结 ']) {
+    assert.equal(st.normalizeSeriesState(ended), 'ended');
+  }
+  for (const ongoing of ['Returning Series', 'continuing', 'returning', 'In Production', 'planned', 'pilot', '连载中', '播出中', '更新中']) {
+    assert.equal(st.normalizeSeriesState(ongoing), 'ongoing');
+  }
+  assert.equal(st.normalizeSeriesState(''), '');
+  assert.equal(st.normalizeSeriesState('unknown'), '');
+
+  // Badge labels (empty for unknown/legacy and movie franchises)
+  assert.equal(st.seriesStateLabel(st.mediaTypeGaps[0]), '已完结');
+  assert.equal(st.seriesStateLabel(st.mediaTypeGaps[1]), '连载中');
+  assert.equal(st.seriesStateLabel(st.mediaTypeGaps[2]), '');
+  assert.equal(st.seriesStateLabel(st.mediaTypeGaps[3]), '');
+
+  // Counts: 3 TV series total, 1 ended, 1 ongoing
+  assert.deepEqual(JSON.parse(JSON.stringify(st.seriesStateStats)), [
+    { key: 'all', label: '全部剧集', seriesCount: 3 },
+    { key: 'ended', label: '已完结', seriesCount: 1 },
+    { key: 'ongoing', label: '连载中', seriesCount: 1 },
+  ]);
+
+  // Filtering behavior
+  st.activeSeriesState = 'all';
+  assert.equal(st.seriesStateGaps.length, 4);
+  st.activeSeriesState = 'ended';
+  assert.deepEqual(Array.from(st.seriesStateGaps.map(x => x.series_id)), ['s1']);
+  st.activeSeriesState = 'ongoing';
+  assert.deepEqual(Array.from(st.seriesStateGaps.map(x => x.series_id)), ['s2']);
+});

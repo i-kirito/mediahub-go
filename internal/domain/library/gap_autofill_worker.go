@@ -960,10 +960,7 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 	if !searched || transient || (run.hhkan != nil && !run.hhkan.canSearch()) {
 		return nil
 	}
-	hours := cfg.EndedBackoffHours
-	if !latest.IsZero() && !latest.Before(now.AddDate(0, 0, -14)) {
-		hours = cfg.AiringBackoffHours
-	}
+	hours := gapSeriesBackoffHours(cfg, rows, latest, now)
 	if noResourceDetail == "影巢积分不足" {
 		hours = min(hours, 4)
 	}
@@ -979,6 +976,24 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 	}
 	run.NoResource += len(ready)
 	return nil
+}
+
+// gapSeriesBackoffHours prioritizes the authoritative series_state (FBZ v0.2.76+
+// or normalized series_status) when choosing airing vs ended no-resource backoff,
+// falling back to the 14-day recent-air-date heuristic when unavailable.
+func gapSeriesBackoffHours(cfg gapAutoFillConfig, rows []GapRecord, latest, now time.Time) int {
+	for _, row := range rows {
+		switch effectiveGapSeriesState(row.SeriesState, row.SeriesStatus) {
+		case "ended":
+			return cfg.EndedBackoffHours
+		case "ongoing":
+			return cfg.AiringBackoffHours
+		}
+	}
+	if !latest.IsZero() && !latest.Before(now.AddDate(0, 0, -14)) {
+		return cfg.AiringBackoffHours
+	}
+	return cfg.EndedBackoffHours
 }
 
 func gapReadyEpisodes(ready map[int]GapRecord) []int {

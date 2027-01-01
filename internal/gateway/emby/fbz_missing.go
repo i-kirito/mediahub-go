@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -64,6 +65,7 @@ type FBZMissingEpisode struct {
 	ID              FBZID  `json:"id,omitempty"`
 	SeriesID        FBZID  `json:"seriesId"`
 	SeriesPosterTag string `json:"seriesPosterTag"`
+	SeriesStatus    string `json:"seriesStatus,omitempty"`
 	SeriesTitle     string `json:"seriesTitle"`
 	Season          int    `json:"seasonNumber"`
 	Episode         int    `json:"episodeNumber"`
@@ -85,6 +87,26 @@ type FBZMissingPage struct {
 	NextCursor string              `json:"nextCursor"`
 }
 
+// FBZMissingPageOptions configures optional pagination and filtering for
+// GET /api/admin/missing-episodes (FBZ v0.2.76+).
+type FBZMissingPageOptions struct {
+	Cursor      string
+	SeriesState string // "", "all", "ended", "ongoing"
+}
+
+// NormalizeSeriesState maps a raw FBZ / TMDB seriesStatus string onto FBZ
+// v0.2.76 canonical completion states: "ended", "ongoing", or "".
+func NormalizeSeriesState(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "ended", "canceled", "cancelled", "已完结", "完结":
+		return "ended"
+	case "returning series", "continuing", "returning", "in production", "planned", "pilot", "连载中", "播出中", "更新中":
+		return "ongoing"
+	default:
+		return ""
+	}
+}
+
 func (c *HTTPClient) FBZMissingSummary(ctx context.Context) (FBZMissingSummary, error) {
 	var out FBZMissingSummary
 	raw, err := c.fbzMissingRequest(ctx, "/summary", nil)
@@ -103,13 +125,27 @@ func (c *HTTPClient) FBZMissingSummary(ctx context.Context) (FBZMissingSummary, 
 }
 
 func (c *HTTPClient) FBZMissingPage(ctx context.Context, cursor string) (FBZMissingPage, error) {
+	return c.FBZMissingPageWithOptions(ctx, FBZMissingPageOptions{Cursor: cursor})
+}
+
+// FBZMissingPageWithOptions fetches one page of missing episodes from FBZ,
+// forwarding seriesState only when explicitly "ended" or "ongoing" (omitting it
+// for empty or "all" to stay compatible with both FBZ v0.2.76 and earlier).
+func (c *HTTPClient) FBZMissingPageWithOptions(ctx context.Context, opts FBZMissingPageOptions) (FBZMissingPage, error) {
 	var page FBZMissingPage
 	query := url.Values{
 		"status": {"missing"},
 		"limit":  {"200"},
 	}
-	if cursor != "" {
-		query.Set("cursor", cursor)
+	if opts.Cursor != "" {
+		query.Set("cursor", opts.Cursor)
+	}
+	switch state := strings.ToLower(strings.TrimSpace(opts.SeriesState)); state {
+	case "", "all":
+	case "ended", "ongoing":
+		query.Set("seriesState", state)
+	default:
+		return page, fmt.Errorf("%w: seriesState must be one of: all, ended, ongoing", ErrInvalidArgument)
 	}
 	raw, err := c.fbzMissingRequest(ctx, "", query)
 	if err != nil {

@@ -174,6 +174,129 @@ input[type="search"]::-webkit-search-results-decoration {
     width: 100%;
     min-width: 0;
 }
+.gaps-toolbar-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+.gaps-state-seg {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 11px;
+    background-color: var(--ra-subtle);
+    border: 1px solid var(--ra-border);
+    max-width: 100%;
+    overflow-x: auto;
+    flex-shrink: 0;
+}
+.gaps-state-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 28px;
+    padding: 0 9px;
+    border-radius: 8px;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--ra-text-2);
+    background: transparent;
+    border: 1px solid transparent;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.gaps-state-btn:hover {
+    color: var(--ra-text-1);
+    background-color: var(--ra-subtle-hover);
+}
+.gaps-state-btn.is-active {
+    background-color: var(--ra-card);
+    border-color: var(--ra-border-strong);
+    color: #4f46e5;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+html.dark .gaps-state-btn.is-active {
+    background-color: #2c2c2e;
+    border-color: rgba(129, 140, 248, 0.34);
+    color: #a5b4fc;
+}
+.gaps-state-btn--ended.is-active {
+    color: #334155;
+    border-color: rgba(100, 116, 139, 0.34);
+}
+html.dark .gaps-state-btn--ended.is-active {
+    color: #e2e8f0;
+    border-color: rgba(148, 163, 184, 0.36);
+}
+.gaps-state-btn--ongoing.is-active {
+    color: #047857;
+    border-color: rgba(16, 185, 129, 0.34);
+}
+html.dark .gaps-state-btn--ongoing.is-active {
+    color: #6ee7b7;
+    border-color: rgba(52, 211, 153, 0.36);
+}
+.gaps-state-cnt {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 16px;
+    padding: 0 5px;
+    border-radius: 5px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 10px;
+    font-weight: 700;
+    background-color: rgba(148, 163, 184, 0.16);
+    color: var(--ra-text-3);
+}
+.gaps-state-btn.is-active .gaps-state-cnt {
+    background-color: rgba(99, 102, 241, 0.12);
+    color: inherit;
+}
+.gaps-state-btn--ended.is-active .gaps-state-cnt {
+    background-color: rgba(100, 116, 139, 0.14);
+}
+.gaps-state-btn--ongoing.is-active .gaps-state-cnt {
+    background-color: rgba(16, 185, 129, 0.14);
+}
+
+/* Series Completion State Badge inside Card Meta Ribbon */
+.gaps-series-state-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1.5px 6.5px;
+    border-radius: 6px;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1.35;
+    border: 1px solid transparent;
+    white-space: nowrap;
+}
+.gaps-series-state-badge--ended {
+    background-color: rgba(100, 116, 139, 0.12);
+    border-color: rgba(100, 116, 139, 0.22);
+    color: #475569;
+}
+html.dark .gaps-series-state-badge--ended {
+    background-color: rgba(148, 163, 184, 0.16);
+    border-color: rgba(148, 163, 184, 0.26);
+    color: #cbd5e1;
+}
+.gaps-series-state-badge--ongoing {
+    background-color: rgba(16, 185, 129, 0.12);
+    border-color: rgba(16, 185, 129, 0.24);
+    color: #047857;
+}
+html.dark .gaps-series-state-badge--ongoing {
+    background-color: rgba(16, 185, 129, 0.18);
+    border-color: rgba(52, 211, 153, 0.28);
+    color: #6ee7b7;
+}
 .gaps-toolbar-controls {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
