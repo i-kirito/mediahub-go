@@ -229,8 +229,9 @@ type ContentSubscription struct {
 	LastError          string `json:"last_error"`
 	MatchCount         int    `json:"match_count"`
 	FailCount          int    `json:"fail_count"`
-	CreatedAt          string `json:"created_at"`
-	UpdatedAt          string `json:"updated_at"`
+	CreatedAt          string                     `json:"created_at"`
+	UpdatedAt          string                     `json:"updated_at"`
+	Lifecycle          *SubscriptionLifecycleView `json:"lifecycle,omitempty"`
 }
 
 // UnmarshalJSON tracks whether "enabled" was explicitly supplied in JSON payloads
@@ -279,13 +280,14 @@ type ContentListResult struct {
 
 // ContentStats summarizes subscription counts for dashboard chips.
 type ContentStats struct {
-	Total       int `json:"total"`
-	Active      int `json:"active"`
-	Paused      int `json:"paused"`
-	WashPending int `json:"wash_pending"`
-	Completed   int `json:"completed"`
-	Movies      int `json:"movies"`
-	TVShows     int `json:"tv_shows"`
+	Total            int               `json:"total"`
+	Active           int               `json:"active"`
+	Paused           int               `json:"paused"`
+	WashPending      int               `json:"wash_pending"`
+	Completed        int               `json:"completed"`
+	Movies           int               `json:"movies"`
+	TVShows          int               `json:"tv_shows"`
+	LifecycleSummary *LifecycleSummary `json:"lifecycle_summary,omitempty"`
 }
 
 // ContentUpsertRequest creates or updates a content subscription.

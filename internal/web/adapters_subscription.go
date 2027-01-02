@@ -2,11 +2,14 @@ package web
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"mediahub-go/internal/domain/ingestion"
 	"mediahub-go/internal/domain/library"
@@ -704,4 +707,292 @@ func NewSubscriptionWashPTHandler(ptSvc *ptsub.Service) func(context.Context, su
 			Message: "PT 未找到高于当前画质的候选种子",
 		}, nil
 	}
+}
+
+// ---------------- Subscription Assistant Enhanced Adapters ----------------
+
+// SubscriptionTMDBLifecycleAdapter implements subscription.TMDBLifecycleProvider
+// backed by the persistent tmdb_media_metadata_cache table.
+type SubscriptionTMDBLifecycleAdapter struct {
+	client tmdb.Client
+	reader *sql.DB
+	writer *sql.DB
+	nowFn  func() time.Time
+}
+
+var _ subscription.TMDBLifecycleProvider = (*SubscriptionTMDBLifecycleAdapter)(nil)
+
+// NewSubscriptionTMDBLifecycleAdapter constructs a cached TMDB lifecycle metadata provider.
+func NewSubscriptionTMDBLifecycleAdapter(client tmdb.Client, reader, writer *sql.DB) *SubscriptionTMDBLifecycleAdapter {
+	if reader == nil {
+		reader = writer
+	}
+	return &SubscriptionTMDBLifecycleAdapter{
+		client: client,
+		reader: reader,
+		writer: writer,
+		nowFn:  func() time.Time { return time.Now().UTC() },
+	}
+}
+
+func (a *SubscriptionTMDBLifecycleAdapter) GetMediaMetadata(ctx context.Context, mediaType string, tmdbID int64, season int) (*subscription.TMDBMediaMetadata, error) {
+	if a == nil || tmdbID <= 0 {
+		return nil, nil
+	}
+	mt := strings.ToLower(strings.TrimSpace(mediaType))
+	if mt != "tv" {
+		mt = "movie"
+		season = 0
+	} else if season <= 0 {
+		season = 1
+	}
+	now := a.nowFn().UTC()
+
+	// 1. Check persistent SQLite metadata cache first.
+	if a.reader != nil {
+		var status, relDate, genresJSON, seasonAir, epsJSON, fetchedAt, expiresAt string
+		err := a.reader.QueryRowContext(ctx, `
+			SELECT status, release_date, genres_json, season_air_date, episodes_json, fetched_at, expires_at
+			FROM tmdb_media_metadata_cache
+			WHERE media_type = ? AND tmdb_id = ? AND season = ?
+		`, mt, tmdbID, season).Scan(&status, &relDate, &genresJSON, &seasonAir, &epsJSON, &fetchedAt, &expiresAt)
+		if err == nil {
+			if exp, pErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(expiresAt)); pErr == nil && exp.After(now) {
+				var genres []int
+				var eps []subscription.TMDBEpisodeInfo
+				_ = json.Unmarshal([]byte(genresJSON), &genres)
+				_ = json.Unmarshal([]byte(epsJSON), &eps)
+				return &subscription.TMDBMediaMetadata{
+					MediaType:     mt,
+					TMDBID:        tmdbID,
+					Season:        season,
+					Status:        status,
+					ReleaseDate:   relDate,
+					Genres:        genres,
+					SeasonAirDate: seasonAir,
+					Episodes:      eps,
+					FetchedAt:     fetchedAt,
+					ExpiresAt:     expiresAt,
+				}, nil
+			}
+		}
+	}
+
+	if a.client == nil || !a.client.Configured() {
+		return nil, nil
+	}
+
+	meta := &subscription.TMDBMediaMetadata{
+		MediaType: mt,
+		TMDBID:    tmdbID,
+		Season:    season,
+		Genres:    []int{},
+		Episodes:  []subscription.TMDBEpisodeInfo{},
+		FetchedAt: now.Format(time.RFC3339Nano),
+		ExpiresAt: now.Add(6 * time.Hour).Format(time.RFC3339Nano),
+	}
+	if mt == "movie" {
+		detail, err := a.client.GetMovie(ctx, int(tmdbID))
+		if err != nil || detail == nil {
+			return nil, err
+		}
+		meta.Status = strings.TrimSpace(detail.Status)
+		meta.ReleaseDate = strings.TrimSpace(detail.ReleaseDate)
+		for _, g := range detail.Genres {
+			if g.ID > 0 {
+				meta.Genres = append(meta.Genres, g.ID)
+			}
+		}
+	} else {
+		detail, err := a.client.GetTV(ctx, int(tmdbID))
+		if err != nil || detail == nil {
+			return nil, err
+		}
+		meta.Status = strings.TrimSpace(detail.Status)
+		meta.ReleaseDate = strings.TrimSpace(detail.FirstAirDate)
+		for _, g := range detail.Genres {
+			if g.ID > 0 {
+				meta.Genres = append(meta.Genres, g.ID)
+			}
+		}
+		for _, sn := range detail.Seasons {
+			if sn.SeasonNumber == season {
+				meta.SeasonAirDate = strings.TrimSpace(sn.AirDate)
+				break
+			}
+		}
+		if sd, sErr := a.client.GetTVSeason(ctx, int(tmdbID), season); sErr == nil && sd != nil {
+			if strings.TrimSpace(sd.AirDate) != "" {
+				meta.SeasonAirDate = strings.TrimSpace(sd.AirDate)
+			}
+			for _, ep := range sd.Episodes {
+				if ep.EpisodeNumber <= 0 {
+					continue
+				}
+				meta.Episodes = append(meta.Episodes, subscription.TMDBEpisodeInfo{
+					EpisodeNumber: ep.EpisodeNumber,
+					AirDate:       strings.TrimSpace(ep.AirDate),
+				})
+			}
+		}
+	}
+
+	if a.writer != nil {
+		gBytes, _ := json.Marshal(meta.Genres)
+		eBytes, _ := json.Marshal(meta.Episodes)
+		_, _ = a.writer.ExecContext(ctx, `
+			INSERT INTO tmdb_media_metadata_cache (
+				media_type, tmdb_id, season, status, release_date,
+				genres_json, season_air_date, episodes_json, fetched_at, expires_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(media_type, tmdb_id, season) DO UPDATE SET
+				status = excluded.status,
+				release_date = excluded.release_date,
+				genres_json = excluded.genres_json,
+				season_air_date = excluded.season_air_date,
+				episodes_json = excluded.episodes_json,
+				fetched_at = excluded.fetched_at,
+				expires_at = excluded.expires_at
+		`, mt, tmdbID, season, meta.Status, meta.ReleaseDate,
+			string(gBytes), meta.SeasonAirDate, string(eBytes), meta.FetchedAt, meta.ExpiresAt)
+	}
+	return meta, nil
+}
+
+func (a *SubscriptionTMDBLifecycleAdapter) RecheckTitleTMDBID(ctx context.Context, title, mediaType string, year int) (int64, error) {
+	if a == nil || a.client == nil || !a.client.Configured() {
+		return 0, nil
+	}
+	match, err := NewSubscriptionTMDBAdapter(a.client).ResolveByTitle(ctx, title, mediaType, year)
+	if err != nil || match == nil {
+		return 0, err
+	}
+	return match.TMDBID, nil
+}
+
+// SubscriptionAssistantDownloaderAdapter bridges ingestion.Service + DownloaderAdapter
+// to subscription.DownloaderMonitorGateway.
+type SubscriptionAssistantDownloaderAdapter struct {
+	ingestion *ingestion.Service
+	dl        *DownloaderAdapter
+}
+
+var _ subscription.DownloaderMonitorGateway = (*SubscriptionAssistantDownloaderAdapter)(nil)
+
+// NewSubscriptionAssistantDownloaderAdapter wraps ingestion & DownloaderAdapter for SAE DownloadMonitor.
+func NewSubscriptionAssistantDownloaderAdapter(ing *ingestion.Service, dl *DownloaderAdapter) *SubscriptionAssistantDownloaderAdapter {
+	return &SubscriptionAssistantDownloaderAdapter{ingestion: ing, dl: dl}
+}
+
+func (a *SubscriptionAssistantDownloaderAdapter) clientByID(ctx context.Context, clientID int64) (*ingestion.DownloadClientConfig, error) {
+	if a == nil || a.ingestion == nil {
+		return nil, nil
+	}
+	clients, err := a.ingestion.ListClientsForDispatch(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	for i := range clients {
+		if clients[i].ID == clientID {
+			cp := clients[i]
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
+func (a *SubscriptionAssistantDownloaderAdapter) ListAllTasks(ctx context.Context) ([]subscription.AssistantDownloadTask, map[int64]bool, error) {
+	reachable := make(map[int64]bool)
+	if a == nil || a.ingestion == nil || a.dl == nil {
+		return nil, reachable, nil
+	}
+	clients, err := a.ingestion.ListClientsForDispatch(ctx, true)
+	if err != nil {
+		return nil, reachable, err
+	}
+	var out []subscription.AssistantDownloadTask
+	for _, cl := range clients {
+		tasks, lErr := a.dl.ListTasks(ctx, cl)
+		if lErr != nil {
+			reachable[cl.ID] = false
+			continue
+		}
+		reachable[cl.ID] = true
+		for _, t := range tasks {
+			var added time.Time
+			if t.AddedAt != "" {
+				if parsed, pErr := time.Parse(ingestion.SQLiteTimeLayout, t.AddedAt); pErr == nil {
+					added = parsed.UTC()
+				}
+			}
+			out = append(out, subscription.AssistantDownloadTask{
+				ClientID:       cl.ID,
+				ClientName:     cl.Name,
+				ClientType:     cl.ClientType,
+				Hash:           t.Hash,
+				Name:           t.Name,
+				State:          t.State,
+				Progress:       t.Progress,
+				DownloadSpeed:  t.DownloadSpeed,
+				Seeds:          t.Seeds,
+				Tags:           append([]string(nil), t.Tags...),
+				TrackerMessage: t.TrackerMessage,
+				QueuePosition:  t.QueuePosition,
+				IsQueued:       t.IsQueued,
+				AddedAt:        added,
+			})
+		}
+	}
+	return out, reachable, nil
+}
+
+func (a *SubscriptionAssistantDownloaderAdapter) FetchTrackerError(ctx context.Context, clientID int64, hash string) (string, error) {
+	cl, err := a.clientByID(ctx, clientID)
+	if err != nil || cl == nil || a.dl == nil {
+		return "", err
+	}
+	return a.dl.FetchTorrentTrackerMessage(ctx, *cl, hash)
+}
+
+func (a *SubscriptionAssistantDownloaderAdapter) DeleteTask(ctx context.Context, clientID int64, hash string, deleteFiles bool) error {
+	cl, err := a.clientByID(ctx, clientID)
+	if err != nil || cl == nil || a.dl == nil {
+		return err
+	}
+	return a.dl.DeleteTasks(ctx, *cl, []string{hash}, deleteFiles)
+}
+
+// SubscriptionAssistantUpload115Checker protects torrents actively queued/hashing/uploading in upload115_jobs.
+type SubscriptionAssistantUpload115Checker struct {
+	reader *sql.DB
+}
+
+var _ subscription.Upload115ProtectionChecker = (*SubscriptionAssistantUpload115Checker)(nil)
+
+// NewSubscriptionAssistantUpload115Checker constructs a checker reading upload115_jobs.
+func NewSubscriptionAssistantUpload115Checker(reader *sql.DB) *SubscriptionAssistantUpload115Checker {
+	return &SubscriptionAssistantUpload115Checker{reader: reader}
+}
+
+func (c *SubscriptionAssistantUpload115Checker) IsInfoHashUploading(ctx context.Context, infoHash string) (bool, error) {
+	if c == nil || c.reader == nil {
+		return false, nil
+	}
+	ih := strings.ToLower(strings.TrimSpace(infoHash))
+	if ih == "" {
+		return false, nil
+	}
+	var count int
+	err := c.reader.QueryRowContext(ctx, `
+		SELECT COUNT(1)
+		FROM upload115_jobs
+		WHERE LOWER(info_hash) = ? AND status IN ('queued', 'hashing', 'uploading')
+	`, ih).Scan(&count)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "no such table") {
+			return false, nil
+		}
+		return false, err
+	}
+	return count > 0, nil
 }

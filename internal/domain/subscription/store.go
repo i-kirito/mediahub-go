@@ -646,6 +646,7 @@ func (st *Store) ListContents(ctx context.Context, f ContentFilter) (*ContentLis
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	st.attachLifecycleViews(ctx, items)
 
 	return &ContentListResult{
 		Items:    items,
@@ -697,6 +698,11 @@ func (st *Store) ContentStats(ctx context.Context) (ContentStats, error) {
 			COALESCE(SUM(CASE WHEN media_type = 'tv' THEN 1 ELSE 0 END), 0)
 		FROM content_subscriptions
 	`).Scan(&stats.Total, &stats.Active, &stats.Paused, &stats.WashPending, &stats.Completed, &stats.Movies, &stats.TVShows)
+	if err == nil {
+		if lsSum, lsErr := st.BuildLifecycleSummary(ctx); lsErr == nil {
+			stats.LifecycleSummary = lsSum
+		}
+	}
 	return stats, err
 }
 
@@ -719,7 +725,9 @@ func (st *Store) GetContent(ctx context.Context, id int64) (*ContentSubscription
 	if err != nil {
 		return nil, err
 	}
-	return &item, nil
+	items := []ContentSubscription{item}
+	st.attachLifecycleViews(ctx, items)
+	return &items[0], nil
 }
 
 func (st *Store) CreateContent(ctx context.Context, sub ContentSubscription) (*ContentSubscription, error) {
@@ -848,6 +856,10 @@ func (st *Store) DeleteContent(ctx context.Context, id int64) error {
 	}
 	_, _ = st.writer.ExecContext(ctx, `DELETE FROM subscription_fbz_links WHERE subscription_id = ?`, id)
 	_, _ = st.writer.ExecContext(ctx, `DELETE FROM subscription_cloud_transfers WHERE subscription_id = ?`, id)
+	_, _ = st.writer.ExecContext(ctx, `DELETE FROM subscription_lifecycle_states WHERE subscription_id = ?`, id)
+	_, _ = st.writer.ExecContext(ctx, `DELETE FROM subscription_completion_snapshots WHERE subscription_id = ?`, id)
+	_, _ = st.writer.ExecContext(ctx, `DELETE FROM subscription_episode_volatility WHERE subscription_id = ?`, id)
+	_, _ = st.writer.ExecContext(ctx, `DELETE FROM subscription_deleted_fingerprints WHERE subscription_id = ?`, id)
 	return nil
 }
 
@@ -930,6 +942,10 @@ func (st *Store) BatchContents(ctx context.Context, req BatchContentRequest) (*B
 		if err == nil {
 			_, _ = st.writer.ExecContext(ctx, `DELETE FROM subscription_fbz_links WHERE subscription_id IN `+inClause, idArgs...)
 			_, _ = st.writer.ExecContext(ctx, `DELETE FROM subscription_cloud_transfers WHERE subscription_id IN `+inClause, idArgs...)
+			_, _ = st.writer.ExecContext(ctx, `DELETE FROM subscription_lifecycle_states WHERE subscription_id IN `+inClause, idArgs...)
+			_, _ = st.writer.ExecContext(ctx, `DELETE FROM subscription_completion_snapshots WHERE subscription_id IN `+inClause, idArgs...)
+			_, _ = st.writer.ExecContext(ctx, `DELETE FROM subscription_episode_volatility WHERE subscription_id IN `+inClause, idArgs...)
+			_, _ = st.writer.ExecContext(ctx, `DELETE FROM subscription_deleted_fingerprints WHERE subscription_id IN `+inClause, idArgs...)
 		}
 	default:
 		return nil, fmt.Errorf("%w: 不支持的批量操作 %q", ErrInvalidArgument, req.Action)

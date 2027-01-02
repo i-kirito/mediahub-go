@@ -178,7 +178,10 @@ func (st *Store) ensureAutomationSchema(ctx context.Context) error {
 		return err
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return st.ensureAssistantSchema(ctx)
 }
 
 func (st *Store) upgradeContentSubscriptionsSchema(
@@ -242,7 +245,15 @@ func (st *Store) upgradeContentSubscriptionsSchema(
 
 func checkContentSubscriptionForeignKeys(ctx context.Context, tx *sql.Tx) error {
 	tables := []string{"content_subscriptions"}
-	for _, refTable := range []string{"subscription_request_links", "subscription_fbz_links"} {
+	for _, refTable := range []string{
+		"subscription_request_links",
+		"subscription_fbz_links",
+		"subscription_lifecycle_states",
+		"subscription_completion_snapshots",
+		"subscription_episode_volatility",
+		"subscription_deleted_fingerprints",
+		"subscription_recognition_audits",
+	} {
 		var exists int
 		if err := tx.QueryRowContext(
 			ctx,
@@ -303,13 +314,27 @@ func (st *Store) migrateCompletedToWashPendingTx(ctx context.Context, tx *sql.Tx
 
 // migrateCompleteTVActiveToWashPendingTx idempotently converges any active TV
 // subscription whose downloaded episodes already cover start_episode..total_episodes
-// into wash_pending without touching paused, completed, or undetermined-total rows.
+// into wash_pending without touching paused, completed, undetermined-total rows,
+// or rows protected by active guard_veto / download_pending lifecycle states.
 func (st *Store) migrateCompleteTVActiveToWashPendingTx(ctx context.Context, tx *sql.Tx) error {
-	rows, err := tx.QueryContext(ctx, `
+	var hasLifecycle int
+	_ = tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM sqlite_schema WHERE type = 'table' AND name = 'subscription_lifecycle_states'`).Scan(&hasLifecycle)
+	query := `
 		SELECT id, start_episode, total_episodes, downloaded_episodes_json
 		FROM content_subscriptions
 		WHERE media_type = 'tv' AND status = ? AND total_episodes > 0
-	`, StatusActive)
+	`
+	if hasLifecycle > 0 {
+		query = `
+			SELECT c.id, c.start_episode, c.total_episodes, c.downloaded_episodes_json
+			FROM content_subscriptions c
+			LEFT JOIN subscription_lifecycle_states ls ON ls.subscription_id = c.id
+			WHERE c.media_type = 'tv' AND c.status = ? AND c.total_episodes > 0
+			  AND COALESCE(ls.pending_sources_json, '[]') NOT LIKE '%"guard_veto"%'
+			  AND COALESCE(ls.pending_sources_json, '[]') NOT LIKE '%"download_pending"%'
+		`
+	}
+	rows, err := tx.QueryContext(ctx, query, StatusActive)
 	if err != nil {
 		return fmt.Errorf("scan active tv subscriptions for wash_pending migration: %w", err)
 	}

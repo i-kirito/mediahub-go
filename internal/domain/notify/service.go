@@ -2242,6 +2242,15 @@ func (s *Service) SendTransferNotice(ctx context.Context, message string) error 
 	return s.sendSystemNotice(ctx, "transfer.notice", message, nil)
 }
 
+// SendSubscriptionAssistantNotice sends a throttled Subscription Assistant Enhanced notice.
+func (s *Service) SendSubscriptionAssistantNotice(ctx context.Context, eventKey, message string) error {
+	event := "subscription.assistant"
+	if k := strings.TrimSpace(eventKey); k != "" {
+		event = "subscription.assistant." + k
+	}
+	return s.sendSystemNotice(ctx, event, message, nil)
+}
+
 // SendTransferNoticeWithButtons sends a transfer alert with optional Telegram inline URL buttons
 // (each entry is a {text, url} map).
 func (s *Service) SendTransferNoticeWithButtons(ctx context.Context, message string, buttons []map[string]string) error {

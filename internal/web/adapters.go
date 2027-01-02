@@ -2242,6 +2242,8 @@ func (a *DownloaderAdapter) ListTasks(ctx context.Context, client ingestion.Down
 			NumSeeds     int     `json:"num_seeds"`
 			NumLeechs    int     `json:"num_leechs"`
 			Category     string  `json:"category"`
+			Tags         string  `json:"tags"`
+			Priority     int     `json:"priority"`
 			SavePath     string  `json:"save_path"`
 			Tracker      string  `json:"tracker"`
 			AddedOn      int64   `json:"added_on"`
@@ -2259,6 +2261,15 @@ func (a *DownloaderAdapter) ListTasks(ctx context.Context, client ingestion.Down
 			if t.CompletionOn > 0 {
 				completedAt = time.Unix(t.CompletionOn, 0).UTC().Format(ingestion.SQLiteTimeLayout)
 			}
+			var tags []string
+			if strings.TrimSpace(t.Tags) != "" {
+				for _, part := range strings.Split(t.Tags, ",") {
+					if trimmed := strings.TrimSpace(part); trimmed != "" {
+						tags = append(tags, trimmed)
+					}
+				}
+			}
+			isQueued := strings.EqualFold(strings.TrimSpace(t.State), "queuedDL") || strings.EqualFold(strings.TrimSpace(t.State), "queuedUP")
 			out = append(out, ingestion.DownloadTask{
 				ID:              t.Hash,
 				Hash:            t.Hash,
@@ -2275,6 +2286,9 @@ func (a *DownloaderAdapter) ListTasks(ctx context.Context, client ingestion.Down
 				Seeds:           t.NumSeeds,
 				Peers:           t.NumLeechs,
 				Category:        t.Category,
+				Tags:            tags,
+				QueuePosition:   t.Priority,
+				IsQueued:        isQueued,
 				SavePath:        t.SavePath,
 				Tracker:         t.Tracker,
 				AddedAt:         addedAt,
@@ -2289,6 +2303,7 @@ func (a *DownloaderAdapter) ListTasks(ctx context.Context, client ingestion.Down
 				"id", "hashString", "name", "status", "percentDone", "totalSize",
 				"downloadedEver", "uploadedEver", "rateDownload", "rateUpload",
 				"eta", "uploadRatio", "downloadDir", "addedDate", "doneDate",
+				"labels", "errorString", "queuePosition", "trackerStats",
 			},
 		})
 		if err != nil {
@@ -2296,20 +2311,26 @@ func (a *DownloaderAdapter) ListTasks(ctx context.Context, client ingestion.Down
 		}
 		var args struct {
 			Torrents []struct {
-				HashString     string  `json:"hashString"`
-				Name           string  `json:"name"`
-				Status         int     `json:"status"`
-				PercentDone    float64 `json:"percentDone"`
-				TotalSize      int64   `json:"totalSize"`
-				DownloadedEver int64   `json:"downloadedEver"`
-				UploadedEver   int64   `json:"uploadedEver"`
-				RateDownload   int64   `json:"rateDownload"`
-				RateUpload     int64   `json:"rateUpload"`
-				ETA            int64   `json:"eta"`
-				UploadRatio    float64 `json:"uploadRatio"`
-				DownloadDir    string  `json:"downloadDir"`
-				AddedDate      int64   `json:"addedDate"`
-				DoneDate       int64   `json:"doneDate"`
+				HashString     string   `json:"hashString"`
+				Name           string   `json:"name"`
+				Status         int      `json:"status"`
+				PercentDone    float64  `json:"percentDone"`
+				TotalSize      int64    `json:"totalSize"`
+				DownloadedEver int64    `json:"downloadedEver"`
+				UploadedEver   int64    `json:"uploadedEver"`
+				RateDownload   int64    `json:"rateDownload"`
+				RateUpload     int64    `json:"rateUpload"`
+				ETA            int64    `json:"eta"`
+				UploadRatio    float64  `json:"uploadRatio"`
+				DownloadDir    string   `json:"downloadDir"`
+				AddedDate      int64    `json:"addedDate"`
+				DoneDate       int64    `json:"doneDate"`
+				Labels         []string `json:"labels"`
+				ErrorString    string   `json:"errorString"`
+				QueuePosition  int      `json:"queuePosition"`
+				TrackerStats   []struct {
+					LastAnnounceResult string `json:"lastAnnounceResult"`
+				} `json:"trackerStats"`
 			} `json:"torrents"`
 		}
 		if err := json.Unmarshal(res, &args); err != nil {
@@ -2318,13 +2339,30 @@ func (a *DownloaderAdapter) ListTasks(ctx context.Context, client ingestion.Down
 		out := make([]ingestion.DownloadTask, 0, len(args.Torrents))
 		for _, t := range args.Torrents {
 			state := "paused"
+			isQueued := false
 			switch t.Status {
 			case 3, 4:
 				state = "downloading"
+				if t.Status == 3 {
+					isQueued = true
+				}
 			case 5, 6:
 				state = "seeding"
+				if t.Status == 5 {
+					isQueued = true
+				}
 			case 1, 2:
 				state = "queued"
+				isQueued = true
+			}
+			trackerMsg := strings.TrimSpace(t.ErrorString)
+			if trackerMsg == "" {
+				for _, ts := range t.TrackerStats {
+					if m := strings.TrimSpace(ts.LastAnnounceResult); m != "" && !strings.EqualFold(m, "Success") {
+						trackerMsg = m
+						break
+					}
+				}
 			}
 			var addedAt, completedAt string
 			if t.AddedDate > 0 {
@@ -2346,6 +2384,10 @@ func (a *DownloaderAdapter) ListTasks(ctx context.Context, client ingestion.Down
 				UploadSpeed:     t.RateUpload,
 				ETA:             t.ETA,
 				Ratio:           t.UploadRatio,
+				Tags:            t.Labels,
+				TrackerMessage:  trackerMsg,
+				QueuePosition:   t.QueuePosition,
+				IsQueued:        isQueued,
 				SavePath:        t.DownloadDir,
 				AddedAt:         addedAt,
 				CompletedAt:     completedAt,
@@ -2399,6 +2441,91 @@ func (a *DownloaderAdapter) DeleteTasks(ctx context.Context, client ingestion.Do
 		return err
 	default:
 		return fmt.Errorf("unsupported downloader client_type %q", client.ClientType)
+	}
+}
+
+// FetchTorrentTrackerMessage lazily queries tracker error details for a single torrent
+// (avoiding N+1 calls on healthy downloading/seeding torrents).
+func (a *DownloaderAdapter) FetchTorrentTrackerMessage(ctx context.Context, client ingestion.DownloadClientConfig, hash string) (string, error) {
+	hash = strings.TrimSpace(hash)
+	baseURL := strings.TrimRight(strings.TrimSpace(client.BaseURL), "/")
+	if baseURL == "" || hash == "" {
+		return "", nil
+	}
+	switch strings.ToLower(strings.TrimSpace(client.ClientType)) {
+	case "qbittorrent", "qb":
+		hc := a.httpClientFor(client)
+		if err := a.qbLogin(ctx, hc, baseURL, client.Username, client.Password); err != nil {
+			return "", err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/v2/torrents/trackers?hash="+url.QueryEscape(hash), nil)
+		if err != nil {
+			return "", err
+		}
+		resp, err := hc.Do(req)
+		if err != nil {
+			return "", redactAdapterError(err, client.Password)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			return "", fmt.Errorf("qbittorrent trackers status %d", resp.StatusCode)
+		}
+		data, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+		if err != nil {
+			return "", err
+		}
+		var trackers []struct {
+			URL    string `json:"url"`
+			Status int    `json:"status"`
+			Msg    string `json:"msg"`
+		}
+		if err := json.Unmarshal(data, &trackers); err != nil {
+			return "", fmt.Errorf("qbittorrent decode trackers: %w", err)
+		}
+		for _, tr := range trackers {
+			// Skip internal DHT/PeX/LSD pseudo-trackers.
+			if strings.HasPrefix(tr.URL, "**") {
+				continue
+			}
+			msg := strings.TrimSpace(tr.Msg)
+			if msg != "" && tr.Status != 2 {
+				return msg, nil
+			}
+		}
+		return "", nil
+	case "transmission":
+		hc := a.httpClientFor(client)
+		res, err := a.trRPC(ctx, hc, baseURL, client.Username, client.Password, "torrent-get", map[string]any{
+			"ids":    []string{hash},
+			"fields": []string{"errorString", "trackerStats"},
+		})
+		if err != nil {
+			return "", err
+		}
+		var args struct {
+			Torrents []struct {
+				ErrorString  string `json:"errorString"`
+				TrackerStats []struct {
+					LastAnnounceResult string `json:"lastAnnounceResult"`
+				} `json:"trackerStats"`
+			} `json:"torrents"`
+		}
+		if err := json.Unmarshal(res, &args); err != nil {
+			return "", fmt.Errorf("transmission decode tracker error: %w", err)
+		}
+		for _, t := range args.Torrents {
+			if m := strings.TrimSpace(t.ErrorString); m != "" {
+				return m, nil
+			}
+			for _, ts := range t.TrackerStats {
+				if m := strings.TrimSpace(ts.LastAnnounceResult); m != "" && !strings.EqualFold(m, "Success") {
+					return m, nil
+				}
+			}
+		}
+		return "", nil
+	default:
+		return "", nil
 	}
 }
 

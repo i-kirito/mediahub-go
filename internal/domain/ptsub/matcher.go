@@ -66,6 +66,23 @@ func MatchCandidateToSubscriptions(
 			lastReject = eval.RejectReason
 			continue
 		}
+		if subSvc != nil {
+			dec := subSvc.ReviewPTCandidate(ctx, sub, subscription.RecognitionCandidate{
+				Channel:    "pt",
+				Provider:   cand.SiteName,
+				Title:      cand.Title,
+				Subtitle:   cand.Subtitle,
+				InfoHash:   cand.InfoHash,
+				GUID:       cand.GUID,
+				Season:     cand.Season,
+				Episode:    cand.Episode,
+				EpisodeEnd: cand.EpisodeEnd,
+			})
+			if !dec.Allowed {
+				lastReject = dec.ReasonDetail
+				continue
+			}
+		}
 		if best == nil || eval.Score > best.Eval.Score {
 			subCopy := sub
 			best = &CandidateMatch{

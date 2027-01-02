@@ -81,6 +81,8 @@ type Service struct {
 	autoManualWake    chan struct{}
 	reconcileMu       sync.Mutex
 	requestReportMu   sync.Mutex
+
+	assistant *AssistantService
 }
 
 // Option configures a Service.
@@ -150,7 +152,37 @@ func NewService(opts ...Option) *Service {
 			opt(svc)
 		}
 	}
+	svc.assistant = newAssistantService(svc)
 	return svc
+}
+
+// Assistant returns the integrated Subscription Assistant Enhanced service.
+func (s *Service) Assistant() *AssistantService {
+	if s == nil {
+		return nil
+	}
+	if s.assistant == nil {
+		s.assistant = newAssistantService(s)
+	}
+	return s.assistant
+}
+
+// AttachAssistantDeps wires TMDB, downloader, PT bridge, upload115, notifier, and run-slot
+// dependencies into the Subscription Assistant service.
+func (s *Service) AttachAssistantDeps(deps AssistantDeps) {
+	if s == nil {
+		return
+	}
+	s.Assistant().AttachDeps(deps)
+}
+
+// ReviewPTCandidate exposes RecognitionGuard + 24h deleted fingerprint admission checks for ptsub.
+func (s *Service) ReviewPTCandidate(ctx context.Context, sub ContentSubscription, cand RecognitionCandidate) RecognitionDecision {
+	if s == nil {
+		return RecognitionDecision{Allowed: true, Decision: RecognitionDecisionAllow}
+	}
+	cand.Channel = "pt"
+	return s.Assistant().ReviewCandidate(ctx, sub, cand)
 }
 
 // StartScheduler is retained as a lifecycle compatibility hook; content checks,
@@ -385,13 +417,22 @@ func (s *Service) UpdateContent(ctx context.Context, id int64, req ContentUpsert
 	if err != nil {
 		return nil, err
 	}
-	convergeCompleteTVSubscription(&sub)
+	if blocked, _, _ := s.store.HasBlockingPendingSource(ctx, id); !blocked {
+		convergeCompleteTVSubscription(&sub)
+	}
 	updated, err := s.store.UpdateContent(ctx, id, sub)
 	if err != nil {
 		return nil, err
 	}
 	wasActive := existing.Enabled && existing.Status == StatusActive
 	isActive := updated.Enabled && updated.Status == StatusActive
+	if wasActive && !isActive && updated.Status == StatusPaused {
+		_ = s.Assistant().RecordManualPause(ctx, []int64{id}, "手动暂停")
+	} else if !wasActive && isActive {
+		_ = s.Assistant().RecordManualResume(ctx, []int64{id})
+	} else if updated.Status == StatusWashPending && existing.Status != StatusWashPending {
+		_ = s.Assistant().OnEnteredWashPending(ctx, id)
+	}
 	if (wasActive && !isActive) || (!isActive && (updated.Status == StatusWashPending || updated.Status == StatusCompleted)) {
 		s.syncFBZPauseForSubscriptionIDs(ctx, []int64{id})
 	} else if !wasActive && isActive {
@@ -454,15 +495,32 @@ func (s *Service) BatchContents(ctx context.Context, req BatchContentRequest) (*
 	switch action {
 	case "delete":
 		s.syncFBZDeleteOrphanedSubIDs(ctx, linkedFBZ)
-	case "pause", "disable", StatusWashPending, "complete":
+	case "pause", "disable":
+		_ = s.Assistant().RecordManualPause(ctx, req.IDs, "批量手动暂停")
+		s.syncFBZPauseForSubscriptionIDs(ctx, req.IDs)
+	case StatusWashPending:
+		for _, id := range req.IDs {
+			_ = s.Assistant().OnEnteredWashPending(ctx, id)
+		}
+		s.syncFBZPauseForSubscriptionIDs(ctx, req.IDs)
+	case "complete":
 		s.syncFBZPauseForSubscriptionIDs(ctx, req.IDs)
 	case "enable", "resume":
+		_ = s.Assistant().RecordManualResume(ctx, req.IDs)
 		s.syncFBZResumeForSubscriptionIDs(ctx, req.IDs)
 	case "set_status":
 		targetStatus := strings.ToLower(strings.TrimSpace(req.Status))
 		if targetStatus == StatusActive {
+			_ = s.Assistant().RecordManualResume(ctx, req.IDs)
 			s.syncFBZResumeForSubscriptionIDs(ctx, req.IDs)
 		} else {
+			if targetStatus == StatusPaused {
+				_ = s.Assistant().RecordManualPause(ctx, req.IDs, "批量手动暂停")
+			} else if targetStatus == StatusWashPending {
+				for _, id := range req.IDs {
+					_ = s.Assistant().OnEnteredWashPending(ctx, id)
+				}
+			}
 			s.syncFBZPauseForSubscriptionIDs(ctx, req.IDs)
 		}
 	}

@@ -52,10 +52,14 @@ type DownloadTask struct {
 	Ratio           float64 `json:"ratio"`
 	Seeds           int     `json:"seeds"`
 	Peers           int     `json:"peers"`
-	Category        string  `json:"category,omitempty"`
-	SavePath        string  `json:"save_path,omitempty"`
-	Tracker         string  `json:"tracker,omitempty"`
-	AddedAt         string  `json:"added_at,omitempty"`
+	Category        string   `json:"category,omitempty"`
+	Tags            []string `json:"tags,omitempty"`
+	SavePath        string   `json:"save_path,omitempty"`
+	Tracker         string   `json:"tracker,omitempty"`
+	TrackerMessage  string   `json:"tracker_message,omitempty"`
+	QueuePosition   int      `json:"queue_position,omitempty"`
+	IsQueued        bool     `json:"is_queued,omitempty"`
+	AddedAt         string   `json:"added_at,omitempty"`
 	CompletedAt     string  `json:"completed_at,omitempty"`
 	IsFakeSeed      bool    `json:"is_fake_seed,omitempty"`
 	FakeReason      string  `json:"fake_reason,omitempty"`

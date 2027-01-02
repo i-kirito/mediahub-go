@@ -749,6 +749,17 @@ func (s *Service) washSingleSubscription(
 		Title:          sub.Title,
 	}
 
+	if expired, expMsg, expErr := s.Assistant().CheckAndExpireWash(ctx, sub, dryRun); expErr == nil && expired {
+		item.Action = WashActionAlreadySatisfied
+		item.Message = expMsg
+		return item
+	}
+	if dlPending, dlReason := s.Assistant().HasDownloadPending(ctx, sub); dlPending {
+		item.Action = WashActionSkipped
+		item.Message = "存在在途下载/转存任务，串行化暂缓洗版: " + dlReason
+		return item
+	}
+
 	libQuality, currentHeight, maxPresentHeight, qualityKnown, tvInv, inspectErr := s.inspectWashLibraryQuality(ctx, sub)
 	if inspectErr != nil {
 		item.Action = WashActionError
@@ -757,6 +768,9 @@ func (s *Service) washSingleSubscription(
 			s.recordWashOutcome(ctx, sub.ID, false, "", item.Message)
 		}
 		return item
+	}
+	if tvInv != nil && !dryRun {
+		_ = s.Assistant().BackfillTVEpisodes(ctx, &sub, tvInv)
 	}
 
 	if currentHeight <= 0 {
@@ -789,6 +803,9 @@ func (s *Service) washSingleSubscription(
 	}
 
 	washCtx := WithWashLibraryQuality(ctx, libQuality)
+	if s.Assistant().ShouldPreferFullSeasonWash(ctx, sub, tvInv, currentHeight) {
+		washCtx = WithWashPreferFullSeason(washCtx, true)
+	}
 	channels := washChannelOrder(effectiveSource)
 	var notes []string
 	allSkipped := true
@@ -941,6 +958,13 @@ func (s *Service) tryWashCloud(
 	}
 
 	sort.SliceStable(qualified, func(i, j int) bool {
+		if WashPreferFullSeasonFromContext(ctx) && sub.MediaType == "tv" && sub.Season > 0 {
+			ci := resources.ParseEpisodeCoverage(buildCandidateEvalText(*qualified[i]), sub.Season)
+			cj := resources.ParseEpisodeCoverage(buildCandidateEvalText(*qualified[j]), sub.Season)
+			if ci.IsFullSeason != cj.IsFullSeason {
+				return ci.IsFullSeason
+			}
+		}
 		ti := WashQualityTier(buildCandidateEvalText(*qualified[i]))
 		tj := WashQualityTier(buildCandidateEvalText(*qualified[j]))
 		return ti > tj

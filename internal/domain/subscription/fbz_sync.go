@@ -677,6 +677,8 @@ func (s *Service) updateExistingFBZLink(
 
 	if prevLink.FBZEnabled && !fbzEnabled {
 		if localSub.SourceTag == "fbz_subscription" && localSub.Status == StatusActive {
+			var managedPaused int
+			_ = tx.QueryRowContext(ctx, `SELECT COALESCE(managed_paused, 0) FROM subscription_lifecycle_states WHERE subscription_id = ?`, localSub.ID).Scan(&managedPaused)
 			res, err := tx.ExecContext(ctx, `
 				UPDATE content_subscriptions
 				SET enabled = 0, status = 'paused', next_check_at = '', updated_at = ?
@@ -695,10 +697,31 @@ func (s *Service) updateExistingFBZLink(
 			}
 			if n, _ := res.RowsAffected(); n > 0 {
 				paused = true
+				if managedPaused == 0 {
+					_, _ = tx.ExecContext(ctx, `
+						INSERT INTO subscription_lifecycle_states (subscription_id, pause_reason, managed_paused, paused_since_at, last_reason, updated_at)
+						VALUES (?, 'external', 0, ?, 'FBZ 侧手动暂停', ?)
+						ON CONFLICT(subscription_id) DO UPDATE SET
+							pause_reason = CASE WHEN managed_paused = 1 THEN pause_reason ELSE 'external' END,
+							managed_paused = CASE WHEN managed_paused = 1 THEN managed_paused ELSE 0 END,
+							paused_since_at = CASE WHEN managed_paused = 1 THEN paused_since_at ELSE excluded.paused_since_at END,
+							last_reason = CASE WHEN managed_paused = 1 THEN last_reason ELSE excluded.last_reason END,
+							updated_at = excluded.updated_at
+					`, localSub.ID, now, now)
+				}
 			}
+		} else if localSub.SourceTag == "fbz_subscription" && localSub.Status == StatusPaused {
+			// Preserve managed_paused=1 when FBZ echoes back our own automated pause.
+			// Do not reclassify it as an external manual pause.
 		}
 	} else if !prevLink.FBZEnabled && fbzEnabled {
 		if localSub.SourceTag == "fbz_subscription" && localSub.Status == StatusPaused {
+			var managedPaused int
+			var pauseReason string
+			_ = tx.QueryRowContext(ctx, `SELECT COALESCE(managed_paused, 0), COALESCE(pause_reason, '') FROM subscription_lifecycle_states WHERE subscription_id = ?`, localSub.ID).Scan(&managedPaused, &pauseReason)
+			if managedPaused == 1 && pauseReason != PauseReasonExternal {
+				return false, false, tx.Commit()
+			}
 			res, err := tx.ExecContext(ctx, `
 				UPDATE content_subscriptions
 				SET enabled = 1, status = 'active', last_error = '', updated_at = ?
@@ -709,6 +732,12 @@ func (s *Service) updateExistingFBZLink(
 			}
 			if n, _ := res.RowsAffected(); n > 0 {
 				resumed = true
+				_, _ = tx.ExecContext(ctx, `
+					UPDATE subscription_lifecycle_states
+					SET pause_reason = '', managed_paused = 0, paused_since_at = '', wake_at = '', next_probe_at = '',
+					    last_download_activity_at = ?, last_reason = 'FBZ 侧恢复追踪', updated_at = ?
+					WHERE subscription_id = ?
+				`, now, now, localSub.ID)
 			}
 		}
 	}

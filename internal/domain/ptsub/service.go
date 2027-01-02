@@ -1114,6 +1114,23 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (*SearchResult,
 			} else {
 				cand.RuleMatched = true
 			}
+			if cand.RuleMatched && sub != nil && s.subSvc != nil {
+				dec := s.subSvc.ReviewPTCandidate(ctx, *sub, subscription.RecognitionCandidate{
+					Channel:    "pt",
+					Provider:   cand.SiteName,
+					Title:      cand.Title,
+					Subtitle:   cand.Subtitle,
+					InfoHash:   cand.InfoHash,
+					GUID:       cand.GUID,
+					Season:     cand.Season,
+					Episode:    cand.Episode,
+					EpisodeEnd: cand.EpisodeEnd,
+				})
+				if !dec.Allowed {
+					cand.RuleMatched = false
+					cand.RejectReason = dec.ReasonDetail
+				}
+			}
 			if cand.RuleMatched {
 				out.MatchedCount++
 			}
@@ -1684,6 +1701,22 @@ func (s *Service) ListHistory(ctx context.Context, f HistoryFilter) (*HistoryLis
 		}
 	}
 	return res, nil
+}
+
+// ListActivePushedDispatches exposes pushed PT dispatches for Subscription Assistant DownloadMonitor.
+func (s *Service) ListActivePushedDispatches(ctx context.Context) ([]subscription.PTActiveDispatch, error) {
+	if s == nil || s.store == nil {
+		return nil, nil
+	}
+	return s.store.ListActivePushedDispatches(ctx)
+}
+
+// MarkDispatchReplaced releases the pushed unique lock after DownloadMonitor cleans a bad torrent.
+func (s *Service) MarkDispatchReplaced(ctx context.Context, subscriptionID int64, infoHash, reason string) error {
+	if s == nil || s.store == nil {
+		return nil
+	}
+	return s.store.MarkDispatchReplaced(ctx, subscriptionID, infoHash, reason)
 }
 
 // ---------------- Background Scheduler ----------------
