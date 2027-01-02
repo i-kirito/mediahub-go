@@ -21,8 +21,9 @@ type pluginCenterMeta struct {
 // pluginPanelStyles lists plugins that ship a CSS asset under
 // /static/css/plugin-panels/ in addition to their HTML template and JS.
 var pluginPanelStyles = map[string]bool{
-	"hdhive": true,
-	"aiying": true,
+	"hdhive":                 true,
+	"aiying":                 true,
+	"subscription_assistant": true,
 }
 
 // pluginCenterCatalog carries display metadata aligned with the legacy Python
@@ -37,7 +38,8 @@ var pluginCenterCatalog = map[string]pluginCenterMeta{
 	"tg_channel_monitor": {icon: "fa-tower-broadcast", iconColor: "from-teal-500 to-blue-600", author: "MediaHub", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "面板"},
 	"user_backup":        {icon: "fa-database", iconColor: "from-blue-500 to-cyan-500", author: "EmbyPulse", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "用户备份", hideConfig: true},
 	"view_report":        {icon: "fa-chart-line", iconColor: "from-blue-500 to-purple-500", author: "EmbyPulse", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "观影报告"},
-	"cover_studio":       {icon: "fa-wand-magic-sparkles", iconColor: "from-violet-500 to-indigo-500", author: "MediaHub", permissions: []string{"后台接口", "管理面板", "媒体封面"}, panel: true, panelButton: "动态封面工坊", hideConfig: true, scriptPath: "/static/js/cover-studio.js", stylePath: "/static/css/cover-studio.css"},
+	"cover_studio":           {icon: "fa-wand-magic-sparkles", iconColor: "from-violet-500 to-indigo-500", author: "MediaHub", permissions: []string{"后台接口", "管理面板", "媒体封面"}, panel: true, panelButton: "动态封面工坊", hideConfig: true, scriptPath: "/static/js/cover-studio.js", stylePath: "/static/css/cover-studio.css"},
+	"subscription_assistant": {icon: "fa-sliders", iconColor: "from-violet-500 to-indigo-500", author: "MediaHub", permissions: []string{"后台接口", "管理面板", "订阅治理"}, panel: true, panelButton: "订阅助手", hideConfig: true},
 }
 
 // enrichPlugin fills the legacy plugin-center display and runtime fields while

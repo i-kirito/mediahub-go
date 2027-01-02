@@ -550,3 +550,38 @@ test('cloud115 is hidden from Plugin Center and managed in System Settings unifi
   assert.match(settingsHtml, /id="cloud115-unified-card"/);
   assert.match(settingsHtml, /115 网盘与默认存储路由/);
 });
+
+test('subscription_assistant plugin entry card and panel assets satisfy Apple Bento and admin-only invariants', () => {
+  const registryGo = fs.readFileSync(path.join(ROOT, '..', 'internal/domain/plugins/registry.go'), 'utf8');
+  const pluginCenterGo = fs.readFileSync(path.join(ROOT, '..', 'internal/domain/plugins/plugin_center.go'), 'utf8');
+  const subAdminGo = fs.readFileSync(path.join(ROOT, '..', 'internal/domain/auth/subadmin_permissions.go'), 'utf8');
+
+  assert.match(registryGo, /ID:\s*"subscription_assistant"/);
+  assert.match(pluginCenterGo, /"subscription_assistant":\s*true/);
+  assert.match(pluginCenterGo, /"subscription_assistant":\s*\{[^\n]*panel:\s*true[^\n]*panelButton:\s*"订阅助手"[^\n]*hideConfig:\s*true/);
+
+  const saAdminIdx = subAdminGo.indexOf('prefix: "/api/plugins/subscription_assistant", adminOnly: true');
+  const genericPluginsIdx = subAdminGo.indexOf('prefix: "/api/plugins/", pages: []string{"plugins"}');
+  assert.ok(saAdminIdx > 0 && saAdminIdx < genericPluginsIdx, 'subscription_assistant adminOnly rule must precede generic /api/plugins/ rule');
+
+  const panelHtml = fs.readFileSync(path.join(ROOT, 'templates/plugin_panels/subscription_assistant.html'), 'utf8');
+  const panelJs = fs.readFileSync(path.join(ROOT, 'static/js/plugin-panels/subscription_assistant.js'), 'utf8');
+  const panelCss = fs.readFileSync(path.join(ROOT, 'static/css/plugin-panels/subscription_assistant.css'), 'utf8');
+
+  assert.match(panelHtml, /id="sa-plugin-panel-modal"/);
+  assert.match(panelHtml, /\bdata-app-modal\b/);
+  assert.match(panelHtml, /\bdata-app-modal-surface\b/);
+  assert.match(panelHtml, /\bdata-modal-actions\b/);
+  assert.match(panelJs, /PluginPanelLoader\.register\('subscription_assistant'/);
+  assert.match(panelJs, /\/subscriptions\?assistant=1/);
+  assert.doesNotMatch(panelJs, /\bconfirm\s*\(/);
+
+  for (const [name, src] of [['html', panelHtml], ['js', panelJs], ['css', panelCss]]) {
+    assert.doesNotMatch(src, /(?:-webkit-)?backdrop-filter\s*:\s*(?!none\b)/i, `subscription_assistant.${name} must not use active backdrop-filter`);
+    assert.doesNotMatch(src, /\bbackdrop-blur(?:-[a-z0-9]+)?\b/i, `subscription_assistant.${name} must not use backdrop-blur`);
+    assert.doesNotMatch(src, /--sc-/, `subscription_assistant.${name} must not use --sc-* variables`);
+    assert.doesNotMatch(src, /#FAF8FF|#395BA9/i, `subscription_assistant.${name} must not use legacy M3 colors`);
+    assert.doesNotMatch(src, /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u, `subscription_assistant.${name} must not contain emojis`);
+  }
+  assert.doesNotMatch(panelCss, /(^|\n)\s*\.dark\s*[\s{]/, 'subscription_assistant.css must use html.dark instead of bare .dark');
+});

@@ -265,8 +265,8 @@ func TestRegistryPlugins_RetiredBlocked_AndSchemaIdempotent(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
 		t.Fatalf("decode list: %v", err)
 	}
-	if listResp.Total != 6 || len(listResp.Plugins) != 6 {
-		t.Fatalf("expected 6 visible plugins (cloud115, hdhive & aiying hidden from center), got total=%d len=%d", listResp.Total, len(listResp.Plugins))
+	if listResp.Total != 7 || len(listResp.Plugins) != 7 {
+		t.Fatalf("expected 7 visible plugins (cloud115, hdhive & aiying hidden from center), got total=%d len=%d", listResp.Total, len(listResp.Plugins))
 	}
 
 	removedSet := map[string]bool{
@@ -291,8 +291,8 @@ func TestRegistryPlugins_RetiredBlocked_AndSchemaIdempotent(t *testing.T) {
 			t.Fatalf("plugin %s updated_at %q does not match fixed-width SQLiteTimeLayout", p.ID, p.UpdatedAt)
 		}
 	}
-	if enabledCount != 6 {
-		t.Fatalf("expected 6 enabled visible plugins, got %d", enabledCount)
+	if enabledCount != 7 {
+		t.Fatalf("expected 7 enabled visible plugins, got %d", enabledCount)
 	}
 	if c115Def, c115Err := svc.GetPlugin(ctx, "cloud115"); c115Err != nil || c115Def.ID != "cloud115" || !c115Def.Enabled || !c115Def.HiddenInCenter {
 		t.Fatalf("cloud115 must remain accessible via GetPlugin (enabled, hidden in center): def=%+v err=%v", c115Def, c115Err)

@@ -14,6 +14,28 @@
     const PT_LAST_SEARCH_MAX_CANDIDATES = 500;
     const PT_LAST_SEARCH_MAX_BYTES = 400 * 1024;
     const CONTENT_SOURCE_LABELS = { request: '求片', manual: '手动', popular: '榜单', mp_import: 'MP 导入', gap_autofill: '缺集补齐', fbz_subscription: 'FBZ 订阅' };
+    const LIFECYCLE_BADGE_LABELS = {
+        external: '手动暂停',
+        auto_source: '来源休眠',
+        pre_air: '开播前休眠',
+        airing_gap: '停播休眠',
+        no_download: '无源休眠',
+        guard_veto: '完结观察',
+        download_pending: '下载在途',
+        pending_judge: '待定观察',
+        archived: '已归档',
+    };
+    const LIFECYCLE_BADGE_TONE_CLASS = {
+        external: 'sc-sae-badge--slate',
+        auto_source: 'sc-sae-badge--amber',
+        pre_air: 'sc-sae-badge--sky',
+        airing_gap: 'sc-sae-badge--indigo',
+        no_download: 'sc-sae-badge--rose',
+        guard_veto: 'sc-sae-badge--violet',
+        download_pending: 'sc-sae-badge--emerald',
+        pending_judge: 'sc-sae-badge--amber',
+        archived: 'sc-sae-badge--slate',
+    };
     const RESOURCE_SOURCE_LABELS = { aiying: '爱影', hdhive: '影巢', tg_monitor: 'TG', hhkan: '好好看' };
     const WASH_SOURCE_LABELS = { cloud: '仅网盘', pt: '仅 PT', cloud_first: '网盘优先', pt_first: 'PT 优先' };
     const WASH_QUALITY_LABELS = {
@@ -140,6 +162,7 @@
         washDraftSource: '',
         washPanelOpen: false,
         washRunning: false,
+        lifecycleFilter: '',
         openModalStack: [],
         contentsLoaded: false,
     };
@@ -153,6 +176,7 @@
         'sc-pt-mp-import-modal',
         'sc-rh-provider-modal',
         'sc-pt-test-modal',
+        'sc-sae-modal',
     ];
 
     function escapeHTML(val) {
@@ -471,6 +495,10 @@
             if (stEl) stEl.value = '';
             if (srcEl) srcEl.value = '';
             state.contentStatus = '';
+            state.lifecycleFilter = '';
+            if (global.MediaHubSubscriptionAssistant && typeof global.MediaHubSubscriptionAssistant.syncFilterUI === 'function') {
+                global.MediaHubSubscriptionAssistant.syncFilterUI('');
+            }
         } else if (kind === 'active') {
             const cur = stEl ? stEl.value : state.contentStatus;
             const next = cur === 'active' ? '' : 'active';
@@ -1042,6 +1070,90 @@
         }
     }
 
+    function resolveLifecycleBadge(item) {
+        const lc = item && item.lifecycle && typeof item.lifecycle === 'object' ? item.lifecycle : null;
+        if (!lc) return null;
+        const key = String(lc.badge_key || '').trim();
+        if (!key) return null;
+        const label = LIFECYCLE_BADGE_LABELS[key] || String(lc.badge_label || '').trim();
+        if (!label) return null;
+        const toneClass = LIFECYCLE_BADGE_TONE_CLASS[key] || 'sc-sae-badge--slate';
+        const tipParts = [label];
+        if (lc.last_reason) tipParts.push(String(lc.last_reason));
+        if (lc.wake_at) tipParts.push('计划唤醒: ' + formatBeijingDateTime(lc.wake_at));
+        if (lc.guard_deadline_at) tipParts.push('观察截止: ' + formatBeijingDateTime(lc.guard_deadline_at));
+        if (lc.wash_expire_at) tipParts.push('洗版到期: ' + formatBeijingDateTime(lc.wash_expire_at));
+        return { key, label, toneClass, tooltip: tipParts.join(' · ') };
+    }
+
+    function matchesLifecycleFilter(item, filterKey) {
+        const key = String(filterKey || '').trim();
+        if (!key) return true;
+        const lc = item && item.lifecycle && typeof item.lifecycle === 'object' ? item.lifecycle : null;
+        if (!lc) return false;
+        const pending = Array.isArray(lc.pending_sources) ? lc.pending_sources : [];
+        if (key === 'pending_judge' || key === 'download_pending' || key === 'guard_veto') {
+            return pending.includes(key) || lc.badge_key === key;
+        }
+        if (key === 'managed_paused') {
+            return Boolean(lc.managed_paused);
+        }
+        if (key === 'external') {
+            return lc.pause_reason === 'external' || lc.badge_key === 'external';
+        }
+        if (key === 'archived') {
+            return Boolean(lc.archived) || lc.badge_key === 'archived';
+        }
+        return lc.badge_key === key || lc.pause_reason === key;
+    }
+
+    function setLifecycleFilter(filterKey) {
+        const raw = String(filterKey || '').trim();
+        const next = state.lifecycleFilter === raw ? '' : raw;
+        state.lifecycleFilter = next;
+        if (global.MediaHubSubscriptionAssistant && typeof global.MediaHubSubscriptionAssistant.syncFilterUI === 'function') {
+            global.MediaHubSubscriptionAssistant.syncFilterUI(next);
+        }
+        const stEl = byId('sc-filter-status');
+        let targetStatus = stEl ? stEl.value : state.contentStatus;
+        let needReload = false;
+        if (next === 'managed_paused' || next === 'external') {
+            if (targetStatus === 'active') {
+                targetStatus = 'paused';
+                needReload = true;
+            }
+        } else if (next === 'pending_judge' || next === 'download_pending' || next === 'guard_veto') {
+            if (targetStatus === 'paused' || targetStatus === 'completed') {
+                targetStatus = '';
+                needReload = true;
+            }
+        }
+        if (needReload) {
+            state.contentStatus = targetStatus;
+            if (stEl) stEl.value = targetStatus;
+            state.page = 1;
+            syncKPIActiveState();
+            return loadContents();
+        }
+        renderContents();
+        return Promise.resolve(true);
+    }
+
+    function renderLifecycleBadgesHTML(item) {
+        const lc = item && item.lifecycle && typeof item.lifecycle === 'object' ? item.lifecycle : null;
+        if (!lc) return '';
+        const parts = [];
+        const badge = resolveLifecycleBadge(item);
+        if (badge) {
+            parts.push('<span class="sc-sae-badge ' + badge.toneClass + '" data-sc-sae-badge="' + escapeHTML(badge.key) + '" title="' + escapeHTML(badge.tooltip) + '">' + escapeHTML(badge.label) + '</span>');
+        }
+        if (lc.policy_exempt) {
+            const exemptTip = lc.policy_name ? ('策略豁免: ' + lc.policy_name) : '已命中管理例外策略';
+            parts.push('<span class="sc-sae-badge sc-sae-badge--exempt" data-sc-sae-exempt="1" title="' + escapeHTML(exemptTip) + '">策略豁免</span>');
+        }
+        return parts.join('');
+    }
+
     function renderContentStats(stats) {
         const set = (id, val) => {
             const el = byId(id);
@@ -1052,6 +1164,9 @@
         set('sc-stat-wash-pending', stats.wash_pending);
         set('sc-stat-movies', stats.movies);
         set('sc-stat-tv', stats.tv_shows);
+        if (stats && stats.lifecycle_summary && global.MediaHubSubscriptionAssistant && typeof global.MediaHubSubscriptionAssistant.syncLifecycleStats === 'function') {
+            global.MediaHubSubscriptionAssistant.syncLifecycleStats(stats.lifecycle_summary);
+        }
     }
 
     function syncSelectAllCheckboxes() {
@@ -1098,11 +1213,17 @@
     function renderContentsGrid() {
         const grid = byId('sc-contents-grid');
         if (!grid) return;
-        if (state.contents.length === 0) {
-            grid.innerHTML = '<div class="sc-poster-empty sc-muted">暂无匹配的订阅记录，可前往「规则与导入」点击「添加订阅」开始追更</div>';
+        const visibleContents = state.lifecycleFilter
+            ? state.contents.filter(it => matchesLifecycleFilter(it, state.lifecycleFilter))
+            : state.contents;
+        if (visibleContents.length === 0) {
+            const emptyMsg = state.lifecycleFilter
+                ? '当前页暂无匹配的生命周期筛选记录，可点击“清除筛选”'
+                : '暂无匹配的订阅记录，可前往「规则与导入」点击「添加订阅」开始追更';
+            grid.innerHTML = '<div class="sc-poster-empty sc-muted">' + escapeHTML(emptyMsg) + '</div>';
             return;
         }
-        grid.innerHTML = state.contents.map((item, idx) => {
+        grid.innerHTML = visibleContents.map((item, idx) => {
             const isSelected = state.selectedContentIDs.has(item.id);
             const checked = isSelected ? 'checked' : '';
             const isTV = item.media_type === 'tv';
@@ -1161,6 +1282,11 @@
                     + '</div>'
                 : '';
 
+            const lifecycleHTML = renderLifecycleBadgesHTML(item);
+            const lifecycleRowHTML = lifecycleHTML
+                ? '<div class="sc-poster-sae-row">' + lifecycleHTML + '</div>'
+                : '';
+
             return '<article class="sc-poster-card' + (isSelected ? ' is-selected' : '') + '" data-sc-card-id="' + escapeHTML(item.id) + '" role="button" tabindex="0" aria-label="编辑订阅 ' + escapeHTML(item.title) + '">'
                 + '<div class="sc-poster-media">'
                 + '<div class="sc-poster-fallback' + (isTV ? ' is-tv' : '') + '">'
@@ -1174,6 +1300,7 @@
                 + '<span class="sc-poster-source">' + escapeHTML(CONTENT_SOURCE_LABELS[item.source_tag] || '手动') + (item.source_tag !== 'fbz_subscription' && item.fbz_linked === true ? '<span class="sc-fbz-link-tag"> · FBZ</span>' : '') + '</span>'
                 + statusPillHTML
                 + '<div class="sc-poster-overlay' + (hasEpProgress ? ' has-progress' : '') + '">'
+                + lifecycleRowHTML
                 + '<div class="sc-poster-title" title="' + escapeHTML(item.title) + '">' + escapeHTML(item.title) + '</div>'
                 + '<div class="sc-poster-ep-row">'
                 + '<span class="sc-poster-ep-text">' + escapeHTML(epText) + '</span>'
@@ -1202,12 +1329,18 @@
             const totalPages = Math.max(1, Math.ceil(state.total / state.pageSize));
             pageInfo.textContent = '共 ' + state.total + ' 条 · 第 ' + state.page + ' / ' + totalPages + ' 页';
         }
-        if (state.contents.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="6" class="text-center py-10 sc-muted">暂无匹配的订阅记录，可前往「规则与导入」点击「添加订阅」开始追更</td></tr>';
+        const visibleContents = state.lifecycleFilter
+            ? state.contents.filter(it => matchesLifecycleFilter(it, state.lifecycleFilter))
+            : state.contents;
+        if (visibleContents.length === 0) {
+            const emptyMsg = state.lifecycleFilter
+                ? '当前页暂无匹配的生命周期筛选记录，可点击“清除筛选”'
+                : '暂无匹配的订阅记录，可前往「规则与导入」点击「添加订阅」开始追更';
+            tbody.innerHTML = '<tr><td colspan="6" class="text-center py-10 sc-muted">' + escapeHTML(emptyMsg) + '</td></tr>';
             syncBatchBar();
             return;
         }
-        tbody.innerHTML = state.contents.map(item => {
+        tbody.innerHTML = visibleContents.map(item => {
             const checked = state.selectedContentIDs.has(item.id) ? 'checked' : '';
             const isTV = item.media_type === 'tv';
             const mtChip = isTV
@@ -1231,6 +1364,7 @@
             const thumbImgHTML = thumbURL
                 ? '<img class="sc-table-thumb-img" src="' + escapeHTML(thumbURL) + '" loading="lazy" decoding="async" alt="" onload="this.classList.add(\'is-loaded\')" onerror="this.remove()">'
                 : '';
+            const lifecycleHTML = renderLifecycleBadgesHTML(item);
             return '<tr>'
                 + '<td><input type="checkbox" data-sc-select-id="' + escapeHTML(item.id) + '" ' + checked + '></td>'
                 + '<td><div class="sc-table-media-cell">'
@@ -1245,7 +1379,7 @@
                 + '<td><div class="flex flex-wrap gap-1">' + mtChip + srcChip + '</div></td>'
                 + '<td><div class="text-[12px] font-bold">' + escapeHTML(item.rule_template_name || '默认规则模板') + '</div>'
                 + '<div class="text-[11px] sc-muted font-mono mt-0.5">' + escapeHTML(item.effective_save_dir || (isTV ? '/115转存/剧集' : '/115转存/电影')) + '</div></td>'
-                + '<td><div class="flex items-center gap-1.5">' + statusChip + '<span class="text-[11px] sc-muted">命中 ' + escapeHTML(item.match_count || 0) + '</span></div></td>'
+                + '<td><div class="flex flex-wrap items-center gap-1.5">' + statusChip + lifecycleHTML + '<span class="text-[11px] sc-muted">命中 ' + escapeHTML(item.match_count || 0) + '</span></div></td>'
                 + '<td class="text-right"><div class="inline-flex flex-wrap justify-end gap-1.5">'
                 + (item.status === 'wash_pending'
                     ? '<button type="button" class="ra-act-btn ra-act-btn--violet" data-sc-action="wash-now" data-sc-id="' + escapeHTML(item.id) + '"><i class="fa-solid fa-wand-magic-sparkles"></i><span>立即洗版</span></button>'
@@ -1288,6 +1422,11 @@
             : (item.downloaded_episodes != null && Number.isFinite(Number(item.downloaded_episodes)) ? Number(item.downloaded_episodes) : 0);
         const srcLabel = CONTENT_SOURCE_LABELS[item.source_tag] || item.source_tag || '手动';
         const saveDir = item.effective_save_dir || (isTV ? '/115转存/剧集' : '/115转存/电影');
+        const lifecycleHTML = renderLifecycleBadgesHTML(item);
+        const lifecycleResetHTML = lifecycleHTML
+            ? '<div class="flex flex-wrap items-center gap-1.5 mt-1">' + lifecycleHTML
+                + '<button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-sae-reset-sub="' + escapeHTML(item.id) + '">重置助手状态</button></div>'
+            : '';
 
         box.innerHTML = '<div class="sc-edit-summary-thumb">'
             + '<div class="sc-edit-summary-thumb-fallback' + (isTV ? ' is-tv' : '') + '">' + escapeHTML(titleInitial(item.title)) + '</div>'
@@ -1305,6 +1444,7 @@
             + (isTV && totalEps > 0 ? '<progress class="sc-library-progress" aria-label="已入库集数" value="' + escapeHTML(dlEps) + '" max="' + escapeHTML(totalEps) + '"></progress>' : '')
             + (item.requester_name ? '<div class="text-[11px] sc-muted">申请人 ' + escapeHTML(item.requester_name) + '</div>' : '')
             + (item.last_provider && item.status !== 'completed' && item.status !== 'wash_pending' ? '<div class="text-[11px] sc-muted">最近提交 · ' + escapeHTML(RESOURCE_SOURCE_LABELS[item.last_provider] || item.last_provider) + '</div>' : '')
+            + lifecycleResetHTML
             + '<div class="sc-edit-summary-dir font-mono" title="' + escapeHTML(saveDir) + '">' + escapeHTML(saveDir) + '</div>'
             + '</div>';
         box.classList.remove('hidden');
@@ -2022,6 +2162,15 @@
 
             const kpiBtn = ev.target.closest ? ev.target.closest('[data-sc-kpi]') : null;
             if (kpiBtn) { applyKPIFilter(kpiBtn.getAttribute('data-sc-kpi')); return; }
+
+            const saeResetBtn = ev.target.closest ? ev.target.closest('[data-sc-sae-reset-sub]') : null;
+            if (saeResetBtn) {
+                const subId = Number(saeResetBtn.getAttribute('data-sc-sae-reset-sub') || 0);
+                if (subId > 0 && global.MediaHubSubscriptionAssistant && typeof global.MediaHubSubscriptionAssistant.resetSubscriptionState === 'function') {
+                    global.MediaHubSubscriptionAssistant.resetSubscriptionState(subId);
+                }
+                return;
+            }
 
             const mpModeBtn = ev.target.closest ? ev.target.closest('[data-sc-mp-mode]') : null;
             if (mpModeBtn) { switchMPMode(mpModeBtn.getAttribute('data-sc-mp-mode')); return; }
@@ -6120,10 +6269,25 @@
         }
         await Promise.all([loadTemplates(), loadAutoRunner(), loadWashConfig()]);
         await loadContents();
+        if (global.MediaHubSubscriptionAssistant && typeof global.MediaHubSubscriptionAssistant.init === 'function') {
+            await global.MediaHubSubscriptionAssistant.init();
+        }
+        try {
+            if (searchStr) {
+                const params = new URLSearchParams(searchStr);
+                if (params.get('assistant') === '1' && global.MediaHubSubscriptionAssistant && typeof global.MediaHubSubscriptionAssistant.openModal === 'function') {
+                    await global.MediaHubSubscriptionAssistant.openModal('overview');
+                }
+            }
+        } catch (_) {}
     }
 
     global.SubscriptionCenter = {
         state,
+        LIFECYCLE_BADGE_LABELS,
+        resolveLifecycleBadge,
+        matchesLifecycleFilter,
+        setLifecycleFilter,
         PT_MP_DIMENSIONS,
         PT_MP_SORT_OPTIONS,
         escapeHTML,
