@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1095,5 +1096,125 @@ func TestSearchAndTransferTGCrossTableAltSlugDedupe(t *testing.T) {
 	cands2 := selectTGFollowCandidates(ctx, db, 279405, "心诉", "2026", 1, opts)
 	if len(cands2) != 1 || !slices.Equal(cands2[0].matchedEpisodes, []int{24}) {
 		t.Fatalf("expected updated live share to dispatch only [24], got %+v", cands2)
+	}
+}
+
+func TestHHKanMultiSearcherAndAutoDispatchStrictGuards(t *testing.T) {
+	ctx := context.Background()
+	curYear := time.Now().Year()
+	curYearStr := strconv.Itoa(curYear)
+	nextYear := curYear + 1
+	nextYearStr := strconv.Itoa(nextYear)
+	var mode string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/search":
+			switch mode {
+			case "movie_bad_mix":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"items": []map[string]any{
+						{"i": 0, "vodId": "tv-leak", "title": "狼牙行动", "year": curYearStr, "type": "剧集", "texts": []string{"剧集", "更新至54集"}},
+						{"i": 1, "vodId": "old-year", "title": "人工智能", "year": "2001", "type": "电影"},
+						{"i": 2, "vodId": "wrong-seq", "title": "养蜂人", "year": curYearStr, "type": "电影"},
+						{"i": 3, "vodId": "good-mov", "title": "猛鬼乐园", "year": curYearStr, "type": "电影"},
+					},
+				})
+			case "short_drama":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"items": []map[string]any{
+						{"i": 0, "vodId": "sd-1", "title": "不羡鸳鸯只羡仙", "year": curYearStr, "type": "短剧", "texts": []string{"短剧", "更新至8集"}},
+					},
+				})
+			}
+		case "/bt":
+			switch r.URL.Query().Get("vodId") {
+			case "tv-leak":
+				_ = json.NewEncoder(w).Encode(map[string]any{"title": "狼牙行动", "has_bt": true, "count": 1, "bt_items": []map[string]any{{"j": 0, "magnetId": "m-tv", "name": "[全集打包] 狼牙行动 S01 [全54集]"}}})
+			case "old-year":
+				_ = json.NewEncoder(w).Encode(map[string]any{"title": "人工智能", "has_bt": true, "count": 1, "bt_items": []map[string]any{{"j": 0, "magnetId": "m-old", "name": "人工智能 2001 1080p"}}})
+			case "wrong-seq":
+				_ = json.NewEncoder(w).Encode(map[string]any{"title": "养蜂人", "has_bt": true, "count": 1, "bt_items": []map[string]any{{"j": 0, "magnetId": "m-seq", "name": "养蜂人 " + curYearStr + " 1080p"}}})
+			case "good-mov":
+				_ = json.NewEncoder(w).Encode(map[string]any{"title": "猛鬼乐园", "has_bt": true, "count": 2, "bt_items": []map[string]any{
+					{"j": 0, "magnetId": "m-mov-tv", "name": "[连载分集] 猛鬼乐园 [第01集]"},
+					{"j": 1, "magnetId": "m-mov-ok", "name": "猛鬼乐园[简繁英字幕].Kijsada.Paradise." + curYearStr + ".1080p.NF.WEB-DL.DDP.5.1.H.264-DreamHD"},
+				}})
+			case "sd-1":
+				_ = json.NewEncoder(w).Encode(map[string]any{"title": "不羡鸳鸯只羡仙", "has_bt": true, "count": 1, "bt_items": []map[string]any{
+					{"j": 0, "magnetId": "m-sd", "name": "[连载分集] · 不羡鸳鸯只羡仙[短剧][第06-08集][国语音轨/简繁英字幕]." + curYearStr + ".2160p.WEB-DL.DDP5.1.H265.HDR-MiniTV"},
+				}})
+			}
+		case "/magnet":
+			switch r.URL.Query().Get("magnetId") {
+			case "m-mov-ok":
+				_ = json.NewEncoder(w).Encode(map[string]any{"name": "猛鬼乐园[简繁英字幕].Kijsada.Paradise." + curYearStr + ".1080p.NF.WEB-DL.DDP.5.1.H.264-DreamHD", "magnet": "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})
+			case "m-sd":
+				_ = json.NewEncoder(w).Encode(map[string]any{"name": "[连载分集] · 不羡鸳鸯只羡仙[短剧][第06-08集]." + curYearStr + ".2160p.WEB-DL", "magnet": "magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"})
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	fake115 := &fakeHHKan115Client{}
+	pluginsSvc := plugins.NewService(plugins.WithCloud115Client(fake115))
+	if err := pluginsSvc.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pluginsSvc.SavePluginConfig(ctx, "cloud115", map[string]any{"dry_run": false, "target_cid": "cid-root"}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	pluginsSvc.SetHHKanConfigProvider(func(context.Context) (plugins.HHKanRuntimeConfig, error) {
+		return plugins.HHKanRuntimeConfig{
+			Enabled:          true,
+			BaseURL:          srv.URL,
+			DefaultLimit:     20,
+			ProbeMax:         5,
+			TimeoutSeconds:   30,
+			OfflineTargetCID: "cid-hhkan",
+			OfflineDryRun:    false,
+		}, nil
+	})
+
+	searcher := NewHHKanMultiSearcher(pluginsSvc)
+
+	// 1. MultiSearcher: movie rejects TV, wrong year, wrong sequel, TV-tagged BT; accepts valid movie.
+	mode = "movie_bad_mix"
+	rows, err := searcher(ctx, resources.Query{Title: "猛鬼乐园", MediaType: "movie", TMDBID: 2002, Year: curYear})
+	if err != nil || len(rows) != 1 || rows[0]["magnet_id"] != "m-mov-ok" {
+		t.Fatalf("expected only m-mov-ok, got err=%v rows=%+v", err, rows)
+	}
+	if _, err := searcher(ctx, resources.Query{Title: "养蜂人2", MediaType: "movie", TMDBID: 1009, Year: nextYear}); !errors.Is(err, resources.NoMatch) {
+		t.Fatalf("expected NoMatch for unreleased future movie, got %v", err)
+	}
+
+	// 2. Short drama policy in MultiSearcher: reject without TMDB, allow with TMDB.
+	mode = "short_drama"
+	if _, err := searcher(ctx, resources.Query{Title: "不羡鸳鸯只羡仙", MediaType: "tv", TMDBID: 0, Year: curYear, Season: 1}); !errors.Is(err, resources.NoMatch) {
+		t.Fatalf("expected NoMatch for short drama without TMDB, got %v", err)
+	}
+	sdRows, err := searcher(ctx, resources.Query{Title: "不羡鸳鸯只羡仙", MediaType: "tv", TMDBID: 347120, Year: curYear, Season: 1})
+	if err != nil || len(sdRows) != 1 || sdRows[0]["magnet_id"] != "m-sd" {
+		t.Fatalf("expected TMDB short drama hit, got err=%v rows=%+v", err, sdRows)
+	}
+
+	// 3. Auto-dispatch non-follow: movie accepts valid BT and rejects TV/future movie.
+	mode = "movie_bad_mix"
+	hit, err := searchAndOfflineHHKan(ctx, pluginsSvc, "movie", "猛鬼乐园", curYearStr, 0, nil, nil, false)
+	if err != nil || hit == nil || hit.Provider != "hhkan" {
+		t.Fatalf("expected valid movie auto-dispatch hit, got hit=%+v err=%v", hit, err)
+	}
+	hitFuture, err := searchAndOfflineHHKan(ctx, pluginsSvc, "movie", "养蜂人2", nextYearStr, 0, nil, nil, false)
+	if err != nil || hitFuture != nil {
+		t.Fatalf("expected nil for future movie auto-dispatch, got hit=%+v err=%v", hitFuture, err)
+	}
+	// Verify pickHHKanBTItem rejects TV markers and short drama for movie.
+	if _, ok := pickHHKanBTItem([]plugins.HHKanBTItem{
+		{J: 0, Name: "[全集打包] 某片 S01 [全12集]"},
+		{J: 1, Name: "某片[短剧][全20集]"},
+	}, "movie", 0, nil); ok {
+		t.Fatal("pickHHKanBTItem must reject TV/short-drama items for movie")
 	}
 }

@@ -47,10 +47,22 @@ func NewHHKanMultiSearcher(svc *plugins.Service) resources.Searcher {
 			return nil, err
 		}
 		probed, _ := res["probed"].([]map[string]any)
-		wantNorm := normalizeBaseTitleKey(title)
 		mediaType := strings.ToLower(strings.TrimSpace(q.MediaType))
 		isTV := mediaType == "tv"
 		wantSeason := q.Season
+		target := resources.HHKanMatchTarget{
+			Title:         title,
+			OriginalTitle: strings.TrimSpace(q.OriginalTitle),
+			Aliases:       q.Aliases,
+			MediaType:     mediaType,
+			TMDBID:        int64(q.TMDBID),
+			Year:          q.Year,
+			Season:        wantSeason,
+		}
+		if resources.IsUnreleasedFutureMovie(target) {
+			return nil, resources.NoMatch
+		}
+		allowForeignCard := resources.TargetHasForeignAlias(target)
 		out := make([]map[string]any, 0, limit)
 		seenSlug := make(map[string]struct{}, limit)
 
@@ -61,12 +73,19 @@ func NewHHKanMultiSearcher(svc *plugins.Service) resources.Searcher {
 			rowTitle, _ := row["title"].(string)
 			rowYear, _ := row["year"].(string)
 			rowType, _ := row["type"].(string)
+			rowSourceType, _ := row["source_type"].(string)
 			rowEpisodes, _ := row["episodes"].(string)
-			if mediaType != "" && !hhkanTypeMatches(mediaType, rowType) {
-				continue
+			rowTexts, _ := row["texts"].([]string)
+			cardMeta := resources.HHKanMatchCandidate{
+				CardTitle:      rowTitle,
+				CardType:       rowType,
+				CardSourceType: rowSourceType,
+				CardYear:       rowYear,
+				CardEpisodes:   rowEpisodes,
+				CardTexts:      rowTexts,
 			}
-			gotNorm := normalizeBaseTitleKey(rowTitle)
-			if wantNorm != "" && gotNorm != "" && !titlesMatchManual(wantNorm, gotNorm) {
+			cardOK, cardTitleMatched, _ := resources.ValidateHHKanCard(target, cardMeta)
+			if !cardOK || (!cardTitleMatched && !allowForeignCard) {
 				continue
 			}
 			idx, _ := row["i"].(int)
@@ -78,15 +97,22 @@ func NewHHKanMultiSearcher(svc *plugins.Service) resources.Searcher {
 						continue
 					}
 				}
+				displayTitle := strings.TrimSpace(fmt.Sprintf("%s%s", rowTitle, hhkanSuffix(b.Name, rowTitle)))
+				if displayTitle == "" {
+					displayTitle = firstNonEmptyWeb(b.Name, rowTitle, title)
+				}
+				candMeta := cardMeta
+				candMeta.Title = displayTitle
+				candMeta.Filename = b.Name
+				candMeta.Year = rowYear
+				if !resources.ValidateHHKanCandidate(target, candMeta).Matched {
+					continue
+				}
 				slug := resources.HHKanStableSlug(vodID, b.MagnetID, "", rowTitle, b.Name)
 				if _, dup := seenSlug[slug]; dup {
 					continue
 				}
 				seenSlug[slug] = struct{}{}
-				displayTitle := strings.TrimSpace(fmt.Sprintf("%s%s", rowTitle, hhkanSuffix(b.Name, rowTitle)))
-				if displayTitle == "" {
-					displayTitle = firstNonEmptyWeb(b.Name, rowTitle, title)
-				}
 				remarkParts := make([]string, 0, 4)
 				if rowYear != "" {
 					remarkParts = append(remarkParts, rowYear)
@@ -108,6 +134,12 @@ func NewHHKanMultiSearcher(svc *plugins.Service) resources.Searcher {
 					"j":                b.J,
 					"magnet_id":        strings.TrimSpace(b.MagnetID),
 					"title":            displayTitle,
+					"filename":         b.Name,
+					"year":             rowYear,
+					"card_title":       rowTitle,
+					"card_type":        rowType,
+					"card_year":        rowYear,
+					"card_episodes":    rowEpisodes,
 					"share_size":       firstNonEmptyWeb(b.Size, "磁力资源"),
 					"pan_type":         "magnet",
 					"resource_kind":    "magnet",

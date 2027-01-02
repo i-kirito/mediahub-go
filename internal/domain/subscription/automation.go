@@ -432,6 +432,8 @@ func (s *Service) runContentOnce(ctx context.Context, id int64, cfg AutoRunnerCo
 	switch {
 	case err != nil:
 		detail = "入库核对失败：" + err.Error()
+	case sub.MediaType == "movie" && sub.Year > s.nowFn().Year():
+		detail = fmt.Sprintf("未上映电影 (%d)，暂缓自动搜索", sub.Year)
 	case sub.MediaType == "tv" && len(inv.missing) == 0:
 		detail = "暂无已开播的缺失集数"
 	default:

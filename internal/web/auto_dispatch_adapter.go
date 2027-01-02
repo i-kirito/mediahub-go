@@ -222,7 +222,18 @@ func selectHHKanFollowCandidates(probed []map[string]any, wantNorm, year string,
 		rowTitle, _ := row["title"].(string)
 		rowYear, _ := row["year"].(string)
 		rowType, _ := row["type"].(string)
-		if !hhkanTypeMatches("tv", rowType) {
+		rowSourceType, _ := row["source_type"].(string)
+		rowEpisodes, _ := row["episodes"].(string)
+		rowTexts, _ := row["texts"].([]string)
+		cardMeta := resources.HHKanMatchCandidate{
+			CardTitle:      rowTitle,
+			CardType:       rowType,
+			CardSourceType: rowSourceType,
+			CardYear:       rowYear,
+			CardEpisodes:   rowEpisodes,
+			CardTexts:      rowTexts,
+		}
+		if !hhkanTypeMatches("tv", rowType) || resources.CardHasMovieSignal(cardMeta) {
 			continue
 		}
 		if !titlesMatchAuto(wantNorm, normalizeBaseTitleKey(rowTitle)) {
@@ -255,6 +266,21 @@ func selectHHKanFollowCandidates(probed []map[string]any, wantNorm, year string,
 			effCov := effectiveHHKanCoverage(bt.Name, season)
 			matched, ok := effCov.EvaluateFollowCoverage(opts.TargetEpisodes, presentCount, opts.SeriesEnded)
 			if !ok {
+				continue
+			}
+			yearInt, _ := strconv.Atoi(strings.TrimSpace(year))
+			candMeta := cardMeta
+			candMeta.Title = bt.Name
+			candMeta.Filename = bt.Name
+			candMeta.Year = rowYear
+			// Follow tickets always have a TMDB ID; TMDB-backed short dramas are allowed per policy.
+			if !resources.ValidateHHKanCandidate(resources.HHKanMatchTarget{
+				Title:     rowTitle,
+				MediaType: "tv",
+				TMDBID:    1,
+				Year:      yearInt,
+				Season:    season,
+			}, candMeta).Matched {
 				continue
 			}
 			candHeight := resources.ParseResolutionHeight(bt.Name)
@@ -414,6 +440,18 @@ func searchAndOfflineHHKan(ctx context.Context, pluginsSvc *plugins.Service, med
 		return nil, lastErr
 	}
 
+	yearInt, _ := strconv.Atoi(strings.TrimSpace(year))
+	target := resources.HHKanMatchTarget{
+		Title:     title,
+		MediaType: mediaType,
+		TMDBID:    1, // auto-dispatch tickets always carry a resolved TMDB ID
+		Year:      yearInt,
+		Season:    season,
+	}
+	if resources.IsUnreleasedFutureMovie(target) {
+		return nil, nil
+	}
+
 	for _, row := range probed {
 		if row["has_bt"] != true {
 			continue
@@ -421,20 +459,42 @@ func searchAndOfflineHHKan(ctx context.Context, pluginsSvc *plugins.Service, med
 		rowTitle, _ := row["title"].(string)
 		rowYear, _ := row["year"].(string)
 		rowType, _ := row["type"].(string)
+		rowSourceType, _ := row["source_type"].(string)
+		rowEpisodes, _ := row["episodes"].(string)
+		rowTexts, _ := row["texts"].([]string)
+		cardMeta := resources.HHKanMatchCandidate{
+			CardTitle:      rowTitle,
+			CardType:       rowType,
+			CardSourceType: rowSourceType,
+			CardYear:       rowYear,
+			CardEpisodes:   rowEpisodes,
+			CardTexts:      rowTexts,
+		}
+		cardOK, cardTitleMatched, _ := resources.ValidateHHKanCard(target, cardMeta)
+		if !cardOK || !cardTitleMatched {
+			continue
+		}
 		if !hhkanTypeMatches(mediaType, rowType) {
 			continue
 		}
 		if !titlesMatchAuto(wantNorm, normalizeBaseTitleKey(rowTitle)) {
 			continue
 		}
-		if year != "" && rowYear != "" && year != rowYear {
-			continue
-		}
 		btItems, _ := row["bt_items"].([]plugins.HHKanBTItem)
 		if len(btItems) == 0 {
 			continue
 		}
-		bestBT, ok := pickHHKanBTItem(btItems, mediaType, season, blocked)
+		strictBT := make([]plugins.HHKanBTItem, 0, len(btItems))
+		for _, bt := range btItems {
+			candMeta := cardMeta
+			candMeta.Title = bt.Name
+			candMeta.Filename = bt.Name
+			candMeta.Year = rowYear
+			if resources.ValidateHHKanCandidate(target, candMeta).Matched {
+				strictBT = append(strictBT, bt)
+			}
+		}
+		bestBT, ok := pickHHKanBTItem(strictBT, mediaType, season, blocked)
 		if !ok {
 			continue
 		}
@@ -453,6 +513,18 @@ func searchAndOfflineHHKan(ctx context.Context, pluginsSvc *plugins.Service, med
 		magnet = strings.TrimSpace(magnet)
 		if magnet == "" {
 			continue
+		}
+		if magName, _ := magRes["name"].(string); strings.TrimSpace(magName) != "" {
+			if containsBlockedKeyword(magName, blocked) {
+				continue
+			}
+			magMeta := cardMeta
+			magMeta.Title = magName
+			magMeta.Filename = magName
+			magMeta.Year = rowYear
+			if !resources.ValidateHHKanCandidate(target, magMeta).Matched {
+				continue
+			}
 		}
 		dr := dryRun
 		offRes, err := pluginsSvc.TransferCloud115Offline(ctx, plugins.Cloud115OfflineRequest{
@@ -535,8 +607,14 @@ func pickHHKanBTItem(items []plugins.HHKanBTItem, mediaType string, season int, 
 		if containsBlockedKeyword(it.Name, blocked) {
 			continue
 		}
-		if isTV && isSingleEpisodeOnlyName(it.Name) {
-			continue
+		if isTV {
+			if isSingleEpisodeOnlyName(it.Name) {
+				continue
+			}
+		} else {
+			if resources.HasTVEpisodicSignal(it.Name) || resources.HasShortDramaSignal(it.Name) {
+				continue
+			}
 		}
 		filtered = append(filtered, it)
 	}
