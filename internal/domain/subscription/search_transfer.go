@@ -244,6 +244,36 @@ func (s *Service) SearchContent(ctx context.Context, id int64, req SearchContent
 				evaluateUnifiedCandidate(*sub, req, &cand, s.nowFn())
 			}
 			if cand.Matched {
+				strFrom := func(m map[string]any, key string) string {
+					if m == nil {
+						return ""
+					}
+					if v, ok := m[key].(string); ok {
+						return strings.TrimSpace(v)
+					}
+					return ""
+				}
+				recDec := s.Assistant().ReviewCandidate(ctx, *sub, RecognitionCandidate{
+					Channel:      "cloud",
+					Provider:     cand.Provider,
+					Title:        cand.Title,
+					Subtitle:     cand.Remark,
+					Filename:     strFrom(cand.ProviderData, "filename"),
+					Remark:       cand.Remark,
+					CardTitle:    firstNonEmpty(strFrom(cand.ProviderData, "card_title"), strFrom(cand.UnlockMeta, "card_title")),
+					CardType:     firstNonEmpty(strFrom(cand.ProviderData, "card_type"), strFrom(cand.UnlockMeta, "card_type")),
+					CardYear:     firstNonEmpty(strFrom(cand.ProviderData, "card_year"), strFrom(cand.UnlockMeta, "card_year")),
+					CardEpisodes: firstNonEmpty(strFrom(cand.ProviderData, "card_episodes"), strFrom(cand.UnlockMeta, "card_episodes")),
+					Year:         strFrom(cand.ProviderData, "year"),
+					InfoHash:     strFrom(cand.ProviderData, "info_hash"),
+					GUID:         cand.Slug,
+				})
+				if !recDec.Allowed {
+					cand.Matched = false
+					cand.RejectReason = recDec.ReasonDetail
+				}
+			}
+			if cand.Matched {
 				matchedCount++
 			}
 			candidates = append(candidates, cand)

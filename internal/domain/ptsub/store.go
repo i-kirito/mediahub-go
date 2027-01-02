@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"mediahub-go/internal/domain/subscription"
 )
 
 type Store struct {
@@ -946,6 +948,70 @@ func (st *Store) ListDispatchHistory(ctx context.Context, f HistoryFilter) (*His
 		Page:     f.Page,
 		PageSize: f.PageSize,
 	}, rows.Err()
+}
+
+// ListActivePushedDispatches returns pushed non-dry-run PT dispatches bound to subscriptions.
+func (st *Store) ListActivePushedDispatches(ctx context.Context) ([]subscription.PTActiveDispatch, error) {
+	if err := st.ensureSchemaIfNeeded(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := st.reader.QueryContext(ctx, `
+		SELECT id, subscription_id, COALESCE(target_client_id, 0), site_name, torrent_title,
+		       torrent_guid, info_hash, season, episode, created_at
+		FROM pt_dispatch_history
+		WHERE dry_run = 0 AND status = 'pushed' AND subscription_id IS NOT NULL AND info_hash <> ''
+		ORDER BY id DESC
+		LIMIT 500
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]subscription.PTActiveDispatch, 0)
+	for rows.Next() {
+		var d subscription.PTActiveDispatch
+		var createdRaw string
+		if sErr := rows.Scan(&d.ID, &d.SubscriptionID, &d.ClientID, &d.SiteName, &d.TorrentTitle,
+			&d.TorrentGUID, &d.InfoHash, &d.Season, &d.Episode, &createdRaw); sErr != nil {
+			return nil, sErr
+		}
+		if t, tErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(createdRaw)); tErr == nil {
+			d.CreatedAt = t.UTC()
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// MarkDispatchReplaced transitions a pushed PT dispatch to status='failed' with a clear
+// replacement prefix, safely releasing idx_pt_dispatch_pushed_* partial unique indexes
+// without violating pt_dispatch_history CHECK(status IN (...)).
+func (st *Store) MarkDispatchReplaced(ctx context.Context, subscriptionID int64, infoHash, reason string) error {
+	if err := st.ensureSchemaIfNeeded(ctx); err != nil {
+		return err
+	}
+	ih := CanonicalizeInfoHash(infoHash)
+	if ih == "" {
+		return nil
+	}
+	msg := "[订阅助手已清理替换]"
+	if r := strings.TrimSpace(reason); r != "" {
+		msg += " " + r
+	}
+	if subscriptionID > 0 {
+		_, err := st.writer.ExecContext(ctx, `
+			UPDATE pt_dispatch_history
+			SET status = 'failed', message = ?
+			WHERE dry_run = 0 AND status = 'pushed' AND subscription_id = ? AND info_hash = ?
+		`, msg, subscriptionID, ih)
+		return err
+	}
+	_, err := st.writer.ExecContext(ctx, `
+		UPDATE pt_dispatch_history
+		SET status = 'failed', message = ?
+		WHERE dry_run = 0 AND status = 'pushed' AND info_hash = ?
+	`, msg, ih)
+	return err
 }
 
 // BatchLatestUploadJobsByInfoHashes loads the latest upload115_jobs row per lowercase info_hash

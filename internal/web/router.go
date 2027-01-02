@@ -453,11 +453,13 @@ func mountStage3Routes(r chi.Router, deps Dependencies) {
 				adminOnly.Use(deps.Auth.AuthMiddleware())
 				adminOnly.Use(deps.Auth.RequireAdmin())
 				adminOnly.Post("/api/subscription-center/gaps/{series_id}/promote", newGapPromoteHandler(deps))
+				deps.Subscription.MountAssistantRoutes(adminOnly)
 			})
 		} else {
 			r.Group(func(guarded chi.Router) {
 				guarded.Use(authUnavailableMiddleware)
 				deps.Subscription.MountRoutes(guarded)
+				deps.Subscription.MountAssistantRoutes(guarded)
 				guarded.Post("/api/subscription-center/gaps/{series_id}/promote", newGapPromoteHandler(deps))
 			})
 		}

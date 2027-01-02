@@ -334,8 +334,20 @@ func (s *Service) activeGapSubscriptions(ctx context.Context) (map[gapSubscripti
 	if s.autoFill.pipeline == nil {
 		return nil, nil
 	}
-	rows, err := s.dbReader.QueryContext(ctx, `SELECT tmdb_id, season FROM content_subscriptions
-		WHERE enabled = 1 AND status = 'active' AND media_type = 'tv' AND tmdb_id > 0`)
+	var hasLifecycle int
+	_ = s.dbReader.QueryRowContext(ctx, `SELECT COUNT(1) FROM sqlite_schema WHERE type = 'table' AND name = 'subscription_lifecycle_states'`).Scan(&hasLifecycle)
+	query := `SELECT tmdb_id, season FROM content_subscriptions
+		WHERE enabled = 1 AND status = 'active' AND media_type = 'tv' AND tmdb_id > 0`
+	if hasLifecycle > 0 {
+		query = `SELECT c.tmdb_id, c.season FROM content_subscriptions c
+			LEFT JOIN subscription_lifecycle_states ls ON ls.subscription_id = c.id
+			WHERE c.media_type = 'tv' AND c.tmdb_id > 0
+			  AND (
+				(c.enabled = 1 AND c.status = 'active')
+				OR (c.status = 'paused' AND (COALESCE(ls.managed_paused, 0) = 1 OR COALESCE(ls.pause_reason, '') = 'external'))
+			  )`
+	}
+	rows, err := s.dbReader.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}

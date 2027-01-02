@@ -590,12 +590,13 @@ func run() error {
 	}
 
 	ingestionSecretKey := authSvc.DeriveKey("ingestion-transfer-settings")
+	downloaderAdapter := web.NewDownloaderAdapter(stage2DryRun)
 	ingestionSvc := ingestion.NewService(
 		ingestion.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer),
 		ingestion.WithTelemetryDB(dbMgr.Telemetry.Reader, dbMgr.Telemetry.Writer),
 		ingestion.WithSecretKey(ingestionSecretKey),
 		ingestion.WithLegacySecretKey(resolveLegacySecretKey()),
-		ingestion.WithDownloader(web.NewDownloaderAdapter(stage2DryRun)),
+		ingestion.WithDownloader(downloaderAdapter),
 		ingestion.WithTransferTester(web.NewTransferTesterAdapter()),
 		ingestion.WithThrottle(cloud115Throttle),
 		ingestion.WithDryRun(stage2DryRun),
@@ -1177,6 +1178,14 @@ func run() error {
 	defer communitySvc.StopFBZRequestSync()
 	communitySvc.StartAutoDispatcher(ctx)
 	defer communitySvc.StopAutoDispatcher()
+	subscriptionSvc.AttachAssistantDeps(subscription.AssistantDeps{
+		TMDB:             web.NewSubscriptionTMDBLifecycleAdapter(tmdbClient, dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer),
+		Downloader:       web.NewSubscriptionAssistantDownloaderAdapter(ingestionSvc, downloaderAdapter),
+		PTBridge:         ptsubSvc,
+		Upload115Checker: web.NewSubscriptionAssistantUpload115Checker(dbMgr.MediaHub.Reader),
+		Notifier:         notifySvc.SendSubscriptionAssistantNotice,
+		WithRunSlot:      librarySvc.WithGapRunSlot,
+	})
 	subscriptionSvc.StartContentAutoScheduler(ctx, subscription.AutoRunnerHandlers{
 		WithRunSlot:     librarySvc.WithGapRunSlot,
 		MovieInLibrary:  web.NewSubscriptionLibraryAdapter(embyCommunityChecker).MovieInLibrary,

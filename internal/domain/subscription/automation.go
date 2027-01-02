@@ -129,6 +129,7 @@ func (s *Service) StartContentAutoScheduler(ctx context.Context, handlers AutoRu
 						}
 					})
 				}
+				s.Assistant().Tick(runCtx)
 			case <-s.libraryWake:
 				s.withAutoRunSlot(runCtx, func(slotCtx context.Context) { s.reconcileOnWake(slotCtx, false) })
 			case <-s.requestWake:
@@ -330,11 +331,27 @@ func (s *Service) inspectSubscription(ctx context.Context, sub ContentSubscripti
 }
 
 func (s *Service) completeSubscription(ctx context.Context, id int64) error {
-	_, err := s.store.writer.ExecContext(ctx, `UPDATE content_subscriptions SET status = ?, enabled = 0,
+	sub, err := s.store.GetContent(ctx, id)
+	if err != nil {
+		return err
+	}
+	if sub != nil && sub.Status == StatusActive {
+		if allow, vetoReason := s.Assistant().EvaluateCompletionGate(ctx, *sub); !allow {
+			if vetoReason != "" {
+				_, _ = s.store.writer.ExecContext(ctx, `UPDATE content_subscriptions SET last_error = ? WHERE id = ? AND status = ?`,
+					vetoReason, id, StatusActive)
+			}
+			return nil
+		}
+	}
+	res, err := s.store.writer.ExecContext(ctx, `UPDATE content_subscriptions SET status = ?, enabled = 0,
 		last_error = '', next_check_at = '', updated_at = ? WHERE id = ? AND status = ?`,
 		StatusWashPending, s.store.nowText(), id, StatusActive)
 	if err != nil {
 		return err
+	}
+	if affected, _ := res.RowsAffected(); affected > 0 {
+		_ = s.Assistant().OnEnteredWashPending(ctx, id)
 	}
 	if clearErr := s.store.ClearCloudTransfersForSubscription(ctx, id); clearErr != nil && s.logger != nil {
 		s.logger.Warn("清理已完成订阅的 115 在途预留失败", "subscription_id", id, "error", clearErr)
@@ -437,6 +454,10 @@ func (s *Service) runContentOnce(ctx context.Context, id int64, cfg AutoRunnerCo
 	case sub.MediaType == "tv" && len(inv.missing) == 0:
 		detail = "暂无已开播的缺失集数"
 	default:
+		if dlPending, dlReason := s.Assistant().HasDownloadPending(ctx, *sub); dlPending {
+			detail = dlReason
+			break
+		}
 		if blocked, reason := s.CheckCloudFulfilledOrInFlight(ctx, *sub, sub.Season, 0, 0); blocked {
 			detail = reason
 			break
