@@ -260,16 +260,18 @@ func (s *Service) HHKanSearchWithBT(ctx context.Context, query string, limit, pr
 		}
 		it := rawItems[k]
 		entry := map[string]any{
-			"i":        it.I,
-			"vodId":    it.VodID,
-			"title":    it.Title,
-			"year":     it.Year,
-			"episodes": it.Episodes,
-			"type":     it.Type,
-			"rating":   it.Rating,
-			"has_bt":   false,
-			"bt_count": 0,
-			"bt_items": []HHKanBTItem{},
+			"i":           it.I,
+			"vodId":       it.VodID,
+			"title":       it.Title,
+			"year":        it.Year,
+			"episodes":    it.Episodes,
+			"type":        it.Type,
+			"source_type": it.sourceType,
+			"texts":       it.Texts,
+			"rating":      it.Rating,
+			"has_bt":      false,
+			"bt_count":    0,
+			"bt_items":    []HHKanBTItem{},
 		}
 		var bt *HHKanBTResult
 		var err error

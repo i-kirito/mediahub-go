@@ -184,6 +184,10 @@ type ProviderConfigUpdateRequest struct {
 // SearchQuery specifies parameters for a single-provider or aggregated search.
 type SearchQuery struct {
 	Keyword             string   `json:"keyword"`
+	OriginalTitle       string   `json:"original_title,omitempty"`
+	Aliases             []string `json:"aliases,omitempty"`
+	PremiereDate        string   `json:"premiere_date,omitempty"`
+	StrictMatch         bool     `json:"strict_match,omitempty"`
 	SubscriptionID      int64    `json:"subscription_id,omitempty"`
 	TMDBID              int64    `json:"tmdb_id,omitempty"`
 	MediaType           string   `json:"media_type,omitempty"` // movie | tv

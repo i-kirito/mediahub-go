@@ -540,7 +540,7 @@ func (p unifiedSubscriptionAdapter) searchHHKanGap(ctx context.Context, q resour
 	}
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	query := resources.HHKanGapQuery{Title: q.Title, Year: q.Year, Season: q.Season}
+	query := resources.HHKanGapQuery{Title: q.Title, OriginalTitle: q.OriginalTitle, Year: q.Year, Season: q.Season}
 	catalog, err := search(ctx, query)
 	if err != nil && len(catalog.Releases) == 0 {
 		return nil, resources.Reason(err)
@@ -995,7 +995,8 @@ func (p unifiedSubscriptionAdapter) searchSource(ctx context.Context, source res
 
 func (p unifiedSubscriptionAdapter) searchSite(ctx context.Context, src resourcehub.SourceSettings, q resources.Query) ([]map[string]any, resources.Code) {
 	search, err := p.hub.Search(ctx, resourcehub.SearchQuery{
-		Keyword: q.Title, TMDBID: int64(q.TMDBID), MediaType: q.MediaType, Year: q.Year, Season: q.Season,
+		Keyword: q.Title, OriginalTitle: q.OriginalTitle, Aliases: q.Aliases, StrictMatch: true,
+		TMDBID: int64(q.TMDBID), MediaType: q.MediaType, Year: q.Year, Season: q.Season,
 		Limit: q.Limit, Verify115: true, Providers: []string{src.Key},
 	})
 	if err != nil {
@@ -1057,6 +1058,14 @@ func (p unifiedSubscriptionAdapter) searchSite(ctx context.Context, src resource
 			"video_resolution":  extractResolutionTags(c.Title + " " + remark),
 			"check_115_status":  c.Check115Status,
 			"check_115_message": c.Check115Message,
+		}
+		if c.Filename != "" {
+			row["filename"] = c.Filename
+		}
+		for _, metaKey := range []string{"card_title", "card_type", "card_year", "card_episodes"} {
+			if mv := strings.TrimSpace(strVal(c.UnlockMeta[metaKey])); mv != "" {
+				row[metaKey] = mv
+			}
 		}
 		if tid := extractPositiveTMDBID(c.UnlockMeta["tmdb_id"]); tid > 0 {
 			row["tmdb_id"] = tid

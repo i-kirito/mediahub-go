@@ -310,3 +310,125 @@ func TestRequestSubscriptionRunnerPrioritizesAiredTargetsAndFulfillment(t *testi
 		t.Fatalf("a new request for an unaired episode should reuse and reopen the card: %+v, %v", sub, err)
 	}
 }
+
+func TestEvaluateUnifiedCandidate_HHKanStrictGuardsAndShortDramaPolicy(t *testing.T) {
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	eval := func(sub ContentSubscription, cand SearchCandidate, inspection *libraryInspection) SearchCandidate {
+		cand.Matched = true
+		evaluateUnifiedCandidate(sub, SearchContentRequest{inspection: inspection}, &cand, now)
+		return cand
+	}
+
+	// Negative: movie rejects TV, year mismatch, sequel mismatch, fuzzy title, short drama, and future movie.
+	badCases := []struct {
+		name string
+		sub  ContentSubscription
+		cand SearchCandidate
+	}{
+		{
+			name: "movie_rejects_tv_pack",
+			sub:  ContentSubscription{Title: "狼牙行动", MediaType: "movie", TMDBID: 1004, Year: 2026},
+			cand: SearchCandidate{Provider: resources.HHKan, Slug: "s1", Title: "[全集打包] 琅琊榜 S01 [全54集]"},
+		},
+		{
+			name: "movie_rejects_year_mismatch",
+			sub:  ContentSubscription{Title: "人工智能", MediaType: "movie", TMDBID: 1013, Year: 2026},
+			cand: SearchCandidate{Provider: resources.HHKan, Slug: "s2", Title: "人工智能 2001 1080p", ProviderData: map[string]any{"year": "2001"}},
+		},
+		{
+			name: "movie_rejects_sequel_mismatch",
+			sub:  ContentSubscription{Title: "勇敢者游戏3：失控世界", MediaType: "movie", TMDBID: 1011, Year: 2026},
+			cand: SearchCandidate{Provider: resources.HHKan, Slug: "s3", Title: "勇敢者游戏2再战巅峰 2019 1080p"},
+		},
+		{
+			name: "tv_without_tmdb_rejects_short_drama",
+			sub:  ContentSubscription{Title: "不羡鸳鸯只羡仙", MediaType: "tv", TMDBID: 0, Year: 2026, Season: 1},
+			cand: SearchCandidate{Provider: resources.HHKan, Slug: "s4", Title: "[连载分集] · 不羡鸳鸯只羡仙[短剧][第06-08集].2026.2160p"},
+		},
+		{
+			name: "unreleased_future_movie_rejected",
+			sub:  ContentSubscription{Title: "养蜂人2", MediaType: "movie", TMDBID: 1009, Year: 2027},
+			cand: SearchCandidate{Provider: resources.HHKan, Slug: "s5", Title: "养蜂人2 2027 1080p"},
+		},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := eval(tc.sub, tc.cand, nil)
+			if got.Matched {
+				t.Fatalf("expected candidate rejected, got matched=%v (sub=%+v cand=%+v)", got.Matched, tc.sub, tc.cand)
+			}
+		})
+	}
+
+	// Positive: valid hhkan cases including TMDB-backed short drama and bilingual Nocturne.
+	goodCases := []struct {
+		name string
+		sub  ContentSubscription
+		cand SearchCandidate
+	}{
+		{
+			name: "short_drama_with_tmdb_allowed",
+			sub:  ContentSubscription{Title: "不羡鸳鸯只羡仙", MediaType: "tv", TMDBID: 347120, Year: 2026, Season: 1},
+			cand: SearchCandidate{Provider: resources.HHKan, Slug: "g1", Title: "[连载分集] · 不羡鸳鸯只羡仙[短剧][第06-08集][国语音轨/简繁英字幕].2026.2160p.WEB-DL.DDP5.1.H265.HDR-MiniTV", ProviderData: map[string]any{"card_title": "不羡鸳鸯只羡仙", "card_type": "短剧", "card_year": "2026"}},
+		},
+		{
+			name: "bilingual_nocturne",
+			sub:  ContentSubscription{Title: "夜行杀机", OriginalTitle: "Nocturne", MediaType: "tv", TMDBID: 2003, Year: 2026, Season: 1},
+			cand: SearchCandidate{Provider: resources.HHKan, Slug: "g2", Title: "夜曲 · [连载分集] · 夜曲[杜比视界版本][第08集][简繁英字幕].Nocturne.S01.2160p.Apple.TV/.WEB-DL.DDP.5.1.Atmos.DV.H.265-BlackTV", ProviderData: map[string]any{"card_title": "夜曲", "card_type": "剧集", "card_year": "2026", "filename": "[连载分集] · 夜曲[杜比视界版本][第08集][简繁英字幕].Nocturne.S01.2160p.Apple.TV/.WEB-DL.DDP.5.1.Atmos.DV.H.265-BlackTV"}},
+		},
+		{
+			name: "menggui_leyuan_movie",
+			sub:  ContentSubscription{Title: "猛鬼乐园", MediaType: "movie", TMDBID: 2002, Year: 2026},
+			cand: SearchCandidate{Provider: resources.HHKan, Slug: "g3", Title: "猛鬼乐园[简繁英字幕].Kijsada.Paradise.2026.1080p.NF.WEB-DL.DDP.5.1.H.264-DreamHD", ProviderData: map[string]any{"card_title": "猛鬼乐园", "card_type": "电影", "card_year": "2026"}},
+		},
+		{
+			name: "lego_ninjago_s4",
+			sub:  ContentSubscription{Title: "乐高幻影忍者：神龙崛起", MediaType: "tv", TMDBID: 2004, Year: 2023, Season: 4},
+			cand: SearchCandidate{Provider: resources.HHKan, Slug: "g4", Title: "乐高幻影忍者神龙崛起 · [全集] · 乐高幻影忍者：神龙崛起[全10集][国英多音轨+简繁英字幕].1080p.NF.WEB-DL.DDP5.1.H264-LelveTV", ProviderData: map[string]any{"card_title": "乐高幻影忍者神龙崛起", "card_type": "动漫", "card_episodes": "全10集", "card_year": "2026"}},
+		},
+		{
+			name: "young_justice_s4",
+			sub:  ContentSubscription{Title: "少年正义联盟", OriginalTitle: "Young Justice", MediaType: "tv", TMDBID: 2009, Year: 2010, Season: 4},
+			cand: SearchCandidate{Provider: resources.HHKan, Slug: "g5", Title: "少年正义联盟第四季 · [第04集] · Young.Justice.S04E04.Involuntary.1080p.HMAX.WEBRip.DD5.1.x264-NTb", ProviderData: map[string]any{"card_title": "少年正义联盟第四季", "card_type": "动漫", "card_year": "2021"}},
+		},
+	}
+	for _, tc := range goodCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := eval(tc.sub, tc.cand, nil)
+			if !got.Matched {
+				t.Fatalf("expected candidate matched, rejected with %q", got.RejectReason)
+			}
+		})
+	}
+}
+
+func TestRunContentOnce_SkipsUnreleasedFutureMovieSearch(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	svc, _, _ := newTestService(t, WithNowFunc(func() time.Time { return now }))
+	sub, err := svc.CreateContent(ctx, ContentUpsertRequest{
+		Title: "养蜂人2", MediaType: "movie", TMDBID: 1009, Year: 2027,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.autoHandlers.MovieInLibrary = func(context.Context, int64) (bool, error) { return false, nil }
+	svc.AttachUnifiedResourcePipeline(UnifiedResourcePipeline{
+		Search: func(context.Context, resources.Query) resources.Result {
+			t.Fatal("unreleased future movie must not trigger automatic search")
+			return resources.Result{}
+		},
+	})
+	cfg := AutoRunnerConfig{Enabled: true, IntervalMinutes: 30, MaxPerRun: 10, CooldownMinutes: 60}
+	if err := svc.runContentOnce(ctx, sub.ID, cfg); err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.GetContent(ctx, sub.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got.LastError, "未上映电影") {
+		t.Fatalf("expected unreleased movie status message, got %q", got.LastError)
+	}
+}

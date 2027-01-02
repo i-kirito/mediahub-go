@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/domain/subscription"
 	"mediahub-go/internal/gateway/hhkan"
 )
@@ -54,6 +55,7 @@ type hhkanExtraConfig struct {
 type hhkanProvider struct {
 	rt     providerRuntime
 	native *hhkan.NativeClient
+	nowFn  func() time.Time
 }
 
 func newHHKanProvider(rt providerRuntime) *hhkanProvider {
@@ -62,7 +64,15 @@ func newHHKanProvider(rt providerRuntime) *hhkanProvider {
 	return &hhkanProvider{
 		rt:     rt,
 		native: native,
+		nowFn:  time.Now,
 	}
+}
+
+func (p *hhkanProvider) now() time.Time {
+	if p != nil && p.nowFn != nil {
+		return p.nowFn()
+	}
+	return time.Now()
 }
 
 func (p *hhkanProvider) Key() string         { return "hhkan" }
@@ -306,35 +316,118 @@ func (p *hhkanProvider) Search(ctx context.Context, cfg ProviderConfig, q Search
 		}
 	}
 
-	items, note, err := client.Search(searchCtx, kw, searchLimit)
-	if err != nil {
-		return nil, redactError(err, cfg.AppToken)
+	target := resources.HHKanMatchTarget{
+		Title:         kw,
+		OriginalTitle: strings.TrimSpace(q.OriginalTitle),
+		Aliases:       q.Aliases,
+		MediaType:     strings.TrimSpace(q.MediaType),
+		TMDBID:        q.TMDBID,
+		Year:          q.Year,
+		Season:        q.Season,
+		PremiereDate:  strings.TrimSpace(q.PremiereDate),
+		Now:           p.now(),
 	}
-	if len(items) == 0 {
+	strictMode := q.StrictMatch || q.SubscriptionID > 0 || q.TMDBID > 0 || q.Year > 0 || q.Season > 0 ||
+		target.OriginalTitle != "" || len(target.Aliases) > 0 || target.PremiereDate != ""
+	if strictMode && resources.IsUnreleasedFutureMovie(target) {
 		return &SearchResult{
 			Provider:   p.Key(),
 			Candidates: []Candidate{},
-			Message:    note,
+			Message:    fmt.Sprintf("未上映未来年份电影 (%d)，暂缓匹配", target.Year),
 		}, nil
 	}
 
+	seen := make(map[string]struct{}, 16)
+	candidates, note, err := p.searchOnce(searchCtx, client, extra, q, target, strictMode, kw, searchLimit, maxCandidates, seen)
+	if err != nil {
+		return nil, redactError(err, cfg.AppToken)
+	}
+	if strictMode && len(candidates) == 0 && target.OriginalTitle != "" &&
+		!strings.EqualFold(target.OriginalTitle, kw) && searchCtx.Err() == nil {
+		origCands, origNote, origErr := p.searchOnce(searchCtx, client, extra, q, target, strictMode, target.OriginalTitle, searchLimit, maxCandidates, seen)
+		if origErr == nil {
+			candidates = append(candidates, origCands...)
+			if note == "" {
+				note = origNote
+			}
+		}
+	}
+	return &SearchResult{
+		Provider:   p.Key(),
+		Candidates: candidates,
+		Message:    note,
+	}, nil
+}
+
+func (p *hhkanProvider) searchOnce(
+	searchCtx context.Context,
+	client *hhkan.Client,
+	extra hhkanExtraConfig,
+	q SearchQuery,
+	target resources.HHKanMatchTarget,
+	strictMode bool,
+	queryText string,
+	searchLimit int,
+	maxCandidates int,
+	seen map[string]struct{},
+) ([]Candidate, string, error) {
+	items, note, err := client.Search(searchCtx, queryText, searchLimit)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(items) == 0 {
+		return []Candidate{}, note, nil
+	}
+
+	var tier1, tier2 []hhkan.SearchItem
+	allowTier2 := strictMode && resources.TargetHasForeignAlias(target)
+	for _, item := range items {
+		cardMeta := resources.HHKanMatchCandidate{
+			CardTitle:      item.Title,
+			CardType:       item.Type,
+			CardSourceType: item.SourceType,
+			CardYear:       item.Year,
+			CardEpisodes:   item.Episodes,
+			CardTexts:      item.Texts,
+		}
+		if strictMode {
+			ok, titleMatched, _ := resources.ValidateHHKanCard(target, cardMeta)
+			if !ok {
+				continue
+			}
+			if titleMatched {
+				tier1 = append(tier1, item)
+			} else if allowTier2 {
+				tier2 = append(tier2, item)
+			}
+			continue
+		}
+		// Non-strict free-text console search: still enforce media-type guard and short-drama policy.
+		if q.TMDBID <= 0 && resources.HasShortDramaSignal(append([]string{item.Type, item.SourceType, item.Title, item.Episodes}, item.Texts...)...) {
+			continue
+		}
+		if !hhkanCardMatchesMediaType(q.MediaType, cardMeta) {
+			continue
+		}
+		tier1 = append(tier1, item)
+	}
+	orderedItems := make([]hhkan.SearchItem, 0, len(tier1)+len(tier2))
+	orderedItems = append(orderedItems, tier1...)
+	orderedItems = append(orderedItems, tier2...)
+
 	probeMax := extra.ProbeMax
 	candidates := make([]Candidate, 0, min(maxCandidates, 16))
-	seen := make(map[string]struct{}, 16)
 	var lastProbeErr error
 	probedCount := 0
 	probeFailures := 0
 
-	for _, item := range items {
+	for _, item := range orderedItems {
 		if probedCount >= probeMax || len(candidates) >= maxCandidates {
 			break
 		}
-		if !hhkanItemMatchesMediaType(q.MediaType, item.Type) {
-			continue
-		}
 		if err := searchCtx.Err(); err != nil {
 			if len(candidates) == 0 {
-				return nil, err
+				return nil, "", err
 			}
 			break
 		}
@@ -369,6 +462,30 @@ func (p *hhkanProvider) Search(ctx context.Context, cfg ProviderConfig, q Search
 				continue
 			}
 
+			btName := strings.TrimSpace(firstNonEmpty(b.Name, cached.Name))
+			if q.TMDBID <= 0 && resources.HasShortDramaSignal(btName, item.Title, item.Type) {
+				continue
+			}
+			if strings.EqualFold(strings.TrimSpace(q.MediaType), "movie") && resources.HasTVEpisodicSignal(btName) {
+				continue
+			}
+			if strictMode {
+				candCheck := resources.ValidateHHKanCandidate(target, resources.HHKanMatchCandidate{
+					CardTitle:      item.Title,
+					CardType:       item.Type,
+					CardSourceType: item.SourceType,
+					CardYear:       item.Year,
+					CardEpisodes:   item.Episodes,
+					CardTexts:      item.Texts,
+					Title:          formatHHKanCandidateTitle(item.Title, btName),
+					Filename:       btName,
+					Year:           strings.TrimSpace(item.Year),
+				})
+				if !candCheck.Matched {
+					continue
+				}
+			}
+
 			link := ""
 			lt := "magnet"
 			lazyMagnet := true
@@ -388,7 +505,6 @@ func (p *hhkanProvider) Search(ctx context.Context, cfg ProviderConfig, q Search
 			}
 			seen[dedupeKey] = struct{}{}
 
-			btName := strings.TrimSpace(firstNonEmpty(b.Name, cached.Name))
 			displayTitle := formatHHKanCandidateTitle(item.Title, btName)
 			sizeText := strings.TrimSpace(firstNonEmpty(cached.Size, b.Size))
 			tags := buildHHKanTags(item, btName)
@@ -396,6 +512,18 @@ func (p *hhkanProvider) Search(ctx context.Context, cfg ProviderConfig, q Search
 			meta := map[string]any{
 				"vod_id":    strings.TrimSpace(item.VodID),
 				"magnet_id": mid,
+			}
+			if t := strings.TrimSpace(item.Title); t != "" {
+				meta["card_title"] = t
+			}
+			if t := strings.TrimSpace(item.Type); t != "" {
+				meta["card_type"] = t
+			}
+			if t := strings.TrimSpace(item.Year); t != "" {
+				meta["card_year"] = t
+			}
+			if t := strings.TrimSpace(item.Episodes); t != "" {
+				meta["card_episodes"] = t
 			}
 			if lazyMagnet {
 				meta["lazy_magnet"] = true
@@ -428,13 +556,9 @@ func (p *hhkanProvider) Search(ctx context.Context, cfg ProviderConfig, q Search
 	}
 
 	if len(candidates) == 0 && probedCount > 0 && probeFailures == probedCount && lastProbeErr != nil {
-		return nil, redactError(lastProbeErr, cfg.AppToken)
+		return nil, "", lastProbeErr
 	}
-	return &SearchResult{
-		Provider:   p.Key(),
-		Candidates: candidates,
-		Message:    note,
-	}, nil
+	return candidates, note, nil
 }
 
 // ResolveMagnet lazily resolves a single hhkan magnetId using memory cache,
@@ -482,22 +606,16 @@ func (p *hhkanProvider) ResolveMagnet(ctx context.Context, cfg ProviderConfig, m
 	return res, nil
 }
 
-func hhkanItemMatchesMediaType(mediaType, itemType string) bool {
+func hhkanCardMatchesMediaType(mediaType string, card resources.HHKanMatchCandidate) bool {
 	mt := strings.ToLower(strings.TrimSpace(mediaType))
-	it := strings.TrimSpace(itemType)
-	if mt == "" || it == "" {
+	if mt == "" {
 		return true
 	}
 	switch mt {
-	case "movie":
-		switch it {
-		case "剧集", "短剧", "综艺", "综艺纪录", "电视剧", "连续剧":
-			return false
-		}
+	case "movie", "film":
+		return !resources.CardHasTVSignal(card)
 	case "tv", "series":
-		if it == "电影" {
-			return false
-		}
+		return !resources.CardHasMovieSignal(card)
 	}
 	return true
 }

@@ -20,6 +20,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"mediahub-go/internal/domain/subscription"
 	"mediahub-go/internal/gateway/hhkan"
@@ -943,5 +944,150 @@ func TestHHKanTransferCandidateNonUnifiedRejectsInvalidResolvedLink(t *testing.T
 	}
 	if transferCalled.Load() {
 		t.Fatal("transferer must NOT be invoked when resolved link is invalid")
+	}
+}
+
+func TestHHKanProviderStrictMatchingAndShortDramaPolicy(t *testing.T) {
+	ctx := context.Background()
+	var (
+		mu     sync.Mutex
+		probed []string
+		mode   string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/search":
+			q := r.URL.Query().Get("q")
+			switch mode {
+			case "movie_mixed":
+				_, _ = w.Write([]byte(`{"items":[
+					{"i":0,"vodId":"bad-tv","title":"狼牙行动","type":"","texts":["剧集","更新至54集"],"year":"2026"},
+					{"i":1,"vodId":"bad-year","title":"人工智能","type":"电影","year":"2001"},
+					{"i":2,"vodId":"bad-seq","title":"养蜂人","type":"电影","year":"2026"},
+					{"i":3,"vodId":"bad-fuzzy","title":"狼人","type":"电影","year":"2026"},
+					{"i":4,"vodId":"good-mov","title":"猛鬼乐园","type":"电影","year":"2026"}
+				]}`))
+			case "short_drama":
+				_, _ = w.Write([]byte(`{"items":[
+					{"i":0,"vodId":"sd-1","title":"不羡鸳鸯只羡仙","type":"短剧","year":"2026","texts":["短剧","不羡鸳鸯只羡仙","2026","更新至8集"]}
+				]}`))
+			case "bilingual_tier2":
+				_, _ = w.Write([]byte(`{"items":[
+					{"i":0,"vodId":"nocturne-1","title":"夜曲","type":"剧集","year":"2026","texts":["剧集","夜曲","2026","更新至8集"]}
+				]}`))
+			case "bilingual_fallback":
+				if q == "Nocturne" {
+					_, _ = w.Write([]byte(`{"items":[
+						{"i":0,"vodId":"nocturne-fb","title":"夜曲","type":"剧集","year":"2026","texts":["剧集","夜曲","2026","更新至8集"]}
+					]}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"items":[]}`))
+			case "tv_regressions":
+				switch q {
+				case "乐高幻影忍者：神龙崛起":
+					_, _ = w.Write([]byte(`{"items":[{"i":0,"vodId":"lego-s4","title":"乐高幻影忍者神龙崛起","type":"动漫","year":"2026","episodes":"全10集","texts":["动漫","全10集"]}]}`))
+				case "少年正义联盟":
+					_, _ = w.Write([]byte(`{"items":[{"i":0,"vodId":"yj-s4","title":"少年正义联盟第四季","type":"动漫","year":"2021","texts":["动漫","更新至26集"]}]}`))
+				}
+			}
+		case "/bt":
+			vid := r.URL.Query().Get("vodId")
+			mu.Lock()
+			probed = append(probed, vid)
+			mu.Unlock()
+			switch vid {
+			case "good-mov":
+				_, _ = w.Write([]byte(`{"title":"猛鬼乐园","has_bt":true,"count":2,"bt_items":[
+					{"j":0,"magnetId":"m-tv-leak","name":"[全集打包] 猛鬼乐园 S01 [全12集]","size":"5 GB"},
+					{"j":1,"magnetId":"m-good-mov","name":"猛鬼乐园[简繁英字幕].Kijsada.Paradise.2026.1080p.NF.WEB-DL.DDP.5.1.H.264-DreamHD","size":"4.2 GB"}
+				]}`))
+			case "sd-1":
+				_, _ = w.Write([]byte(`{"title":"不羡鸳鸯只羡仙","has_bt":true,"count":1,"bt_items":[
+					{"j":0,"magnetId":"m-sd-1","name":"[连载分集] · 不羡鸳鸯只羡仙[短剧][第06-08集][国语音轨/简繁英字幕].2026.2160p.WEB-DL.DDP5.1.H265.HDR-MiniTV","size":"3.1 GB"}
+				]}`))
+			case "nocturne-1", "nocturne-fb":
+				_, _ = w.Write([]byte(`{"title":"夜曲","has_bt":true,"count":1,"bt_items":[
+					{"j":0,"magnetId":"m-noc-1","name":"[连载分集] · 夜曲[杜比视界版本][第08集][简繁英字幕].Nocturne.S01.2160p.Apple.TV/.WEB-DL.DDP.5.1.Atmos.DV.H.265-BlackTV","size":"4.8 GB"}
+				]}`))
+			case "lego-s4":
+				_, _ = w.Write([]byte(`{"title":"乐高幻影忍者神龙崛起","has_bt":true,"count":1,"bt_items":[
+					{"j":0,"magnetId":"m-lego-1","name":"乐高幻影忍者神龙崛起 · [全集] · 乐高幻影忍者：神龙崛起[全10集][国英多音轨+简繁英字幕].1080p.NF.WEB-DL.DDP5.1.H264-LelveTV","size":"6.4 GB"}
+				]}`))
+			case "yj-s4":
+				_, _ = w.Write([]byte(`{"title":"少年正义联盟第四季","has_bt":true,"count":1,"bt_items":[
+					{"j":0,"magnetId":"m-yj-1","name":"少年正义联盟第四季 · [第04集] · Young.Justice.S04E04.Involuntary.1080p.HMAX.WEBRip.DD5.1.x264-NTb","size":"1.2 GB"}
+				]}`))
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	p := newHHKanProvider(providerRuntime{allowPrivate: true})
+	p.nowFn = func() time.Time { return time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC) }
+	cfg := ProviderConfig{
+		ProviderKey: "hhkan",
+		BaseURL:     srv.URL,
+		Extra:       map[string]any{"probe_max": 3, "default_limit": 20, "timeout_seconds": 15},
+	}
+
+	// 1. Strict movie search skips TV/wrong-year/sequel/fuzzy cards without wasting probe_max and filters TV BT leakage.
+	mode = "movie_mixed"
+	probed = nil
+	res, err := p.Search(ctx, cfg, SearchQuery{Keyword: "猛鬼乐园", MediaType: "movie", TMDBID: 2002, Year: 2026, StrictMatch: true})
+	if err != nil {
+		t.Fatalf("movie strict search: %v", err)
+	}
+	if !slices.Equal(probed, []string{"good-mov"}) || len(res.Candidates) != 1 || res.Candidates[0].ID != "mid:m-good-mov" {
+		t.Fatalf("unexpected strict movie result: probed=%v cands=%+v", probed, res.Candidates)
+	}
+
+	// 2. Unreleased future movie returns empty immediately without probing upstream.
+	probed = nil
+	res, err = p.Search(ctx, cfg, SearchQuery{Keyword: "养蜂人2", MediaType: "movie", TMDBID: 1009, Year: 2027, StrictMatch: true})
+	if err != nil || len(res.Candidates) != 0 || len(probed) != 0 {
+		t.Fatalf("unreleased future movie must short-circuit: err=%v probed=%v cands=%+v", err, probed, res.Candidates)
+	}
+
+	// 3. Short drama policy: blocked when TMDBID==0, allowed when TMDBID==347120.
+	mode = "short_drama"
+	probed = nil
+	resNoTMDB, err := p.Search(ctx, cfg, SearchQuery{Keyword: "不羡鸳鸯只羡仙", MediaType: "tv", TMDBID: 0, Year: 2026, Season: 1, StrictMatch: true})
+	if err != nil || len(resNoTMDB.Candidates) != 0 || len(probed) != 0 {
+		t.Fatalf("short drama without TMDB must be rejected: err=%v probed=%v cands=%+v", err, probed, resNoTMDB.Candidates)
+	}
+	resWithTMDB, err := p.Search(ctx, cfg, SearchQuery{Keyword: "不羡鸳鸯只羡仙", MediaType: "tv", TMDBID: 347120, Year: 2026, Season: 1, StrictMatch: true})
+	if err != nil || len(resWithTMDB.Candidates) != 1 || resWithTMDB.Candidates[0].ID != "mid:m-sd-1" {
+		t.Fatalf("short drama with TMDB=347120 must pass: err=%v cands=%+v", err, resWithTMDB.Candidates)
+	}
+
+	// 4. Bilingual Tier-2 probing: 夜行杀机 / Nocturne matches 夜曲 BT containing Nocturne.S01.
+	mode = "bilingual_tier2"
+	probed = nil
+	resTier2, err := p.Search(ctx, cfg, SearchQuery{Keyword: "夜行杀机", OriginalTitle: "Nocturne", MediaType: "tv", TMDBID: 2003, Year: 2026, Season: 1, StrictMatch: true})
+	if err != nil || len(resTier2.Candidates) != 1 || resTier2.Candidates[0].ID != "mid:m-noc-1" {
+		t.Fatalf("bilingual tier2 search failed: err=%v probed=%v cands=%+v", err, probed, resTier2.Candidates)
+	}
+
+	// 5. Bilingual OriginalTitle fallback search when Chinese keyword returns 0 hits.
+	mode = "bilingual_fallback"
+	probed = nil
+	resFB, err := p.Search(ctx, cfg, SearchQuery{Keyword: "夜行杀机", OriginalTitle: "Nocturne", MediaType: "tv", TMDBID: 2003, Year: 2026, Season: 1, StrictMatch: true})
+	if err != nil || len(resFB.Candidates) != 1 || resFB.Candidates[0].ID != "mid:m-noc-1" {
+		t.Fatalf("bilingual fallback search failed: err=%v probed=%v cands=%+v", err, probed, resFB.Candidates)
+	}
+
+	// 6. TV regressions: 乐高幻影忍者：神龙崛起 S4 (omits S04) and 少年正义联盟 S4.
+	mode = "tv_regressions"
+	resLego, err := p.Search(ctx, cfg, SearchQuery{Keyword: "乐高幻影忍者：神龙崛起", MediaType: "tv", TMDBID: 2004, Year: 2023, Season: 4, StrictMatch: true})
+	if err != nil || len(resLego.Candidates) != 1 || resLego.Candidates[0].ID != "mid:m-lego-1" {
+		t.Fatalf("lego ninjago S4 search failed: err=%v cands=%+v", err, resLego.Candidates)
+	}
+	resYJ, err := p.Search(ctx, cfg, SearchQuery{Keyword: "少年正义联盟", OriginalTitle: "Young Justice", MediaType: "tv", TMDBID: 2009, Year: 2010, Season: 4, StrictMatch: true})
+	if err != nil || len(resYJ.Candidates) != 1 || resYJ.Candidates[0].ID != "mid:m-yj-1" {
+		t.Fatalf("young justice S4 search failed: err=%v cands=%+v", err, resYJ.Candidates)
 	}
 }

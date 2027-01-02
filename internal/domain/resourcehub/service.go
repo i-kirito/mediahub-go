@@ -535,8 +535,12 @@ func (s *Service) Search(ctx context.Context, q SearchQuery) (*AggregatedSearchR
 			return nil, fmt.Errorf("加载绑定订阅 #%d 失败: %w", q.SubscriptionID, err)
 		}
 		boundSub = sub
+		q.StrictMatch = true
 		if strings.TrimSpace(q.Keyword) == "" {
 			q.Keyword = sub.Title
+		}
+		if strings.TrimSpace(q.OriginalTitle) == "" && strings.TrimSpace(sub.OriginalTitle) != "" {
+			q.OriginalTitle = strings.TrimSpace(sub.OriginalTitle)
 		}
 		if q.TMDBID <= 0 && sub.TMDBID > 0 {
 			q.TMDBID = sub.TMDBID

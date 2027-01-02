@@ -207,15 +207,16 @@ func (s *Service) SearchContent(ctx context.Context, id int64, req SearchContent
 		}
 
 		q := resources.Query{
-			AllowPack: true,
-			Automatic: req.inspection != nil,
-			Providers: req.Providers,
-			Title:     sub.Title,
-			MediaType: sub.MediaType,
-			TMDBID:    int(sub.TMDBID),
-			Year:      sub.Year,
-			Season:    sub.Season,
-			Limit:     limit,
+			AllowPack:     true,
+			Automatic:     req.inspection != nil,
+			Providers:     req.Providers,
+			Title:         sub.Title,
+			OriginalTitle: sub.OriginalTitle,
+			MediaType:     sub.MediaType,
+			TMDBID:        int(sub.TMDBID),
+			Year:          sub.Year,
+			Season:        sub.Season,
+			Limit:         limit,
 		}
 		if req.inspection != nil {
 			q.Episodes = req.inspection.missing
@@ -240,7 +241,7 @@ func (s *Service) SearchContent(ctx context.Context, id int64, req SearchContent
 			cand.RejectReason = eval.RejectReason
 			cand.Score = eval.Score
 			if s.unifiedPipeline != nil {
-				evaluateUnifiedCandidate(*sub, req, &cand)
+				evaluateUnifiedCandidate(*sub, req, &cand, s.nowFn())
 			}
 			if cand.Matched {
 				matchedCount++
@@ -449,7 +450,7 @@ func mapVal(value any) map[string]any {
 	return result
 }
 
-func evaluateUnifiedCandidate(sub ContentSubscription, req SearchContentRequest, cand *SearchCandidate) {
+func evaluateUnifiedCandidate(sub ContentSubscription, req SearchContentRequest, cand *SearchCandidate, now time.Time) {
 	if !cand.Matched {
 		return
 	}
@@ -469,6 +470,92 @@ func evaluateUnifiedCandidate(sub ContentSubscription, req SearchContentRequest,
 		reject("115 分享暂未确认有效")
 		return
 	}
+
+	strFrom := func(m map[string]any, key string) string {
+		if m == nil {
+			return ""
+		}
+		if s, ok := m[key].(string); ok {
+			return strings.TrimSpace(s)
+		}
+		return ""
+	}
+	isMovie := strings.EqualFold(strings.TrimSpace(sub.MediaType), "movie")
+	isHHKan := strings.EqualFold(strings.TrimSpace(cand.Provider), resources.HHKan)
+	filename := strFrom(cand.ProviderData, "filename")
+	cardTitle := strFrom(cand.ProviderData, "card_title")
+	if cardTitle == "" {
+		cardTitle = strFrom(cand.UnlockMeta, "card_title")
+	}
+	cardType := strFrom(cand.ProviderData, "card_type")
+	if cardType == "" {
+		cardType = strFrom(cand.UnlockMeta, "card_type")
+	}
+	cardYear := strFrom(cand.ProviderData, "card_year")
+	if cardYear == "" {
+		cardYear = strFrom(cand.UnlockMeta, "card_year")
+	}
+	cardEpisodes := strFrom(cand.ProviderData, "card_episodes")
+	if cardEpisodes == "" {
+		cardEpisodes = strFrom(cand.UnlockMeta, "card_episodes")
+	}
+	candYear := strFrom(cand.ProviderData, "year")
+
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if isMovie && sub.Year > now.Year() && (req.inspection != nil || isHHKan) {
+		reject(fmt.Sprintf("未上映未来年份电影 (%d)，禁止自动匹配", sub.Year))
+		return
+	}
+
+	// Short-drama policy across all providers: block ONLY short dramas without TMDB (and all short dramas for movies).
+	if resources.HasShortDramaSignal(cand.Title, filename, cand.Remark, cand.Description, cardTitle, cardType) {
+		if isMovie {
+			reject("电影订阅禁止匹配短剧资源")
+			return
+		}
+		if sub.TMDBID <= 0 {
+			reject("无 TMDB 条目禁止匹配短剧")
+			return
+		}
+	}
+
+	// Strict movie-vs-TV guard across all providers.
+	if isMovie && (resources.HasTVEpisodicSignal(cand.Title) || resources.HasTVEpisodicSignal(filename)) {
+		reject("电影订阅禁止匹配剧集/分集/全集资源")
+		return
+	}
+
+	// Defense-in-depth strict identity/year/sequel/type validation for hhkan.
+	if isHHKan {
+		res := resources.ValidateHHKanCandidate(
+			resources.HHKanMatchTarget{
+				Title:         sub.Title,
+				OriginalTitle: sub.OriginalTitle,
+				MediaType:     sub.MediaType,
+				TMDBID:        sub.TMDBID,
+				Year:          sub.Year,
+				Season:        sub.Season,
+				Now:           now,
+			},
+			resources.HHKanMatchCandidate{
+				CardTitle:    cardTitle,
+				CardType:     cardType,
+				CardYear:     cardYear,
+				CardEpisodes: cardEpisodes,
+				Title:        cand.Title,
+				Filename:     filename,
+				Remark:       cand.Remark,
+				Year:         candYear,
+			},
+		)
+		if !res.Matched {
+			reject(res.Reason)
+			return
+		}
+	}
+
 	if sub.MediaType != "tv" || sub.Season <= 0 {
 		return
 	}
