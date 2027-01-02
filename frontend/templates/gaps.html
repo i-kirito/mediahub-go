@@ -11,7 +11,7 @@
 <script src="/static/js/gap-episode-groups.js?v={{ asset_version }}-tmdb-group-safe-json-v594"></script>
 
 <link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261223-full">
-<link rel="stylesheet" href="/static/css/gaps-bento.css?v={{ asset_version }}-20270101-fbz-state">
+<link rel="stylesheet" href="/static/css/gaps-bento.css?v={{ asset_version }}-20270102-autofill-ui">
 {% endblock %}
 
 {% block content %}
@@ -576,205 +576,265 @@
     </div>
 
     <!-- 自动补季/集面板 -->
-    <div x-show="autoFillPanel.open" class="fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60" x-cloak>
-        <div class="absolute inset-0" @click="closeAutoFillPanel()"></div>
-        <div class="relative w-full mx-auto overflow-hidden rounded-t-[24px] sm:rounded-[24px] bg-white dark:bg-[#1C1C1E] border border-transparent dark:border-white/5 shadow-2xl flex flex-col"
-             style="width:min(100%,520px);max-height:68vh"
+    <div x-show="autoFillPanel.open" class="gap-af-overlay" x-cloak>
+        <div class="gap-af-overlay-hit" @click="closeAutoFillPanel()"></div>
+        <div class="gap-af-dialog"
+             role="dialog"
+             aria-modal="true"
+             aria-label="自动补季/集"
              x-transition:enter="transition ease-out duration-300"
              x-transition:enter-start="opacity-0 translate-y-10 scale-95"
              x-transition:enter-end="opacity-100 translate-y-0 scale-100">
-            <div class="px-5 py-4 border-b border-gray-100 dark:border-white/5 flex items-center justify-between gap-3 shrink-0 bg-gray-50/50 dark:bg-black/10">
-                <div class="min-w-0">
-                    <h3 class="font-black text-[17px] text-gray-900 dark:text-white flex items-center gap-2">
-                        <i class="fa-solid fa-cloud-arrow-down text-cyan-500"></i>
-                        <span>自动补季/集</span>
-                    </h3>
-                    <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-1" x-text="autoFillPanelSubtitle()"></p>
+            <div class="gap-af-header">
+                <div class="gap-af-header-main">
+                    <div class="gap-af-brand-icon" aria-hidden="true">
+                        <i class="fa-solid fa-cloud-arrow-down"></i>
+                    </div>
+                    <div class="gap-af-header-text">
+                        <h3 class="gap-af-title">自动补季/集</h3>
+                        <p class="gap-af-subtitle" x-text="autoFillPanelSubtitle()"></p>
+                    </div>
                 </div>
-                <div class="flex items-center gap-2 shrink-0">
-                    <button type="button" @click="loadAutoFillJobs(true); loadWorkerStatus()" class="w-8 h-8 rounded-full bg-gray-100 dark:bg-[#2C2C2E] text-gray-400 hover:text-cyan-500 transition shadow-sm flex items-center justify-center" title="刷新任务列表和巡检状态">
-                        <i class="fa-solid fa-rotate text-sm" :class="autoFillPanel.loading ? 'fa-spin' : ''"></i>
+                <div class="gap-af-header-actions">
+                    <button type="button" @click="loadAutoFillJobs(true); loadWorkerStatus()" class="gap-af-icon-btn" title="刷新任务列表和巡检状态" aria-label="刷新任务列表和巡检状态">
+                        <i class="fa-solid fa-rotate" :class="autoFillPanel.loading ? 'fa-spin' : ''"></i>
                     </button>
-                    <button type="button" @click="closeAutoFillPanel()" class="w-8 h-8 rounded-full bg-gray-100 dark:bg-[#2C2C2E] text-gray-400 hover:text-rose-500 transition shadow-sm flex items-center justify-center" title="关闭">
-                        <i class="fa-solid fa-xmark text-sm"></i>
+                    <button type="button" @click="closeAutoFillPanel()" class="gap-af-icon-btn gap-af-icon-btn--close" title="关闭" aria-label="关闭">
+                        <i class="fa-solid fa-xmark"></i>
                     </button>
                 </div>
             </div>
 
-            <div class="flex flex-col gap-2 p-3 bg-white dark:bg-[#1C1C1E] border-b border-gray-100 dark:border-white/5 sticky z-10 shrink-0 shadow-sm">
-                <div class="relative">
-                    <div class="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-gray-400">
-                        <i class="fa-solid fa-magnifying-glass text-xs"></i>
-                    </div>
+            <div class="gap-af-controls">
+                <div class="gap-af-search-wrap">
+                    <span class="gap-af-search-icon" aria-hidden="true">
+                        <i class="fa-solid fa-magnifying-glass"></i>
+                    </span>
                     <input type="search"
                            x-model="autoFillPanel.query"
                            placeholder="筛选剧名、季或资源标题"
-                           class="w-full pl-9 pr-9 py-2 bg-gray-100 dark:bg-[#2C2C2E] border border-transparent dark:border-white/5 rounded-lg text-[12px] font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500/50 text-gray-800 dark:text-gray-200 placeholder-gray-400">
-                    <button type="button" x-show="autoFillPanel.query" @click="autoFillPanel.query = ''" class="absolute inset-y-0 right-0 pr-3 flex items-center text-gray-400 hover:text-indigo-500">
-                        <i class="fa-solid fa-circle-xmark text-xs"></i>
+                           aria-label="筛选剧名、季或资源标题"
+                           class="gap-af-search-input">
+                    <button type="button" x-show="autoFillPanel.query" @click="autoFillPanel.query = ''" class="gap-af-search-clear" title="清空筛选" aria-label="清空筛选">
+                        <i class="fa-solid fa-circle-xmark"></i>
                     </button>
                 </div>
-                <div class="flex items-center gap-1.5 overflow-x-auto mac-scrollbar">
+                <div class="gap-af-tabs" role="tablist" aria-label="自动补齐任务分类">
                     <template x-for="item in autoFillFilterItems()" :key="item.key">
                         <button type="button"
+                                role="tab"
+                                :aria-selected="autoFillPanel.filter === item.key"
                                 @click="autoFillPanel.filter = item.key"
-                                class="shrink-0 px-3 py-1.5 rounded-lg text-[11px] font-bold transition-colors border"
-                                :class="autoFillPanel.filter === item.key
-                                    ? 'bg-gray-100 dark:bg-[#2C2C2E] shadow-sm text-indigo-600 dark:text-indigo-400 border-gray-200/50 dark:border-white/5'
-                                    : 'bg-transparent text-gray-500 border-transparent hover:bg-gray-50 dark:hover:bg-white/5'">
+                                class="gap-af-tab"
+                                :class="autoFillPanel.filter === item.key ? 'is-active' : ''">
                             <span x-text="item.label"></span>
-                            <span class="ml-1 opacity-70" x-text="item.count"></span>
+                            <span class="gap-af-tab-cnt" x-text="item.count"></span>
                         </button>
                     </template>
                 </div>
             </div>
 
-            <div class="flex-1 min-h-[180px] overflow-y-auto p-4 mac-scrollbar space-y-3 bg-gray-50/30 dark:bg-black/10">
-
-                <section class="gap-worker-card rounded-xl border border-gray-200 dark:border-white/10 p-3 space-y-3 text-[12px]">
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                        <h4 class="font-bold">定时补集巡检</h4>
-                        <span role="status" class="text-gray-600 dark:text-gray-300" x-text="workerScheduleStatus()"></span>
-                    </div>
-                    <div class="grid grid-cols-2 gap-2 text-gray-600 dark:text-gray-300">
-                        <span x-text="'上次：' + shortDateTime(workerStatus.last_run?.finished_at)"></span>
-                        <span x-text="'下次：' + shortDateTime(workerStatus.config?.enabled ? workerStatus.next_run_at : null)"></span>
-                    </div>
-                    <p x-show="workerError || workerPreview" role="status" class="break-words" x-text="workerError || workerPreview"></p>
-                    <details>
-                        <summary class="cursor-pointer font-semibold">巡检设置</summary>
-                        <template x-if="workerConfig">
-                        <form @submit.prevent="saveWorkerConfig()" class="mt-2 grid grid-cols-2 gap-2">
-                            <label class="gap-worker-toggle flex items-center gap-2"><input type="checkbox" x-model="workerConfig.enabled">开启定时巡检</label>
-                            <label class="gap-worker-toggle flex items-center gap-2"><input type="checkbox" x-model="workerConfig.notify_enabled">企微通知</label>
-                            <label class="gap-worker-toggle flex items-center gap-2 col-span-2"><input type="checkbox" x-model="workerConfig.ended_only">仅补齐已完结剧集</label>
-                            <label class="gap-worker-toggle flex items-center gap-2 col-span-2"><input type="checkbox" x-model="workerConfig.pt_fallback_enabled">网盘/磁力无源时启用 PT 兜底</label>
-                            <template x-for="field in workerFields" :key="field.key">
-                                <label class="flex flex-col gap-1">
-                                    <span x-text="field.label"></span>
-                                    <input x-model.number="workerConfig[field.key]" type="number" :min="field.min" :max="field.max" required class="w-full rounded-md border border-gray-200 dark:border-white/10 bg-transparent px-2 py-1">
-                                </label>
-                            </template>
-                            <button type="submit" :disabled="workerBusy" class="col-span-2 justify-self-start rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white disabled:opacity-50">保存设置</button>
-                        </form>
-                        </template>
-                    </details>
-                    <div class="flex flex-wrap gap-2">
-                        <button type="button" @click="runWorker(true)" :disabled="!workerStatus.config || workerBusy || workerStatus.running" class="gap-worker-dry-run rounded-lg px-3 py-1.5 font-semibold disabled:opacity-50">模拟预演（Dry-Run）</button>
-                        <button type="button" @click="runWorker(false)" :disabled="!workerStatus.config || workerBusy || workerStatus.running" class="rounded-lg bg-cyan-600 px-3 py-1.5 font-semibold text-white disabled:opacity-50">立即执行一轮</button>
-                    </div>
-                    <details x-show="workerStatus.history?.length">
-                        <summary class="cursor-pointer font-semibold">最近执行记录</summary>
-                        <div class="overflow-x-auto">
-                            <table class="mt-2 w-full text-left">
-                                <thead><tr><th>完成时间</th><th>巡检结果</th></tr></thead>
-                                <tbody>
-                                    <template x-for="(run, index) in (workerStatus.history || [])" :key="index">
-                                        <tr class="border-t border-gray-100 dark:border-white/10">
-                                            <td class="whitespace-nowrap py-1 pr-2" x-text="shortDateTime(run.finished_at)"></td>
-                                            <td class="py-1" x-text="workerRunSummary(run)"></td>
-                                        </tr>
-                                    </template>
-                                </tbody>
-                            </table>
+            <div class="gap-af-body mac-scrollbar">
+                <section class="gap-worker-card gap-af-worker-card">
+                    <div class="gap-af-worker-head">
+                        <div class="gap-af-worker-head-main">
+                            <div class="gap-af-worker-title-row">
+                                <h4 class="gap-af-worker-title">定时补集巡检</h4>
+                                <span role="status" class="gap-af-status-pill" :class="workerStatusPill().className">
+                                    <span class="gap-af-status-dot" aria-hidden="true"></span>
+                                    <span x-text="workerStatusPill().label"></span>
+                                </span>
+                            </div>
+                            <div class="gap-af-policy-tag" x-text="workerPolicyTag()"></div>
                         </div>
-                    </details>
+                        <button type="button"
+                                @click="runWorker()"
+                                :disabled="!workerStatus.config || workerBusy || workerStatus.running"
+                                class="gap-af-run-btn">
+                            <i class="fa-solid" :class="(workerBusy || workerStatus.running) ? 'fa-circle-notch fa-spin' : 'fa-play'"></i>
+                            <span x-text="(workerBusy || workerStatus.running) ? '巡检中...' : '立即执行一轮'"></span>
+                        </button>
+                    </div>
+
+                    <div class="gap-af-metrics">
+                        <div class="gap-af-metric-chip">
+                            <span class="gap-af-metric-label">上次巡检</span>
+                            <span class="gap-af-metric-val" x-text="shortDateTime(workerStatus.last_run?.finished_at)"></span>
+                        </div>
+                        <div class="gap-af-metric-chip">
+                            <span class="gap-af-metric-label">下次巡检</span>
+                            <span class="gap-af-metric-val" x-text="shortDateTime(workerStatus.config?.enabled ? workerStatus.next_run_at : null)"></span>
+                        </div>
+                        <div class="gap-af-metric-chip">
+                            <span class="gap-af-metric-label">巡检周期</span>
+                            <span class="gap-af-metric-val" x-text="workerStatus.config ? ('每 ' + workerStatus.config.interval_minutes + ' 分钟') : '—'"></span>
+                        </div>
+                        <div class="gap-af-metric-chip">
+                            <span class="gap-af-metric-label">每轮上限</span>
+                            <span class="gap-af-metric-val" x-text="workerStatus.config ? (workerStatus.config.max_series_per_run + ' 部') : '—'"></span>
+                        </div>
+                    </div>
+
+                    <p x-show="workerError" role="alert" class="gap-af-worker-error" x-text="workerError"></p>
+
+                    <div class="gap-af-disclosures">
+                        <details class="gap-af-disclosure">
+                            <summary class="gap-af-disclosure-summary">
+                                <span class="gap-af-disclosure-title">巡检设置</span>
+                                <svg class="gap-af-disclosure-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M4 6l4 4 4-4"></path>
+                                </svg>
+                            </summary>
+                            <template x-if="workerConfig">
+                                <form @submit.prevent="saveWorkerConfig()" class="gap-af-settings-form">
+                                    <div class="gap-af-toggle-grid">
+                                        <label class="gap-worker-toggle gap-af-toggle-item"><input type="checkbox" x-model="workerConfig.enabled">开启定时巡检</label>
+                                        <label class="gap-worker-toggle gap-af-toggle-item"><input type="checkbox" x-model="workerConfig.notify_enabled">企微通知</label>
+                                        <label class="gap-worker-toggle gap-af-toggle-item gap-af-toggle-item--full"><input type="checkbox" x-model="workerConfig.ended_only">仅补齐已完结剧集</label>
+                                        <label class="gap-worker-toggle gap-af-toggle-item gap-af-toggle-item--full"><input type="checkbox" x-model="workerConfig.pt_fallback_enabled">网盘/磁力无源时启用 PT 兜底</label>
+                                    </div>
+                                    <div class="gap-af-fields-grid">
+                                        <template x-for="field in workerFields" :key="field.key">
+                                            <label class="gap-af-field">
+                                                <span class="gap-af-field-label" x-text="field.label"></span>
+                                                <input x-model.number="workerConfig[field.key]" type="number" :min="field.min" :max="field.max" required class="gap-af-input">
+                                            </label>
+                                        </template>
+                                    </div>
+                                    <div class="gap-af-settings-actions">
+                                        <button type="submit" :disabled="workerBusy" class="gap-af-save-btn">保存设置</button>
+                                    </div>
+                                </form>
+                            </template>
+                        </details>
+
+                        <details class="gap-af-disclosure" x-show="workerStatus.history?.length">
+                            <summary class="gap-af-disclosure-summary">
+                                <span class="gap-af-disclosure-title">
+                                    <span>最近执行记录</span>
+                                    <span class="gap-af-disclosure-count" x-text="(workerStatus.history || []).length"></span>
+                                </span>
+                                <svg class="gap-af-disclosure-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M4 6l4 4 4-4"></path>
+                                </svg>
+                            </summary>
+                            <div class="gap-af-history-wrap">
+                                <table class="gap-af-history-table">
+                                    <thead>
+                                        <tr>
+                                            <th>完成时间</th>
+                                            <th>巡检结果</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        <template x-for="(run, index) in (workerStatus.history || [])" :key="index">
+                                            <tr>
+                                                <td class="gap-af-history-time" x-text="shortDateTime(run.finished_at)"></td>
+                                                <td x-text="workerRunSummary(run)"></td>
+                                            </tr>
+                                        </template>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </details>
+                    </div>
                 </section>
+
                 <template x-if="autoFillPanel.loading">
-                    <div class="py-20 text-center text-gray-400 apple-card !shadow-none !border-dashed"><i class="fa-solid fa-circle-notch fa-spin text-2xl"></i></div>
+                    <div class="gap-af-empty-state"><i class="fa-solid fa-circle-notch fa-spin text-2xl"></i></div>
                 </template>
                 <template x-if="!autoFillPanel.loading && visibleAutoFillJobs().length === 0">
-                    <div class="py-20 text-center text-[13px] font-bold tracking-widest text-gray-400 apple-card !shadow-none !border-dashed">
-                        <i class="fa-solid fa-box-open text-5xl opacity-20 mb-4 block"></i>
+                    <div class="gap-af-empty-state">
+                        <i class="fa-solid fa-box-open gap-af-empty-icon"></i>
                         <span x-text="autoFillEmptyMessage()"></span>
                     </div>
                 </template>
                 <template x-if="!autoFillPanel.loading">
-                    <div class="space-y-3">
+                    <div class="gap-af-job-list">
                         <template x-for="job in visibleAutoFillJobs()" :key="(job.view_state || '') + (job.series_id || '') + ':S' + String(job.season_number || 0)">
-                            <article class="p-4 bg-white dark:bg-[#1C1C1E] hover:bg-gray-50 dark:hover:bg-[#2C2C2E] rounded-2xl border border-gray-100 dark:border-white/5 transition-all shadow-sm">
-                                <div class="flex items-start justify-between gap-3">
-                                    <div class="min-w-0">
-                                        <div class="flex flex-wrap items-center gap-2">
-                                            <span class="font-black text-[13px] sm:text-[14px] text-gray-900 dark:text-white" x-text="job.series_name || job.series_id || '未知剧集'"></span>
-                                            <span class="px-2 py-0.5 rounded-md bg-gray-100 dark:bg-[#3A3A3C] text-[10px] font-black text-gray-600 dark:text-gray-300 border border-gray-200/50 dark:border-white/5 shadow-sm"
-                                                  x-text="'S' + String(job.season_number || 0).padStart(2, '0')"></span>
-                                            <span x-show="Array.isArray(job.episodes) && job.episodes.length"
-                                                  class="px-2 py-0.5 rounded-md bg-rose-50 dark:bg-rose-500/10 text-rose-600 dark:text-rose-300 border border-rose-100 dark:border-rose-500/20 text-[10px] font-black shadow-sm"
-                                                  x-text="'缺 ' + (job.episodes || []).slice(0, 8).map(ep => 'E' + ep).join(',') + ((job.episodes || []).length > 8 ? ' +' + ((job.episodes || []).length - 8) : '')"></span>
-                                            <span x-show="job.provider"
-                                                  class="gap-autofill-provider-badge"
-                                                  :class="autoFillProviderMeta(job.provider).className"
-                                                  :title="job.provider"
-                                                  x-text="autoFillProviderMeta(job.provider).label"></span>
-                                        </div>
-                                        <div class="mt-1.5 text-[11px] font-bold text-gray-400" x-text="autoFillJobMeta(job)"></div>
+                            <article class="gap-af-job-card">
+                                <div class="gap-af-job-head">
+                                    <div class="gap-af-job-ident">
+                                        <span class="gap-af-job-title" :title="job.series_name || job.series_id || '未知剧集'" x-text="job.series_name || job.series_id || '未知剧集'"></span>
+                                        <span class="gap-af-season-pill" x-text="'S' + String(job.season_number || 0).padStart(2, '0')"></span>
+                                        <span x-show="job.library_name" class="gap-af-lib-tag" x-text="job.library_name"></span>
+                                        <span x-show="job.year" class="gap-af-year-tag" x-text="job.year"></span>
+                                        <span x-show="job.provider"
+                                              class="gap-autofill-provider-badge"
+                                              :class="autoFillProviderMeta(job.provider).className"
+                                              :title="job.provider"
+                                              x-text="autoFillProviderMeta(job.provider).label"></span>
                                     </div>
-                                    <div class="flex items-center gap-2 shrink-0">
-                                        <span class="px-2.5 py-1 rounded-lg text-[10px] font-black border shadow-sm"
-                                              :class="autoFillStatusMeta(job).className">
-                                            <i class="fa-solid mr-1" :class="autoFillStatusMeta(job).icon"></i>
+                                    <div class="gap-af-job-actions">
+                                        <span class="gap-af-job-status" :class="autoFillStatusMeta(job).className">
+                                            <i class="fa-solid" :class="autoFillStatusMeta(job).icon"></i>
                                             <span x-text="autoFillStatusMeta(job).label"></span>
                                         </span>
                                         <button type="button"
                                                 @click="toggleAutoFillJob(job)"
                                                 :disabled="autoFillBusy || job.view_state !== 'current' || !autoFillCache.available"
-                                                :title="job.view_state !== 'current' ? job.view_message : ''"
-                                                class="h-8 px-3 rounded-lg text-[11px] font-bold border shadow-sm transition-all active:scale-95"
-                                                :class="job.enabled
-                                                    ? 'bg-emerald-50 text-emerald-600 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/20'
-                                                    : 'bg-gray-50 text-gray-500 border-gray-200 dark:bg-white/5 dark:border-white/10 dark:text-gray-300'"
-                                                x-text="job.view_state !== 'current' ? '不可启用' : (job.enabled ? '暂停' : '启用')"></button>
+                                                :title="job.view_state !== 'current' ? job.view_message : (job.enabled ? '暂停此剧集自动补齐' : '恢复此剧集自动补齐')"
+                                                class="gap-af-toggle-btn"
+                                                :class="autoFillToggleButtonClass(job)"
+                                                x-text="job.view_state !== 'current' ? '不可启用' : (job.enabled ? '暂停' : '恢复')"></button>
                                     </div>
                                 </div>
-                                <div class="mt-2 text-xs font-bold text-gray-600 dark:text-gray-300" x-show="job.view_message || job.last_message" x-text="job.view_message || job.last_message"></div>
-                                <div class="mt-3 text-[11px] text-amber-700 dark:text-amber-300" x-show="autoFillJobResults(job).length" x-text="autoFillSnapshotNotice(job)"></div>
+
+                                <div class="gap-af-ep-row"
+                                     x-show="Array.isArray(job.episodes) && job.episodes.length"
+                                     :title="autoFillEpisodeSummary(job.episodes).fullText">
+                                    <span class="gap-af-ep-count" x-text="autoFillEpisodeSummary(job.episodes).countLabel"></span>
+                                    <span class="gap-af-ep-range" x-text="autoFillEpisodeSummary(job.episodes).rangeText"></span>
+                                </div>
+
+                                <div class="gap-af-activity-line"
+                                     x-show="autoFillJobActivitySummary(job)"
+                                     :class="(job.status === 'error' || job.status === 'blocked') ? 'is-alert' : ''"
+                                     :title="autoFillJobActivitySummary(job)"
+                                     x-text="autoFillJobActivitySummary(job)"></div>
+
+                                <div class="gap-af-snapshot-note" x-show="autoFillJobResults(job).length" x-text="autoFillSnapshotNotice(job)"></div>
                                 <template x-if="autoFillJobResults(job).length">
-                                    <div class="mt-3 space-y-2">
+                                    <div class="gap-af-results">
                                         <template x-for="(result, ridx) in autoFillJobResults(job).slice(0, 6)" :key="ridx + ':' + (result.title || '')">
-                                            <div class="p-3 rounded-xl bg-gray-50/80 dark:bg-black/20 border border-gray-100 dark:border-white/5">
-                                                <div class="min-w-0">
-                                                    <a x-show="safeHttpUrl(result.page_url)"
-                                                       :href="safeHttpUrl(result.page_url)"
-                                                       target="_blank" rel="noopener noreferrer"
-                                                       class="font-black text-[13px] text-gray-900 dark:text-white hover:text-indigo-500 transition-colors">
-                                                        <span x-text="result.title || '未知资源'"></span>
-                                                        <i class="fa-solid fa-arrow-up-right-from-square text-[10px] ml-1 opacity-70"></i>
-                                                    </a>
-                                                    <div x-show="!safeHttpUrl(result.page_url)" class="font-black text-[13px] text-gray-900 dark:text-white" x-text="result.title || '未知资源'"></div>
-                                                    <div class="flex flex-wrap items-center gap-1.5 mt-1.5 text-[10px] font-black">
-                                                        <span x-show="result.selected" class="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-100 dark:border-indigo-500/20 shadow-sm">上次选中</span>
-                                                        <span x-show="result.auto_fill_source" class="px-2 py-0.5 rounded-md bg-cyan-50 dark:bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 border border-cyan-100 dark:border-cyan-500/20 shadow-sm" x-text="result.auto_fill_source"></span>
-                                                        <span x-show="result.is_official" class="px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 border border-blue-100 dark:border-blue-500/20 shadow-sm">官组</span>
-                                                        <span x-show="result.share_size || result.size_bytes" class="px-2 py-0.5 rounded-md bg-white dark:bg-[#2C2C2E] text-gray-500 border border-gray-200/60 dark:border-white/5 shadow-sm" x-text="result.share_size || formatBytes(result.size_bytes)"></span>
-                                                        <span x-show="joinList(result.resolution)" class="px-2 py-0.5 rounded-md bg-white dark:bg-[#2C2C2E] text-gray-500 border border-gray-200/60 dark:border-white/5 shadow-sm" x-text="joinList(result.resolution)"></span>
-                                                        <span x-show="joinList(result.source)" class="px-2 py-0.5 rounded-md bg-white dark:bg-[#2C2C2E] text-gray-500 border border-gray-200/60 dark:border-white/5 shadow-sm" x-text="joinList(result.source)"></span>
-                                                        <span x-show="result.match_text" class="px-2 py-0.5 rounded-md bg-cyan-50 dark:bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 border border-cyan-100 dark:border-cyan-500/20 shadow-sm" x-text="'上次匹配：' + result.match_text"></span>
-                                                        <span x-show="result.selection_reason" class="px-2 py-0.5 rounded-md bg-violet-50 dark:bg-violet-500/10 text-violet-700 dark:text-violet-300 border border-violet-100 dark:border-violet-500/20 shadow-sm" x-text="'上次排序：' + result.selection_reason"></span>
-                                                        <span class="px-2 py-0.5 rounded-md border shadow-sm" :class="autoFillAccessBadge(result).className" x-text="autoFillAccessBadge(result).label"></span>
-                                                    </div>
-                                                    <div class="mt-1.5 text-[11px] text-gray-400" x-show="result.sharer" x-text="'分享者：' + result.sharer"></div>
-                                                    <div class="mt-1.5 text-[11px] text-gray-500 dark:text-gray-400 line-clamp-2" x-show="result.remark" x-text="result.remark"></div>
+                                            <div class="gap-af-result-item">
+                                                <a x-show="safeHttpUrl(result.page_url)"
+                                                   :href="safeHttpUrl(result.page_url)"
+                                                   target="_blank" rel="noopener noreferrer"
+                                                   class="gap-af-result-link">
+                                                    <span x-text="result.title || '未知资源'"></span>
+                                                    <i class="fa-solid fa-arrow-up-right-from-square text-[10px] ml-1 opacity-70"></i>
+                                                </a>
+                                                <div x-show="!safeHttpUrl(result.page_url)" class="gap-af-result-title" x-text="result.title || '未知资源'"></div>
+                                                <div class="gap-af-result-tags">
+                                                    <span x-show="result.selected" class="gap-af-result-tag gap-af-result-tag--indigo">上次选中</span>
+                                                    <span x-show="result.auto_fill_source" class="gap-af-result-tag gap-af-result-tag--cyan" x-text="result.auto_fill_source"></span>
+                                                    <span x-show="result.is_official" class="gap-af-result-tag gap-af-result-tag--blue">官组</span>
+                                                    <span x-show="result.share_size || result.size_bytes" class="gap-af-result-tag gap-af-result-tag--muted" x-text="result.share_size || formatBytes(result.size_bytes)"></span>
+                                                    <span x-show="joinList(result.resolution)" class="gap-af-result-tag gap-af-result-tag--muted" x-text="joinList(result.resolution)"></span>
+                                                    <span x-show="joinList(result.source)" class="gap-af-result-tag gap-af-result-tag--muted" x-text="joinList(result.source)"></span>
+                                                    <span x-show="result.match_text" class="gap-af-result-tag gap-af-result-tag--cyan" x-text="'上次匹配：' + result.match_text"></span>
+                                                    <span x-show="result.selection_reason" class="gap-af-result-tag gap-af-result-tag--violet" x-text="'上次排序：' + result.selection_reason"></span>
+                                                    <span class="gap-af-result-tag" :class="autoFillAccessBadge(result).className" x-text="autoFillAccessBadge(result).label"></span>
                                                 </div>
+                                                <div class="gap-af-result-meta" x-show="result.sharer" x-text="'分享者：' + result.sharer"></div>
+                                                <div class="gap-af-result-remark line-clamp-2" x-show="result.remark" x-text="result.remark"></div>
                                             </div>
                                         </template>
                                     </div>
                                 </template>
-                                <div class="mt-3 text-[11px] font-bold text-gray-400" x-show="!autoFillJobResults(job).length">尚无搜索记录</div>
                             </article>
                         </template>
                     </div>
                 </template>
             </div>
 
-            <div class="px-5 py-4 border-t border-gray-100 dark:border-white/5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0 bg-white dark:bg-[#1C1C1E]">
-                <div class="text-[12px] font-bold text-gray-500 dark:text-gray-400" x-text="autoFillPanelSummary()"></div>
+            <div class="gap-af-footer">
+                <div class="gap-af-footer-summary" x-text="autoFillPanelSummary()"></div>
                 <button type="button" @click="toggleAutoFillAll()" :disabled="autoFillBusy || autoFillEnabled === null"
                         title="设置未单独配置的剧集是否参与自动补齐"
-                        class="px-5 py-2.5 rounded-xl text-[13px] font-bold transition-all active:scale-95 flex items-center justify-center gap-2 disabled:opacity-60 shadow-sm"
-                        :class="autoFillEnabled
-                            ? 'bg-red-50 dark:bg-red-500/10 text-red-600 dark:text-red-300 border border-red-100 dark:border-red-500/20 hover:bg-red-100 dark:hover:bg-red-500/20'
-                            : 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-md'">
+                        class="gap-af-global-btn"
+                        :class="autoFillEnabled ? 'gap-af-global-btn--stop' : 'gap-af-global-btn--start'">
                     <i class="fa-solid" :class="autoFillBusy ? 'fa-circle-notch fa-spin' : (autoFillEnabled ? 'fa-stop' : 'fa-clock')"></i>
                     <span x-text="autoFillBusy ? '处理中' : (autoFillEnabled ? '关闭默认补齐' : '启用默认补齐')"></span>
                 </button>
@@ -1656,7 +1716,6 @@ document.addEventListener('alpine:init', () => {
         workerBusy: false,
         workerError: '',
         _workerErrorFromStatus: false,
-        workerPreview: '',
         workerFields: [
             { key: 'interval_minutes', label: '巡检间隔（分钟）', min: 10, max: 1440 },
             { key: 'max_series_per_run', label: '每轮剧集上限', min: 1, max: 50 },
@@ -4125,6 +4184,22 @@ document.addEventListener('alpine:init', () => {
             return '等待巡检';
         },
 
+        workerStatusPill() {
+            if (this.workerStatus.running) return { label: '巡检中', className: 'gap-af-status-pill--running' };
+            if (!this.workerStatus.config) return { label: '状态待确认', className: 'gap-af-status-pill--idle' };
+            if (!this.workerStatus.config.enabled) return { label: '已暂停', className: 'gap-af-status-pill--paused' };
+            if (this.autoFillCache.available && this.autoFillActiveCount() === 0) {
+                return { label: '无启用剧集', className: 'gap-af-status-pill--idle' };
+            }
+            return { label: '自动补齐运行中', className: 'gap-af-status-pill--active' };
+        },
+
+        workerPolicyTag() {
+            const scope = this.effectiveAutoFillEndedOnly() ? '仅已完结' : '全部剧集';
+            const chain = this.effectiveAutoFillPTFallback() ? '网盘/磁力优先 → PT 兜底' : '网盘/磁力优先';
+            return `${scope} · ${chain}`;
+        },
+
         async saveWorkerConfig() {
             this.workerBusy = true;
             this.workerError = '';
@@ -4177,15 +4252,14 @@ document.addEventListener('alpine:init', () => {
             return parts.join(' · ');
         },
 
-        async runWorker(dryRun) {
+        async runWorker() {
             this.workerBusy = true;
             this.workerError = '';
             this._workerErrorFromStatus = false;
-            this.workerPreview = '';
             try {
-                const run = await this.workerRequest('run', { dry_run: dryRun });
-                if (run.dry_run) this.workerPreview = this.workerRunSummary(run);
+                await this.workerRequest('run', { dry_run: false });
                 await this.loadWorkerStatus();
+                await this.loadAutoFillJobs();
             } catch (error) {
                 this.workerError = error.message;
                 this._workerErrorFromStatus = false;
@@ -4215,21 +4289,26 @@ document.addEventListener('alpine:init', () => {
         },
 
         autoFillStatusMeta(job) {
-            if (job.view_state === 'history') return { label: '历史任务', icon: 'fa-clock-rotate-left', className: 'gap-task-status-neutral' };
-            if (job.view_state === 'unverified') return { label: '待核实', icon: 'fa-circle-question', className: 'bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300' };
-            if (!job.registered) return { label: '未搜索', icon: 'fa-magnifying-glass', className: 'gap-task-status-neutral' };
+            if (job.view_state === 'history') return { label: '历史任务', icon: 'fa-clock-rotate-left', className: 'gap-af-job-status--neutral' };
+            if (job.view_state === 'unverified') return { label: '待核实', icon: 'fa-circle-question', className: 'gap-af-job-status--warning' };
+            if (!job.registered) return { label: '未搜索', icon: 'fa-magnifying-glass', className: 'gap-af-job-status--neutral' };
             const status = String(job?.status || 'waiting');
             const map = {
-                searching: { label: '搜索中', icon: 'fa-circle-notch fa-spin', className: 'bg-cyan-50 dark:bg-cyan-500/10 text-cyan-700 dark:text-cyan-300' },
-                transferring: { label: '转存中', icon: 'fa-circle-notch fa-spin', className: 'bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300' },
-                completed: { label: '已完成', icon: 'fa-circle-check', className: 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' },
-                error: { label: '失败', icon: 'fa-triangle-exclamation', className: 'bg-red-50 dark:bg-red-500/10 text-red-700 dark:text-red-300' },
-                blocked: { label: '已阻止', icon: 'fa-ban', className: 'bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300' },
-                disabled: { label: '已关闭', icon: 'fa-pause', className: 'bg-gray-100 dark:bg-white/5 text-gray-500 dark:text-gray-400' },
-                waiting_library: { label: '待入库', icon: 'fa-clock', className: 'bg-cyan-50 text-cyan-700 dark:bg-cyan-500/10 dark:text-cyan-300' },
-                waiting: { label: '等待', icon: 'fa-clock', className: 'bg-gray-100 dark:bg-white/5 text-gray-600 dark:text-gray-300' },
+                searching: { label: '搜索中', icon: 'fa-circle-notch fa-spin', className: 'gap-af-job-status--info' },
+                transferring: { label: '转存中', icon: 'fa-circle-notch fa-spin', className: 'gap-af-job-status--indigo' },
+                completed: { label: '已完成', icon: 'fa-circle-check', className: 'gap-af-job-status--success' },
+                error: { label: '失败', icon: 'fa-triangle-exclamation', className: 'gap-af-job-status--danger' },
+                blocked: { label: '已阻止', icon: 'fa-ban', className: 'gap-af-job-status--warning' },
+                disabled: { label: '已关闭', icon: 'fa-pause', className: 'gap-af-job-status--muted' },
+                waiting_library: { label: '待入库', icon: 'fa-clock', className: 'gap-af-job-status--info' },
+                waiting: { label: '等待', icon: 'fa-clock', className: 'gap-af-job-status--neutral' },
             };
             return map[status] || map.waiting;
+        },
+
+        autoFillToggleButtonClass(job) {
+            if (job?.view_state !== 'current') return 'gap-af-toggle-btn--disabled';
+            return job?.enabled ? 'gap-af-toggle-btn--pause' : 'gap-af-toggle-btn--resume';
         },
 
         autoFillFilterMatch(job, filter) {
@@ -4293,7 +4372,7 @@ document.addEventListener('alpine:init', () => {
             const parts = [
                 this.autoFillEnabled === null ? '默认补齐状态待确认' : (this.autoFillEnabled ? '默认补齐已启用' : '默认补齐已关闭'),
                 endedOnly ? '仅已完结' : '全部剧集',
-                ptFallback ? '网盘/磁力优先 -> PT 兜底' : '全网盘/磁力优先',
+                ptFallback ? '网盘/磁力优先 → PT 兜底' : '全网盘/磁力优先',
                 gapSource[this.autoFillGapSource] || '缺集来源待确认',
             ];
             const run = this.autoFillRun || {};
@@ -4328,11 +4407,70 @@ document.addEventListener('alpine:init', () => {
             return '当前筛选下没有任务';
         },
 
+        autoFillEpisodeSummary(episodes) {
+            const nums = Array.isArray(episodes)
+                ? [...new Set(episodes.map(ep => Number(ep)).filter(ep => Number.isInteger(ep) && ep > 0))].sort((a, b) => a - b)
+                : [];
+            if (!nums.length) return { count: 0, countLabel: '', rangeText: '', fullText: '' };
+            const fullText = nums.map(ep => 'E' + ep).join(', ');
+            const runs = [];
+            let start = nums[0];
+            let end = nums[0];
+            for (let i = 1; i < nums.length; i++) {
+                if (nums[i] === end + 1) {
+                    end = nums[i];
+                } else {
+                    runs.push({ start, end });
+                    start = nums[i];
+                    end = nums[i];
+                }
+            }
+            runs.push({ start, end });
+            const formatRun = run => (run.start === run.end ? `E${run.start}` : `E${run.start}–E${run.end}`);
+            let rangeText = '';
+            if (runs.length <= 4) {
+                rangeText = runs.map(formatRun).join(', ');
+            } else {
+                const rem = runs.slice(4).reduce((sum, run) => sum + (run.end - run.start + 1), 0);
+                rangeText = runs.slice(0, 4).map(formatRun).join(', ') + ` +${rem}`;
+            }
+            return {
+                count: nums.length,
+                countLabel: `缺 ${nums.length} 集`,
+                rangeText,
+                fullText,
+            };
+        },
+
+        shortEpochTime(epochSec) {
+            const ts = Number(epochSec || 0);
+            if (!Number.isFinite(ts) || ts <= 0) return '';
+            const date = new Date(ts * 1000);
+            if (Number.isNaN(date.getTime())) return '';
+            const pad = number => String(number).padStart(2, '0');
+            return `${String(date.getFullYear()).padStart(4, '0')}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+        },
+
+        autoFillJobActivitySummary(job) {
+            const parts = [];
+            const msg = String(job?.view_message || job?.last_message || '').trim();
+            if (msg) parts.push(msg);
+            if (Number(job?.attempts || 0) > 0) parts.push(`尝试 ${Number(job.attempts)} 次`);
+            if (job?.last_run_at) {
+                const dt = this.shortDateTime(job.last_run_at);
+                if (dt !== '—') parts.push(`最近 ${dt}`);
+            }
+            if (Number(job?.cooldown_until || 0) > 0) {
+                const cd = this.shortEpochTime(job.cooldown_until);
+                if (cd) parts.push(`冷却至 ${cd}`);
+            }
+            return parts.join(' · ');
+        },
+
         autoFillJobMeta(job) {
             const parts = [
                 job?.library_name,
                 job?.year,
-                (job?.episodes || []).length ? `缺失 ${job.episodes.map(ep => 'E' + ep).join(',')}` : '',
                 Number(job?.attempts || 0) > 0 ? `尝试 ${Number(job.attempts)}` : '',
                 job?.last_run_at ? `最近 ${this.shortDateTime(job.last_run_at)}` : '',
             ].filter(Boolean);
@@ -4348,7 +4486,7 @@ document.addEventListener('alpine:init', () => {
             const points = result?.unlock_points;
             const known = points !== '' && points !== null && points !== undefined && Number.isFinite(Number(points));
             const label = known ? (Number(points) > 0 ? `上次标价 ${points} 积分` : '上次标价免费') : '价格未核实';
-            return { label, className: 'bg-gray-100 dark:bg-white/5 text-gray-500' };
+            return { label, className: 'gap-af-result-tag--muted' };
         },
 
         autoFillButtonLabel() {

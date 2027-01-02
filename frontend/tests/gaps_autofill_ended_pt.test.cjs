@@ -81,26 +81,40 @@ test('autoFillPanelSubtitle dynamically renders all four ended_only and pt_fallb
   vmObj.workerConfig = { ended_only: true, pt_fallback_enabled: true, max_pt_push_per_run: 5 };
   assert.equal(
     vmObj.autoFillPanelSubtitle(),
-    '默认补齐已启用 · 仅已完结 · 网盘/磁力优先 -> PT 兜底 · FBZ 原生缺集',
+    '默认补齐已启用 · 仅已完结 · 网盘/磁力优先 → PT 兜底 · FBZ 原生缺集',
   );
+  assert.equal(vmObj.workerPolicyTag(), '仅已完结 · 网盘/磁力优先 → PT 兜底');
 
   vmObj.workerConfig = { ended_only: false, pt_fallback_enabled: true, max_pt_push_per_run: 5 };
   assert.equal(
     vmObj.autoFillPanelSubtitle(),
-    '默认补齐已启用 · 全部剧集 · 网盘/磁力优先 -> PT 兜底 · FBZ 原生缺集',
+    '默认补齐已启用 · 全部剧集 · 网盘/磁力优先 → PT 兜底 · FBZ 原生缺集',
   );
+  assert.equal(vmObj.workerPolicyTag(), '全部剧集 · 网盘/磁力优先 → PT 兜底');
 
   vmObj.workerConfig = { ended_only: true, pt_fallback_enabled: false, max_pt_push_per_run: 0 };
   assert.equal(
     vmObj.autoFillPanelSubtitle(),
     '默认补齐已启用 · 仅已完结 · 全网盘/磁力优先 · FBZ 原生缺集',
   );
+  assert.equal(vmObj.workerPolicyTag(), '仅已完结 · 网盘/磁力优先');
 
   vmObj.workerConfig = { ended_only: false, pt_fallback_enabled: false, max_pt_push_per_run: 0 };
   assert.equal(
     vmObj.autoFillPanelSubtitle(),
     '默认补齐已启用 · 全部剧集 · 全网盘/磁力优先 · FBZ 原生缺集',
   );
+  assert.equal(vmObj.workerPolicyTag(), '全部剧集 · 网盘/磁力优先');
+
+  for (const cfg of [
+    { ended_only: true, pt_fallback_enabled: true },
+    { ended_only: false, pt_fallback_enabled: true },
+    { ended_only: true, pt_fallback_enabled: false },
+    { ended_only: false, pt_fallback_enabled: false },
+  ]) {
+    vmObj.workerConfig = cfg;
+    assert.doesNotMatch(vmObj.autoFillPanelSubtitle(), /影巢优先|爱影/);
+  }
 });
 
 test('saveWorkerConfig reloads auto-fill jobs so top badge stays synced with ended_only', async () => {
@@ -205,7 +219,128 @@ test('provider badges, run summaries, and footer summary display PT, Mikan, othe
   assert.match(vmObj.autoFillPanelSummary(), /跳过连载 2 部/);
 });
 
-test('gaps-bento.css and gaps.html have zero active backdrop-filter and no emoji in gaps-bento.css', () => {
+function extractAutoFillModalHtml() {
+  const start = gapsHtml.indexOf('<!-- 自动补季/集面板 -->');
+  const end = gapsHtml.indexOf('<!-- 悬浮批量操作栏');
+  assert.ok(start >= 0 && end > start, 'gaps.html must contain bounded auto-fill modal markup');
+  return gapsHtml.slice(start, end);
+}
+
+test('auto-fill modal removes dry-run UI and runWorker always triggers real run', async () => {
+  const modalHtml = extractAutoFillModalHtml();
+  assert.doesNotMatch(modalHtml, /模拟预演/);
+  assert.doesNotMatch(modalHtml, /Dry-Run/i);
+  assert.doesNotMatch(modalHtml, /gap-worker-dry-run/);
+  assert.doesNotMatch(modalHtml, /workerPreview/);
+  assert.doesNotMatch(modalHtml, /runWorker\(\s*true\s*\)/);
+  assert.doesNotMatch(gapsCss, /\.gap-worker-dry-run\b/);
+  assert.match(modalHtml, /@click="runWorker\(\)"/);
+  assert.match(modalHtml, /立即执行一轮/);
+
+  const vmObj = extractGapManager();
+  assert.equal('workerPreview' in vmObj, false, 'workerPreview state must be removed');
+  const calls = [];
+  vmObj.workerRequest = async (endpoint, payload) => {
+    calls.push({ endpoint, payload });
+    if (endpoint === 'run') return { running: true };
+    return { config: { enabled: true }, running: true, history: [] };
+  };
+  vmObj.loadAutoFillJobs = async () => {
+    calls.push({ endpoint: 'jobs' });
+  };
+  await vmObj.runWorker();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    { endpoint: 'run', payload: { dry_run: false } },
+    { endpoint: 'status' },
+    { endpoint: 'jobs' },
+  ]);
+});
+
+test('episode summary compresses ranges, deduplicates card display, and hides empty search placeholder', () => {
+  const modalHtml = extractAutoFillModalHtml();
+  assert.match(modalHtml, /:title="autoFillEpisodeSummary\(job\.episodes\)\.fullText"/);
+  assert.doesNotMatch(modalHtml, /autoFillJobMeta\(job\)/);
+  assert.doesNotMatch(modalHtml, /缺失 E/);
+  assert.doesNotMatch(modalHtml, /尚无搜索记录/);
+  assert.match(modalHtml, /x-show="autoFillJobActivitySummary\(job\)"/);
+
+  const vmObj = extractGapManager();
+  assert.deepEqual(JSON.parse(JSON.stringify(vmObj.autoFillEpisodeSummary([1, 2, 3, 4, 5, 6, 7, 8]))), {
+    count: 8,
+    countLabel: '缺 8 集',
+    rangeText: 'E1–E8',
+    fullText: 'E1, E2, E3, E4, E5, E6, E7, E8',
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(vmObj.autoFillEpisodeSummary([3]))), {
+    count: 1,
+    countLabel: '缺 1 集',
+    rangeText: 'E3',
+    fullText: 'E3',
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(vmObj.autoFillEpisodeSummary([10, 2, 5, 6, 1, 7, 5]))), {
+    count: 6,
+    countLabel: '缺 6 集',
+    rangeText: 'E1–E2, E5–E7, E10',
+    fullText: 'E1, E2, E5, E6, E7, E10',
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(vmObj.autoFillEpisodeSummary([1, 3, 5, 7, 9, 11, 13]))), {
+    count: 7,
+    countLabel: '缺 7 集',
+    rangeText: 'E1, E3, E5, E7 +3',
+    fullText: 'E1, E3, E5, E7, E9, E11, E13',
+  });
+
+  // Untouched unsearched job produces no activity line
+  assert.equal(vmObj.autoFillJobActivitySummary({ registered: false, status: 'waiting', episodes: [1, 2] }), '');
+  // Jobs with real activity produce compact summaries
+  const msgSummary = vmObj.autoFillJobActivitySummary({
+    last_message: '无匹配资源',
+    attempts: 2,
+    last_run_at: '2027-01-02T07:30:00Z',
+    cooldown_until: 1798878600,
+  });
+  assert.match(msgSummary, /无匹配资源/);
+  assert.match(msgSummary, /尝试 2 次/);
+  assert.match(msgSummary, /最近 \d{4}-\d{2}-\d{2} \d{2}:\d{2}/);
+  assert.match(msgSummary, /冷却至 \d{4}-\d{2}-\d{2} \d{2}:\d{2}/);
+});
+
+test('pause button uses neutral tonal styling and resume button uses soft accent emphasis', () => {
+  const modalHtml = extractAutoFillModalHtml();
+  assert.match(modalHtml, /job\.enabled \? '暂停' : '恢复'/);
+  assert.doesNotMatch(modalHtml, /job\.enabled \? '暂停' : '启用'/);
+
+  const vmObj = extractGapManager();
+  assert.equal(vmObj.autoFillToggleButtonClass({ view_state: 'current', enabled: true }), 'gap-af-toggle-btn--pause');
+  assert.equal(vmObj.autoFillToggleButtonClass({ view_state: 'current', enabled: false }), 'gap-af-toggle-btn--resume');
+  assert.equal(vmObj.autoFillToggleButtonClass({ view_state: 'history', enabled: true }), 'gap-af-toggle-btn--disabled');
+
+  const pauseRule = gapsCss.match(/\.gap-af-toggle-btn--pause\s*\{([^}]*)\}/);
+  assert.ok(pauseRule, '.gap-af-toggle-btn--pause rule must exist in gaps-bento.css');
+  assert.doesNotMatch(pauseRule[1], /#10b981|#059669|#047857|16,\s*185,\s*129|emerald/i);
+
+  const resumeRule = gapsCss.match(/\.gap-af-toggle-btn--resume\s*\{([^}]*)\}/);
+  assert.ok(resumeRule, '.gap-af-toggle-btn--resume rule must exist in gaps-bento.css');
+  assert.match(resumeRule[1], /16,\s*185,\s*129|#047857/i);
+});
+
+test('all auto-fill modal gap-* CSS classes exist in gaps-bento.css with zero active backdrop-filter and zero emoji', () => {
+  const modalHtml = extractAutoFillModalHtml();
+  const referenced = new Set();
+  for (const m of modalHtml.matchAll(/\bgap-[a-z0-9_-]+\b/g)) {
+    referenced.add(m[0]);
+  }
+  const helperNames = ['autoFillStatusMeta', 'autoFillProviderMeta', 'workerStatusPill', 'autoFillToggleButtonClass', 'autoFillAccessBadge'];
+  for (const name of helperNames) {
+    const fnMatch = gapsHtml.match(new RegExp(`\\b${name}\\([^)]*\\)\\s*\\{[\\s\\S]*?\\n        \\},`));
+    assert.ok(fnMatch, `helper ${name} must exist in gaps.html`);
+    for (const m of fnMatch[0].matchAll(/\bgap-[a-z0-9_-]+\b/g)) {
+      referenced.add(m[0]);
+    }
+  }
+  const missing = [...referenced].filter(cls => !new RegExp(`\\.${cls}(?![a-z0-9_-])`).test(gapsCss));
+  assert.deepEqual(missing, [], `CSS MISSING classes in gaps-bento.css: ${missing.join(', ')}`);
+
   const checkNoActiveBackdrop = (text, label) => {
     const matches = [...text.matchAll(/(?:-webkit-)?backdrop-filter\s*:\s*([^;"'\n}]+)/gi)];
     for (const m of matches) {
@@ -214,6 +349,31 @@ test('gaps-bento.css and gaps.html have zero active backdrop-filter and no emoji
   };
   checkNoActiveBackdrop(gapsCss, 'gaps-bento.css');
   checkNoActiveBackdrop(gapsHtml, 'gaps.html');
+  assert.doesNotMatch(modalHtml, /\bbackdrop-blur(?:-sm|-md|-lg|-xl|-2xl|-3xl)?\b/);
+
   const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
   assert.equal(emojiRe.test(gapsCss), false, 'gaps-bento.css must contain zero emojis');
+  assert.equal(emojiRe.test(modalHtml), false, 'auto-fill modal HTML must contain zero emojis');
+});
+
+test('workerStatusPill reflects running, active, paused, and idle states', () => {
+  const vmObj = extractGapManager();
+  vmObj.autoFillCache = { available: true, complete: true };
+  vmObj.autoFillJobs = [{ series_id: 's1', view_state: 'current', enabled: true }];
+
+  vmObj.workerStatus = { running: true, config: { enabled: true } };
+  assert.equal(vmObj.workerStatusPill().label, '巡检中');
+
+  vmObj.workerStatus = { running: false, config: { enabled: true } };
+  assert.equal(vmObj.workerStatusPill().label, '自动补齐运行中');
+
+  vmObj.workerStatus = { running: false, config: { enabled: false } };
+  assert.equal(vmObj.workerStatusPill().label, '已暂停');
+
+  vmObj.workerStatus = { running: false, config: null };
+  assert.equal(vmObj.workerStatusPill().label, '状态待确认');
+
+  vmObj.autoFillJobs = [];
+  vmObj.workerStatus = { running: false, config: { enabled: true } };
+  assert.equal(vmObj.workerStatusPill().label, '无启用剧集');
 });
