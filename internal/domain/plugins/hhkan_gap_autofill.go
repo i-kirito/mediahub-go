@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"mediahub-go/internal/domain/resources"
+	"mediahub-go/internal/domain/subscription"
 	"mediahub-go/internal/gateway/cloud115"
 )
 
@@ -54,6 +55,14 @@ func (s *Service) searchHHKanGap(ctx context.Context, q resources.HHKanGapQuery)
 		card resources.HHKanGapCard
 	}
 	candidates := make([]candidate, 0, len(items))
+	matchTarget := resources.HHKanMatchTarget{
+		Title:         q.Title,
+		OriginalTitle: q.OriginalTitle,
+		MediaType:     "tv",
+		Year:          q.Year,
+		TMDBID:        int64(q.TMDBID),
+		Season:        q.Season,
+	}
 	for _, item := range items {
 		if item.VodID == "" {
 			continue
@@ -63,6 +72,29 @@ func (s *Service) searchHHKanGap(ctx context.Context, q resources.HHKanGapQuery)
 		})
 		switch match {
 		case resources.HHKanCardMatched:
+			ok, titleMatched, reason := resources.ValidateHHKanCard(matchTarget, resources.HHKanMatchCandidate{
+				CardTitle:      item.Title,
+				CardType:       item.Type,
+				CardSourceType: item.sourceType,
+				CardYear:       item.Year,
+				CardEpisodes:   item.Episodes,
+				CardTexts:      item.Texts,
+			})
+			if !ok {
+				switch {
+				case !titleMatched:
+					catalog.Cards.SkippedTitle++
+				case strings.Contains(reason, "季"):
+					catalog.Cards.SkippedSeason++
+				case strings.Contains(reason, "年"):
+					catalog.Cards.SkippedYear++
+				case strings.Contains(reason, "类型") || strings.Contains(reason, "短剧") || strings.Contains(reason, "电影"):
+					catalog.Cards.SkippedType++
+				default:
+					catalog.Cards.SkippedTitle++
+				}
+				continue
+			}
 			candidates = append(candidates, candidate{item, card})
 			catalog.Cards.Matched++
 		case resources.HHKanCardSkippedType:
@@ -106,7 +138,24 @@ func (s *Service) searchHHKanGap(ctx context.Context, q resources.HHKanGapQuery)
 			if !ok {
 				continue
 			}
+			if !subscription.IsGapQualityAllowed(entry.Name, entry.Name, nil) {
+				continue
+			}
+			candRes := resources.ValidateHHKanCandidate(matchTarget, resources.HHKanMatchCandidate{
+				Title:          entry.Name,
+				Filename:       entry.Name,
+				CardTitle:      item.Title,
+				CardType:       item.Type,
+				CardSourceType: item.sourceType,
+				CardYear:       item.Year,
+				CardEpisodes:   item.Episodes,
+				CardTexts:      item.Texts,
+			})
+			if !candRes.Matched {
+				continue
+			}
 			release.MagnetID = entry.MagnetID
+			release.Name = entry.Name
 			release.Resolve = func(ctx context.Context) (string, string, error) {
 				detail, err := s.HHKanMagnetByID(ctx, entry.MagnetID)
 				name, _ := detail["name"].(string)

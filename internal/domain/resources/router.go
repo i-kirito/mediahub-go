@@ -12,6 +12,8 @@ const (
 	Aiying       = "aiying"
 	HDHive       = "hdhive"
 	HHKan        = "hhkan"
+	Mikan        = "mikan"
+	PT           = "pt"
 	TGMonitor    = "tg_monitor"
 	DefaultOrder = "hdhive_then_aiying"
 )
@@ -19,6 +21,7 @@ const (
 type Query struct {
 	AllowPack       bool     `json:"-"`
 	Automatic       bool     `json:"-"`
+	DryRun          bool     `json:"-"`
 	Mode            string   `json:"mode,omitempty"`
 	Providers       []string `json:"providers,omitempty"`
 	Title           string   `json:"title"`
@@ -47,6 +50,10 @@ func (c Code) IsThrottle() bool {
 const (
 	Disabled              Code = "disabled"
 	Unauthorized          Code = "unauthorized"
+	AuthRequired          Code = "auth_required"
+	Blocked               Code = "blocked"
+	RegionBlocked         Code = "region_blocked"
+	Skipped               Code = "skipped"
 	RateLimited           Code = "rate_limited"
 	QuotaExhausted        Code = "quota_exhausted"
 	MonthlyQuotaExhausted Code = "monthly_quota_exhausted"
@@ -347,7 +354,7 @@ func Reason(err error) Code {
 	var code Code
 	if errors.As(err, &code) {
 		switch code {
-		case Disabled, Unauthorized, RateLimited, QuotaExhausted, MonthlyQuotaExhausted, PointsExceeded, InsufficientPoints, NoMatch, Timeout, Failed, TGShareInvalid:
+		case Disabled, Unauthorized, AuthRequired, Blocked, RegionBlocked, Skipped, RateLimited, QuotaExhausted, MonthlyQuotaExhausted, PointsExceeded, InsufficientPoints, NoMatch, Timeout, Failed, TGShareInvalid:
 			return code
 		}
 	}

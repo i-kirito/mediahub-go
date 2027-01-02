@@ -264,6 +264,20 @@ func (s *Service) ListProviders(ctx context.Context) ([]ProviderConfigView, erro
 	return out, nil
 }
 
+// ProviderCapabilities returns the declared capabilities for a registered resourcehub provider.
+func (s *Service) ProviderCapabilities(key string) (Capabilities, bool) {
+	if s == nil {
+		return Capabilities{}, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	p, ok := s.providers[strings.ToLower(strings.TrimSpace(key))]
+	if !ok || p == nil {
+		return Capabilities{}, false
+	}
+	return p.Capabilities(), true
+}
+
 // UpdateProvider validates URLs/SSRF/redlines and updates one provider's persisted config.
 func (s *Service) UpdateProvider(ctx context.Context, key string, req ProviderConfigUpdateRequest) (*ProviderConfigView, error) {
 	p, err := s.getProvider(key)

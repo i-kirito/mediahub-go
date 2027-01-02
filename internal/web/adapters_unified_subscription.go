@@ -500,13 +500,18 @@ func NewGapResourcePipeline(router *resources.MultiSourceRouter, hub *resourcehu
 	return library.GapResourcePipeline{
 		Sources: func(ctx context.Context) ([]string, error) {
 			sources, err := p.hub.ListSources(ctx)
-			var keys []string
+			var cloudKeys, magnetKeys []string
 			for _, src := range sources {
-				if src.Enabled {
-					keys = append(keys, src.Key)
+				if !src.Enabled {
+					continue
+				}
+				if isGapCloudSource(p.hub, src) {
+					cloudKeys = append(cloudKeys, src.Key)
+				} else {
+					magnetKeys = append(magnetKeys, src.Key)
 				}
 			}
-			return keys, err
+			return append(cloudKeys, magnetKeys...), err
 		},
 		Search: func(ctx context.Context, q resources.Query, provider string) ([]map[string]any, resources.Code) {
 			src, err := p.enabledSource(ctx, provider)
@@ -521,6 +526,21 @@ func NewGapResourcePipeline(router *resources.MultiSourceRouter, hub *resourcehu
 		Coverage: p.gapCoverage,
 		Transfer: p.transferGap,
 	}
+}
+
+func isGapCloudSource(hub *resourcehub.Service, src resourcehub.SourceSettings) bool {
+	if src.Legacy {
+		return true
+	}
+	if src.Key == resources.HHKan || src.Key == resources.Mikan {
+		return false
+	}
+	if hub != nil {
+		if caps, ok := hub.ProviderCapabilities(src.Key); ok {
+			return caps.Supports115 || !caps.SupportsMagnet
+		}
+	}
+	return true
 }
 
 func resourceSourceReason(err error) resources.Code {
@@ -540,7 +560,7 @@ func (p unifiedSubscriptionAdapter) searchHHKanGap(ctx context.Context, q resour
 	}
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	query := resources.HHKanGapQuery{Title: q.Title, OriginalTitle: q.OriginalTitle, Year: q.Year, Season: q.Season}
+	query := resources.HHKanGapQuery{Title: q.Title, OriginalTitle: q.OriginalTitle, TMDBID: q.TMDBID, Year: q.Year, Season: q.Season}
 	catalog, err := search(ctx, query)
 	if err != nil && len(catalog.Releases) == 0 {
 		return nil, resources.Reason(err)
@@ -570,6 +590,22 @@ func (p unifiedSubscriptionAdapter) collectHHKanGapRows(ctx context.Context, q r
 		if p.hhkanReleaseMarked(ctx, q.SeriesID, q.Season, mid, isPack) {
 			continue
 		}
+		if q.DryRun {
+			if !subscription.IsGapQualityAllowed(release.Name, release.Name, nil) {
+				continue
+			}
+			rows = append(rows, map[string]any{
+				"provider":        resources.HHKan,
+				"slug":            "hhkan:dry:" + mid,
+				"title":           firstNonEmptyStr(release.Name, q.Title),
+				"magnet":          "magnet:?xt=urn:btih:0000000000000000000000000000000000000000",
+				"magnet_id":       mid,
+				"pan_type":        "magnet",
+				"episode_numbers": release.Episodes,
+				"dry_run_only":    true,
+			})
+			continue
+		}
 		if probes >= catalog.ProbeMax {
 			break
 		}
@@ -580,6 +616,9 @@ func (p unifiedSubscriptionAdapter) collectHHKanGapRows(ctx context.Context, q r
 		name, link, detailErr := release.Resolve(ctx)
 		if detailErr != nil {
 			err = detailErr
+			continue
+		}
+		if !subscription.IsGapQualityAllowed(firstNonEmptyStr(name, release.Name), name, nil) {
 			continue
 		}
 		offlineKey := resources.HHKanOfflineKey(link)
@@ -621,6 +660,9 @@ func (p unifiedSubscriptionAdapter) hhkanReleaseMarked(ctx context.Context, seri
 func (p unifiedSubscriptionAdapter) gapCoverage(q resources.Query, provider string, row map[string]any) ([]int, bool) {
 	c := subscription.CandidateFromResource(row)
 	if c.Slug == "" || q.Season <= 0 {
+		return nil, false
+	}
+	if !subscription.IsGapQualityAllowed(strings.TrimSpace(c.Title+" "+c.Remark), strVal(row["filename"]), nil) {
 		return nil, false
 	}
 	switch provider {
@@ -1008,21 +1050,29 @@ func (p unifiedSubscriptionAdapter) searchSite(ctx context.Context, src resource
 		if !c.Transferable && !c.Locked {
 			continue
 		}
+		if !c.RuleMatched || strings.EqualFold(strings.TrimSpace(c.Check115Status), "invalid") {
+			continue
+		}
+		if !subscription.IsGapQualityAllowed(strings.TrimSpace(c.Title+" "+c.Filename), c.Filename, nil) {
+			continue
+		}
 		if c.Locked && (src.MaxCredit <= 0 || c.CreditCost < 0 || c.CreditCost > src.MaxCredit) {
 			reason = resources.PointsExceeded
 			continue
 		}
 		offline := firstNonEmptyStr(c.Magnet, c.ED2K)
 		share := c.ShareURL
-		switch c.LinkType {
-		case "115":
+		switch strings.ToLower(strings.TrimSpace(c.LinkType)) {
+		case "115", "quark":
 			share = firstNonEmptyStr(share, c.URL)
 		case "magnet", "ed2k":
 			offline = firstNonEmptyStr(offline, c.URL)
 		}
-		panType := strings.TrimSpace(c.LinkType)
+		panType := strings.ToLower(strings.TrimSpace(c.LinkType))
 		if panType == "" {
 			switch {
+			case strings.Contains(strings.ToLower(share), "pan.quark.cn"):
+				panType = "quark"
 			case share != "":
 				panType = "115"
 			case strings.HasPrefix(strings.ToLower(offline), "ed2k:"):
@@ -1149,12 +1199,14 @@ func (p unifiedSubscriptionAdapter) transferWithOptions(ctx context.Context, req
 		share = ""
 	}
 	if req.Automatic && sub.MediaType == "tv" && isQuarkCandidate(c.PanType, share) {
-		return nil, fmt.Errorf("%w: 夸克桥接暂不支持按缺集自动筛选文件", resources.ErrTransferNotStarted)
+		if p.plugins == nil || !p.plugins.Quark115Enabled(ctx) {
+			return nil, fmt.Errorf("%w: 夸克跨盘转存插件未启用或未配置", resources.ErrTransferNotStarted)
+		}
 	}
 	if strictGap && (sub.Season <= 0 || len(c.Episodes) == 0) {
 		return nil, resources.ErrTransferNotStarted
 	}
-	if strictGap && c.Provider != resources.HDHive && share != "" && !p.validShare(ctx, share, passcode) {
+	if strictGap && c.Provider != resources.HDHive && share != "" && !isQuarkCandidate(c.PanType, share) && !p.validShare(ctx, share, passcode) {
 		return nil, fmt.Errorf("%w: 115 分享暂未确认有效", resources.ErrTransferNotStarted)
 	}
 	key, aliases := subscriptionResourceKeys(c, share, offline, sub.Season)
@@ -1388,7 +1440,7 @@ func subscriptionResourceKeys(c subscription.SearchCandidate, share, offline str
 		// Match the existing Aiying identity (kind + NUL + share code).
 		return fmt.Sprintf("aiying:%x", sha256.Sum256([]byte("115\x00"+code))), aliases
 	}
-	if c.Provider == resources.TGMonitor && share != "" && isQuarkCandidate(c.PanType, share) {
+	if share != "" && isQuarkCandidate(c.PanType, share) {
 		return fmt.Sprintf("quark:%x", sha256.Sum256([]byte(shareDedupeKey("quark", share)))), aliases
 	}
 	if c.Provider == resources.HDHive {
@@ -1636,7 +1688,7 @@ func (p unifiedSubscriptionAdapter) sendWithOptions(ctx context.Context, req sub
 		return p.plugins.TransferCloud115Offline(ctx, plugins.Cloud115OfflineRequest{URL: offline, TargetCID: cid})
 	}
 	if share != "" && !(strictGap && c.Provider == resources.HDHive) {
-		if c.Provider == resources.TGMonitor && isQuarkCandidate(c.PanType, share) {
+		if isQuarkCandidate(c.PanType, share) {
 			cid, err := resolveTarget(ctx)
 			if err != nil {
 				return nil, err

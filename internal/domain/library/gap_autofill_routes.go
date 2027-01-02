@@ -13,9 +13,11 @@ import (
 func (s *Service) mountGapAutoFillRoutes(r interface {
 	Get(string, http.HandlerFunc)
 	Post(string, http.HandlerFunc)
+	Put(string, http.HandlerFunc)
 }) {
 	r.Get("/api/gaps/auto-fill/config", s.handleGapAutoFillConfig)
 	r.Post("/api/gaps/auto-fill/config", s.handleGapAutoFillConfig)
+	r.Put("/api/gaps/auto-fill/config", s.handleGapAutoFillConfig)
 	r.Get("/api/gaps/auto-fill/status", s.handleGapAutoFillStatus)
 	r.Post("/api/gaps/auto-fill/run", s.handleGapAutoFillRun)
 }
@@ -26,12 +28,17 @@ func writeGapAutoFillError(w http.ResponseWriter, code int, message string) {
 
 func (s *Service) handleGapAutoFillConfig(w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.loadGapAutoFillConfig(r.Context())
-	if r.Method == http.MethodPost {
+	if r.Method == http.MethodPost || r.Method == http.MethodPut {
 		if err != nil {
 			writeGapAutoFillError(w, http.StatusServiceUnavailable, "巡检配置读取失败")
 			return
 		}
-		if err = json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&cfg); err != nil {
+		raw, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<10))
+		if readErr != nil {
+			writeGapAutoFillError(w, http.StatusBadRequest, "巡检配置格式错误")
+			return
+		}
+		if cfg, err = applyGapAutoFillConfigJSON(cfg, raw); err != nil {
 			writeGapAutoFillError(w, http.StatusBadRequest, "巡检配置格式错误")
 			return
 		}

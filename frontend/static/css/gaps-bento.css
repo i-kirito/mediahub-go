@@ -933,3 +933,101 @@ html.dark .gaps-source-btn.is-active {
         flex: 1 1 50%;
     }
 }
+
+/* Auto-fill modal toggles and provider badges (Apple Bento, zero backdrop-filter) */
+.gap-worker-toggle {
+    color: var(--ra-text-1);
+    font-weight: 600;
+    cursor: pointer;
+    user-select: none;
+}
+.gap-worker-toggle input[type="checkbox"] {
+    width: 14px;
+    height: 14px;
+    accent-color: #4f46e5;
+    cursor: pointer;
+}
+html.dark .gap-worker-toggle input[type="checkbox"] {
+    accent-color: #818cf8;
+}
+
+.gap-autofill-provider-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 9999px;
+    font-size: 10px;
+    font-weight: 800;
+    line-height: 1.4;
+    border: 1px solid var(--ra-border);
+    background-color: var(--ra-surface-2);
+    color: var(--ra-text-2);
+    white-space: nowrap;
+}
+.gap-autofill-provider-badge--hdhive {
+    background-color: rgba(16, 185, 129, 0.14);
+    border-color: rgba(16, 185, 129, 0.28);
+    color: #047857;
+}
+html.dark .gap-autofill-provider-badge--hdhive {
+    background-color: rgba(16, 185, 129, 0.2);
+    border-color: rgba(52, 211, 153, 0.34);
+    color: #6ee7b7;
+}
+.gap-autofill-provider-badge--aiying {
+    background-color: rgba(139, 92, 246, 0.14);
+    border-color: rgba(139, 92, 246, 0.28);
+    color: #6d28d9;
+}
+html.dark .gap-autofill-provider-badge--aiying {
+    background-color: rgba(139, 92, 246, 0.22);
+    border-color: rgba(167, 139, 250, 0.36);
+    color: #c4b5fd;
+}
+.gap-autofill-provider-badge--tg {
+    background-color: rgba(14, 165, 233, 0.15);
+    border-color: rgba(14, 165, 233, 0.3);
+    color: #0369a1;
+}
+html.dark .gap-autofill-provider-badge--tg {
+    background-color: rgba(14, 165, 233, 0.22);
+    border-color: rgba(56, 189, 248, 0.36);
+    color: #7dd3fc;
+}
+.gap-autofill-provider-badge--hhkan {
+    background-color: rgba(245, 158, 11, 0.16);
+    border-color: rgba(245, 158, 11, 0.3);
+    color: #b45309;
+}
+html.dark .gap-autofill-provider-badge--hhkan {
+    background-color: rgba(245, 158, 11, 0.22);
+    border-color: rgba(251, 191, 36, 0.36);
+    color: #fcd34d;
+}
+.gap-autofill-provider-badge--mikan {
+    background-color: rgba(249, 115, 22, 0.15);
+    border-color: rgba(249, 115, 22, 0.3);
+    color: #c2410c;
+}
+html.dark .gap-autofill-provider-badge--mikan {
+    background-color: rgba(249, 115, 22, 0.22);
+    border-color: rgba(251, 146, 60, 0.36);
+    color: #fdba74;
+}
+.gap-autofill-provider-badge--pt,
+.ra-source-badge--pt {
+    background-color: rgba(79, 70, 229, 0.14);
+    border-color: rgba(79, 70, 229, 0.28);
+    color: #4338ca;
+}
+html.dark .gap-autofill-provider-badge--pt,
+html.dark .ra-source-badge--pt {
+    background-color: rgba(99, 102, 241, 0.24);
+    border-color: rgba(129, 140, 248, 0.38);
+    color: #a5b4fc;
+}
+.gap-autofill-provider-badge--other {
+    background-color: var(--ra-surface-2);
+    border-color: var(--ra-border-strong);
+    color: var(--ra-text-2);
+}

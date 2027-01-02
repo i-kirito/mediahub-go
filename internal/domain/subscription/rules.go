@@ -26,6 +26,9 @@ const maxRegexPatternLength = 512
 var (
 	discFragmentExtRe       = regexp.MustCompile(`(?i)\.(m2ts|vob|mpls|clpi|bdmv|ifo|bup)(\s|$|[^a-z0-9])`)
 	discStreamFragmentExtRe = regexp.MustCompile(`(?i)\.(m2ts|vob|mpls|clpi|ifo|bup)(\s|$|[^a-z0-9])`)
+	defaultCAMTSExcludeRe   = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(【（/+])(cam|camrip|hdcam|hd-cam|telesync|hdts|hd-ts|tsrip|telecine|hdtc|hd-tc|tc|ts|dvdscr|screener|r5|r6)(?:$|[\s._\-\]\)】）/+])|(?:枪版|抢先版|偷拍版|tc版|ts版|清晰抢先)`)
+	trailingMediaExtRe      = regexp.MustCompile(`(?i)\.(mkv|mp4|ts|avi|mov|iso|m2ts|rmvb|wmv|flv|webm)$`)
+	standaloneBDMVTagRe     = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(【（/+])bdmv(?:$|[\s._\-\]\)】）/+])`)
 	sizeStringRe            = regexp.MustCompile(`(?i)([0-9]+(?:\.[0-9]+)?)\s*(tb|tib|gb|gib|mb|mib|kb|kib|b)\b`)
 	score2160Re       = regexp.MustCompile(`(?i)(2160p|4k|uhd)`)
 	score1080Re       = regexp.MustCompile(`(?i)(1080p|1080i)`)
@@ -447,6 +450,44 @@ func ParseSizeToGB(raw string) float64 {
 	default:
 		return math.Round((val/(1024*1024*1024))*100) / 100
 	}
+}
+
+// IsCAMOrTSRelease reports whether a release title or filename indicates a CAM/TS/TC
+// recording. Trailing container extensions (such as ".ts") are stripped first so
+// transport-stream files are not mistaken for Telesync releases, and DTS is unaffected.
+func IsCAMOrTSRelease(title, filename string) bool {
+	check := func(raw string) bool {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			return false
+		}
+		s = trailingMediaExtRe.ReplaceAllString(s, "")
+		return defaultCAMTSExcludeRe.MatchString(s)
+	}
+	return check(filename) || check(title)
+}
+
+// IsGapQualityAllowed checks CAM/TS exclusion, disc fragment blocking (preserving
+// single-file .iso releases), and an optional compiled subscription rule.
+func IsGapQualityAllowed(title, filename string, compiled *CompiledRule) bool {
+	if IsCAMOrTSRelease(title, filename) {
+		return false
+	}
+	singleISO := isSingleISOFile(title, filename)
+	norm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(title+" "+filename), "\\", "/"))
+	if detectDiscFragment(norm, singleISO) != "" {
+		return false
+	}
+	if !singleISO && standaloneBDMVTagRe.MatchString(norm) {
+		return false
+	}
+	if compiled != nil {
+		eval := compiled.Evaluate(RuleTestSample{Title: title, Filename: filename})
+		if !eval.Matched {
+			return false
+		}
+	}
+	return true
 }
 
 func isSingleISOFile(title, filename string) bool {

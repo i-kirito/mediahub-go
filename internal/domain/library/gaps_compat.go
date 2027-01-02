@@ -643,8 +643,31 @@ func (s *Service) handleGapGetAutoFill(w http.ResponseWriter, r *http.Request) {
 		state["gap_data_source"] = fbzNative
 	}
 	state["resource_source_order"] = s.ResourceSourceOrder(ctx)
+	cfg, cfgErr := s.loadGapAutoFillConfig(ctx)
+	if cfgErr != nil {
+		cfg = defaultGapAutoFillConfig()
+	}
+	state["ended_only"] = cfg.EndedOnly
+	state["pt_fallback_enabled"] = cfg.PTFallbackEnabled
+	state["max_pt_push_per_run"] = cfg.MaxPTPushPerRun
+	state["ongoing_skipped"] = 0
 	if rows, err := s.gapAutoFillRows(ctx, native, true); err == nil {
 		if states, err := s.gapAutoFillStates(ctx); err == nil {
+			rowsBySeries := map[string][]GapRecord{}
+			for _, row := range rows {
+				if row.Status != 0 || row.EpisodeNumber <= 0 || row.SeasonNumber < 0 {
+					continue
+				}
+				if states[episodeKey(row)].status == gapCompleted {
+					continue
+				}
+				rowsBySeries[row.SeriesID] = append(rowsBySeries[row.SeriesID], row)
+			}
+			seriesEnded := make(map[string]bool, len(rowsBySeries))
+			for sid, sRows := range rowsBySeries {
+				seriesEnded[sid] = isGapSeriesEnded(sRows)
+			}
+			ongoingSkipped := map[string]bool{}
 			jobs := map[gapEpisodeKey]map[string]any{}
 			ordered := []map[string]any{}
 			for _, row := range rows {
@@ -653,6 +676,10 @@ func (s *Service) handleGapGetAutoFill(w http.ResponseWriter, r *http.Request) {
 				}
 				ep := states[episodeKey(row)]
 				if ep.status == gapCompleted {
+					continue
+				}
+				if cfg.EndedOnly && !seriesEnded[row.SeriesID] {
+					ongoingSkipped[row.SeriesID] = true
 					continue
 				}
 				key := gapEpisodeKey{row.SeriesID, row.SeasonNumber, 0}
@@ -712,6 +739,7 @@ func (s *Service) handleGapGetAutoFill(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			state["jobs"] = ordered
+			state["ongoing_skipped"] = len(ongoingSkipped)
 			state["cache"] = map[string]bool{"available": true, "complete": true}
 		}
 	}

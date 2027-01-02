@@ -23,7 +23,7 @@ type HHKanGapSearch func(context.Context, HHKanGapQuery) (HHKanGapCatalog, error
 
 type HHKanGapQuery struct {
 	Title, OriginalTitle string
-	Year, Season         int
+	TMDBID, Year, Season int
 }
 
 // HHKanGapCard holds the season and year verified against the requested series.
@@ -63,6 +63,7 @@ type HHKanGapCardCounts struct {
 
 type HHKanGapRelease struct {
 	MagnetID   string
+	Name       string
 	cardSeason int
 	Season     int
 	Episodes   []int

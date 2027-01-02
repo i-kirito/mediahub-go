@@ -61,7 +61,7 @@ func gapWorkerFixture(t *testing.T, records ...GapRecord) (*Service, *fakeEmby, 
 }
 
 func gapFixtureRecord(id string, ep int, air string) GapRecord {
-	return GapRecord{SeriesID: id, SeriesName: "剧名", SeasonNumber: 1, EpisodeNumber: ep, AirDate: air, TMDBID: "207347"}
+	return GapRecord{SeriesID: id, SeriesName: "剧名", SeasonNumber: 1, EpisodeNumber: ep, AirDate: air, TMDBID: "207347", SeriesStatus: "Ended", SeriesState: "ended"}
 }
 
 func requireGapState(t *testing.T, s *Service, row GapRecord, status string) gapAutoFillState {
@@ -174,10 +174,14 @@ func TestGapAutoFillBackoffAndQuotaFallback(t *testing.T) {
 	ctx := context.Background()
 	t.Run("no resource backoff", func(t *testing.T) {
 		fresh, old := gapFixtureRecord("fresh", 1, "2026-12-17"), gapFixtureRecord("old", 1, "2025-10-01")
+		fresh.SeriesStatus, fresh.SeriesState = "", ""
+		old.SeriesStatus, old.SeriesState = "", ""
 		s, _, now := gapWorkerFixture(t, old, fresh)
 		s.AttachResourceRouter(&resources.MultiSourceRouter{Aiying: func(context.Context, resources.Query) ([]map[string]any, error) { return nil, resources.NoMatch }}, nil)
 		s.AttachGapAutoFill(nil, nil, nil, nil, func(context.Context, string) error { t.Fatal("empty run notified"); return nil })
-		run := s.executeGapAutoFill(ctx, defaultGapAutoFillConfig(), false)
+		cfg := defaultGapAutoFillConfig()
+		cfg.EndedOnly = false
+		run := s.executeGapAutoFill(ctx, cfg, false)
 		if run.NoResource != 2 {
 			t.Fatal(run)
 		}
@@ -557,8 +561,8 @@ func (f *workerFBZ) FBZMissingSummary(context.Context) (emby.FBZMissingSummary, 
 func (f *workerFBZ) FBZMissingPage(context.Context, string) (emby.FBZMissingPage, error) {
 	f.requests++
 	return emby.FBZMissingPage{Items: []emby.FBZMissingEpisode{
-		{SeriesID: "fbz1", SeriesTitle: "剧名", Season: 1, Episode: 1, Status: "missing"},
-		{SeriesID: "fbz1", SeriesTitle: "剧名", Season: 1, Episode: 2, Status: "unaired"},
+		{SeriesID: "fbz1", SeriesTitle: "剧名", SeriesStatus: "Ended", Season: 1, Episode: 1, Status: "missing"},
+		{SeriesID: "fbz1", SeriesTitle: "剧名", SeriesStatus: "Ended", Season: 1, Episode: 2, Status: "unaired"},
 	}}, nil
 }
 

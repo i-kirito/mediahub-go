@@ -29,7 +29,7 @@ func tgGapKey(release resources.TGRelease) string {
 // ProcessTGMonitorGap applies the same inventory check and durable episode
 // reservation as gap autofill, under the shared run lock.
 func (s *Service) ProcessTGMonitorGap(ctx context.Context, release resources.TGRelease, dry bool) (resources.TGGapStatus, error) {
-	if (s.autoFill.transferTG == nil && s.autoFill.pipeline == nil) || tgGapKey(release) == "" {
+	if (s.autoFill.transferTG == nil && s.gapPipeline() == nil) || tgGapKey(release) == "" {
 		return "", nil
 	}
 	if !dry {
@@ -96,6 +96,9 @@ func (s *Service) ProcessTGMonitorGap(ctx context.Context, release resources.TGR
 	if err != nil {
 		return "", err
 	}
+	if cfg.EndedOnly && effectiveGapSeriesState(match.SeriesState, match.SeriesStatus) != "ended" {
+		return "", nil
+	}
 	states, err := s.gapAutoFillStates(ctx)
 	if err != nil {
 		return resources.TGGapMatched, err
@@ -144,7 +147,7 @@ func (s *Service) ProcessTGMonitorGap(ctx context.Context, release resources.TGR
 		q.OriginalTitle = strings.TrimSpace(detailItem.OriginalTitle)
 	}
 	provider, candidate := resources.TG, map[string]any{"tg_release": release}
-	if pipeline := s.autoFill.pipeline; pipeline != nil {
+	if pipeline := s.gapPipeline(); pipeline != nil {
 		providers, err := pipeline.Sources(ctx)
 		if err != nil {
 			return resources.TGGapDeferred, err

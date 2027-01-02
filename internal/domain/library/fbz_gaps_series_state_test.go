@@ -257,7 +257,9 @@ func TestGapSeriesBackoffHoursAndAutoFillPriority(t *testing.T) {
 		nil, nil, nil,
 	)
 
-	run := s.executeGapAutoFill(ctx, cfg, false)
+	cfgAll := cfg
+	cfgAll.EndedOnly = false
+	run := s.executeGapAutoFill(ctx, cfgAll, false)
 	if run.NoResource != 3 {
 		t.Fatalf("expected 3 no-resource episodes, got %+v", run)
 	}

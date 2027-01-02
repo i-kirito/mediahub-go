@@ -569,6 +569,20 @@ func (s *Service) TogglePlugin(ctx context.Context, id string, explicitEnable *b
 	return s.DisablePlugin(ctx, id)
 }
 
+// Quark115Enabled reports whether the quark115 bridge and cloud115 plugin are both
+// enabled and the Quark client is configured.
+func (s *Service) Quark115Enabled(ctx context.Context) bool {
+	if s == nil || s.quark == nil || !s.quark.Configured() {
+		return false
+	}
+	quarkDef, err := s.GetPlugin(ctx, "quark115")
+	if err != nil || !quarkDef.Enabled {
+		return false
+	}
+	cloudDef, err := s.GetPlugin(ctx, "cloud115")
+	return err == nil && cloudDef.Enabled
+}
+
 // GetPluginConfig returns the strictly sanitized plugin configuration (secrets redacted to has_<field> + mask).
 func (s *Service) GetPluginConfig(ctx context.Context, id string) (PluginConfigView, error) {
 	def, err := s.GetPlugin(ctx, id)

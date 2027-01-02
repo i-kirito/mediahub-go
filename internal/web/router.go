@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -228,6 +229,13 @@ func NewMainHandler(deps Dependencies) http.Handler {
 		deps.Library.SetOnRefinerIgnoreChanged(func() {
 			sysSvc.InvalidateInsightCache()
 		})
+	}
+	if deps.Library != nil && deps.PTSub != nil {
+		var dbReader *sql.DB
+		if deps.DB != nil && deps.DB.MediaHub != nil {
+			dbReader = deps.DB.MediaHub.Reader
+		}
+		deps.Library.AttachGapPTFallback(NewGapPTFallback(deps.PTSub, deps.Subscription, dbReader))
 	}
 	mountStage1Routes(r, deps)
 	mountStage2Routes(r, deps)

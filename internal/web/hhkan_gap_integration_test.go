@@ -139,7 +139,7 @@ func TestHHKanGapUsesFBZSeriesOriginalTitleThroughOfflineSubmission(t *testing.T
 		t.Fatal(err)
 	}
 	if err := library.NewStore(reader, writer, nil).ReplaceGapRecords(ctx, []library.GapRecord{
-		{SeriesID: seriesID, SeriesName: "玛雅帮", SeasonNumber: 5, EpisodeNumber: 5},
+		{SeriesID: seriesID, SeriesName: "玛雅帮", SeasonNumber: 5, EpisodeNumber: 5, SeriesStatus: "Ended", SeriesState: "ended"},
 	}); err != nil {
 		t.Fatal(err)
 	}

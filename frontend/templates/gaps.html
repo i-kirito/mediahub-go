@@ -645,8 +645,10 @@
                         <summary class="cursor-pointer font-semibold">巡检设置</summary>
                         <template x-if="workerConfig">
                         <form @submit.prevent="saveWorkerConfig()" class="mt-2 grid grid-cols-2 gap-2">
-                            <label class="flex items-center gap-2"><input type="checkbox" x-model="workerConfig.enabled">开启定时巡检</label>
-                            <label class="flex items-center gap-2"><input type="checkbox" x-model="workerConfig.notify_enabled">企微通知</label>
+                            <label class="gap-worker-toggle flex items-center gap-2"><input type="checkbox" x-model="workerConfig.enabled">开启定时巡检</label>
+                            <label class="gap-worker-toggle flex items-center gap-2"><input type="checkbox" x-model="workerConfig.notify_enabled">企微通知</label>
+                            <label class="gap-worker-toggle flex items-center gap-2 col-span-2"><input type="checkbox" x-model="workerConfig.ended_only">仅补齐已完结剧集</label>
+                            <label class="gap-worker-toggle flex items-center gap-2 col-span-2"><input type="checkbox" x-model="workerConfig.pt_fallback_enabled">网盘/磁力无源时启用 PT 兜底</label>
                             <template x-for="field in workerFields" :key="field.key">
                                 <label class="flex flex-col gap-1">
                                     <span x-text="field.label"></span>
@@ -700,6 +702,11 @@
                                             <span x-show="Array.isArray(job.episodes) && job.episodes.length"
                                                   class="px-2 py-0.5 rounded-md bg-rose-50 dark:bg-rose-500/10 text-rose-600 dark:text-rose-300 border border-rose-100 dark:border-rose-500/20 text-[10px] font-black shadow-sm"
                                                   x-text="'缺 ' + (job.episodes || []).slice(0, 8).map(ep => 'E' + ep).join(',') + ((job.episodes || []).length > 8 ? ' +' + ((job.episodes || []).length - 8) : '')"></span>
+                                            <span x-show="job.provider"
+                                                  class="gap-autofill-provider-badge"
+                                                  :class="autoFillProviderMeta(job.provider).className"
+                                                  :title="job.provider"
+                                                  x-text="autoFillProviderMeta(job.provider).label"></span>
                                         </div>
                                         <div class="mt-1.5 text-[11px] font-bold text-gray-400" x-text="autoFillJobMeta(job)"></div>
                                     </div>
@@ -1635,6 +1642,9 @@ document.addEventListener('alpine:init', () => {
         autoFillEnabled: null,
         autoFillGapSource: '',
         autoFillResourceOrder: '',
+        autoFillEndedOnlyConfig: true,
+        autoFillPTFallbackConfig: true,
+        autoFillOngoingSkipped: 0,
         autoFillJobs: [],
         _autoFillRequestId: 0,
         autoFillCache: { available: false, complete: false, created_at: '' },
@@ -1650,6 +1660,7 @@ document.addEventListener('alpine:init', () => {
         workerFields: [
             { key: 'interval_minutes', label: '巡检间隔（分钟）', min: 10, max: 1440 },
             { key: 'max_series_per_run', label: '每轮剧集上限', min: 1, max: 50 },
+            { key: 'max_pt_push_per_run', label: '单轮 PT 推送上限', min: 0, max: 50 },
             { key: 'waiting_cooldown_hours', label: '待入库冷却（小时）', min: 1, max: 8760 },
             { key: 'airing_backoff_hours', label: '近 14 天播出无源冷却（小时）', min: 1, max: 8760 },
             { key: 'ended_backoff_hours', label: '旧集无源冷却（小时）', min: 1, max: 8760 },
@@ -2579,6 +2590,7 @@ document.addEventListener('alpine:init', () => {
                 quanyibao:  { label: '全易宝',   badgeClass: 'ra-source-badge ra-source-badge--hhkan',  activeClass: 'ra-act-btn--solid-amber' },
                 juying:     { label: '聚影',     badgeClass: 'ra-source-badge ra-source-badge--tg',     activeClass: 'ra-act-btn--solid-blue' },
                 gimy:       { label: '剧迷',     badgeClass: 'ra-source-badge ra-source-badge--aiying', activeClass: 'ra-act-btn--solid-indigo' },
+                pt:         { label: 'PT',       badgeClass: 'ra-source-badge ra-source-badge--pt',     activeClass: 'ra-act-btn--solid-indigo' },
             };
             const base = map[key] || {
                 label: key || '未知来源',
@@ -4048,6 +4060,42 @@ document.addEventListener('alpine:init', () => {
             return result.data;
         },
 
+        normalizeWorkerConfig(raw) {
+            const cfg = (raw && typeof raw === 'object') ? { ...raw } : {};
+            cfg.ended_only = cfg.ended_only !== false;
+            cfg.pt_fallback_enabled = cfg.pt_fallback_enabled !== false;
+            const maxPT = Number(cfg.max_pt_push_per_run);
+            cfg.max_pt_push_per_run = (cfg.max_pt_push_per_run === 0 || (cfg.max_pt_push_per_run !== undefined && cfg.max_pt_push_per_run !== null && Number.isFinite(maxPT))) ? maxPT : 5;
+            return cfg;
+        },
+
+        effectiveAutoFillEndedOnly() {
+            if (typeof this.workerConfig?.ended_only === 'boolean') return this.workerConfig.ended_only;
+            if (typeof this.workerStatus?.config?.ended_only === 'boolean') return this.workerStatus.config.ended_only;
+            return this.autoFillEndedOnlyConfig !== false;
+        },
+
+        effectiveAutoFillPTFallback() {
+            if (typeof this.workerConfig?.pt_fallback_enabled === 'boolean') return this.workerConfig.pt_fallback_enabled;
+            if (typeof this.workerStatus?.config?.pt_fallback_enabled === 'boolean') return this.workerStatus.config.pt_fallback_enabled;
+            return this.autoFillPTFallbackConfig !== false;
+        },
+
+        autoFillProviderMeta(provider) {
+            const key = String(provider || '').trim().toLowerCase();
+            if (!key) return { label: '', className: '' };
+            const map = {
+                hdhive: { label: '影巢', className: 'gap-autofill-provider-badge--hdhive' },
+                aiying: { label: '爱影', className: 'gap-autofill-provider-badge--aiying' },
+                tg: { label: 'TG', className: 'gap-autofill-provider-badge--tg' },
+                tg_monitor: { label: 'TG', className: 'gap-autofill-provider-badge--tg' },
+                hhkan: { label: '好好看', className: 'gap-autofill-provider-badge--hhkan' },
+                mikan: { label: '蜜柑', className: 'gap-autofill-provider-badge--mikan' },
+                pt: { label: 'PT', className: 'gap-autofill-provider-badge--pt' },
+            };
+            return map[key] || { label: '其他网盘', className: 'gap-autofill-provider-badge--other' };
+        },
+
         async loadWorkerStatus(refreshConfig = false, silent = false) {
             const requestId = ++this._workerStatusRequestId;
             try {
@@ -4058,7 +4106,7 @@ document.addEventListener('alpine:init', () => {
                     this.workerError = '';
                     this._workerErrorFromStatus = false;
                 }
-                if (refreshConfig || !this.workerConfig) this.workerConfig = { ...status.config };
+                if (refreshConfig || !this.workerConfig) this.workerConfig = this.normalizeWorkerConfig(status.config);
             } catch (error) {
                 if (requestId !== this._workerStatusRequestId) return;
                 this.workerStatus = {};
@@ -4082,9 +4130,11 @@ document.addEventListener('alpine:init', () => {
             this.workerError = '';
             this._workerErrorFromStatus = false;
             try {
-                this.workerConfig = await this.workerRequest('config', this.workerConfig);
+                const saved = await this.workerRequest('config', this.normalizeWorkerConfig(this.workerConfig));
+                this.workerConfig = this.normalizeWorkerConfig(saved);
                 this.workerStatus = { ...this.workerStatus, config: { ...this.workerConfig } };
                 await this.loadWorkerStatus();
+                await this.loadAutoFillJobs();
             } catch (error) {
                 this.workerError = error.message;
                 this._workerErrorFromStatus = false;
@@ -4095,9 +4145,36 @@ document.addEventListener('alpine:init', () => {
 
         workerRunSummary(run) {
             if (run.error) return run.error;
-            if (run.dry_run) return '预演：' + run.series + ' 部剧，' + run.eligible + ' 集待核对';
-            const details = '检查 ' + run.series + ' 部 · 爱影 ' + run.aiying + ' 次 · 影巢 ' + run.hdhive + ' 次 · TG 转存 ' + (run.tg ?? 0) + ' 次 · 好好看离线 ' + (run.hhkan ?? 0) + ' 次 · 待入库 ' + run.waiting_library + ' 集 · 无资源 ' + run.no_resource + ' 集 · 人工 ' + run.manual_required + ' 集';
-            return details + (run.limit_reason ? ' · 来源触及配额或限制' : '') + (run.notice_error ? ' · 企微发送失败' : '');
+            const ongoingSkipped = Number(run.ongoing_skipped || 0);
+            if (run.dry_run) {
+                const parts = ['预演：检查 ' + (run.series ?? 0) + ' 部', (run.eligible ?? 0) + ' 集待核对'];
+                if (Number(run.hdhive || 0) > 0) parts.push('影巢 ' + run.hdhive + ' 次');
+                if (Number(run.aiying || 0) > 0) parts.push('爱影 ' + run.aiying + ' 次');
+                if (Number(run.tg || 0) > 0) parts.push('TG ' + run.tg + ' 次');
+                if (Number(run.hhkan || 0) > 0) parts.push('好好看 ' + run.hhkan + ' 次');
+                if (Number(run.mikan || 0) > 0) parts.push('蜜柑 ' + run.mikan + ' 次');
+                if (Number(run.other_sources || 0) > 0) parts.push('其他网盘 ' + run.other_sources + ' 次');
+                if (Number(run.pt || 0) > 0) parts.push('PT ' + run.pt + ' 次');
+                if (ongoingSkipped > 0) parts.push('跳过连载 ' + ongoingSkipped + ' 部');
+                return parts.join(' · ');
+            }
+            const parts = [
+                '检查 ' + (run.series ?? 0) + ' 部',
+                '影巢 ' + (run.hdhive ?? 0) + ' 次',
+                '爱影 ' + (run.aiying ?? 0) + ' 次',
+                'TG ' + (run.tg ?? 0) + ' 次',
+                '好好看 ' + (run.hhkan ?? 0) + ' 次',
+            ];
+            if (Number(run.mikan || 0) > 0) parts.push('蜜柑 ' + run.mikan + ' 次');
+            if (Number(run.other_sources || 0) > 0) parts.push('其他网盘 ' + run.other_sources + ' 次');
+            parts.push('PT ' + (run.pt ?? 0) + ' 次');
+            if (ongoingSkipped > 0) parts.push('跳过连载 ' + ongoingSkipped + ' 部');
+            parts.push('待入库 ' + (run.waiting_library ?? 0) + ' 集');
+            parts.push('无资源 ' + (run.no_resource ?? 0) + ' 集');
+            parts.push('人工 ' + (run.manual_required ?? 0) + ' 集');
+            if (run.limit_reason) parts.push('来源触及配额或限制');
+            if (run.notice_error) parts.push('企微发送失败');
+            return parts.join(' · ');
         },
 
         async runWorker(dryRun) {
@@ -4210,16 +4287,13 @@ document.addEventListener('alpine:init', () => {
         },
 
         autoFillPanelSubtitle() {
-            const resourceOrder = {
-                hdhive_then_aiying: '影巢优先 → 爱影',
-                aiying_then_hdhive: '爱影优先 → 影巢',
-                aiying_only: '仅爱影',
-                hdhive_only: '仅影巢',
-            };
             const gapSource = { fbz_native: 'FBZ 原生缺集', self_scan: '本地缓存' };
+            const endedOnly = this.effectiveAutoFillEndedOnly();
+            const ptFallback = this.effectiveAutoFillPTFallback();
             const parts = [
                 this.autoFillEnabled === null ? '默认补齐状态待确认' : (this.autoFillEnabled ? '默认补齐已启用' : '默认补齐已关闭'),
-                resourceOrder[this.autoFillResourceOrder] || '资源顺序待确认',
+                endedOnly ? '仅已完结' : '全部剧集',
+                ptFallback ? '网盘/磁力优先 -> PT 兜底' : '全网盘/磁力优先',
                 gapSource[this.autoFillGapSource] || '缺集来源待确认',
             ];
             const run = this.autoFillRun || {};
@@ -4241,7 +4315,9 @@ document.addEventListener('alpine:init', () => {
             const current = jobs.filter(job => job.view_state === 'current');
             const matched = current.filter(job => this.autoFillJobResults(job).length > 0).length;
             const waiting = jobs.filter(job => this.autoFillFilterMatch(job, 'waiting')).length;
-            return `显示 ${visible.length} · 当前缺口 ${current.length} · 搜索记录 ${matched} · 等待 ${waiting}`;
+            const skipped = Number(this.autoFillOngoingSkipped || 0);
+            const summary = `显示 ${visible.length} · 当前缺口 ${current.length} · 搜索记录 ${matched} · 等待 ${waiting}`;
+            return skipped > 0 ? `${summary} · 跳过连载 ${skipped} 部` : summary;
         },
 
         autoFillEmptyMessage() {
@@ -4328,6 +4404,9 @@ document.addEventListener('alpine:init', () => {
                     this.autoFillEnabled = typeof d.enabled === 'boolean' ? d.enabled : null;
                     this.autoFillGapSource = d.gap_data_source || '';
                     this.autoFillResourceOrder = d.resource_source_order || '';
+                    this.autoFillEndedOnlyConfig = typeof d.ended_only === 'boolean' ? d.ended_only : true;
+                    this.autoFillPTFallbackConfig = typeof d.pt_fallback_enabled === 'boolean' ? d.pt_fallback_enabled : true;
+                    this.autoFillOngoingSkipped = Number(d.ongoing_skipped || 0);
                     this.autoFillJobs = Array.isArray(d.jobs) ? d.jobs : [];
                     this.autoFillRun = d.run || this.autoFillRun || {};
                     this.autoFillCache = d.cache || { available: false, complete: false, created_at: '' };
