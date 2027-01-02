@@ -169,7 +169,10 @@ func EvaluateAndRankCandidates(candidates []Candidate, rule *subscription.Compil
 		c.Score = score
 		c.ScoreTags = scoreTags
 
-		if rule != nil {
+		if subscription.IsCAMOrTSRelease(c.Title, c.Filename) {
+			c.RuleMatched = false
+			c.RuleReject = "命中 CAM/TS 排除规则"
+		} else if rule != nil {
 			eval := rule.Evaluate(subscription.RuleTestSample{
 				Title:    c.Title,
 				Filename: c.Filename,

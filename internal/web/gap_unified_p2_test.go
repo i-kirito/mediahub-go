@@ -442,8 +442,8 @@ func TestGapUnifiedPipelineLazyAnchorMaxCreditAndActiveSubSkip(t *testing.T) {
 		t.Fatalf("create active TV subscription: %v", err)
 	}
 	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `
-		INSERT INTO gap_records (series_id, series_name, tmdb_id, season_number, episode_number, status, created_at)
-		VALUES ('s-subbed', '已追更剧集', '54321', 1, 2, 0, '2026-12-29T00:00:00Z')
+		INSERT INTO gap_records (series_id, series_name, tmdb_id, season_number, episode_number, status, created_at, series_status, series_state)
+		VALUES ('s-subbed', '已追更剧集', '54321', 1, 2, 0, '2026-12-29T00:00:00Z', 'Ended', 'ended')
 	`); err != nil {
 		t.Fatalf("seed gap_records: %v", err)
 	}

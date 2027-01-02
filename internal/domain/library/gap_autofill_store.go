@@ -331,7 +331,7 @@ func gapRowsTMDBID(rows []GapRecord) int {
 }
 
 func (s *Service) activeGapSubscriptions(ctx context.Context) (map[gapSubscriptionKey]bool, error) {
-	if s.autoFill.pipeline == nil {
+	if s.gapPipeline() == nil {
 		return nil, nil
 	}
 	rows, err := s.dbReader.QueryContext(ctx, `SELECT tmdb_id, season FROM content_subscriptions
@@ -437,11 +437,21 @@ func (s *Service) readGapAutoFillKV(ctx context.Context, key string, dst any) er
 
 func (s *Service) loadGapAutoFillConfig(ctx context.Context) (gapAutoFillConfig, error) {
 	cfg := defaultGapAutoFillConfig()
-	err := s.readGapAutoFillKV(ctx, gapAutoFillConfigKey, &cfg)
-	if err == nil {
-		err = cfg.validate()
+	if s.dbReader == nil {
+		return cfg, ErrDependencyNotConfigured
 	}
-	return cfg, err
+	var raw string
+	err := s.dbReader.QueryRowContext(ctx, "SELECT value_json FROM kv_state WHERE key = ?", gapAutoFillConfigKey).Scan(&raw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return cfg, err
+	}
+	if err == nil && strings.TrimSpace(raw) != "" {
+		cfg, err = applyGapAutoFillConfigJSON(cfg, []byte(raw))
+		if err != nil {
+			return cfg, err
+		}
+	}
+	return cfg, cfg.validate()
 }
 
 func (s *Service) gapAutoFillStates(ctx context.Context) (map[gapEpisodeKey]gapAutoFillState, error) {
