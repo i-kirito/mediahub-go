@@ -55,7 +55,7 @@ func TestPluginCenterListConfigLogsAndPanelShape(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
 		t.Fatalf("decode plugins: %v", err)
 	}
-	if list.Status != "success" || len(list.Data) != 6 || len(list.Plugins) != 6 || list.Total != 6 {
+	if list.Status != "success" || len(list.Data) != 7 || len(list.Plugins) != 7 || list.Total != 7 {
 		t.Fatalf("unexpected plugin list envelope: status=%s data=%d plugins=%d total=%d", list.Status, len(list.Data), len(list.Plugins), list.Total)
 	}
 	removedIDs := map[string]bool{
@@ -93,6 +93,7 @@ func TestPluginCenterListConfigLogsAndPanelShape(t *testing.T) {
 	}
 	// Plugins without bundled panel assets must not advertise a panel.
 	var coverStudio *PluginDefinition
+	var subAssistant *PluginDefinition
 	for i := range list.Data {
 		p := list.Data[i]
 		if p.ID == "cloud115" && p.Panel != nil {
@@ -101,9 +102,15 @@ func TestPluginCenterListConfigLogsAndPanelShape(t *testing.T) {
 		if p.ID == "cover_studio" {
 			coverStudio = &list.Data[i]
 		}
+		if p.ID == "subscription_assistant" {
+			subAssistant = &list.Data[i]
+		}
 	}
 	if coverStudio == nil || coverStudio.Panel == nil || coverStudio.Panel.Script != "/static/js/cover-studio.js" || coverStudio.Panel.Style != "/static/css/cover-studio.css" {
 		t.Fatalf("cover_studio panel metadata incomplete: %+v", coverStudio)
+	}
+	if subAssistant == nil || !subAssistant.HasPanel || subAssistant.Panel == nil || !subAssistant.Panel.HideConfig || subAssistant.Panel.ButtonText != "订阅助手" || subAssistant.Panel.Script != "/static/js/plugin-panels/subscription_assistant.js" || subAssistant.Panel.Style != "/static/css/plugin-panels/subscription_assistant.css" {
+		t.Fatalf("subscription_assistant panel metadata incomplete: %+v", subAssistant)
 	}
 
 	// Config endpoint provides legacy data.schema + data.values.

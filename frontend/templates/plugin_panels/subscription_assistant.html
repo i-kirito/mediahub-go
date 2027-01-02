@@ -1,0 +1,75 @@
+<div id="sa-plugin-panel-modal" class="sa-panel-root hidden" data-app-modal role="dialog" aria-modal="true" aria-labelledby="sa-panel-title">
+    <div class="ra-modal-backdrop sa-panel-backdrop" data-sa-panel-close></div>
+    <div class="ra-modal-panel sa-panel-shell" data-app-modal-surface>
+        <header class="ra-modal-head sa-panel-head">
+            <div class="sa-panel-brand">
+                <span class="sa-panel-icon" aria-hidden="true"><i class="fa-solid fa-sliders"></i></span>
+                <div class="sa-panel-brand-copy">
+                    <div class="sa-panel-title-row">
+                        <h3 id="sa-panel-title" class="sa-panel-title">订阅助手（增强版）</h3>
+                        <span id="sa-panel-status-pill" class="sa-panel-pill sa-panel-pill--slate">加载中</span>
+                        <span id="sa-panel-mode-pill" class="sa-panel-pill sa-panel-pill--amber">演练模式</span>
+                    </div>
+                    <p class="sa-panel-sub">原生订阅生命周期治理引擎 · 状态机、休眠唤醒、完结守卫、洗版时限与坏种自愈</p>
+                </div>
+            </div>
+            <button type="button" class="ra-modal-close" data-sa-panel-close data-modal-close aria-label="关闭面板">
+                <i class="fa-solid fa-xmark text-xs"></i>
+            </button>
+        </header>
+
+        <div class="sa-panel-body">
+            <div id="sa-panel-notice" class="sa-panel-notice hidden" role="status" aria-live="polite"></div>
+
+            <div class="sa-panel-kpi-grid">
+                <div class="sa-panel-kpi">
+                    <span class="sa-panel-kpi-label">待定观察</span>
+                    <span id="sa-panel-kpi-pending" class="sa-panel-kpi-val">0</span>
+                </div>
+                <div class="sa-panel-kpi">
+                    <span class="sa-panel-kpi-label">下载在途</span>
+                    <span id="sa-panel-kpi-download" class="sa-panel-kpi-val">0</span>
+                </div>
+                <div class="sa-panel-kpi">
+                    <span class="sa-panel-kpi-label">完结观察</span>
+                    <span id="sa-panel-kpi-guard" class="sa-panel-kpi-val">0</span>
+                </div>
+                <div class="sa-panel-kpi">
+                    <span class="sa-panel-kpi-label">托管休眠</span>
+                    <span id="sa-panel-kpi-managed" class="sa-panel-kpi-val">0</span>
+                </div>
+                <div class="sa-panel-kpi">
+                    <span class="sa-panel-kpi-label">手动暂停</span>
+                    <span id="sa-panel-kpi-external" class="sa-panel-kpi-val">0</span>
+                </div>
+                <div class="sa-panel-kpi">
+                    <span class="sa-panel-kpi-label">24h 拦截 / 审计</span>
+                    <span id="sa-panel-kpi-audit" class="sa-panel-kpi-val">0</span>
+                </div>
+            </div>
+
+            <div class="sa-panel-meta-grid">
+                <div class="sa-panel-meta-card">
+                    <span class="sa-panel-meta-label">保护与治理</span>
+                    <div id="sa-panel-meta-counts" class="sa-panel-meta-val">删种指纹 0 · 完结快照 0 · 例外策略 0</div>
+                </div>
+                <div class="sa-panel-meta-card">
+                    <span class="sa-panel-meta-label">最近巡检</span>
+                    <div id="sa-panel-last-run" class="sa-panel-meta-val">暂无运行记录</div>
+                </div>
+            </div>
+        </div>
+
+        <footer class="ra-modal-foot sa-panel-foot" data-modal-actions>
+            <button type="button" class="ra-head-btn ra-btn-sm" id="sa-panel-refresh-btn">
+                <i class="fa-solid fa-arrows-rotate text-xs" aria-hidden="true"></i><span>刷新概览</span>
+            </button>
+            <button type="button" class="ra-act-btn ra-act-btn--violet" id="sa-panel-dryrun-btn">
+                <i class="fa-solid fa-play" aria-hidden="true"></i><span>演练巡检</span>
+            </button>
+            <button type="button" class="ra-head-btn ra-head-btn--primary ra-btn-sm" id="sa-panel-jump-btn">
+                <i class="fa-solid fa-arrow-up-right-from-square text-xs" aria-hidden="true"></i><span>打开订阅助手</span>
+            </button>
+        </footer>
+    </div>
+</div>

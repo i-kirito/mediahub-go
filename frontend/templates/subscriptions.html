@@ -5,7 +5,7 @@
 
 {% block head %}
 <link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261223-full">
-<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v16-upload115-fbzsub1-rhua1-poptitle1-washcond1-nopop1-cloudfirst1-dashhist1-checkinsync1">
+<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v16-upload115-fbzsub1-rhua1-poptitle1-washcond1-nopop1-cloudfirst1-dashhist1-checkinsync1-sae1">
 {% endblock %}
 
 {% block content %}
@@ -97,6 +97,58 @@
                         <span class="ra-kpi-sub">筛选剧集</span>
                     </div>
                 </button>
+            </section>
+        </div>
+
+        <!-- Compact Subscription Assistant Enhanced Lifecycle Summary Bar (local @container only) -->
+        <div class="sc-sae-shell">
+            <section id="sc-sae-summary-bar" class="apple-card sc-card sc-sae-summary-bar" aria-label="订阅助手生命周期概览">
+                <div class="sc-sae-summary-head">
+                    <span class="sc-sae-summary-icon" aria-hidden="true"><i class="fa-solid fa-sliders"></i></span>
+                    <div class="sc-sae-summary-title-wrap">
+                        <span class="sc-sae-summary-title">订阅助手</span>
+                        <span id="sc-sae-status-pill" class="sc-sae-state-pill sc-sae-badge--slate">未开启</span>
+                        <span id="sc-sae-mode-pill" class="sc-sae-state-pill sc-sae-badge--amber">演练模式</span>
+                    </div>
+                </div>
+                <div class="sc-sae-summary-buckets" role="group" aria-label="生命周期筛选">
+                    <button type="button" class="sc-sae-pill" data-sc-sae-filter="pending_judge" aria-pressed="false">
+                        <span>待定观察</span>
+                        <span id="sc-sae-cnt-pending" class="sc-sae-pill-count">0</span>
+                    </button>
+                    <button type="button" class="sc-sae-pill" data-sc-sae-filter="download_pending" aria-pressed="false">
+                        <span>下载在途</span>
+                        <span id="sc-sae-cnt-download" class="sc-sae-pill-count">0</span>
+                    </button>
+                    <button type="button" class="sc-sae-pill" data-sc-sae-filter="guard_veto" aria-pressed="false">
+                        <span>完结观察</span>
+                        <span id="sc-sae-cnt-guard" class="sc-sae-pill-count">0</span>
+                    </button>
+                    <button type="button" class="sc-sae-pill" data-sc-sae-filter="managed_paused" aria-pressed="false">
+                        <span>托管休眠</span>
+                        <span id="sc-sae-cnt-managed" class="sc-sae-pill-count">0</span>
+                    </button>
+                    <button type="button" class="sc-sae-pill" data-sc-sae-filter="external" aria-pressed="false">
+                        <span>手动暂停</span>
+                        <span id="sc-sae-cnt-external" class="sc-sae-pill-count">0</span>
+                    </button>
+                    <button type="button" id="sc-sae-audit-24h" class="sc-sae-pill sc-sae-pill--audit" title="查看近 24 小时识别守卫审计">
+                        <span>24h 拦截</span>
+                        <span id="sc-sae-cnt-audit24h" class="sc-sae-pill-count">0</span>
+                    </button>
+                    <button type="button" id="sc-sae-filter-clear" class="sc-sae-pill sc-sae-pill--clear hidden">
+                        <i class="fa-solid fa-xmark text-xs" aria-hidden="true"></i>
+                        <span>清除筛选</span>
+                    </button>
+                </div>
+                <div class="sc-sae-summary-actions">
+                    <button type="button" id="sc-sae-run-quick-btn" class="ra-head-btn ra-btn-sm">
+                        <i class="fa-solid fa-play text-xs" aria-hidden="true"></i><span>立即巡检</span>
+                    </button>
+                    <button type="button" id="sc-sae-open-btn" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
+                        <i class="fa-solid fa-sliders text-xs" aria-hidden="true"></i><span>订阅助手</span>
+                    </button>
+                </div>
             </section>
         </div>
 
@@ -1613,11 +1665,808 @@
     </div>
 </div>
 
+<!-- ==================== MODAL 10: 订阅助手（增强版） ==================== -->
+<div id="sc-sae-modal" class="sc-modal-root hidden" data-app-modal role="dialog" aria-modal="true" aria-labelledby="sc-sae-modal-title">
+    <div class="ra-modal-backdrop" data-sc-close-modal="sc-sae-modal"></div>
+    <div class="ra-modal-panel sc-modal-panel sc-sae-modal-panel" data-app-modal-surface>
+        <header class="ra-modal-head">
+            <div class="sc-sae-modal-head-info">
+                <span class="sc-sae-summary-icon" aria-hidden="true"><i class="fa-solid fa-sliders"></i></span>
+                <div class="min-w-0">
+                    <div class="sc-sae-modal-title-row">
+                        <h3 id="sc-sae-modal-title" class="sc-modal-title">订阅助手（增强版）</h3>
+                        <span id="sc-sae-modal-status-pill" class="sc-sae-state-pill sc-sae-badge--slate">未开启</span>
+                        <span id="sc-sae-modal-mode-pill" class="sc-sae-state-pill sc-sae-badge--amber">演练模式</span>
+                    </div>
+                    <p class="sc-sae-modal-sub">原生订阅生命周期状态机 · 智能暂停与休眠 · 完结守卫 · 洗版时限 · 下载自愈 · 识别增强守卫</p>
+                </div>
+            </div>
+            <button type="button" class="ra-modal-close" data-sc-close-modal="sc-sae-modal" data-modal-close aria-label="关闭窗口">
+                <i class="fa-solid fa-xmark text-xs"></i>
+            </button>
+        </header>
+
+        <div class="sc-modal-body sc-sae-modal-body">
+            <div class="sc-sae-layout">
+                <nav class="sc-sae-nav" aria-label="订阅助手配置分组">
+                    <button type="button" class="sc-sae-nav-btn is-active" data-sc-sae-nav="overview">
+                        <i class="fa-solid fa-gauge-high text-xs" aria-hidden="true"></i><span>总览与全局开关</span>
+                    </button>
+                    <button type="button" class="sc-sae-nav-btn" data-sc-sae-nav="pending">
+                        <i class="fa-solid fa-hourglass-half text-xs" aria-hidden="true"></i><span>订阅待定</span>
+                    </button>
+                    <button type="button" class="sc-sae-nav-btn" data-sc-sae-nav="pause">
+                        <i class="fa-solid fa-moon text-xs" aria-hidden="true"></i><span>智能暂停与休眠</span>
+                    </button>
+                    <button type="button" class="sc-sae-nav-btn" data-sc-sae-nav="probe">
+                        <i class="fa-solid fa-radar text-xs" aria-hidden="true"></i><span>低频探活</span>
+                    </button>
+                    <button type="button" class="sc-sae-nav-btn" data-sc-sae-nav="completion">
+                        <i class="fa-solid fa-shield-halved text-xs" aria-hidden="true"></i><span>完结守卫与复核</span>
+                    </button>
+                    <button type="button" class="sc-sae-nav-btn" data-sc-sae-nav="wash">
+                        <i class="fa-solid fa-wand-magic-sparkles text-xs" aria-hidden="true"></i><span>洗版时限与编排</span>
+                    </button>
+                    <button type="button" class="sc-sae-nav-btn" data-sc-sae-nav="download">
+                        <i class="fa-solid fa-download text-xs" aria-hidden="true"></i><span>下载监控与自愈</span>
+                    </button>
+                    <button type="button" class="sc-sae-nav-btn" data-sc-sae-nav="recognition">
+                        <i class="fa-solid fa-filter-circle-xmark text-xs" aria-hidden="true"></i><span>识别增强守卫</span>
+                    </button>
+                    <button type="button" class="sc-sae-nav-btn" data-sc-sae-nav="policies">
+                        <i class="fa-solid fa-scale-balanced text-xs" aria-hidden="true"></i><span>管理例外策略</span>
+                    </button>
+                    <button type="button" class="sc-sae-nav-btn" data-sc-sae-nav="ops">
+                        <i class="fa-solid fa-clock-rotate-left text-xs" aria-hidden="true"></i><span>审计与运行记录</span>
+                    </button>
+                </nav>
+
+                <div class="sc-sae-panes">
+                    <div id="sc-sae-run-banner" class="sc-sae-banner hidden" role="status" aria-live="polite"></div>
+
+                    <!-- Group 1: 总览与全局开关 -->
+                    <section class="sc-sae-pane space-y-4" data-sc-sae-pane="overview">
+                        <div class="sc-sae-kpi-grid">
+                            <div class="sc-sae-kpi-card">
+                                <span class="sc-sae-kpi-label">待定观察</span>
+                                <span id="sc-sae-kpi-pending" class="sc-sae-kpi-val">0</span>
+                            </div>
+                            <div class="sc-sae-kpi-card">
+                                <span class="sc-sae-kpi-label">下载在途</span>
+                                <span id="sc-sae-kpi-download" class="sc-sae-kpi-val">0</span>
+                            </div>
+                            <div class="sc-sae-kpi-card">
+                                <span class="sc-sae-kpi-label">完结观察</span>
+                                <span id="sc-sae-kpi-guard" class="sc-sae-kpi-val">0</span>
+                            </div>
+                            <div class="sc-sae-kpi-card">
+                                <span class="sc-sae-kpi-label">托管休眠</span>
+                                <span id="sc-sae-kpi-managed" class="sc-sae-kpi-val">0</span>
+                            </div>
+                            <div class="sc-sae-kpi-card">
+                                <span class="sc-sae-kpi-label">手动暂停</span>
+                                <span id="sc-sae-kpi-external" class="sc-sae-kpi-val">0</span>
+                            </div>
+                            <div class="sc-sae-kpi-card">
+                                <span class="sc-sae-kpi-label">例外策略 / 快照</span>
+                                <span id="sc-sae-kpi-meta" class="sc-sae-kpi-val">0 / 0</span>
+                            </div>
+                        </div>
+
+                        <div class="sc-sae-section-card space-y-3">
+                            <div class="sc-sae-section-head">
+                                <h4 class="sc-sae-section-title">全局运行开关</h4>
+                                <span class="sc-sae-section-hint">默认关闭且为演练模式，确认审计无误后再开启实干</span>
+                            </div>
+                            <div class="sc-sae-toggle-grid">
+                                <label class="sc-toggle-card">
+                                    <div>
+                                        <div class="text-xs font-bold">启用订阅助手</div>
+                                        <div class="text-[11px] sc-muted">按周期自动执行生命周期治理</div>
+                                    </div>
+                                    <input id="sc-sae-f-enabled" type="checkbox">
+                                </label>
+                                <label class="sc-toggle-card">
+                                    <div>
+                                        <div class="text-xs font-bold">全局演练模式（Dry Run）</div>
+                                        <div class="text-[11px] sc-muted">仅记录计划动作，不修改订阅状态</div>
+                                    </div>
+                                    <input id="sc-sae-f-dryrun" type="checkbox">
+                                </label>
+                                <label class="sc-toggle-card">
+                                    <div>
+                                        <div class="text-xs font-bold">启用摘要通知</div>
+                                        <div class="text-[11px] sc-muted">状态变更、复活与识别拦截节流推送</div>
+                                    </div>
+                                    <input id="sc-sae-f-notify-enabled" type="checkbox">
+                                </label>
+                            </div>
+                            <div class="sc-sae-field-grid">
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-interval-minutes">巡检周期（分钟，5..1440）</label>
+                                    <input id="sc-sae-f-interval-minutes" type="number" min="5" max="1440" class="sc-input" value="30">
+                                </div>
+                                <div class="sc-sae-last-run-box">
+                                    <div class="sc-field-label">最近运行</div>
+                                    <div id="sc-sae-last-run-text" class="text-[12px] sc-muted">暂无运行记录</div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="sc-sae-section-card space-y-3">
+                            <div class="sc-sae-section-head">
+                                <h4 class="sc-sae-section-title">手动触发巡检</h4>
+                                <span class="sc-sae-section-hint">支持单域定向巡检与临时演练覆盖</span>
+                            </div>
+                            <div class="sc-sae-run-row">
+                                <select id="sc-sae-run-scope" class="sc-select sc-select--inline" aria-label="巡检范围">
+                                    <option value="all">全部域 (all)</option>
+                                    <option value="lifecycle">生命周期与暂停 (lifecycle)</option>
+                                    <option value="postcheck">完结复核 (postcheck)</option>
+                                    <option value="download_monitor">下载监控 (download_monitor)</option>
+                                    <option value="paused_probe">暂停态探活 (paused_probe)</option>
+                                </select>
+                                <label class="sc-check-inline">
+                                    <input id="sc-sae-run-dryrun" type="checkbox" checked>
+                                    <span>本次仅演练</span>
+                                </label>
+                                <button type="button" id="sc-sae-run-scope-btn" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
+                                    <i class="fa-solid fa-play text-xs" aria-hidden="true"></i><span>执行巡检</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="sc-sae-section-card space-y-3">
+                            <div class="sc-sae-section-head">
+                                <h4 class="sc-sae-section-title">全局状态重置（高风险）</h4>
+                                <span class="sc-sae-section-hint">所有重置操作都会先弹出二次确认框</span>
+                            </div>
+                            <div class="sc-sae-reset-grid">
+                                <button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-sae-reset-scope="fingerprints">
+                                    <i class="fa-solid fa-eraser" aria-hidden="true"></i><span>清空删种指纹</span>
+                                </button>
+                                <button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-sae-reset-scope="snapshots">
+                                    <i class="fa-solid fa-camera" aria-hidden="true"></i><span>清空完结快照</span>
+                                </button>
+                                <button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-sae-reset-scope="audits">
+                                    <i class="fa-solid fa-file-lines" aria-hidden="true"></i><span>清空识别审计</span>
+                                </button>
+                                <button type="button" class="ra-act-btn ra-act-btn--rose" data-action-tone="danger" data-sc-sae-reset-scope="all_managed_states">
+                                    <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><span>重置全部托管状态</span>
+                                </button>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- Group 2: 订阅待定 -->
+                    <section class="sc-sae-pane space-y-4 hidden" data-sc-sae-pane="pending">
+                        <div class="sc-sae-section-card space-y-3">
+                            <div class="sc-sae-section-head">
+                                <h4 class="sc-sae-section-title">订阅待定判定（Pending Judge）</h4>
+                                <span class="sc-sae-section-hint">当存在 pending_judge / download_pending / guard_veto 任一标记时阻止过早完结或洗版</span>
+                            </div>
+                            <div class="sc-sae-field-grid">
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-auto-tv-pending-days">开播后待定窗口（天，0..180）</label>
+                                    <input id="sc-sae-f-auto-tv-pending-days" type="number" min="0" max="180" class="sc-input" value="7">
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-auto-tv-pending-episodes">最少有效集数阈值（0..100）</label>
+                                    <input id="sc-sae-f-auto-tv-pending-episodes" type="number" min="0" max="100" class="sc-input" value="3">
+                                </div>
+                            </div>
+                            <div class="sc-sae-toggle-grid">
+                                <label class="sc-toggle-card">
+                                    <div>
+                                        <div class="text-xs font-bold">无播出日期季进入待定</div>
+                                        <div class="text-[11px] sc-muted">剧集季内存在条目但缺失 air_date 且未被开播前休眠覆盖时标记待定</div>
+                                    </div>
+                                    <input id="sc-sae-f-pending-undated-season" type="checkbox">
+                                </label>
+                                <label class="sc-toggle-card">
+                                    <div>
+                                        <div class="text-xs font-bold">消费总集数波动信号</div>
+                                        <div class="text-[11px] sc-muted">近 3 天 TMDB 总集数发生变化时保持待定观察</div>
+                                    </div>
+                                    <input id="sc-sae-f-pending-consume-volatility" type="checkbox">
+                                </label>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- Group 3: 智能暂停与休眠 -->
+                    <section class="sc-sae-pane space-y-4 hidden" data-sc-sae-pane="pause">
+                        <div class="sc-sae-section-card space-y-3">
+                            <div class="sc-sae-section-head">
+                                <h4 class="sc-sae-section-title">暂停优先级与智能休眠</h4>
+                                <span class="sc-sae-section-hint">优先级：external（手动） &gt; auto_source &gt; pre_air &gt; airing_gap &gt; no_download</span>
+                            </div>
+                            <div>
+                                <div class="sc-field-label">自动暂停来源标签（auto_source）</div>
+                                <div class="sc-sae-check-grid">
+                                    <label class="sc-check-inline"><input type="checkbox" data-sc-sae-pause-source="request"><span>求片 (request)</span></label>
+                                    <label class="sc-check-inline"><input type="checkbox" data-sc-sae-pause-source="manual"><span>手动 (manual)</span></label>
+                                    <label class="sc-check-inline"><input type="checkbox" data-sc-sae-pause-source="popular"><span>榜单 (popular)</span></label>
+                                    <label class="sc-check-inline"><input type="checkbox" data-sc-sae-pause-source="mp_import"><span>MP 导入 (mp_import)</span></label>
+                                    <label class="sc-check-inline"><input type="checkbox" data-sc-sae-pause-source="gap_autofill"><span>缺集补齐 (gap_autofill)</span></label>
+                                    <label class="sc-check-inline"><input type="checkbox" data-sc-sae-pause-source="fbz_subscription"><span>FBZ 订阅 (fbz_subscription)</span></label>
+                                </div>
+                            </div>
+                            <div>
+                                <label class="sc-field-label" for="sc-sae-f-auto-pause-requesters">自动暂停求片人名单（逗号或换行分隔）</label>
+                                <textarea id="sc-sae-f-auto-pause-requesters" rows="2" class="sc-textarea" placeholder="留空表示不按求片人自动暂停"></textarea>
+                            </div>
+                            <div class="sc-sae-field-grid">
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-pre-air-movie-days">电影上映前唤醒提前量（天）</label>
+                                    <input id="sc-sae-f-pre-air-movie-days" type="number" min="0" max="365" class="sc-input" value="7">
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-pre-air-tv-days">剧集开播前唤醒提前量（天）</label>
+                                    <input id="sc-sae-f-pre-air-tv-days" type="number" min="0" max="365" class="sc-input" value="14">
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-airing-gap-days">停播休眠间隔阈值（天）</label>
+                                    <input id="sc-sae-f-airing-gap-days" type="number" min="1" max="365" class="sc-input" value="30">
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-no-download-tv-days">剧集长期无下载阈值（天）</label>
+                                    <input id="sc-sae-f-no-download-tv-days" type="number" min="7" max="1825" class="sc-input" value="180">
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-no-download-movie-days">电影长期无下载阈值（天）</label>
+                                    <input id="sc-sae-f-no-download-movie-days" type="number" min="7" max="1825" class="sc-input" value="365">
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-no-download-action">长期无下载处置动作</label>
+                                    <select id="sc-sae-f-no-download-action" class="sc-select">
+                                        <option value="pause">托管休眠 (pause)</option>
+                                        <option value="complete">收敛已完成 (complete)</option>
+                                        <option value="archive">归档并暂停 (archive)</option>
+                                    </select>
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- Group 4: 低频探活 -->
+                    <section class="sc-sae-pane space-y-4 hidden" data-sc-sae-pane="probe">
+                        <div class="sc-sae-section-card space-y-3">
+                            <div class="sc-sae-section-head">
+                                <h4 class="sc-sae-section-title">暂停态低频探活（Paused Probe）</h4>
+                                <span class="sc-sae-section-hint">仅作用于 managed_paused=1 订阅，绝不探测或唤醒 external 手动暂停</span>
+                            </div>
+                            <div class="sc-sae-field-grid">
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-paused-probe-after-days">暂停满多少天后开始探活（天）</label>
+                                    <input id="sc-sae-f-paused-probe-after-days" type="number" min="1" max="365" class="sc-input" value="30">
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-paused-probe-interval-hours">探活最小间隔（小时）</label>
+                                    <input id="sc-sae-f-paused-probe-interval-hours" type="number" min="1" max="720" class="sc-input" value="144">
+                                </div>
+                            </div>
+                            <div>
+                                <div class="sc-field-label">允许探活的托管暂停原因（严禁包含 external）</div>
+                                <div class="sc-sae-check-grid">
+                                    <label class="sc-check-inline"><input type="checkbox" data-sc-sae-probe-reason="no_download"><span>无源休眠 (no_download)</span></label>
+                                    <label class="sc-check-inline"><input type="checkbox" data-sc-sae-probe-reason="airing_gap"><span>停播休眠 (airing_gap)</span></label>
+                                    <label class="sc-check-inline"><input type="checkbox" data-sc-sae-probe-reason="pre_air"><span>开播前休眠 (pre_air)</span></label>
+                                    <label class="sc-check-inline"><input type="checkbox" data-sc-sae-probe-reason="auto_source"><span>来源休眠 (auto_source)</span></label>
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- Group 5: 完结守卫与复核 -->
+                    <section class="sc-sae-pane space-y-4 hidden" data-sc-sae-pane="completion">
+                        <div class="sc-sae-section-card space-y-3">
+                            <div class="sc-sae-section-head">
+                                <h4 class="sc-sae-section-title">完结守卫与完结后自动复核</h4>
+                                <span class="sc-sae-section-hint">防止分季/总集数波动导致剧集过早完结，并定期复核 TMDB 新增集数</span>
+                            </div>
+                            <div class="sc-sae-field-grid">
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-completion-guard-mode">完结守卫模式</label>
+                                    <select id="sc-sae-f-completion-guard-mode" class="sc-select">
+                                        <option value="off">关闭 (off)</option>
+                                        <option value="loose">宽松 (loose)</option>
+                                        <option value="balanced">均衡推荐 (balanced)</option>
+                                        <option value="strict">严格 (strict)</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-volatility-window-days">总集数波动检测窗口（天）</label>
+                                    <input id="sc-sae-f-volatility-window-days" type="number" min="1" max="30" class="sc-input" value="3">
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-cadence-multiplier">节奏间隔倍率（gap * multiplier）</label>
+                                    <input id="sc-sae-f-cadence-multiplier" type="number" min="1" max="10" step="0.1" class="sc-input" value="2.5">
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-cadence-min-window-days">节奏最小保护窗口（天）</label>
+                                    <input id="sc-sae-f-cadence-min-window-days" type="number" min="1" max="60" class="sc-input" value="7">
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-cadence-min-episodes">估算节奏最少集数</label>
+                                    <input id="sc-sae-f-cadence-min-episodes" type="number" min="2" max="50" class="sc-input" value="3">
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-season-cooldown-days">季末冷却期（天）</label>
+                                    <input id="sc-sae-f-season-cooldown-days" type="number" min="0" max="90" class="sc-input" value="14">
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-guard-timeout-days">观察超时上限（天，节奏到期减半）</label>
+                                    <input id="sc-sae-f-guard-timeout-days" type="number" min="1" max="60" class="sc-input" value="7">
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-snapshot-retention-days">完结快照保留期（天）</label>
+                                    <input id="sc-sae-f-snapshot-retention-days" type="number" min="7" max="730" class="sc-input" value="180">
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-postcheck-interval-hours">完结复核间隔（小时）</label>
+                                    <input id="sc-sae-f-postcheck-interval-hours" type="number" min="1" max="168" class="sc-input" value="12">
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- Group 6: 洗版时限与编排 -->
+                    <section class="sc-sae-pane space-y-4 hidden" data-sc-sae-pane="wash">
+                        <div class="sc-sae-section-card space-y-3">
+                            <div class="sc-sae-section-head">
+                                <h4 class="sc-sae-section-title">洗版生命周期时限与编排</h4>
+                                <span class="sc-sae-section-hint">配合现有洗版来源与目标画质策略，在无下载在途且超时后自动收敛已完成</span>
+                            </div>
+                            <div class="sc-sae-field-grid">
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-wash-expire-movie-days">电影洗版超时（天）</label>
+                                    <input id="sc-sae-f-wash-expire-movie-days" type="number" min="1" max="365" class="sc-input" value="14">
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-wash-expire-tv-days">剧集洗版超时（天）</label>
+                                    <input id="sc-sae-f-wash-expire-tv-days" type="number" min="1" max="365" class="sc-input" value="7">
+                                </div>
+                            </div>
+                            <div class="sc-sae-toggle-grid">
+                                <label class="sc-toggle-card">
+                                    <div>
+                                        <div class="text-xs font-bold">洗版前回填在库集数</div>
+                                        <div class="text-[11px] sc-muted">无需媒体探测流即可避免重复下载已有集数</div>
+                                    </div>
+                                    <input id="sc-sae-f-wash-backfill-episodes" type="checkbox">
+                                </label>
+                                <label class="sc-toggle-card">
+                                    <div>
+                                        <div class="text-xs font-bold">分集转整季洗版提示</div>
+                                        <div class="text-[11px] sc-muted">满集但未达目标画质时允许高质量整季包替代（保持防降级 fail-closed）</div>
+                                    </div>
+                                    <input id="sc-sae-f-wash-episode-to-season" type="checkbox">
+                                </label>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- Group 7: 下载监控与自愈 -->
+                    <section class="sc-sae-pane space-y-4 hidden" data-sc-sae-pane="download">
+                        <div class="sc-sae-section-card space-y-3">
+                            <div class="sc-sae-section-head">
+                                <h4 class="sc-sae-section-title">下载监控与坏种自愈</h4>
+                                <span class="sc-sae-section-hint">严格保护排除标签（如 H&amp;R）与正在上传 115 的任务，清理后写入 24h 删种指纹</span>
+                            </div>
+                            <div class="sc-sae-toggle-grid">
+                                <label class="sc-toggle-card">
+                                    <div>
+                                        <div class="text-xs font-bold">下载监控演练模式</div>
+                                        <div class="text-[11px] sc-muted">开启时仅检测告警，不实际删除种子</div>
+                                    </div>
+                                    <input id="sc-sae-f-download-monitor-dryrun" type="checkbox">
+                                </label>
+                                <label class="sc-toggle-card">
+                                    <div>
+                                        <div class="text-xs font-bold">感知外部手动删种</div>
+                                        <div class="text-[11px] sc-muted">下载器内消失且未入库时释放占用并记录指纹</div>
+                                    </div>
+                                    <input id="sc-sae-f-detect-manual-delete" type="checkbox">
+                                </label>
+                                <label class="sc-toggle-card">
+                                    <div>
+                                        <div class="text-xs font-bold">清理时同时删除本地数据文件</div>
+                                        <div class="text-[11px] sc-muted">仅对未命中保护规则的异常坏种生效</div>
+                                    </div>
+                                    <input id="sc-sae-f-delete-files-on-cleanup" type="checkbox">
+                                </label>
+                            </div>
+                            <div class="sc-sae-field-grid">
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-download-check-interval-minutes">监控周期（分钟）</label>
+                                    <input id="sc-sae-f-download-check-interval-minutes" type="number" min="5" max="1440" class="sc-input" value="30">
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-stalled-window-minutes">停滞判定窗口（分钟）</label>
+                                    <input id="sc-sae-f-stalled-window-minutes" type="number" min="10" max="20160" class="sc-input" value="720">
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-stalled-progress-threshold">停滞进度阈值（%）</label>
+                                    <input id="sc-sae-f-stalled-progress-threshold" type="number" min="0" max="100" step="1" class="sc-input" value="10">
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-queue-grace-multiplier">队列等待宽限倍率</label>
+                                    <input id="sc-sae-f-queue-grace-multiplier" type="number" min="1" max="10" step="0.5" class="sc-input" value="2">
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-stalled-retry-limit">停滞重搜上限（次）</label>
+                                    <input id="sc-sae-f-stalled-retry-limit" type="number" min="1" max="20" class="sc-input" value="3">
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-fingerprint-retention-hours">删种指纹保留（小时）</label>
+                                    <input id="sc-sae-f-fingerprint-retention-hours" type="number" min="1" max="720" class="sc-input" value="24">
+                                </div>
+                            </div>
+                            <div>
+                                <label class="sc-field-label" for="sc-sae-f-excluded-tags">保护标签（命中绝不删种，逗号或换行分隔）</label>
+                                <textarea id="sc-sae-f-excluded-tags" rows="2" class="sc-textarea" placeholder="H&amp;R, 保种, keep"></textarea>
+                            </div>
+                            <div>
+                                <label class="sc-field-label" for="sc-sae-f-fatal-tracker-patterns">致命 Tracker 错误正则（每行一条）</label>
+                                <textarea id="sc-sae-f-fatal-tracker-patterns" rows="3" class="sc-textarea font-mono text-xs" placeholder="(?i)torrent not registered with this tracker"></textarea>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- Group 8: 识别增强守卫 -->
+                    <section class="sc-sae-pane space-y-4 hidden" data-sc-sae-pane="recognition">
+                        <div class="sc-sae-section-card space-y-3">
+                            <div class="sc-sae-section-head">
+                                <h4 class="sc-sae-section-title">识别增强守卫（Recognition Guard）</h4>
+                                <span class="sc-sae-section-hint">同时审查网盘与 PT 候选，优先级：hard_block &gt; allow &gt; block</span>
+                            </div>
+                            <div class="sc-sae-field-grid">
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-recognition-mode">守卫模式</label>
+                                    <select id="sc-sae-f-recognition-mode" class="sc-select">
+                                        <option value="off">关闭 (off)</option>
+                                        <option value="audit">仅审计不拦截 (audit)</option>
+                                        <option value="loose">宽松 (loose)</option>
+                                        <option value="balanced">均衡 (balanced)</option>
+                                        <option value="strict">严格 (strict)</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-recognition-audit-retention-days">审计记录保留（天）</label>
+                                    <input id="sc-sae-f-recognition-audit-retention-days" type="number" min="1" max="365" class="sc-input" value="30">
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-recognition-notify-cooldown-minutes">通知节流冷却（分钟）</label>
+                                    <input id="sc-sae-f-recognition-notify-cooldown-minutes" type="number" min="1" max="1440" class="sc-input" value="15">
+                                </div>
+                            </div>
+                            <div class="sc-sae-toggle-grid">
+                                <label class="sc-toggle-card">
+                                    <div>
+                                        <div class="text-xs font-bold">媒体类型一致性校验</div>
+                                        <div class="text-[11px] sc-muted">拦截电影订阅混入剧集候选等错配</div>
+                                    </div>
+                                    <input id="sc-sae-f-recognition-check-media-type" type="checkbox">
+                                </label>
+                                <label class="sc-toggle-card">
+                                    <div>
+                                        <div class="text-xs font-bold">动画 / 真人形态校验</div>
+                                        <div class="text-[11px] sc-muted">基于 TMDB Genre 16 与标题信号比对</div>
+                                    </div>
+                                    <input id="sc-sae-f-recognition-check-format" type="checkbox">
+                                </label>
+                                <label class="sc-toggle-card">
+                                    <div>
+                                        <div class="text-xs font-bold">TMDB 二次复核</div>
+                                        <div class="text-[11px] sc-muted">对歧义候选核验目标 TMDB ID</div>
+                                    </div>
+                                    <input id="sc-sae-f-recognition-check-tmdb" type="checkbox">
+                                </label>
+                                <label class="sc-toggle-card">
+                                    <div>
+                                        <div class="text-xs font-bold">季 / 集范围校验</div>
+                                        <div class="text-[11px] sc-muted">拦截跨季包或 SP 误入正片季</div>
+                                    </div>
+                                    <input id="sc-sae-f-recognition-check-season-episode" type="checkbox">
+                                </label>
+                            </div>
+                            <div class="sc-sae-field-grid sc-sae-field-grid--3">
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-recognition-allow-keywords">白名单关键词（allow）</label>
+                                    <textarea id="sc-sae-f-recognition-allow-keywords" rows="3" class="sc-textarea" placeholder="每行或逗号分隔"></textarea>
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-recognition-block-keywords">常规拦截词（block）</label>
+                                    <textarea id="sc-sae-f-recognition-block-keywords" rows="3" class="sc-textarea" placeholder="每行或逗号分隔"></textarea>
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-f-recognition-hard-block-keywords">硬性拦截词（hard_block）</label>
+                                    <textarea id="sc-sae-f-recognition-hard-block-keywords" rows="3" class="sc-textarea" placeholder="不可被 allow 覆盖"></textarea>
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- Group 9: 管理例外策略 -->
+                    <section class="sc-sae-pane space-y-4 hidden" data-sc-sae-pane="policies">
+                        <div class="sc-sae-section-card space-y-3">
+                            <div class="sc-sae-section-head">
+                                <h4 class="sc-sae-section-title">订阅管理例外策略</h4>
+                                <span class="sc-sae-section-hint">自顶向下按 priority 首次命中生效；仅支持稳定业务身份匹配，严禁裸数据库 ID</span>
+                            </div>
+                            <div class="sc-table-wrap" data-app-table-scroll>
+                                <table class="sc-table">
+                                    <thead>
+                                        <tr>
+                                            <th>优先级 / 名称</th>
+                                            <th>稳定匹配条件</th>
+                                            <th>豁免范围</th>
+                                            <th>状态</th>
+                                            <th class="text-right">操作</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="sc-sae-policies-tbody">
+                                        <tr><td colspan="5" class="text-center py-6 sc-muted">暂无例外策略</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+
+                        <div class="sc-sae-section-card sc-sae-policy-box space-y-3">
+                            <div class="sc-sae-section-head">
+                                <h4 id="sc-sae-policy-form-title" class="sc-sae-section-title">新建例外策略</h4>
+                                <button type="button" id="sc-sae-policy-new-btn" class="ra-act-btn ra-act-btn--slate">
+                                    <i class="fa-solid fa-plus" aria-hidden="true"></i><span>清空新建</span>
+                                </button>
+                            </div>
+                            <input id="sc-sae-p-id" type="hidden" value="">
+                            <div class="sc-sae-field-grid sc-sae-field-grid--3">
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-p-name">策略名称 *</label>
+                                    <input id="sc-sae-p-name" type="text" class="sc-input" placeholder="例如：海贼王免完结守卫">
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-p-priority">优先级（越小越先匹配）</label>
+                                    <input id="sc-sae-p-priority" type="number" min="0" max="9999" class="sc-input" value="100">
+                                </div>
+                                <div class="sc-sae-policy-switch-cell">
+                                    <label class="sc-check-inline"><input id="sc-sae-p-enabled" type="checkbox" checked><span>启用策略</span></label>
+                                    <label class="sc-check-inline"><input id="sc-sae-p-exclude-all" type="checkbox" checked><span>全部域豁免</span></label>
+                                </div>
+                            </div>
+                            <div class="sc-sae-field-grid sc-sae-field-grid--3">
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-p-tmdb-id">TMDB ID（0 表示不限）</label>
+                                    <input id="sc-sae-p-tmdb-id" type="number" min="0" class="sc-input" value="0">
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-p-media-type">媒体类型</label>
+                                    <select id="sc-sae-p-media-type" class="sc-select">
+                                        <option value="all">全部 (all)</option>
+                                        <option value="movie">电影 (movie)</option>
+                                        <option value="tv">剧集 (tv)</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-p-season">季号（-1 表示全部季）</label>
+                                    <input id="sc-sae-p-season" type="number" min="-1" max="999" class="sc-input" value="-1">
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-p-source-tag">来源标签</label>
+                                    <select id="sc-sae-p-source-tag" class="sc-select">
+                                        <option value="">不限来源</option>
+                                        <option value="request">求片 (request)</option>
+                                        <option value="manual">手动 (manual)</option>
+                                        <option value="popular">榜单 (popular)</option>
+                                        <option value="mp_import">MP 导入 (mp_import)</option>
+                                        <option value="gap_autofill">缺集补齐 (gap_autofill)</option>
+                                        <option value="fbz_subscription">FBZ 订阅 (fbz_subscription)</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-p-requester">求片人名称</label>
+                                    <input id="sc-sae-p-requester" type="text" class="sc-input" placeholder="精确或子串匹配">
+                                </div>
+                                <div>
+                                    <label class="sc-field-label" for="sc-sae-p-title-pattern">标题匹配（正则/关键词）</label>
+                                    <input id="sc-sae-p-title-pattern" type="text" class="sc-input" placeholder="辅助匹配">
+                                </div>
+                            </div>
+                            <div id="sc-sae-p-domains-wrap" class="hidden">
+                                <div class="sc-field-label">按域豁免（取消“全部域豁免”后生效）</div>
+                                <div class="sc-sae-domain-grid">
+                                    <label class="sc-check-inline"><input type="checkbox" data-sc-sae-policy-domain="pending"><span>订阅待定 (pending)</span></label>
+                                    <label class="sc-check-inline"><input type="checkbox" data-sc-sae-policy-domain="pause"><span>智能暂停 (pause)</span></label>
+                                    <label class="sc-check-inline"><input type="checkbox" data-sc-sae-policy-domain="paused_probe"><span>低频探活 (paused_probe)</span></label>
+                                    <label class="sc-check-inline"><input type="checkbox" data-sc-sae-policy-domain="completion_guard"><span>完结守卫 (completion_guard)</span></label>
+                                    <label class="sc-check-inline"><input type="checkbox" data-sc-sae-policy-domain="postcheck"><span>完结复核 (postcheck)</span></label>
+                                    <label class="sc-check-inline"><input type="checkbox" data-sc-sae-policy-domain="wash_lifecycle"><span>洗版时限 (wash_lifecycle)</span></label>
+                                    <label class="sc-check-inline"><input type="checkbox" data-sc-sae-policy-domain="download_monitor"><span>下载监控 (download_monitor)</span></label>
+                                    <label class="sc-check-inline"><input type="checkbox" data-sc-sae-policy-domain="recognition_guard"><span>识别守卫 (recognition_guard)</span></label>
+                                </div>
+                            </div>
+                            <div>
+                                <label class="sc-field-label" for="sc-sae-p-note">备注</label>
+                                <input id="sc-sae-p-note" type="text" class="sc-input" placeholder="可选说明">
+                            </div>
+                            <div class="sc-sae-policy-actions">
+                                <button type="button" id="sc-sae-policy-preview-btn" class="ra-act-btn ra-act-btn--violet">
+                                    <i class="fa-solid fa-eye" aria-hidden="true"></i><span>实时命中预览</span>
+                                </button>
+                                <button type="button" id="sc-sae-policy-save-btn" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
+                                    <i class="fa-solid fa-floppy-disk text-xs" aria-hidden="true"></i><span>保存策略</span>
+                                </button>
+                            </div>
+                            <div id="sc-sae-policy-preview-box" class="sc-sae-preview-box hidden space-y-2">
+                                <div id="sc-sae-policy-preview-meta" class="text-xs font-bold"></div>
+                                <div class="sc-table-wrap" data-app-table-scroll>
+                                    <table class="sc-table">
+                                        <thead>
+                                            <tr>
+                                                <th>订阅标题</th>
+                                                <th>身份 (TMDB / 类型 / 季)</th>
+                                                <th>来源 / 求片人</th>
+                                                <th>生效豁免</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody id="sc-sae-policy-preview-tbody">
+                                            <tr><td colspan="4" class="text-center py-4 sc-muted">点击“实时命中预览”查看匹配结果</td></tr>
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- Group 10: 审计与运行记录 -->
+                    <section class="sc-sae-pane space-y-4 hidden" data-sc-sae-pane="ops">
+                        <div class="sc-sae-subtabs" role="tablist" aria-label="运维视图切换">
+                            <button type="button" class="sc-sae-subtab-btn is-active" data-sc-sae-ops-tab="audits">识别审计</button>
+                            <button type="button" class="sc-sae-subtab-btn" data-sc-sae-ops-tab="fingerprints">删种指纹</button>
+                            <button type="button" class="sc-sae-subtab-btn" data-sc-sae-ops-tab="snapshots">完结快照</button>
+                            <button type="button" class="sc-sae-subtab-btn" data-sc-sae-ops-tab="runs">运行记录</button>
+                        </div>
+
+                        <div class="sc-sae-section-card space-y-3" data-sc-sae-ops-pane="audits">
+                            <div class="sc-sae-filter-row">
+                                <select id="sc-sae-audit-decision" class="sc-select sc-select--inline-sm" aria-label="按决策筛选">
+                                    <option value="">全部决策</option>
+                                    <option value="audit">仅审计 (audit)</option>
+                                    <option value="block">拦截 (block)</option>
+                                    <option value="hard_block">硬拦截 (hard_block)</option>
+                                    <option value="allow">放行 (allow)</option>
+                                </select>
+                                <select id="sc-sae-audit-channel" class="sc-select sc-select--inline-sm" aria-label="按渠道筛选">
+                                    <option value="">全部渠道</option>
+                                    <option value="cloud">网盘 (cloud)</option>
+                                    <option value="pt">PT (pt)</option>
+                                </select>
+                                <input id="sc-sae-audit-q" type="search" class="sc-input sc-input--sm" placeholder="搜索候选标题或原因...">
+                                <button type="button" id="sc-sae-audit-refresh-btn" class="ra-act-btn ra-act-btn--slate">查询</button>
+                            </div>
+                            <div class="sc-table-wrap" data-app-table-scroll>
+                                <table class="sc-table">
+                                    <thead>
+                                        <tr>
+                                            <th>时间</th>
+                                            <th>渠道 / 来源</th>
+                                            <th>决策</th>
+                                            <th>候选标题</th>
+                                            <th>原因与规则</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="sc-sae-audits-tbody">
+                                        <tr><td colspan="5" class="text-center py-6 sc-muted">暂无识别审计记录</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                            <div class="sc-pager-row">
+                                <span id="sc-sae-audits-page-info">共 0 条</span>
+                                <div class="flex items-center gap-2">
+                                    <button type="button" id="sc-sae-audits-prev" class="ra-act-btn ra-act-btn--slate">上一页</button>
+                                    <button type="button" id="sc-sae-audits-next" class="ra-act-btn ra-act-btn--slate">下一页</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="sc-sae-section-card space-y-3 hidden" data-sc-sae-ops-pane="fingerprints">
+                            <div class="sc-sae-section-head">
+                                <h4 class="sc-sae-section-title">24h 删种坏种指纹</h4>
+                                <button type="button" id="sc-sae-fp-refresh-btn" class="ra-act-btn ra-act-btn--slate">刷新</button>
+                            </div>
+                            <div class="sc-table-wrap" data-app-table-scroll>
+                                <table class="sc-table">
+                                    <thead>
+                                        <tr>
+                                            <th>订阅 ID</th>
+                                            <th>指纹 / Hash</th>
+                                            <th>原因</th>
+                                            <th>过期时间</th>
+                                            <th class="text-right">操作</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="sc-sae-fingerprints-tbody">
+                                        <tr><td colspan="5" class="text-center py-6 sc-muted">暂无删种指纹</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+
+                        <div class="sc-sae-section-card space-y-3 hidden" data-sc-sae-ops-pane="snapshots">
+                            <div class="sc-sae-section-head">
+                                <h4 class="sc-sae-section-title">完结复核快照（180d 保留）</h4>
+                                <button type="button" id="sc-sae-snap-refresh-btn" class="ra-act-btn ra-act-btn--slate">刷新</button>
+                            </div>
+                            <div class="sc-table-wrap" data-app-table-scroll>
+                                <table class="sc-table">
+                                    <thead>
+                                        <tr>
+                                            <th>订阅 ID / 身份</th>
+                                            <th>快照集数</th>
+                                            <th>TMDB 状态</th>
+                                            <th>复活次数</th>
+                                            <th>下次复核 / 过期</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="sc-sae-snapshots-tbody">
+                                        <tr><td colspan="5" class="text-center py-6 sc-muted">暂无完结快照</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+
+                        <div class="sc-sae-section-card space-y-3 hidden" data-sc-sae-ops-pane="runs">
+                            <div class="sc-sae-section-head">
+                                <h4 class="sc-sae-section-title">助手巡检运行记录</h4>
+                                <button type="button" id="sc-sae-runs-refresh-btn" class="ra-act-btn ra-act-btn--slate">刷新</button>
+                            </div>
+                            <div class="sc-table-wrap" data-app-table-scroll>
+                                <table class="sc-table">
+                                    <thead>
+                                        <tr>
+                                            <th>开始时间</th>
+                                            <th>触发 / 范围</th>
+                                            <th>模式 / 状态</th>
+                                            <th>统计</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="sc-sae-runs-tbody">
+                                        <tr><td colspan="4" class="text-center py-6 sc-muted">暂无运行记录</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                            <div class="sc-pager-row">
+                                <span id="sc-sae-runs-page-info">共 0 条</span>
+                                <div class="flex items-center gap-2">
+                                    <button type="button" id="sc-sae-runs-prev" class="ra-act-btn ra-act-btn--slate">上一页</button>
+                                    <button type="button" id="sc-sae-runs-next" class="ra-act-btn ra-act-btn--slate">下一页</button>
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+                </div>
+            </div>
+        </div>
+
+        <footer class="ra-modal-foot sc-modal-foot" data-modal-actions>
+            <button type="button" class="ra-head-btn ra-btn-sm" data-sc-close-modal="sc-sae-modal">关闭</button>
+            <button type="button" id="sc-sae-modal-run-btn" class="ra-act-btn ra-act-btn--violet">
+                <i class="fa-solid fa-play" aria-hidden="true"></i><span>立即演练巡检</span>
+            </button>
+            <button type="button" id="sc-sae-save-config-btn" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
+                <i class="fa-solid fa-floppy-disk text-xs" aria-hidden="true"></i><span>保存配置</span>
+            </button>
+        </footer>
+    </div>
+</div>
+
 <div id="plugin-panel-host" aria-live="polite"></div>
 
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v16-upload115-fbzsub1-rhua1-poptitle1-washcond1-nopop1-cloudfirst1-dashhist1-checkinsync1"></script>
+<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v16-upload115-fbzsub1-rhua1-poptitle1-washcond1-nopop1-cloudfirst1-dashhist1-checkinsync1-sae1"></script>
+<script src="/static/js/subscription-assistant.js?v={{ asset_version }}-sae1"></script>
 <script src="/static/js/pt-custom-rss.js?v={{ asset_version }}-crss-v1"></script>
 {% endblock %}

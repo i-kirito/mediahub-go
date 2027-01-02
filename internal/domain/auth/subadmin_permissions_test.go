@@ -543,3 +543,79 @@ func TestFBZ0270HDHiveRoutesStayStrictlyAdminOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestSubscriptionAssistantPluginRoutesStayStrictlyAdminOnly(t *testing.T) {
+	pluginsPerm := []string{"plugins", "requests_admin", "requests_approve", "gaps"}
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/plugins/subscription_assistant"},
+		{http.MethodGet, "/api/plugins/subscription_assistant/status"},
+		{http.MethodGet, "/api/plugins/subscription_assistant/config"},
+		{http.MethodPut, "/api/plugins/subscription_assistant/config"},
+		{http.MethodPost, "/api/plugins/subscription_assistant/config"},
+		{http.MethodDelete, "/api/plugins/subscription_assistant/logs"},
+		{http.MethodGet, "/api/plugin-center/panels/subscription_assistant"},
+	} {
+		pages, action, ok := subAdminRoutePermission(tc.method, tc.path)
+		if ok && subAdminAllows(pluginsPerm, pages, action) {
+			t.Fatalf("expected %s %s to be strictly admin-only, but sub-admin was allowed (pages=%v action=%q)", tc.method, tc.path, pages, action)
+		}
+	}
+
+	// Verify HTTP middleware denies sub-admin (403) and allows superadmin (200).
+	enabled := true
+	svc, _, mgr, _ := newTestAuthEnv(t, ServiceConfig{LocalAuthEnabled: &enabled})
+	ctx := context.Background()
+	subHash, err := HashPassword("SubAdminPass123!")
+	if err != nil {
+		t.Fatalf("HashPassword: %v", err)
+	}
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx,
+		`INSERT INTO local_users (id, username, password_hash, role, permissions, is_enabled, created_at) VALUES (99, 'sub_sae', ?, 'sub_admin', '["plugins","gaps"]', 1, '2026-12-01T00:00:00Z')`,
+		subHash); err != nil {
+		t.Fatalf("seed subadmin: %v", err)
+	}
+	subSess, err := svc.CreateSession(ctx, SessionData{UserID: "local:99", Username: "sub_sae", Role: "sub_admin", AuthSource: "local"})
+	if err != nil {
+		t.Fatalf("create subadmin session: %v", err)
+	}
+	adminSess, err := svc.CreateSession(ctx, SessionData{UserID: "emby-admin-1", Username: "admin", Role: "admin", AuthSource: "emby"})
+	if err != nil {
+		t.Fatalf("create admin session: %v", err)
+	}
+
+	handler := svc.RequireAdminOrPermission()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	// Sanity-check that sub-admin really does pass an allowed generic /api/plugins/ route.
+	okReq := httptest.NewRequest(http.MethodGet, "http://mediahub.local/api/plugins/view_report/status", nil)
+	okReq.AddCookie(&http.Cookie{Name: DefaultSessionCookieName, Value: subSess.ID})
+	okRR := httptest.NewRecorder()
+	handler.ServeHTTP(okRR, okReq)
+	if okRR.Code != http.StatusOK {
+		t.Fatalf("expected subadmin GET /api/plugins/view_report/status => 200, got %d (body=%s)", okRR.Code, okRR.Body.String())
+	}
+	for _, path := range []string{
+		"/api/plugins/subscription_assistant/status",
+		"/api/plugins/subscription_assistant/config",
+		"/api/plugin-center/panels/subscription_assistant",
+	} {
+		subReq := httptest.NewRequest(http.MethodGet, "http://mediahub.local"+path, nil)
+		subReq.AddCookie(&http.Cookie{Name: DefaultSessionCookieName, Value: subSess.ID})
+		subRR := httptest.NewRecorder()
+		handler.ServeHTTP(subRR, subReq)
+		if subRR.Code != http.StatusForbidden {
+			t.Fatalf("expected subadmin GET %s => 403, got %d (body=%s)", path, subRR.Code, subRR.Body.String())
+		}
+
+		adminReq := httptest.NewRequest(http.MethodGet, "http://mediahub.local"+path, nil)
+		adminReq.AddCookie(&http.Cookie{Name: DefaultSessionCookieName, Value: adminSess.ID})
+		adminRR := httptest.NewRecorder()
+		handler.ServeHTTP(adminRR, adminReq)
+		if adminRR.Code != http.StatusOK {
+			t.Fatalf("expected admin GET %s => 200, got %d (body=%s)", path, adminRR.Code, adminRR.Body.String())
+		}
+	}
+}

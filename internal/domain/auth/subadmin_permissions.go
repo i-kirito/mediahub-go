@@ -181,6 +181,10 @@ var subAdminRouteRules = []routePermissionRule{
 	{prefix: "/api/plugins/hdhive/accounts", methods: []string{"GET"}, adminOnly: true},
 	{prefix: "/api/plugins/hdhive/account-dirs", adminOnly: true},
 	{prefix: "/api/plugins/hdhive/preview-files", adminOnly: true},
+	// Subscription Assistant Enhanced controls subscription lifecycle automation,
+	// download cleanup, and management policies; keep it strictly admin-only.
+	{prefix: "/api/plugins/subscription_assistant", adminOnly: true},
+	{prefix: "/api/plugin-center/panels/subscription_assistant", adminOnly: true},
 	{prefix: "/api/plugins/", pages: []string{"plugins"}},
 	{prefix: "/api/plugins", pages: []string{"plugins"}},
 	{prefix: "/api/plugin-center/", pages: []string{"plugins"}},

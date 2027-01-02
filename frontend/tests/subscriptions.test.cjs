@@ -714,6 +714,7 @@ test('Apple Bento rewrite regression: CSS load order, zero missing CSS classes, 
   const used = new Set([
     ...extractUsedHtmlJsClasses(tpl, false),
     ...extractUsedHtmlJsClasses(js, true),
+    ...extractUsedHtmlJsClasses(fs.readFileSync(path.join(__dirname, '../static/js/subscription-assistant.js'), 'utf8'), true),
   ]);
   const missing = [...used].filter(c => !defined.has(c)).sort();
   assert.deepEqual(missing, [], 'Expected zero missing CSS classes, found: ' + missing.join(', '));
@@ -731,6 +732,7 @@ test('Apple Bento rewrite regression: CSS load order, zero missing CSS classes, 
     'sc-pt-mp-import-modal',
     'sc-rh-provider-modal',
     'sc-pt-test-modal',
+    'sc-sae-modal',
   ];
   for (let i = 0; i < modalIds.length; i++) {
     const id = modalIds[i];
